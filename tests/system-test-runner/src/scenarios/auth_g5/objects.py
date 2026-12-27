@@ -24,7 +24,8 @@ from client import ALL, check, wait_for
 from g4_common import EAST, unchanged
 from lake import rule
 from probe import write
-from query_visibility import cancel, kill_sql, list_query, target_url, view
+from query_visibility import cancel, kill_sql, list_query, running, target_url, view
+from https_client import Client as Listener
 
 RUNTIME = rule("runtime|metadata|jdbc", ".*", user="alice|bob", catalog="system")
 
@@ -291,6 +292,32 @@ def windows(p):
             c.expect("SELECT count(*) FROM " + normal, [[4]])
             rights()
             check(sorted(c.sql(sql), key=lambda r: r[-1]) == expected, "restored historical read")
+
+
+def default(p):
+    p.schema = "g5_probe"
+    port = p.roles[0]["ready"]["http_port"]
+
+    def named(user):
+        actor = p.nova.as_user(user)
+        actor.http = Listener(p.files, port, user, scheme="http", password=False)
+        return actor
+
+    for reader in (p.nova, named("alice")):
+        origin = named("bob") if reader is p.nova else p.nova.as_user("bob")
+        page, cursor = running(origin)
+        for actor in (p.nova, named("alice")):
+            view(actor, page, 200)
+            list_query(actor, page, 1)
+        cancel(reader, page, "PUT", 202)
+        origin.finish(cursor, "ADMINISTRATIVELY_KILLED")
+        view(reader, page, 200)
+    bob = named("bob")
+    page, cursor = running(bob)
+    owner = p.nova.as_user("bob")
+    view(owner, page, 200)
+    cancel(owner, page, "DELETE", 204)
+    bob.finish(cursor, "USER_CANCELED")
 
 
 def fixed(p):

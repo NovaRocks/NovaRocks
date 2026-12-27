@@ -141,7 +141,7 @@ impl Member {
             ]);
         }
         if self.case() == "objects" {
-            paths.push("auth_g2/query_visibility.py");
+            paths.extend(["auth_g2/query_visibility.py", "auth_g5/clients.rs"]);
             for file in [
                 "iceberg-table-changes/prepare.sh",
                 "iceberg-table-changes/generate.scala",

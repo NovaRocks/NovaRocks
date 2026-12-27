@@ -76,7 +76,13 @@ class Client:
                 conn.putheader("Content-Length", str(len(body)))
             conn.endheaders(body)
             response = conn.getresponse()
-            return response.status, response.headers, response.read()
+            data = response.read()
+            if self.password:
+                credential = (self.private / f"{self.user}.password").read_bytes()
+                for value in (credential, login(self.private, self.user).encode()):
+                    check(value not in data and value not in response.headers.as_bytes(),
+                          "response disclosed authentication material")
+            return response.status, response.headers, data
         finally:
             conn.close()
 

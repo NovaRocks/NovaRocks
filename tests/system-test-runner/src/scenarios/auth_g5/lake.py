@@ -52,8 +52,10 @@ class SecureClient(Client):
             catalog, schema = "lake", "g5_probe"
         # Credential and requested user are independent for impersonation.
         fields = {} if anonymous else {
-            "Authorization": login(self.probe.files, self.user), "X-Trino-User": self.user,
+            "X-Trino-User": self.user,
             "X-Trino-Catalog": catalog, "X-Trino-Schema": schema}
+        if not anonymous and self.http.password:
+            fields["Authorization"] = login(self.probe.files, self.user)
         fields.update(headers or {})
         path = parts.path + (("?" + parts.query) if parts.query else "")
         code, response, data = self.http.request(method, path, body, fields, auth=False)
@@ -200,8 +202,8 @@ def main():
         stock.cleanup(Path(root))
         return
     p = Lake(files, root, phase, names[0] if names else None)
-    if phase == "fixed":
-        importlib.import_module("objects").fixed(p)
+    if phase in ("default", "fixed"):
+        getattr(importlib.import_module("objects"), phase)(p)
         return
     if names:
         module = importlib.import_module("policies" if "_to_" in p.schema else "views_mv")

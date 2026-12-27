@@ -30,7 +30,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from https_client import Client, SQL, check, connect, pages, seed
+from https_client import Client, SQL, check, connect, login, pages, seed
 
 
 def docker(*args, required=True):
@@ -248,6 +248,34 @@ def refresh(private, roles):
     return {"password_metrics": history, "groups_head": [503, 200]}
 
 
+def registration_check(private, client, observe_idle):
+    # Count only Alice's history so the monitor never observes its own probe.
+    monitor = Client(private, client.port, "gateway_monitor")
+    def history():
+        return monitor.sql('SELECT query_id FROM system.runtime.queries '
+                           'WHERE "user" = \'alice\' ORDER BY query_id')
+    before = history()
+    check(client.request("HEAD", "/v1/statement")[0] == 200, "HEAD login")
+    connection = connect(private, client.port)
+    try:
+        connection.putrequest("POST", "/v1/statement", skip_host=True)
+        connection.putheader("Host", f"auth.test:{client.port}")
+        connection.putheader("Authorization", login(private, client.user))
+        connection.putheader("X-Trino-User", client.user)
+        connection.putheader("Content-Length", "8")
+        connection.endheaders(b"SE")
+        if observe_idle:
+            start = time.monotonic()
+            connection.sock.settimeout(230)
+            check(not connection.sock.recv(1), "idle upload received a reply")
+            elapsed = time.monotonic() - start
+            check(elapsed >= 199, "default upload idle closed early")
+    finally:
+        connection.close()
+    check(history() == before, "HEAD or incomplete upload registered a statement")
+    return {"previous": before, "idle_seconds": elapsed if observe_idle else None}
+
+
 def probe(private, root, stage, network):
     roles = json.loads((root / f"{stage}-roles.json").read_text())
     fe = roles[0]["ready"]
@@ -268,6 +296,8 @@ def probe(private, root, stage, network):
         for headers in ({"X-Trino-User": "alice"}, {"Authorization": "Basic YWxpY2U6d3Jvbmc="}):
             check(client.request("POST", path, "SELECT 1", headers, auth=False)[0] == 401,
                   "password required")
+    if stage in ("primary", "mixed"):
+        result["registration"] = registration_check(private, client, stage == "primary")
     result["protocol"] = pages(client)
     if stage in ("primary", "http", "named"):
         official(private, network, client, result)

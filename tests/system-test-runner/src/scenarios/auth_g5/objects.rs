@@ -15,10 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{deployment::Deployment, lake};
+use super::{
+    clients::{dual, peer},
+    deployment::Deployment,
+    lake,
+};
 use crate::scenario::ScenarioContext;
 use crate::scenarios::mv_recovery::control_plan::with_cleanup;
 use anyhow::Result;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde_json::json;
 use std::fs;
 
@@ -29,7 +34,21 @@ pub(super) fn run(cx: &mut ScenarioContext, d: &Deployment) -> Result<()> {
         spark.as_os_str().as_encoded_bytes(),
     )?;
     lake::compare(cx, d, "objects")?;
-    // Start a second cluster from the unmodified template. Its policy files
+    // The two login methods must see the same query owner under default.
+    let mut default = dual(d, Some(true))?;
+    let plugin = d.private.join("default.properties");
+    fs::write(&plugin, "access-control.name=default\n")?;
+    default.config_overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Config,
+        "access-control.config-files",
+        plugin.display().to_string(),
+    );
+    let deadline = cx.deadline();
+    peer(cx, d, "default", default, |_| {
+        d.invoke("lake.py", &["default", "default"], deadline)
+    })?;
+    // Start a separate cluster from the unmodified template. Its policy files
     // are separate so the live cluster does not take part in this observation.
     let mut cfg = d.launch()?;
     let grants = json!({"tables":[{"schema":"g5_probe","user":"gateway_monitor",
