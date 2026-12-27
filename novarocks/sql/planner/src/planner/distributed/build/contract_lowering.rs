@@ -11469,9 +11469,18 @@ fn bind_join_distribution(
             _ => false,
         };
         if !matches {
-            return Err(ContractLoweringError::InvalidJoin {
+            return Err(ContractLoweringError::InvalidJoinKeys {
                 node: "HashJoin",
-                detail: "bound join output does not deliver the selected hash key positions",
+                detail: format!(
+                    "bound join output does not deliver the selected hash key positions for {:?} {:?} build {:?}: selected {promised:?}, bound {:?}, output {result:?}, left keys {left:?}, right keys {right:?}",
+                    join.join_type,
+                    join.distribution,
+                    join.build_side,
+                    promised
+                        .iter()
+                        .map(|id| columns.get(id))
+                        .collect::<Vec<_>>(),
+                ),
             });
         }
     }
