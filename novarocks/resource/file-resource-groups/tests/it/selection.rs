@@ -230,27 +230,29 @@ fn only_a_complete_match_expands_its_referenced_groups() {
 #[test]
 fn concurrent_selections_outlive_their_independent_requests() {
     let config = rules(json!({"user":"(?<u>.*)","source":"(?<s>.*)"}), "${u}-${s}");
-    let tasks: Vec<_> = (0..8)
-        .map(|i| {
-            let config = config.clone();
-            std::thread::spawn(move || {
-                let name = format!("user.{i}");
-                let source = format!("tool.{i}");
-                let tags = ClientTags::new();
-                let input = SelectionCriteria {
-                    user: &name,
-                    source: Some(&source),
-                    ..request(&tags)
-                };
-                config.select(input).unwrap().unwrap()
+    std::thread::scope(|scope| {
+        let tasks: Vec<_> = (0..8)
+            .map(|i| {
+                let config = &config;
+                scope.spawn(move || {
+                    let name = format!("user.{i}");
+                    let source = format!("tool.{i}");
+                    let tags = ClientTags::new();
+                    let input = SelectionCriteria {
+                        user: &name,
+                        source: Some(&source),
+                        ..request(&tags)
+                    };
+                    config.select(input).unwrap().unwrap()
+                })
             })
-        })
-        .collect();
-    for (i, task) in tasks.into_iter().enumerate() {
-        let selected = task.join().unwrap();
-        assert_eq!(selected.path(), [format!("user.{i}-tool.{i}")]);
-        assert_eq!(selected.configure().hard_concurrency_limit, 1);
-    }
+            .collect();
+        for (i, task) in tasks.into_iter().enumerate() {
+            let selected = task.join().unwrap();
+            assert_eq!(selected.path(), [format!("user.{i}-tool.{i}")]);
+            assert_eq!(selected.configure().hard_concurrency_limit, 1);
+        }
+    });
 }
 
 #[test]
