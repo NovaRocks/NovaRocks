@@ -322,6 +322,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         AggregateRefreshBaseline::observe(target, &observation).map_err(document_error)?;
     #[cfg(novarocks_dev_controls)]
     io.aggregate_state_observed().await?;
+    let rebuild_state;
     let replace_state_layout;
     {
         let state = &exact_state;
@@ -392,11 +393,11 @@ pub(crate) async fn plan_private_aggregate_refresh(
         // Only the visible S binding establishes the generation. A completed
         // T write from an interrupted resume still belongs to the failed reset.
         // Keep its physical head for the conditional write, never its inputs.
-        replace_state_layout = physical_change
+        rebuild_state = physical_change
             || resuming
             || reset && original_layout.is_some() && original_layout != planned_layout;
         unchanged &= same_layout;
-        if replace_state_layout && !reset {
+        if rebuild_state && !reset {
             let operation = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                 uuid::Uuid::now_v7().into_bytes(),
             );
@@ -422,7 +423,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
                     Some(version),
                 )
                 .map_err(document_error)?;
-        } else if !replace_state_layout {
+        } else if !rebuild_state {
             let (version, reference) = observed_layout?;
             if same_layout {
                 authorize_state_layout(&input.binding, &baseline, reference)?;
@@ -439,6 +440,16 @@ pub(crate) async fn plan_private_aggregate_refresh(
                     .map_err(document_error)?;
             }
         }
+        // A failed result publication can leave the desired layout installed
+        // on T. Recompute the generation, but change the schema only when the
+        // exact T root differs from the newly bound layout.
+        replace_state_layout = rebuild_state
+            && candidate
+                .versions
+                .aggregate_layout
+                .as_ref()
+                .map(|layout| layout.identity())
+                != original_layout;
     }
     let current_version = input
         .target_binding
@@ -464,7 +475,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         )
         .map_err(document_error)?;
     if aligned
-        && !replace_state_layout
+        && !rebuild_state
         && super::fresh_result(
             &input.observed_current,
             &candidate,
@@ -593,8 +604,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
     use novarocks_mv::refresh_strategy::{
         Equivalence, RefreshAction, RefreshFacts, RefreshReason, StateProgress,
     };
-    let leading = !aligned && baseline.from.is_some() && !replace_state_layout;
-    let state = if replace_state_layout {
+    let leading = !aligned && baseline.from.is_some() && !rebuild_state;
+    let state = if rebuild_state {
         StateProgress::Rebuild
     } else if leading && same_source_endpoints {
         StateProgress::Ready
