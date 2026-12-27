@@ -393,3 +393,17 @@ i	r	n
 10	1	1
 20	1	2
 30	3	3
+
+-- query 103
+-- types	integer	bigint	bigint	bigint	boolean
+a	n	first_number	last_number	correct_rank
+1	2	1	2	true
+2	2	1	2	true
+3	2	1	2	true
+
+-- query 104
+-- types	integer	bigint	bigint	bigint	boolean
+a	n	first_number	last_number	correct_rank
+1	2	1	2	true
+2	2	1	2	true
+3	2	1	2	true
