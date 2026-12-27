@@ -155,12 +155,65 @@ fn reads(indices: &[usize]) -> Vec<String> {
     paths
 }
 
+/// Compare discoveries on the same physical inputs before injecting faults.
+/// The independent snapshot walks see every body, including stable manifests.
+async fn assert_matches_full_endpoints(table: &Table) {
+    use crate::change_planning::{FileChange, analyze_change_window};
+    let original = [
+        build_read_snapshot_at(table, 77).await.unwrap().files,
+        build_read_snapshot_at(table, 78).await.unwrap().files,
+    ];
+    let selected = observe(table).await.unwrap();
+    let stop = StopSource::new();
+    let context = request(&stop);
+    let signature = |file: &IcebergReadFile| {
+        let applications = file
+            .logical_delete_set()
+            .members()
+            .map(|member| member.application().clone())
+            .collect::<Vec<_>>();
+        (
+            file.path.clone(),
+            file.size,
+            file.record_count,
+            file.data_sequence_number,
+            file.first_row_id,
+            file.manifest.split_offsets.clone(),
+            applications,
+        )
+    };
+    let compare = |pair: &[Vec<IcebergReadFile>; 2]| {
+        let mut changes = Vec::new();
+        let facts = analyze_change_window(
+            table.metadata(),
+            &pair[0],
+            &pair[1],
+            |f| f,
+            &context,
+            |decision| {
+                changes.push(match decision {
+                    FileChange::Added(to) => (None, Some(signature(to))),
+                    FileChange::Removed(from) => (Some(signature(from)), None),
+                    FileChange::Visibility { from, to } => {
+                        (Some(signature(from)), Some(signature(to)))
+                    }
+                });
+                Ok(())
+            },
+        )
+        .unwrap();
+        (facts, changes)
+    };
+    assert_eq!(compare(&selected), compare(&original));
+}
+
 #[tokio::test]
 async fn sparse_append_skips_unreadable_common_bodies() {
     let base = original(&["a", "b", "c", "d"]).await;
     let mut next = descriptors(&base).await;
     next.insert(0, added(&base, 4, data("new")).await);
     let table = successor(&base, Operation::Append, next).await;
+    assert_matches_full_endpoints(&table).await;
     for manifest in 0..4 {
         table
             .file_io()
@@ -218,6 +271,7 @@ async fn merged_manifest_preserves_existing_files_and_row_identity_on_both_sides
     let mut descriptor = merged.write_manifest_file().await.unwrap();
     descriptor.first_row_id = Some(0);
     let table = successor(&base, Operation::Replace, vec![descriptor]).await;
+    assert_matches_full_endpoints(&table).await;
     let (table, probe) = probed(&table);
     for files in observe(&table).await.unwrap() {
         let facts = files
@@ -236,6 +290,7 @@ async fn equality_delete_reuses_common_bodies_with_endpoint_specific_order_and_d
     next.reverse();
     next.push(added(&base, 2, equality("removed.parquet")).await);
     let table = successor(&base, Operation::Delete, next).await;
+    assert_matches_full_endpoints(&table).await;
     let (table, probe) = probed(&table);
     let trace = ReadTrace::default();
     let [before, after] = trace.observe(observe(&table)).await.unwrap();
