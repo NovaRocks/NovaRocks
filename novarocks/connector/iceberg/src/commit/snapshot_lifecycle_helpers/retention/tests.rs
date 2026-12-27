@@ -112,14 +112,8 @@ fn retention_counts_copied_summary_pairs_without_source_spare_slots() {
 #[test]
 fn explicit_cutoff_retains_the_full_main_chain_when_count_covers_it() {
     let metadata = graph(HashMap::new(), vec![("main", 3, branch())]);
-    let plan = RetentionPlan::compute_in(
-        &metadata,
-        10000,
-        Some(i64::MAX),
-        Some(20),
-        Default::default(),
-    )
-    .unwrap();
+    let plan =
+        RetentionPlan::compute_execute(&metadata, 10000, i64::MAX, 20, Default::default()).unwrap();
     assert_eq!(removed(&plan), vec![4, 5, 6]);
     assert_eq!(
         plan.protected_snapshots,
@@ -130,23 +124,17 @@ fn explicit_cutoff_retains_the_full_main_chain_when_count_covers_it() {
 #[test]
 fn no_refs_under_an_explicit_cutoff_has_no_implicit_main_protection() {
     let metadata = graph(HashMap::new(), vec![]);
-    let plan = RetentionPlan::compute_in(
-        &metadata,
-        10000,
-        Some(i64::MAX),
-        Some(20),
-        Default::default(),
-    )
-    .unwrap();
+    let plan =
+        RetentionPlan::compute_execute(&metadata, 10000, i64::MAX, 20, Default::default()).unwrap();
     assert_eq!(removed(&plan), vec![1, 2, 3, 4, 5, 6]);
     assert!(plan.protected_snapshots.is_empty());
     assert!(plan.requirements.is_empty());
 }
 
 #[test]
-fn default_age_keeps_recent_history_instead_of_only_the_head() {
+fn zero_cutoff_keeps_recent_history_instead_of_only_the_head() {
     let metadata = graph(HashMap::new(), vec![("main", 3, branch())]);
-    let plan = RetentionPlan::compute_in(&metadata, 10000, None, None, Default::default()).unwrap();
+    let plan = RetentionPlan::compute_execute(&metadata, 10000, 0, 1, Default::default()).unwrap();
     assert!(plan.is_empty());
     assert_eq!(plan.protected_snapshots.len(), 6);
 }
@@ -159,8 +147,8 @@ fn each_branch_override_and_young_unreferenced_snapshot_protect_independently() 
             ("dev", 4, SnapshotRetention::branch(Some(2), Some(1), None)),
         ],
     );
-    let plan = RetentionPlan::compute_in(&metadata, 10000, Some(9000), Some(1), Default::default())
-        .unwrap();
+    let plan =
+        RetentionPlan::compute_execute(&metadata, 10000, 9000, 1, Default::default()).unwrap();
     assert_eq!(removed(&plan), vec![2, 6]);
     assert!(plan.protected_snapshots.contains(&1));
     assert!(plan.protected_snapshots.contains(&5));
@@ -181,8 +169,7 @@ fn main_never_ages_out_and_expired_tag_ref_only_is_still_a_change() {
             ),
         ],
     );
-    let plan =
-        RetentionPlan::compute_in(&metadata, 10000, Some(0), Some(1), Default::default()).unwrap();
+    let plan = RetentionPlan::compute_execute(&metadata, 10000, 0, 1, Default::default()).unwrap();
     assert_eq!(plan.removed_refs, BTreeSet::from(["old_tag".to_owned()]));
     assert!(plan.removed_snapshots.is_empty());
     assert!(!plan.is_empty());
@@ -192,7 +179,7 @@ fn main_never_ages_out_and_expired_tag_ref_only_is_still_a_change() {
     assert_eq!(plan.requirements.len(), 2);
 }
 #[test]
-fn table_defaults_and_call_overrides_are_evaluated_at_the_fixed_time() {
+fn frozen_cutoff_and_keep_override_table_defaults() {
     let metadata = graph(
         HashMap::from([
             ("history.expire.max-snapshot-age-ms".into(), "2000".into()),
@@ -200,11 +187,11 @@ fn table_defaults_and_call_overrides_are_evaluated_at_the_fixed_time() {
         ]),
         vec![("main", 3, branch())],
     );
-    let plan = RetentionPlan::compute_in(&metadata, 10000, None, None, Default::default()).unwrap();
+    let plan =
+        RetentionPlan::compute_execute(&metadata, 10000, 8000, 2, Default::default()).unwrap();
     assert_eq!(removed(&plan), vec![1, 4, 6]);
     let overridden =
-        RetentionPlan::compute_in(&metadata, 10000, Some(9000), Some(3), Default::default())
-            .unwrap();
+        RetentionPlan::compute_execute(&metadata, 10000, 9000, 3, Default::default()).unwrap();
     assert_eq!(removed(&overridden), vec![4, 6]);
 }
 #[test]
@@ -214,23 +201,19 @@ fn disabled_gc_and_invalid_policy_are_rejected_without_any_io() {
         vec![("main", 3, branch())],
     );
     assert_eq!(
-        RetentionPlan::compute_in(&metadata, 10000, None, None, Default::default())
+        RetentionPlan::compute_execute(&metadata, 10000, 8000, 2, Default::default())
             .unwrap_err()
             .kind(),
         ErrorKind::FeatureUnsupported
     );
     let metadata = graph(HashMap::new(), vec![("main", 3, branch())]);
-    assert!(
-        RetentionPlan::compute_in(&metadata, 10000, None, Some(0), Default::default()).is_err()
-    );
-    assert!(
-        RetentionPlan::compute_in(&metadata, 10000, Some(-1), Some(1), Default::default()).is_err()
-    );
+    assert!(RetentionPlan::compute_execute(&metadata, 10000, 8000, 0, Default::default()).is_err());
+    assert!(RetentionPlan::compute_execute(&metadata, 10000, -1, 1, Default::default()).is_err());
     let metadata = graph(
         HashMap::new(),
         vec![("main", 3, SnapshotRetention::branch(Some(0), None, None))],
     );
-    assert!(RetentionPlan::compute_in(&metadata, 10000, None, None, Default::default()).is_err());
+    assert!(RetentionPlan::compute_execute(&metadata, 10000, 8000, 2, Default::default()).is_err());
 }
 #[test]
 fn dev_min_three_protects_head_and_two_ancestors_despite_call_keep_one() {
@@ -242,8 +225,7 @@ fn dev_min_three_protects_head_and_two_ancestors_despite_call_keep_one() {
         ],
     );
     let result =
-        RetentionPlan::compute_in(&metadata, 10000, Some(9000), Some(1), Default::default())
-            .unwrap();
+        RetentionPlan::compute_execute(&metadata, 10000, 9000, 1, Default::default()).unwrap();
     assert_eq!(removed(&result), vec![6]);
     assert_eq!(result.protected_snapshots, BTreeSet::from([1, 2, 3, 4, 5]));
 }
@@ -261,8 +243,7 @@ fn branch_age_override_protects_ancestors_after_its_minimum_count_is_met() {
         ],
     );
     let result =
-        RetentionPlan::compute_in(&metadata, 10000, Some(9000), Some(1), Default::default())
-            .unwrap();
+        RetentionPlan::compute_execute(&metadata, 10000, 9000, 1, Default::default()).unwrap();
     assert_eq!(removed(&result), vec![1, 6]);
     assert_eq!(result.protected_snapshots, BTreeSet::from([2, 3, 4, 5]));
 }
