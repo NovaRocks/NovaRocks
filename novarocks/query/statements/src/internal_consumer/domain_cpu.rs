@@ -371,7 +371,7 @@ impl DomainCpuCustody {
 
     /// Only a checked CPU result can leave this holder. The closed factory
     /// then embeds it in its concrete receiving holder before proposing Ready.
-    pub fn take(&self) -> Result<InternalResultValue<InternalDomainSlot>, QueryExecutionError> {
+    fn take(&self) -> Result<InternalResultValue<InternalDomainSlot>, QueryExecutionError> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.closing
             || state.busy

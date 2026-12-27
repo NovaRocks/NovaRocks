@@ -1090,3 +1090,12 @@ mod tests {
         );
     }
 }
+
+impl novarocks_query::connector_read_facts::PlanningReads for ConnectorControlHost {
+    fn read_for_planning_pin(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+    ) -> Result<ConnectorControlReadBinding, ConnectorError> {
+        self.read_for_planning_pin(pin)
+    }
+}

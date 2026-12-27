@@ -761,7 +761,7 @@ impl Drop for ConnectorReadCpuJob {
 /// Closed production operations for the original internal result worker.
 /// This limits its call surface; it does not certify Connector codecs, locks,
 /// callbacks or destruction as finite, or grant a host-only protection policy.
-pub enum InternalResultOperation {
+pub(crate) enum InternalResultOperation {
     ConnectorCreator,
     Body(Arc<RetainedRootReply>),
     End(RootResultEnd),
@@ -809,9 +809,9 @@ impl InternalResultCpu {
     }
     /// Same factory, bounded pool, original receipt/forwarder/cause algorithm.
     /// Input metadata is separate from the cumulative Internal result window.
-    pub fn submit_connector_creator(
+    pub(crate) fn submit_connector_creator(
         &self,
-        input: impl super::connector_read_facts::ReadCreator,
+        input: super::connector_read_facts::ConnectorReadCreatorInput,
         window: ResultWindowAlias,
         backing: crate::preparation::connector_io::ConnectorBlockingIoBacking,
         source: ConnectorCreatorCpuSource,
@@ -825,7 +825,7 @@ impl InternalResultCpu {
             ConnectorCreatorCpuSource::UnqualifiedFixture => None,
         };
         self.submit_creator_input(
-            ClosedCreatorInput::Read(Box::new(input)),
+            ClosedCreatorInput::Read(input),
             window,
             Some(backing),
             source,
@@ -902,7 +902,7 @@ impl InternalResultCpu {
         self.executor.configured_capacity()
     }
 
-    pub fn submit_operation(
+    pub(crate) fn submit_operation(
         &self,
         input: InternalResultValue<InternalDomainSlot>,
         cancellation: QueryCancellationView,
@@ -914,7 +914,7 @@ impl InternalResultCpu {
     }
 
     /// Submit under the original stage after leaving the domain lock.
-    pub fn submit_root_operation(
+    pub(crate) fn submit_root_operation(
         &self,
         input: InternalResultValue<InternalDomainSlot>,
         source: StatementContext,

@@ -59,7 +59,7 @@ impl InternalResultCpu {
 // One actual Box pointee in the original retirement packet. No open closure,
 // Any input or caller-selected factory enters the finite worker.
 pub(super) enum ClosedCreatorInput {
-    Read(Box<dyn super::super::connector_read_facts::ReadCreator>),
+    Read(super::super::connector_read_facts::ConnectorReadCreatorInput),
     MetadataTurn(Box<dyn MetadataTurn>),
     StatisticsProvider(novarocks_connector_api::connector::StatisticsCpuInput),
     ConnectorMetadata(novarocks_connector_api::connector::ConnectorMetadataCpuInput),

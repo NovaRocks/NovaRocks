@@ -16,10 +16,10 @@
 // under the License.
 
 use super::*;
+use crate::statement_error::StatementError;
 use novarocks_connector_api::connector::ConnectorPlanningContext;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRequestControl;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_query::statement_error::StatementError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct OriginalReadFactory {

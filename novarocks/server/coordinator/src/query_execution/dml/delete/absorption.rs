@@ -188,8 +188,8 @@ async fn prove_delete_path(
             DeleteAbsorption::Filter(need) => {
                 let answer = connector_read_facts::probe_delete_filter(
                     &need,
-                    state.connector_control_host(),
-                    &bindings,
+                    state.connector_control_host().as_ref(),
+                    bindings.as_ref(),
                     connector,
                     original.metadata(),
                     &session,

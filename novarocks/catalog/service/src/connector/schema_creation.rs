@@ -23,59 +23,12 @@
 //! Immutable returned objects own their backing through ordinary references.
 //! BE callers supply their own acquired construction responsibility instead.
 
-use std::alloc::Layout;
-
-use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_api::connector::{
-    ConnectorMetadata, ConnectorOperationControl, ConnectorOperationControlView,
-    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest,
+    ConnectorMetadata, ConnectorOperationControlView, ConnectorTableMetadata, ConnectorTableRequest,
 };
-use novarocks_connector_types::PureConnectorCompileError;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
-
-pub fn with_schema_creation<T>(
-    context: &ConnectorRequestContext,
-    author: impl FnOnce(
-        &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<T, PureConnectorCompileError<ConnectorError>>,
-) -> Result<T, PureConnectorCompileError<ConnectorError>> {
-    with_original_control(context.original_operation_control(), author)
-}
-
-fn observe_schema_control(
-    control: &ConnectorOperationControlView,
-) -> Result<(), CompileControlError> {
-    control.check_active().map_err(|cause| match cause.kind() {
-        ConnectorErrorKind::Cancelled => CompileControlError::Cancelled,
-        ConnectorErrorKind::DeadlineExceeded => CompileControlError::DeadlineExceeded,
-        _ => unreachable!("operation control exposed a non-control failure"),
-    })
-}
-
-fn with_original_control<T>(
-    control: ConnectorOperationControlView,
-    author: impl FnOnce(
-        &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<T, PureConnectorCompileError<ConnectorError>>,
-) -> Result<T, PureConnectorCompileError<ConnectorError>> {
-    let observe = || observe_schema_control(&control);
-    observe()?;
-    let mut construction = |_: Layout| observe();
-    let mut work = |_: usize| observe();
-    let mut creation = ConnectorReadSchemaCreation::new(
-        ValueTypeStorageLifetime::pure(),
-        &mut construction,
-        &mut work,
-    );
-    let result = author(&mut creation);
-    // The author's first refusal is final, including its original connector
-    // classification and retry evidence. Only success observes the tail.
-    let value = result?;
-    observe()?;
-    Ok(value)
-}
-
+use novarocks_connector_types::ConnectorError;
+pub use novarocks_query::schema_creation::{connector_schema_error, with_schema_creation};
+use novarocks_query::schema_creation::{observe_schema_control, with_original_control};
 /// The FE role's explicit no-quota catalog preparation path.
 pub trait CoordinatorSchemaLoad {
     fn load_coordinator_table(
@@ -159,13 +112,4 @@ pub async fn load_coordinator_view_async(
         metadata.create_prepared_view(preparation, creation)
     })
     .map_err(connector_schema_error)
-}
-
-/// Project a typed preparation refusal at an existing ConnectorError boundary.
-/// Connector classifications and retry evidence survive unchanged.
-pub fn connector_schema_error(error: PureConnectorCompileError<ConnectorError>) -> ConnectorError {
-    match error {
-        PureConnectorCompileError::Connector(error) => error,
-        PureConnectorCompileError::Control(cause) => ConnectorError::compile_interruption(cause),
-    }
 }

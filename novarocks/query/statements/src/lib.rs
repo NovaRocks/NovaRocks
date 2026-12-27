@@ -114,6 +114,7 @@ pub mod preparation;
 pub mod read_io;
 pub mod result_retention;
 pub mod rewrite_capture;
+pub mod schema_creation;
 pub mod split_assignment_round;
 #[cfg(novarocks_dev_controls)]
 pub mod split_open;

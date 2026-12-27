@@ -23,7 +23,6 @@ use novarocks_connector_api::connector::read_stack::adapter::{
     TypedConnectorReadSystemTablePlan, TypedConnectorSplitManager, TypedConnectorSplitSource,
 };
 use novarocks_connector_api::connector::read_stack::*;
-use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint,
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload,
@@ -40,6 +39,7 @@ use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
 };
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+use novarocks_query::preparation::ConnectorReadFactPort;
 use novarocks_query::preparation::bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
 };

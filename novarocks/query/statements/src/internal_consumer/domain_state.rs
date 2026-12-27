@@ -73,107 +73,121 @@ pub trait CheckedRecords: Send + 'static {
     fn finish(self) -> Result<Self::Output, InternalDomainFailure>;
 }
 
-// The bounded executor binds one concrete factory at startup. Only its
-// private packet erases the payload. The receiving end keeps D::Output.
-pub trait Collecting: Send {
-    fn apply(&mut self, sequence: u64, body: &[u8]) -> Result<(), InternalDomainFailure>;
-    fn check(
-        self: Box<Self>,
-        end: RootResultEnd,
-    ) -> Result<Box<dyn Checked>, InternalDomainFailure>;
-}
-impl<D: RecordDecoder> Collecting for D {
-    fn apply(&mut self, sequence: u64, body: &[u8]) -> Result<(), InternalDomainFailure> {
-        self.apply_body(sequence, body)
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use packet::InternalDomainSlot;
+#[cfg(any(test, feature = "test-support"))]
+pub use packet::InternalDomainSlot;
+mod packet {
+    use super::*;
+    // The bounded executor binds one concrete factory at startup. Only its
+    // private packet erases the payload. The receiving end keeps D::Output.
+    pub trait Collecting: Send {
+        fn apply(&mut self, sequence: u64, body: &[u8]) -> Result<(), InternalDomainFailure>;
+        fn check(
+            self: Box<Self>,
+            end: RootResultEnd,
+        ) -> Result<Box<dyn Checked>, InternalDomainFailure>;
     }
-    fn check(
-        self: Box<Self>,
-        end: RootResultEnd,
-    ) -> Result<Box<dyn Checked>, InternalDomainFailure> {
-        Ok(Box::new((*self).check_end(end)?))
-    }
-}
-pub trait Checked: Send {
-    fn complete(self: Box<Self>) -> Result<Box<dyn std::any::Any + Send>, InternalDomainFailure>;
-}
-impl<T: CheckedRecords> Checked for T {
-    fn complete(self: Box<Self>) -> Result<Box<dyn std::any::Any + Send>, InternalDomainFailure> {
-        Ok(Box::new((*self).finish()?))
-    }
-}
-pub enum InternalDomainSlot {
-    ConnectorCreatorFinished,
-    Collecting {
-        state: Box<dyn Collecting>,
-        #[cfg(any(test, feature = "test-support"))]
-        receipt: Option<u64>,
-    },
-    Eof {
-        completion: Box<dyn Checked>,
-        #[cfg(any(test, feature = "test-support"))]
-        end: RootResultEnd,
-    },
-    Finished(Box<dyn std::any::Any + Send>),
-}
-impl InternalDomainSlot {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn receipt(&self) -> Option<u64> {
-        match self {
-            Self::Collecting { receipt, .. } => *receipt,
-            _ => None,
+    impl<D: RecordDecoder> Collecting for D {
+        fn apply(&mut self, sequence: u64, body: &[u8]) -> Result<(), InternalDomainFailure> {
+            self.apply_body(sequence, body)
+        }
+        fn check(
+            self: Box<Self>,
+            end: RootResultEnd,
+        ) -> Result<Box<dyn Checked>, InternalDomainFailure> {
+            Ok(Box::new((*self).check_end(end)?))
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn end(&self) -> Option<RootResultEnd> {
-        match self {
-            Self::Eof { end, .. } => Some(*end),
-            _ => None,
+    pub trait Checked: Send {
+        fn complete(
+            self: Box<Self>,
+        ) -> Result<Box<dyn std::any::Any + Send>, InternalDomainFailure>;
+    }
+    impl<T: CheckedRecords> Checked for T {
+        fn complete(
+            self: Box<Self>,
+        ) -> Result<Box<dyn std::any::Any + Send>, InternalDomainFailure> {
+            Ok(Box::new((*self).finish()?))
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn finished(&self) -> bool {
-        matches!(self, Self::Finished(_))
-    }
-    pub fn apply_body(self, reply: Arc<RetainedRootReply>) -> Result<Self, InternalDomainFailure> {
-        let Self::Collecting { mut state, .. } = self else {
-            return Err("internal domain received data after EOF".into());
-        };
-        let RootReplyView::Data { sequence, body, .. } = reply.outcome() else {
-            return Err("internal domain data owner has no data".into());
-        };
-        let result = state.apply(sequence.get(), body);
-        // Release the original reply before reporting local consumption.
-        drop(reply);
-        result?;
-        Ok(Self::Collecting {
-            state,
+    pub enum InternalDomainSlot {
+        ConnectorCreatorFinished,
+        Collecting {
+            state: Box<dyn Collecting>,
             #[cfg(any(test, feature = "test-support"))]
-            receipt: Some(sequence.get() - 1),
-        })
-    }
-    pub fn finish_eof(self, end: RootResultEnd) -> Result<Self, InternalDomainFailure> {
-        let Self::Collecting { state, .. } = self else {
-            return Err("internal domain received duplicate EOF".into());
-        };
-        Ok(Self::Eof {
-            completion: state.check(end)?,
+            receipt: Option<u64>,
+        },
+        Eof {
+            completion: Box<dyn Checked>,
             #[cfg(any(test, feature = "test-support"))]
-            end,
-        })
+            end: RootResultEnd,
+        },
+        Finished(Box<dyn std::any::Any + Send>),
     }
-    pub fn finish(self) -> Result<Self, InternalDomainFailure> {
-        let Self::Eof { completion, .. } = self else {
-            return Err("internal completion requires its checked EOF".into());
-        };
-        Ok(Self::Finished(completion.complete()?))
-    }
-    pub fn into_output<T: Send + 'static>(self) -> Result<T, String> {
-        let Self::Finished(value) = self else {
-            return Err("internal consumer has no completed result".into());
-        };
-        value
-            .downcast::<T>()
-            .map(|v| *v)
-            .map_err(|_| "internal result does not match its original consumer".to_string())
+    impl InternalDomainSlot {
+        #[cfg(any(test, feature = "test-support"))]
+        pub fn receipt(&self) -> Option<u64> {
+            match self {
+                Self::Collecting { receipt, .. } => *receipt,
+                _ => None,
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        pub fn end(&self) -> Option<RootResultEnd> {
+            match self {
+                Self::Eof { end, .. } => Some(*end),
+                _ => None,
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        pub fn finished(&self) -> bool {
+            matches!(self, Self::Finished(_))
+        }
+        pub fn apply_body(
+            self,
+            reply: Arc<RetainedRootReply>,
+        ) -> Result<Self, InternalDomainFailure> {
+            let Self::Collecting { mut state, .. } = self else {
+                return Err("internal domain received data after EOF".into());
+            };
+            let RootReplyView::Data { sequence, body, .. } = reply.outcome() else {
+                return Err("internal domain data owner has no data".into());
+            };
+            let result = state.apply(sequence.get(), body);
+            // Release the original reply before reporting local consumption.
+            drop(reply);
+            result?;
+            Ok(Self::Collecting {
+                state,
+                #[cfg(any(test, feature = "test-support"))]
+                receipt: Some(sequence.get() - 1),
+            })
+        }
+        pub fn finish_eof(self, end: RootResultEnd) -> Result<Self, InternalDomainFailure> {
+            let Self::Collecting { state, .. } = self else {
+                return Err("internal domain received duplicate EOF".into());
+            };
+            Ok(Self::Eof {
+                completion: state.check(end)?,
+                #[cfg(any(test, feature = "test-support"))]
+                end,
+            })
+        }
+        pub fn finish(self) -> Result<Self, InternalDomainFailure> {
+            let Self::Eof { completion, .. } = self else {
+                return Err("internal completion requires its checked EOF".into());
+            };
+            Ok(Self::Finished(completion.complete()?))
+        }
+        pub fn into_output<T: Send + 'static>(self) -> Result<T, String> {
+            let Self::Finished(value) = self else {
+                return Err("internal consumer has no completed result".into());
+            };
+            value
+                .downcast::<T>()
+                .map(|v| *v)
+                .map_err(|_| "internal result does not match its original consumer".to_string())
+        }
     }
 }
