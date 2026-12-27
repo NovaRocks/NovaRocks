@@ -67,6 +67,7 @@ impl SelectedGroup for Binding {
                 _ => Some(SchedulingPolicy::QueryPriority),
             },
             scheduling_weight: None,
+            quotas: Default::default(),
         }
     }
 }

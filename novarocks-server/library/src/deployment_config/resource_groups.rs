@@ -206,6 +206,7 @@ impl SelectedGroup for SelectedFileGroup {
                 FilePolicy::QueryPriority => SchedulingPolicy::QueryPriority,
             }),
             scheduling_weight: settings.scheduling_weight,
+            quotas: Default::default(),
         }
     }
 }

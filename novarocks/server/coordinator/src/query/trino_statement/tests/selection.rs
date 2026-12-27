@@ -102,6 +102,7 @@ impl SelectedGroup for Selection {
             max_queued: Some(1),
             soft_concurrency_limit: None,
             scheduling_weight: None,
+            quotas: Default::default(),
             scheduling_policy: Some(if self.depth == 2 && self.segments[0] == "private-marker" {
                 SchedulingPolicy::Fair
             } else {

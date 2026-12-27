@@ -35,6 +35,7 @@ use std::{
 use tokio::time::Instant;
 
 mod decisions;
+mod quotas;
 mod scheduling;
 
 // The file parser and selector are tested at the server seam. These tests
@@ -65,6 +66,7 @@ fn settings(hard: u32, queued: u32) -> GroupSettings {
         max_queued: Some(queued),
         scheduling_policy: None,
         scheduling_weight: None,
+        quotas: Default::default(),
     }
 }
 

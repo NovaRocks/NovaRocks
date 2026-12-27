@@ -42,6 +42,7 @@ mod tree;
 mod usage;
 use delivery::Notifications;
 use rand::Rng;
+pub use tree::QuotaRefresh;
 use tree::{GroupId, Placement, Queue, RequestId};
 pub use usage::{Usage, UsageSource};
 
@@ -302,6 +303,10 @@ impl QueryAdmission {
 }
 
 impl Request {
+    fn source(&self) -> &Arc<dyn UsageSource> {
+        self.usage.get().expect("submitted statement usage")
+    }
+
     fn bind_usage(&self, usage: &Arc<dyn UsageSource>) {
         assert!(
             self.usage.set(usage.clone()).is_ok(),
@@ -353,7 +358,7 @@ impl Request {
         window: Option<PositionCount>,
         at: Instant,
     ) {
-        queue.grant(id, direct);
+        queue.grant(id, direct, self.source().clone());
         state.phase = Phase::Granted(id, window.map(|slot| slot.acquire()));
         self.observation.decide(Decision::Granted(at));
     }
@@ -530,23 +535,35 @@ impl StatementPlace {
     }
 
     pub fn withdraw_failed(&self) {
+        let (original, granted) = {
+            let state = self.request.state.lock().unwrap();
+            if !matches!(state.record.outcome, DecisionOutcome::Failed(..)) {
+                return;
+            }
+            match state.phase {
+                Phase::Queued(id, _) => (id, false),
+                Phase::Granted(id, _) => (id, true),
+                _ => return,
+            }
+        };
+        // A failed waiter cannot be granted. A granted request may have
+        // already returned by the time its final sample is available.
+        let sample = granted.then(|| self.request.source().read_usage());
         self.scheduler.update(|queue, pending| {
             let mut state = self.request.state.lock().unwrap();
             let DecisionOutcome::Failed(reason, _) = state.record.outcome.clone() else {
                 return;
             };
-            let root = match state.phase {
-                Phase::Queued(id, _) => {
+            let root = match (&state.phase, sample) {
+                (Phase::Queued(id, _), None) if *id == original => {
                     let at = Instant::now();
-                    let root = queue.withdraw(id);
+                    let root = queue.withdraw(original);
                     self.request.reject(&mut state, reason, at);
                     pending.wake.extend(state.waiter.take());
                     root
                 }
-                Phase::Granted(id, _) => {
-                    state.phase = Phase::Returned;
-                    self.request.observation.record_release();
-                    queue.release(id)
+                (Phase::Granted(id, _), Some(usage)) if *id == original => {
+                    self.return_running(queue, &mut state, original, usage)
                 }
                 _ => return,
             };
@@ -568,8 +585,11 @@ impl StatementPlace {
     }
 
     fn settle_with_draw(&self, mut draw: impl FnMut(u128) -> u128) -> bool {
+        let Some(sample) = self.claimed_sample() else {
+            return false;
+        };
         self.scheduler.update(|queue, pending| {
-            let Some(root) = self.return_claimed(queue) else {
+            let Some(root) = self.return_claimed(queue, sample) else {
                 return false;
             };
             QueryAdmission::advance(queue, root, pending, &mut draw, |_| Instant::now());
@@ -577,14 +597,40 @@ impl StatementPlace {
         })
     }
 
-    fn return_claimed(&self, queue: &mut Queue) -> Option<GroupId> {
-        let mut state = self.request.state.lock().unwrap();
-        let Phase::Claimed(id) = state.phase else {
-            return None;
+    fn claimed_sample(&self) -> Option<(RequestId, Usage)> {
+        let original = {
+            let state = self.request.state.lock().unwrap();
+            let Phase::Claimed(id) = state.phase else {
+                return None;
+            };
+            id
         };
+        Some((original, self.request.source().read_usage()))
+    }
+
+    fn return_claimed(
+        &self,
+        queue: &mut Queue,
+        (original, usage): (RequestId, Usage),
+    ) -> Option<GroupId> {
+        let mut state = self.request.state.lock().unwrap();
+        if !matches!(state.phase, Phase::Claimed(id) if id == original) {
+            return None;
+        }
+        Some(self.return_running(queue, &mut state, original, usage))
+    }
+
+    fn return_running(
+        &self,
+        queue: &mut Queue,
+        state: &mut State,
+        id: RequestId,
+        usage: Usage,
+    ) -> GroupId {
+        let root = queue.release(id, usage);
         state.phase = Phase::Returned;
         self.request.observation.record_release();
-        Some(queue.release(id))
+        root
     }
 }
 

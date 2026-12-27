@@ -18,19 +18,22 @@
 //! Only configured nodes are indexed. The first attachment, including a
 //! failed configuration, permanently ends direct submission to the parent.
 use super::{
-    AdmissionError, AdmissionSnapshot, Request, ResourceGroupPath,
-    policy::{Candidates, Slot, Usage},
+    AdmissionError, AdmissionSnapshot, Request, ResourceGroupPath, Usage, UsageSource,
+    policy::{Candidates, Slot, Usage as PolicyUsage},
 };
-use crate::{GroupSettings, SchedulingPolicy, SelectedGroup};
+use crate::{
+    GroupSettings, QuotaSettings, SchedulingPolicy, SelectedGroup,
+    quota::{GroupUsage, Restrictions},
+};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct RequestId(u128);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct GroupId(usize);
 
 struct Group {
@@ -40,7 +43,9 @@ struct Group {
     policy: SchedulingPolicy,
     hard_limit: u32,
     max_queued: u32,
-    usage: Usage,
+    usage: PolicyUsage,
+    quotas: QuotaSettings,
+    spent: GroupUsage,
     queued: u32,
     local: Candidates<RequestId>,
     eligible: Candidates<GroupId>,
@@ -68,7 +73,9 @@ impl Group {
             policy,
             hard_limit,
             max_queued: settings.max_queued.unwrap_or(0),
-            usage: Usage {
+            quotas: settings.quotas,
+            spent: GroupUsage::default(),
+            usage: PolicyUsage {
                 running: 0,
                 weight: settings.scheduling_weight.unwrap_or(1),
                 soft_limit: settings.soft_concurrency_limit.unwrap_or(hard_limit),
@@ -84,13 +91,28 @@ impl Group {
         })
     }
 
+    fn restrictions(&self) -> Restrictions {
+        self.spent
+            .restrictions(self.quotas, self.hard_limit, self.usage.running)
+    }
+
     fn has_capacity(&self) -> bool {
-        self.usage.running < self.hard_limit
+        self.restrictions().can_run()
     }
 
     fn can_advance(&self) -> bool {
         self.has_capacity() && !(self.local.is_empty() && self.eligible.is_empty())
     }
+}
+
+#[path = "refresh.rs"]
+mod refresh;
+pub use refresh::QuotaRefresh;
+
+struct Running {
+    target: GroupId,
+    source: Arc<dyn UsageSource>,
+    applied: Usage,
 }
 
 struct Waiting {
@@ -108,7 +130,10 @@ pub(super) struct Queue {
     // The indexes count each original once across all roots. A running
     // entry never retains the request, waker, or counted result position.
     waiting: BTreeMap<RequestId, Waiting>,
-    running: HashMap<RequestId, GroupId>,
+    running: HashMap<RequestId, Running>,
+    nonzero: BTreeSet<GroupId>,
+    waiting_roots: BTreeSet<GroupId>,
+    boundary: refresh::Boundary,
     peak: usize,
 }
 
@@ -269,23 +294,38 @@ impl Queue {
         self.refresh(target, Change::Withdraw)
     }
 
-    pub fn grant(&mut self, id: RequestId, direct: Option<GroupId>) {
+    pub fn grant(&mut self, id: RequestId, direct: Option<GroupId>, source: Arc<dyn UsageSource>) {
         let (target, change) = match direct {
             Some(group) => (group, Change::Start),
             None => (self.unlink(id), Change::Promote),
         };
-        self.running.insert(id, target);
+        self.running.insert(
+            id,
+            Running {
+                target,
+                source,
+                applied: Usage::default(),
+            },
+        );
         self.refresh(target, change);
     }
 
-    pub fn release(&mut self, id: RequestId) -> GroupId {
-        let target = self.running.remove(&id).expect("original running position");
+    pub fn release(&mut self, id: RequestId, usage: Usage) -> GroupId {
+        // Return changes the same path as the last sample. Publish its new
+        // eligibility only once, after both usage and counts are final.
+        self.apply(id, usage);
+        let target = self
+            .running
+            .remove(&id)
+            .expect("original running position")
+            .target;
         self.refresh(target, Change::Return)
     }
 
     fn refresh(&mut self, mut id: GroupId, change: Change) -> GroupId {
         loop {
             let group = &mut self.groups[id.0];
+            let queued = group.queued;
             match change {
                 Change::Enqueue => group.queued += 1,
                 Change::Withdraw => group.queued -= 1,
@@ -297,27 +337,37 @@ impl Queue {
                 Change::Return => group.usage.running -= 1,
             }
             let Some(parent) = group.parent else {
+                if queued == 0 && group.queued > 0 {
+                    self.waiting_roots.insert(id);
+                } else if queued > 0 && group.queued == 0 {
+                    self.waiting_roots.remove(&id);
+                }
                 return id;
             };
-            let old = group.slot;
-            let usage = group.usage;
-            let priority = group.local.highest_priority();
-            let eligible = group.can_advance();
-            if let Some(slot) = old
-                && (!eligible || slot.priority != priority)
-            {
-                self.groups[parent.0].eligible.remove(slot);
-            }
-            self.groups[id.0].slot = if eligible {
-                let order = old.map_or_else(|| self.next_order(), |slot| slot.order);
-                let slot = Slot { order, priority };
-                self.groups[parent.0].eligible.put(slot, id, Some(usage));
-                Some(slot)
-            } else {
-                None
-            };
+            self.update_candidate(id, parent);
             id = parent;
         }
+    }
+
+    fn update_candidate(&mut self, id: GroupId, parent: GroupId) {
+        let group = &self.groups[id.0];
+        let old = group.slot;
+        let usage = group.usage;
+        let priority = group.local.highest_priority();
+        let eligible = group.can_advance();
+        if let Some(slot) = old
+            && (!eligible || slot.priority != priority)
+        {
+            self.groups[parent.0].eligible.remove(slot);
+        }
+        self.groups[id.0].slot = if eligible {
+            let order = old.map_or_else(|| self.next_order(), |slot| slot.order);
+            let slot = Slot { order, priority };
+            self.groups[parent.0].eligible.put(slot, id, Some(usage));
+            Some(slot)
+        } else {
+            None
+        };
     }
 
     /// Take the turn at every level. Only the leaf entry remains indexed

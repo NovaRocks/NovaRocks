@@ -175,8 +175,9 @@ async fn one_return_checks_a_fresh_time_for_each_waiter_and_charges_only_the_gra
     );
     counts(&q, &g, 1, 3);
     let mut timeline = vec![];
+    let sample = held.place.claimed_sample().unwrap();
     q.update(|queue, pending| {
-        let root = held.place.return_claimed(queue).unwrap();
+        let root = held.place.return_claimed(queue, sample).unwrap();
         QueryAdmission::advance(
             queue,
             root,
