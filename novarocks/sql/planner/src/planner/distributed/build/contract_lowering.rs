@@ -9202,7 +9202,16 @@ impl<'a> ContractLoweringVisitor<'a> {
         let order_by = self
             .lower_ordering(node, &first.order_by, &child.columns)?
             .expressions;
-        let mut output = child.output.to_vec();
+        // Window physically appends calls to its entire input port. A lower
+        // window can hide sort keys from SQL while a sort still carries them.
+        // Use that actual prefix for both the port and the call origins.
+        let mut output = self.fragments[&self.current_fragment]
+            .construction_node(child.node)
+            .ok_or(ContractLoweringError::IdentitySpaceExhausted("node"))?
+            .output
+            .columns
+            .to_vec();
+        let input_width = output.len();
         let mut columns = child.columns.clone();
         let mut window_calls = Vec::with_capacity(expressions.len());
         for (index, (expression, output_column)) in
@@ -9213,7 +9222,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output identity differs".to_string(),
                 });
             }
@@ -9221,7 +9230,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             if original_type != value_type(output_column) {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output type differs from its original function binding".into(),
                 });
             }
@@ -9235,7 +9244,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             if expression_type != published_value_type(&original_type, &expression_type) {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output type differs from its exact function binding"
                         .to_string(),
                 });
@@ -9244,12 +9253,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 expression_type,
                 ValueOrigin::NodeOutput {
                     node,
-                    output_ordinal: checked_ordinal("Window output", child.output.len() + index)?,
+                    output_ordinal: checked_ordinal("Window output", input_width + index)?,
                 },
             )?;
             insert_output_column(
                 "Window",
-                child.output.len() + index,
+                input_width + index,
                 output_column,
                 value,
                 &mut columns,
