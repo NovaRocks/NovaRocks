@@ -724,7 +724,7 @@ pub(crate) async fn make_scoped_read_snapshot(
             domains,
             current_from,
         } => {
-            let [from, to] = change_window::WindowRead {
+            let endpoints = change_window::WindowRead {
                 table: &table,
                 source: ObservationSource::request(Some(&context), None),
                 original: Some((&io, &capture)),
@@ -732,9 +732,9 @@ pub(crate) async fn make_scoped_read_snapshot(
             .observe(domains.clone(), *current_from)
             .await?;
             return Ok(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
-                window_from: Some(from),
-                files: to.files,
-                referenced_specs: to.specs,
+                window: Some(endpoints),
+                files: Vec::new(),
+                referenced_specs: None,
                 rewrite_entries: None,
                 _retention_guard: original.retention_guard(),
             });
@@ -792,7 +792,7 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     Ok(
         crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
-            window_from: None,
+            window: None,
             files,
             referenced_specs,
             rewrite_entries,
@@ -2116,7 +2116,7 @@ pub(crate) mod tests {
             .build()
             .unwrap()
     }
-    fn dv(path: &str, target: &str, offset: i64, count: u64) -> DataFile {
+    pub(super) fn dv(path: &str, target: &str, offset: i64, count: u64) -> DataFile {
         file(path, DataContentType::PositionDeletes, Struct::empty())
             .file_format(DataFileFormat::Puffin)
             .record_count(count)

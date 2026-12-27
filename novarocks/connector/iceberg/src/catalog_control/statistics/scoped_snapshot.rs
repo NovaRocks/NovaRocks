@@ -49,7 +49,7 @@ pub(crate) enum SnapshotReadKind {
     },
 }
 pub(crate) struct ScopedReadSnapshot {
-    pub(crate) window_from: Option<crate::read_snapshot::change_window::EndpointFiles>,
+    pub(crate) window: Option<[crate::read_snapshot::change_window::EndpointFiles; 2]>,
     pub(crate) files: Vec<crate::read_model::IcebergReadFile>,
     pub(crate) referenced_specs: Option<ReferencedSpecInventory>,
     pub(crate) rewrite_entries: Option<crate::read_snapshot::rewrite_entries::RewriteEntries>,

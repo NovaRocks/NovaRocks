@@ -143,7 +143,9 @@ async fn observe(table: &Table) -> Result<[Vec<IcebergReadFile>; 2], ConnectorEr
     tokio::time::timeout_at(context.deadline().into(), read.observe(domains, false))
         .await
         .expect("window did not finish within the request deadline")
-        .map(|endpoints| endpoints.map(|endpoint| endpoint.files))
+        .map(|endpoints| {
+            endpoints.map(|endpoint| endpoint.files.into_iter().map(|f| f.read_file).collect())
+        })
         .map_err(ReadFailure::into_connector)
 }
 
@@ -302,6 +304,31 @@ async fn errors_follow_phase_then_endpoint_before_opening_later_objects() {
         &[FROM_LIST, TO_LIST, &from_delete, &to_delete, &from_data],
     )
     .await;
+}
+
+#[tokio::test]
+async fn earlier_delete_applicability_error_wins_over_a_later_unreadable_manifest() {
+    use crate::read_snapshot::tests::dv;
+    let base = table(
+        vec![
+            vec![(data("a"), 5)],
+            vec![(data("b"), 5)],
+            vec![(dv("puffin", "a", 4, 2), 4)],
+        ],
+        None,
+        false,
+    )
+    .await;
+    let next = vec![added(&base, 3, data("new")).await];
+    let table = successor(&base, Operation::Overwrite, next).await;
+    let (table, probe) = probed(&table);
+    probe.fail(1);
+    let error = observe(&table).await.unwrap_err();
+    assert!(
+        error.message().contains("older than exact target a"),
+        "{error:?}"
+    );
+    assert!(!probe.reads().contains(&manifest_path(3)));
 }
 
 #[tokio::test]

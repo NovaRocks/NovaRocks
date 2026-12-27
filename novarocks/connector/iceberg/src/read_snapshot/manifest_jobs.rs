@@ -389,6 +389,8 @@ impl ManifestJobs {
             },
         )
         .await
+        .into_iter()
+        .collect()
     }
 
     /// The converter may bind one decoded object to more than one endpoint.
@@ -400,7 +402,7 @@ impl ManifestJobs {
         entries: &[ManifestFile],
         selected: &[usize],
         convert: F,
-    ) -> Result<Vec<R>, ReadFailure>
+    ) -> Vec<Result<R, ReadFailure>>
     where
         R: Send + 'static,
         F: Fn(
@@ -607,15 +609,21 @@ impl<R> Outcomes<R> {
         }
     }
 
-    fn finish(self) -> Result<Vec<R>, ReadFailure> {
-        if let Some((_, failure)) = self.failure {
-            return Err(failure);
+    /// Keep the successful prefix. A later I/O failure must not suppress an
+    /// earlier error when the consumer applies deletes or interprets a file.
+    fn finish(self) -> Vec<Result<R, ReadFailure>> {
+        let mut prefix = Vec::with_capacity(self.records.len());
+        for value in self.records {
+            match value {
+                Some(value) => prefix.push(Ok(value)),
+                None => {
+                    let (_, failure) = self.failure.expect("unfilled position without failure");
+                    prefix.push(Err(failure));
+                    break;
+                }
+            }
         }
-        Ok(self
-            .records
-            .into_iter()
-            .map(|records| records.expect("every job ended without a failure"))
-            .collect())
+        prefix
     }
 }
 

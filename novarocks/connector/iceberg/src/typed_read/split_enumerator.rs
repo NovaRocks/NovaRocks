@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorSplitBatch, ConnectorSplitEnumerator, DynamicFilterSnapshot, SplitSourceProfile,
 };
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_types::TupleDomain;
 
@@ -862,12 +863,15 @@ pub fn plan_change_window_splits(
     endpoints: IcebergChangeWindowEndpoints<'_>,
     partition_types: &BTreeMap<i32, Type>,
     options: IcebergSplitEnumeratorOptions,
+    context: Option<&ConnectorRequestContext>,
 ) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
+    let check = || context.map_or(Ok(()), ConnectorOperationControl::check_active);
     for (files, expected) in [
         (endpoints.from_visible, handle.from_read_domain()),
         (endpoints.to_visible, handle.to_read_domain()),
     ] {
         for file in files {
+            check()?;
             if file.read_file.read_domain() != expected {
                 return Err(invalid(
                     "iceberg endpoint file belongs to another pinned read domain",
@@ -881,20 +885,24 @@ pub fn plan_change_window_splits(
         endpoints.from_visible,
         endpoints.to_visible,
         |f| &f.read_file,
-        || Ok(()),
+        check,
         |change| {
             files.push(WindowFile::project(change, partition_types, &mut deletes)?);
             Ok(())
         },
     )?;
-    IcebergChangeWindowSplitEnumerator::open(
+    // Explicit windows never reopen against another table observation, so
+    // only the cursor and its output splits retain metadata after comparison.
+    let window = if let Some(context) = context {
+        WindowFiles::freeze(files, [&[], &[]], deletes, context)?
+    } else {
         Arc::new(WindowFiles {
             files,
             specs: Default::default(),
             _backing: None,
-        }),
-        options,
-    )
+        })
+    };
+    IcebergChangeWindowSplitEnumerator::open(window, options)
 }
 
 /// The charge travels with the last cursor or prepared receipt, independently
@@ -918,7 +926,7 @@ impl WindowFiles {
         mut files: Vec<WindowFile>,
         specs: [&[i32]; 2],
         deletes: crate::delete_semantics::WindowDeletes,
-        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        context: &ConnectorRequestContext,
     ) -> Result<Arc<Self>, ConnectorError> {
         let delete_bytes = deletes.retained_bytes();
         let retention: Option<

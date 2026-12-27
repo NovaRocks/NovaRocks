@@ -977,50 +977,42 @@ impl IcebergTypedBoundary {
             handle.from_read_domain().clone(),
             handle.to_read_domain().clone(),
         ];
-        let integers =
-            crate::scalar_integer_domain::metadata_declarations(physical.table.metadata())?;
         let [from, to] = crate::read_snapshot::change_window::WindowRead {
             table: &physical.table,
             source: self.observation_source(),
             original: None,
         }
-        .observe(domains.clone(), false)
+        .observe(domains, false)
         .await
         .map_err(crate::read_snapshot::scoped_capture::ReadFailure::into_connector)?;
-        let plan = |i: usize, files| {
-            ChangeWindowEndpointProjection::new(&domains[i], || Ok(&integers))?
-                .plan(files, self.request_context.as_ref())
-        };
-        let from_visible = plan(0, from.files)?;
-        let to_visible = plan(1, to.files)?;
         plan_change_window_splits(
             handle,
             IcebergChangeWindowEndpoints {
-                from_visible: &from_visible,
-                to_visible: &to_visible,
+                from_visible: &from.files,
+                to_visible: &to.files,
             },
             &partition_types,
             self.split_enumerator_options,
+            self.request_context.as_ref(),
         )
     }
 }
 
-/// Frozen interpretation prepared before the original complete endpoint walk.
-/// Both legacy ordinary planning and prepared execution use this same author.
+/// Interpret each window file in the pinned domain at its manifest position.
 pub(crate) struct ChangeWindowEndpointProjection {
     integers: ScalarIntegerDomains,
     specs: BTreeMap<i32, PartitionSpec>,
 }
 impl ChangeWindowEndpointProjection {
-    pub(crate) fn new<'a>(
+    pub(crate) fn new(
         domain: &crate::delete_semantics::ReadDomain,
-        declarations: impl FnOnce() -> Result<&'a ScalarIntegerDomains, ConnectorError>,
+        declarations: &ScalarIntegerDomains,
     ) -> Result<Self, ConnectorError> {
         let schema = domain
             .endpoint()
             .schema()
             .map_err(|e| corrupt(e.to_string()))?;
-        let integers = crate::scalar_integer_domain::project_domains(&schema, declarations()?);
+        let integers = crate::scalar_integer_domain::project_domains(&schema, declarations);
         let specs = domain
             .endpoint()
             .partition_spec_jsons()
@@ -1036,33 +1028,24 @@ impl ChangeWindowEndpointProjection {
         Ok(Self { integers, specs })
     }
     pub(crate) fn plan(
-        self,
-        files: Vec<IcebergReadFile>,
-        control: Option<&ConnectorRequestContext>,
-    ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
-        files
-            .into_iter()
-            .map(|read_file| {
-                if let Some(control) = control {
-                    control.check_active()?;
-                }
-                let spec = read_file
-                    .partition_spec_id
-                    .map(|id| {
-                        self.specs.get(&id).ok_or_else(|| {
-                            corrupt("iceberg change-window file names an absent partition spec")
-                        })
-                    })
-                    .transpose()?;
-                validate_scalar_integer_manifest_facts(
-                    &self.integers,
-                    read_file.manifest.as_ref(),
-                    spec,
-                    read_file.partition_values.as_ref(),
-                )?;
-                planned_data_file(read_file, TupleDomain::all())
+        &self,
+        read_file: IcebergReadFile,
+    ) -> Result<IcebergPlannedDataFile, ConnectorError> {
+        let spec = read_file
+            .partition_spec_id
+            .map(|id| {
+                self.specs.get(&id).ok_or_else(|| {
+                    corrupt("iceberg change-window file names an absent partition spec")
+                })
             })
-            .collect()
+            .transpose()?;
+        validate_scalar_integer_manifest_facts(
+            &self.integers,
+            read_file.manifest.as_ref(),
+            spec,
+            read_file.partition_values.as_ref(),
+        )?;
+        planned_data_file(read_file, TupleDomain::all())
     }
 }
 

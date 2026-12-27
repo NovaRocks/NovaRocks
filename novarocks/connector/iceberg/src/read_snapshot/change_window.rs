@@ -21,6 +21,8 @@
 use super::*;
 use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure;
 use crate::iceberg::spec::Manifest;
+use crate::typed_boundary::ChangeWindowEndpointProjection;
+use crate::typed_read::IcebergPlannedDataFile;
 
 pub(crate) struct WindowRead<'a> {
     pub table: &'a Table,
@@ -29,7 +31,7 @@ pub(crate) struct WindowRead<'a> {
 }
 
 pub(crate) struct EndpointFiles {
-    pub files: Vec<IcebergReadFile>,
+    pub files: Vec<IcebergPlannedDataFile>,
     pub specs: Option<ReferencedSpecInventory>,
     pub historical_equality_key: Option<i32>,
 }
@@ -43,7 +45,8 @@ struct Headers {
 }
 
 type Records = ManifestRecords<DataFile>;
-type Second = Result<Records, ReadFailure>;
+type ManifestResult = Result<Records, ReadFailure>;
+type BoundManifest = Result<(Records, Option<ManifestResult>), ReadFailure>;
 
 /// Both endpoints use this table's spec definitions and the frozen To
 /// interpretation. Equality of the entire descriptor includes inheritance,
@@ -125,7 +128,7 @@ fn bind(
     control: Option<&dyn ConnectorOperationControl>,
     capture: Option<&CaptureScope<'_>>,
     second: Option<&SecondBinding>,
-) -> Result<(Records, Option<Second>), ReadFailure> {
+) -> Result<(Records, Option<ManifestResult>), ReadFailure> {
     let (records, original) = inputs.records::<DataFile>(descriptor, body, control, capture)?;
     let other = second
         .filter(|b| b.paths.contains(&descriptor.manifest_path))
@@ -260,7 +263,7 @@ impl WindowRead<'_> {
         header: &Headers,
         positions: &[usize],
         second: Option<SecondBinding>,
-    ) -> Result<Vec<(Records, Option<Second>)>, ReadFailure> {
+    ) -> Vec<BoundManifest> {
         if positions.len() >= MIN_PARALLEL_MANIFESTS
             && let ObservationSource::Request {
                 context,
@@ -282,17 +285,23 @@ impl WindowRead<'_> {
         let mut result = Vec::with_capacity(positions.len());
         for &position in positions {
             let file = &header.list.entries()[position];
-            let body = self.body(file).await?;
-            result.push(bind(
-                &header.inputs,
-                file,
-                body,
-                self.control(),
-                self.capture(),
-                second.as_ref(),
-            )?);
+            let bound = self.body(file).await.and_then(|body| {
+                bind(
+                    &header.inputs,
+                    file,
+                    body,
+                    self.control(),
+                    self.capture(),
+                    second.as_ref(),
+                )
+            });
+            let failed = bound.is_err();
+            result.push(bound);
+            if failed {
+                break;
+            }
         }
-        Ok(result)
+        result
     }
 
     async fn first(
@@ -300,35 +309,40 @@ impl WindowRead<'_> {
         from: &Headers,
         to: &Headers,
         plan: &Candidates,
-    ) -> Result<(Vec<Records>, HashMap<String, Second>), ReadFailure> {
+    ) -> (Vec<ManifestResult>, HashMap<String, ManifestResult>) {
         let second = (!plan.shared.is_empty()).then(|| SecondBinding {
             inputs: to.inputs.clone(),
             paths: plan.shared.clone(),
         });
-        let batch = self.batch(from, &plan.from, second).await?;
+        let batch = self.batch(from, &plan.from, second).await;
         let mut first = Vec::with_capacity(batch.len());
         let mut pending = HashMap::new();
-        for (&i, (records, other)) in plan.from.iter().zip(batch) {
-            first.push(records);
-            if let Some(result) = other {
-                pending.insert(from.list.entries()[i].manifest_path.clone(), result);
-            }
+        for (&i, bound) in plan.from.iter().zip(batch) {
+            first.push(bound.map(|(records, other)| {
+                if let Some(result) = other {
+                    pending.insert(from.list.entries()[i].manifest_path.clone(), result);
+                }
+                records
+            }));
         }
-        Ok((first, pending))
+        (first, pending)
     }
 
     async fn second(
         &self,
         to: &Headers,
         plan: &Candidates,
-        mut pending: HashMap<String, Second>,
-    ) -> Result<Vec<Records>, ReadFailure> {
+        mut pending: HashMap<String, ManifestResult>,
+    ) -> Vec<ManifestResult> {
         let mut result = Vec::with_capacity(plan.to.len());
         let mut rest = plan.to.as_slice();
         while let Some(&position) = rest.first() {
-            self.active()?;
+            if let Err(e) = self.active() {
+                result.push(Err(e));
+                break;
+            }
             if let Some(records) = pending.remove(&to.list.entries()[position].manifest_path) {
-                result.push(records?);
+                result.push(records);
                 rest = &rest[1..];
             } else {
                 // Do not move a later read failure ahead of a shared entry.
@@ -336,27 +350,42 @@ impl WindowRead<'_> {
                     .iter()
                     .take_while(|&&i| !pending.contains_key(&to.list.entries()[i].manifest_path))
                     .count();
-                let batch = self.batch(to, &rest[..count], None).await?;
-                result.extend(batch.into_iter().map(|(records, _)| records));
+                let batch = self.batch(to, &rest[..count], None).await;
+                result.extend(
+                    batch
+                        .into_iter()
+                        .map(|bound| bound.map(|(records, _)| records)),
+                );
                 rest = &rest[count..];
             }
+            if result.last().is_some_and(Result::is_err) {
+                break;
+            }
         }
-        Ok(result)
+        result
     }
 
     fn deletes(
         &self,
         header: &Headers,
         positions: &[usize],
-        records: Vec<Records>,
+        records: Vec<ManifestResult>,
         missing: &mut Option<i32>,
     ) -> Result<DeleteIndex, ReadFailure> {
         let mut deletes = owned_backing::ChargedVec::new(None);
+        let mut failure = None;
         for (&i, records) in positions.iter().zip(records) {
+            let records = match records {
+                Ok(records) => records,
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            };
             let path = &header.list.entries()[i].manifest_path;
             deletes.push((Arc::from(path.as_str()), records.deletes))?;
         }
-        DeleteIndex::build(
+        let index = DeleteIndex::build(
             header.domain.clone(),
             deletes,
             owned_backing::ScanBacking::new(None),
@@ -366,26 +395,28 @@ impl WindowRead<'_> {
                 .as_deref()
                 .map(|s| (s, missing)),
             || self.active(),
-        )
+        )?;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        Ok(index)
     }
 
     fn data(
         &self,
         header: Headers,
         deletes: DeleteIndex,
-        records: Vec<Records>,
+        records: Vec<ManifestResult>,
         historical_equality_key: Option<i32>,
+        projection: ChangeWindowEndpointProjection,
     ) -> Result<EndpointFiles, ReadFailure> {
         let mut files = Vec::new();
         for records in records {
-            for data in records.data {
+            for data in records?.data {
                 self.active()?;
-                files.push(deletes.finish_file(
-                    data,
-                    &header.inputs.field_names,
-                    &[],
-                    self.control(),
-                )?);
+                let file =
+                    deletes.finish_file(data, &header.inputs.field_names, &[], self.control())?;
+                files.push(projection.plan(file)?);
             }
         }
         Ok(EndpointFiles {
@@ -407,9 +438,9 @@ impl WindowRead<'_> {
         let deletes = Candidates::select(&from, &to, ManifestContentType::Deletes, false, || {
             self.active()
         })?;
-        let (records, pending) = self.first(&from, &to, &deletes).await?;
+        let (records, pending) = self.first(&from, &to, &deletes).await;
         let before = self.deletes(&from, &deletes.from, records, &mut historical)?;
-        let records = self.second(&to, &deletes, pending).await?;
+        let records = self.second(&to, &deletes, pending).await;
         let after = self.deletes(&to, &deletes.to, records, &mut None)?;
         // Any delete source can require per-file applicability or target
         // validation. A historical equality key also requires a complete pair.
@@ -417,10 +448,13 @@ impl WindowRead<'_> {
         let data = Candidates::select(&from, &to, ManifestContentType::Data, omit_common, || {
             self.active()
         })?;
-        let (records, pending) = self.first(&from, &to, &data).await?;
-        let left = self.data(from, before, records, historical)?;
-        let records = self.second(&to, &data, pending).await?;
-        Ok([left, self.data(to, after, records, None)?])
+        let integers = crate::scalar_integer_domain::metadata_declarations(self.table.metadata())?;
+        let projection = ChangeWindowEndpointProjection::new(&from.domain, &integers)?;
+        let (records, pending) = self.first(&from, &to, &data).await;
+        let left = self.data(from, before, records, historical, projection)?;
+        let projection = ChangeWindowEndpointProjection::new(&to.domain, &integers)?;
+        let records = self.second(&to, &data, pending).await;
+        Ok([left, self.data(to, after, records, None, projection)?])
     }
 }
 

@@ -194,26 +194,16 @@ impl Work {
                     .domains
                     .as_ref()
                     .expect("original endpoint interpretations");
-                let mut to = self.endpoint.take().expect("original window observation");
-                let from = to.window_from.take().expect("original From observation");
-                let integers =
-                    crate::scalar_integer_domain::metadata_declarations(physical.table.metadata())?;
-                let project = |i: usize, files| {
-                    crate::typed_boundary::ChangeWindowEndpointProjection::new(&domains[i], || {
-                        Ok(&integers)
-                    })?
-                    .plan(files, Some(&self.context))
-                };
-                let before = project(0, from.files)?;
-                let after = project(1, to.files)?;
+                let mut observation = self.endpoint.take().expect("original window observation");
+                let [from, to] = observation.window.take().expect("original endpoint pair");
                 let partition_types =
                     crate::typed_boundary::change_window_partition_types(&domains[1])?;
                 let mut files = Vec::new();
                 let mut deletes = crate::delete_semantics::WindowDeletes::default();
                 let window_facts = crate::change_planning::analyze_change_window(
                     physical.table.metadata(),
-                    &before,
-                    &after,
+                    &from.files,
+                    &to.files,
                     |file| &file.read_file,
                     &self.context,
                     |change| {
@@ -242,10 +232,7 @@ impl Work {
                 if !files.is_empty() {
                     let specs = [
                         from.specs.as_ref().expect("original From inventory").ids(),
-                        to.referenced_specs
-                            .as_ref()
-                            .expect("original To inventory")
-                            .ids(),
+                        to.specs.as_ref().expect("original To inventory").ids(),
                     ];
                     self.window = Some(crate::typed_read::WindowFiles::freeze(
                         files,

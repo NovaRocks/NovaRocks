@@ -1029,6 +1029,7 @@ fn endpoint_file(path: &str, deletes: Vec<IcebergReadDeleteFile>) -> IcebergPlan
 fn window_source(
     mut from_visible: Vec<IcebergPlannedDataFile>,
     mut to_visible: Vec<IcebergPlannedDataFile>,
+    context: Option<&ConnectorRequestContext>,
 ) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
     use crate::delete_semantics::*;
     let handle = change_window_handle();
@@ -1057,6 +1058,7 @@ fn window_source(
         },
         &change_partition_types(),
         IcebergSplitEnumeratorOptions::default(),
+        context,
     )
 }
 
@@ -1075,7 +1077,7 @@ fn window_plan(
     from: Vec<IcebergPlannedDataFile>,
     to: Vec<IcebergPlannedDataFile>,
 ) -> Result<Vec<IcebergChangeSplit>, ConnectorError> {
-    read_window(window_source(from, to)?)
+    read_window(window_source(from, to, None)?)
 }
 
 fn emitted(plan: &[IcebergChangeSplit]) -> BTreeSet<(String, i8)> {
@@ -1379,6 +1381,7 @@ fn a_no_output_window_still_validates_each_endpoint_domain() {
         },
         &change_partition_types(),
         IcebergSplitEnumeratorOptions::default(),
+        None,
     )
     .unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -1425,6 +1428,71 @@ fn one_data_file_listed_twice_at_an_endpoint_is_corrupt_data() {
 }
 
 #[test]
+fn explicit_window_charges_the_cursor_and_both_output_delete_views() {
+    use crate::read_snapshot::manifest_scan_pruning_tests::{
+        MetadataBackingProbe, MetadataProbePort,
+    };
+    use novarocks_resource_api::stop::StopSource;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    let probe = Arc::new(Mutex::new(MetadataBackingProbe::default()));
+    let port = Arc::new(MetadataProbePort(probe.clone()));
+    let stop = StopSource::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_io_admission(port.clone());
+    let open = || {
+        window_source(
+            vec![endpoint_file(
+                "kept",
+                vec![equality_delete_of("before", 12)],
+            )],
+            vec![endpoint_file("kept", vec![equality_delete_of("after", 13)])],
+            Some(&context),
+        )
+    };
+    let live = || probe.lock().unwrap().live;
+    let mut source = open().unwrap();
+    assert!(live() > 0);
+    source.close().unwrap();
+    assert_eq!(live(), 0);
+
+    for keep_from in [true, false] {
+        let source = open().unwrap();
+        let before = live();
+        let splits = read_window(source).unwrap();
+        let [IcebergChangeSplit::VisibilityDifference(rows)] = splits.as_slice() else {
+            panic!("one visibility difference");
+        };
+        let output = live();
+        assert!(output > 0 && output < before);
+        let last = if keep_from {
+            rows.from_deletes().clone()
+        } else {
+            rows.to_deletes().clone()
+        };
+        drop(splits);
+        assert_eq!(live(), output);
+        drop(last);
+        assert_eq!(live(), 0);
+    }
+
+    // Refusal of the file reservation must also release the earlier delete reservation.
+    for request in [1, 2] {
+        *probe.lock().unwrap() = MetadataBackingProbe::refusing(request);
+        let error = open().unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+        assert_eq!(error.message(), "test original metadata storage exhausted");
+        assert_eq!(live(), 0);
+    }
+}
+
+#[test]
 fn change_window_batches_are_bounded_and_close_is_idempotent() {
     let mut source = window_source(
         vec![endpoint_file("removed.parquet", Vec::new())],
@@ -1432,6 +1500,7 @@ fn change_window_batches_are_bounded_and_close_is_idempotent() {
             endpoint_file("added.parquet", Vec::new()),
             endpoint_file("second.parquet", Vec::new()),
         ],
+        None,
     )
     .expect("plan");
 
@@ -1462,8 +1531,12 @@ fn change_window_batches_are_bounded_and_close_is_idempotent() {
 #[test]
 fn an_unsatisfiable_predicate_ends_change_window_enumeration_without_narrowing_it() {
     for predicate in [TupleDomain::all(), TupleDomain::none()] {
-        let mut source =
-            window_source(Vec::new(), vec![endpoint_file("added.parquet", Vec::new())]).unwrap();
+        let mut source = window_source(
+            Vec::new(),
+            vec![endpoint_file("added.parquet", Vec::new())],
+            None,
+        )
+        .unwrap();
         let filter = DynamicFilterSnapshot::new(predicate, true);
         let batch = source.next_batch(4, &filter).expect("batch");
         assert!(batch.no_more_splits());
@@ -1510,6 +1583,7 @@ fn surviving_files_keep_shared_views_on_both_sides_until_encoding() {
         },
         &change_partition_types(),
         IcebergSplitEnumeratorOptions::default(),
+        None,
     )
     .unwrap();
     let plan = read_window(plan).unwrap();
