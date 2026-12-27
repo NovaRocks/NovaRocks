@@ -362,3 +362,6 @@ pub mod catalog_properties;
 pub mod property_action_tail;
 
 pub mod materialized_view;
+
+pub mod statement_clock;
+pub mod statement_session;

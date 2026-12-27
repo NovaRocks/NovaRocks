@@ -22,22 +22,22 @@ use super::{
     CoordinatorQuerySession, QueryServiceError, SessionSqlState, StatementResult,
     governed_cancellation_error, internal_error, poisoned_state,
 };
-use crate::query::compiler::CoordinatorQueryCompiler;
-use crate::query::session_property_computation::{
+use crate::api::StatementBackendHealthFailure;
+use crate::planning_cpu::CoordinatorPlanningCpuSource;
+use crate::preparation::planning::sql_cancellation_observation;
+use crate::preparation::required_constant_eval::RequiredConstantInterpreter;
+use crate::service::compiler::CoordinatorQueryCompiler;
+use crate::service::session_property_computation::{
     PreparedSessionProperties, ScopedSessionMutation, SessionPropertyCpuInput,
     SessionPropertyMutation,
 };
-use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
-use novarocks_query::api::StatementBackendHealthFailure;
-use novarocks_query::preparation::planning::sql_cancellation_observation;
-use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;
-use novarocks_query::session_control::ResidualDisposition;
-use novarocks_query::session_control::{
+use crate::session_control::ResidualDisposition;
+use crate::session_control::{
     GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
     GovernedStatementResidual, GovernedStatementVisibilitySealOutcome, StatementActionValue,
 };
-use novarocks_query::sql::session::registry::SessionPropertyRegistry;
-use novarocks_query::statement_error::StatementError;
+use crate::sql::session::registry::SessionPropertyRegistry;
+use crate::statement_error::StatementError;
 use novarocks_sql::compiler::SqlCompileControl;
 use std::{
     future::Future,
@@ -75,7 +75,7 @@ impl SetTail {
                 subject: novarocks_access_control::AccessSubject::new("test", vec![]).unwrap(),
                 policy: Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
             },
-            novarocks_query::cancellation::QueryCancellationSource::new().view(),
+            crate::cancellation::QueryCancellationSource::new().view(),
         );
     }
 
@@ -83,7 +83,7 @@ impl SetTail {
         &mut self,
         input: SessionPropertyCpuInput,
         access: novarocks_access_control::StatementAccess,
-        cancellation: novarocks_query::cancellation::QueryCancellationView,
+        cancellation: crate::cancellation::QueryCancellationView,
     ) {
         assert!(
             self.preparation.is_none() && self.prepared.is_none(),
@@ -95,7 +95,7 @@ impl SetTail {
             if let Ok(prepared) = &result {
                 tokio::select! {
                     biased;
-                    reason = cancellation.cancelled() => return Ok(Err(novarocks_query::session_outcome::cancellation_error(reason))),
+                    reason = cancellation.cancelled() => return Ok(Err(crate::session_outcome::cancellation_error(reason))),
                     check = prepared.effects.check_access(&access) => if let Err(error) = check {
                         return Ok(Err(error.into()));
                     },
@@ -320,7 +320,7 @@ impl CoordinatorQuerySession {
         statement: GovernedQueryStatementOwner,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
-        let catalogs: Arc<dyn novarocks_query::sql::session::registry::SessionCatalogPropertyPort> =
+        let catalogs: Arc<dyn crate::sql::session::registry::SessionCatalogPropertyPort> =
             self.service.session_catalog_resolver.clone();
         self.execute_observed_session_mutation(
             source,

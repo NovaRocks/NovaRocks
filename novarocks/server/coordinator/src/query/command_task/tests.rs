@@ -43,13 +43,13 @@ async fn dropping_the_command_receiver_preserves_the_original_join_and_cpu_exit(
         async |service, workload, request| {
             for outcome in ["return", "error", "panic"] {
                 let session = service
-                    .open_coordinator_statement_session(request(&service.query_control, "root"))
+                    .open_coordinator_statement_session(request(service.query_control(), "root"))
                     .unwrap();
                 let owner = service
-                    .query_control
+                    .query_control()
                     .begin_queued_governed_query_statement(
-                        session.token().unwrap(),
-                        &service.statement_service,
+                        session.original_token().unwrap(),
+                        service.statement_service(),
                         None,
                         None,
                         None,
@@ -63,8 +63,8 @@ async fn dropping_the_command_receiver_preserves_the_original_join_and_cpu_exit(
                 let (cpu_release, cpu_wait) = std::sync::mpsc::channel::<()>();
                 let (cpu_enter, cpu_entered) = oneshot::channel();
                 let (cpu_exit, cpu_exited) = oneshot::channel();
-                let dispatcher = service.dispatch_executor.clone();
-                let control = service.query_control.clone();
+                let dispatcher = service.dispatch_executor().clone();
+                let control = service.query_control().clone();
                 let work = async move {
                     let submitter = dispatcher.submitter();
                     let job = submitter
@@ -110,7 +110,7 @@ async fn dropping_the_command_receiver_preserves_the_original_join_and_cpu_exit(
                         _ => panic!("command panic"),
                     }
                 };
-                let mut receive = Box::pin(session.run_command(decision.clone(), work));
+                let mut receive = Box::pin(session.run_command_for_test(decision.clone(), work));
                 tokio::select! {
                     ()=async {entered.await.unwrap();cpu_entered.await.unwrap();}=>(),
                     _=&mut receive=>panic!("command returned before its action"),
@@ -129,7 +129,7 @@ async fn dropping_the_command_receiver_preserves_the_original_join_and_cpu_exit(
                 session.close();
                 assert_eq!(decision.first().unwrap(), first);
                 assert_eq!(workload.admission.snapshot().admitted_queries, 0);
-                assert_eq!(service.query_reaper.retained_count(), 0);
+                assert_eq!(service.query_reaper().retained_count(), 0);
                 assert!(decision.take_command_exits().is_empty());
             }
         },

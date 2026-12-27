@@ -49,7 +49,7 @@ async fn long_catalog_errors_retain_the_direct_cause_through_statement_selection
             ),
         ] {
             let session = service
-                .open_coordinator_statement_session(request(&service.query_control, "root"))
+                .open_coordinator_statement_session(request(service.query_control(), "root"))
                 .unwrap();
             let (result, terminal) = session.execute_statement(&sql).await.unwrap().into_parts();
             assert_eq!(result.external_effect_disposition(), None);

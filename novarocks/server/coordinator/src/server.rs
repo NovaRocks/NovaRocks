@@ -630,7 +630,10 @@ fn build_coordinator_query_session_factory_from_role_products(
     let query_service = query_service.with_result_handoff(
         host.test_session
             .as_ref()
-            .and_then(|session| session.result_handoff.clone()),
+            .and_then(|session| session.result_handoff.clone())
+            .map(|control| {
+                control as Arc<dyn novarocks_query::service::statement_session::ResultHandoff>
+            }),
     );
     let query_service = Arc::new(query_service);
     Ok(query_service)
@@ -2309,13 +2312,14 @@ pub(crate) mod tests {
             "sql.admit.session_catalog_not_found"
         );
 
+        use novarocks_query::session::QuerySession;
         // Both statement entrypoints use the same immutable role mode.
         let typed_request = || test_statement_request(&products.query_control, "cp2-cutover");
         let session = session_factory
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let rejected = session
-            .execute_trino_one_statement(
+            .execute_statement(
                 "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test'); SELECT 1",
             )
             .await;
@@ -2333,7 +2337,7 @@ pub(crate) mod tests {
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let created = session
-            .execute_trino_one_statement(
+            .execute_statement(
                 "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test')",
             )
             .await
@@ -2350,7 +2354,7 @@ pub(crate) mod tests {
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let dropped = session
-            .execute_trino_one_statement("DROP CATALOG warehouse")
+            .execute_statement("DROP CATALOG warehouse")
             .await
             .expect("typed DROP CATALOG admission");
         settle_governed_completion(dropped);

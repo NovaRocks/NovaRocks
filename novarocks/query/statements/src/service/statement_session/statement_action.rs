@@ -18,7 +18,7 @@
 //! Stable result receiving and UI observation of the original statement source.
 
 use super::*;
-use novarocks_query::session_control::{
+use crate::session_control::{
     GovernedQueryStatementOwner, GovernedStatementAction, StatementActionReady,
     StatementActionReceipt, StatementActionWaitError, StatementCompletionProjection,
 };
@@ -143,7 +143,7 @@ impl CoordinatorQuerySession {
         let mut waiter = waiter.expect("published original observer");
         self.service.query_reaper.monitor(
             decision.query_id().clone(),
-            novarocks_query::reclaim::QueryWorkKind::Statement,
+            crate::reclaim::QueryWorkKind::Statement,
             waiter.monitor(),
         );
         let receipt = match (&mut waiter).await {
@@ -178,7 +178,7 @@ impl CoordinatorQuerySession {
         if let Some(driver) = waiter.residual_driver() {
             self.service.query_reaper.monitor(
                 decision.query_id().clone(),
-                novarocks_query::reclaim::QueryWorkKind::SuccessResidual,
+                crate::reclaim::QueryWorkKind::SuccessResidual,
                 driver,
             );
         }

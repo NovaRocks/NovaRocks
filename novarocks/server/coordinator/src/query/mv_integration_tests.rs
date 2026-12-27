@@ -128,7 +128,7 @@ async fn refresh_checks_the_caller_before_reading_the_view_or_its_owner() {
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         host.clone(),
         async |mut service, workload, _| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             for denied in [true, false] {
                 policy.decide(move |_, call| match call {
                     Call::Catalog(_, CatalogAction::RefreshMaterializedView(_)) if denied => {

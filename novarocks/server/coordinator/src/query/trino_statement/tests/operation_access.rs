@@ -408,7 +408,7 @@ async fn describe_explain_and_create_use_the_transferred_view_owner() {
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         host.clone(),
         async |mut service, workload, _| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             let run = async |sql: &str| {
                 let (id, identity, value) = request(&service, &host).into_parts();
                 let prepared = PreparedStatementSnapshot::new(vec![(

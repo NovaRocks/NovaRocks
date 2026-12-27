@@ -18,21 +18,24 @@
 #[cfg(test)]
 #[path = "completion_facts/planning_cpu.rs"]
 mod map64_planning_worker_tests;
-use novarocks_query::planning_cpu;
+
 #[cfg(test)]
 mod system_source;
 #[cfg(test)]
 use novarocks_query::preparation::SystemTableSourcePolicy;
 
-pub(crate) use planning_cpu::CoordinatorPlanningCpuSource;
+#[cfg(test)]
+use novarocks_query::planning_cpu::CoordinatorPlanningCpuSource;
 
 pub(crate) use novarocks_query::completion_custody::CoordinatorCompletionCustody;
 
 #[cfg(test)]
 use std::sync::Arc;
 pub(crate) mod write;
-pub(crate) use novarocks_catalog::completion_facts::{
-    check_access_record, install_coordinator_fact_source, wait_for_access,
+pub(crate) use novarocks_catalog::completion_facts::install_coordinator_fact_source;
+#[cfg(test)]
+pub(crate) use novarocks_query::preparation::access_checks::{
+    check_access_record, wait_for_access,
 };
 pub(crate) type CompletionFactOwners = novarocks_catalog::completion_facts::CompletionFactOwners<
     novarocks_mv::rewrite_index::RewriteIndex,

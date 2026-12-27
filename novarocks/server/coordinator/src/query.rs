@@ -15,80 +15,49 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Coordinator-owned SQL session admission and routing boundary.
+//! Compose the product services used by admitted statements.
 
-use std::{
-    future::Future,
-    sync::{Arc, Mutex},
-    time::Instant,
+use novarocks_catalog::{
+    command::CatalogCommandExecutor, iceberg_ref_command::IcebergRefCommandExecutor,
 };
-
-use crate::catalog_application::command::CatalogCommandExecutor;
-use crate::catalog_application::iceberg_ref_command::IcebergRefCommandExecutor;
-use crate::query::compiler::CoordinatorQueryCompiler;
-
-use crate::query_execution::logical_execution::LogicalExecutionLauncher;
-
+use novarocks_query::{
+    cpu::DispatchExecutor, sql::ProductCommandRouter, view::command::ViewCommandExecutor,
+};
+use novarocks_statistics::command::StatisticsCommandExecutor;
+use std::sync::Arc;
 #[cfg(test)]
-use crate::query::compiler::CoordinatorQueryCompilerError;
-use crate::statistics::command::StatisticsCommandExecutor;
-use async_trait::async_trait;
-use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
-use novarocks_cluster_types::ClusterRole;
-use novarocks_coordination::WorkerTopologyService;
-use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::api::{CommandContext, CommandError};
-use novarocks_query::cancellation::deadlines::StatementContext;
-use novarocks_query::cancellation::deadlines::StatementService;
-use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationView};
-use novarocks_query::command_result::{
-    RoutedExecutionError, product_command_error, routed_execution_service_error,
+use {
+    crate::query::compiler::CoordinatorQueryCompilerError,
+    novarocks_cluster_types::ClusterRole,
+    novarocks_coordination::WorkerTopologyService,
+    novarocks_query::admitted_query_context::RequestAdmission,
+    novarocks_query::admitted_query_context::RequestContext,
+    novarocks_query::api::CommandContext,
+    novarocks_query::api::CommandError,
+    novarocks_query::cancellation::QueryCancellationReason,
+    novarocks_query::cancellation::QueryCancellationView,
+    novarocks_query::command_result::RoutedExecutionError,
+    novarocks_query::command_result::internal_error,
+    novarocks_query::command_result::product_command_error,
+    novarocks_query::command_result::routed_execution_service_error,
+    novarocks_query::cpu::ElasticPublishRefusal,
+    novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult,
+    novarocks_query::service::product_command::execute_product_command_edge,
+    novarocks_query::session::QuerySession,
+    novarocks_query::session::StatementSessionRequest,
+    novarocks_query::session_control::SessionToken,
+    novarocks_query::session_control::StatementToken,
+    novarocks_query::session_error::QueryServiceError,
+    novarocks_query::session_error::QueryServiceErrorKind,
+    novarocks_query::session_outcome::cancellation_error,
+    novarocks_query::sql::ProductSqlCommand,
+    novarocks_query::sql::session::SessionExecutionSettings,
+    novarocks_query_admission::ResourceGroup,
+    novarocks_query_results::ResultWindowClass,
+    novarocks_scalar_types::CompileControlError,
+    novarocks_sql_parser::ast,
+    std::{future::Future, time::Instant},
 };
-pub(crate) use novarocks_query::command_result::{
-    internal_error, local_command_producer, procedure_command_error, product_command_service_error,
-};
-use novarocks_query::cpu::DispatchExecutor;
-#[cfg(test)]
-use novarocks_query::cpu::ElasticPublishRefusal;
-use novarocks_query::protocol_delivery::{
-    GovernedCompletionStatementResult, GovernedErrorStatementResult,
-    GovernedImmediateStatementResult, QuerySessionOutput as StatementResult,
-};
-use novarocks_query::service::product_command::{
-    SynchronousCommandFailure, execute_product_command_edge, run_product_command,
-};
-use novarocks_query::serving_admission::{CoordinatorAdmissionError, CoordinatorServingAdmission};
-use novarocks_query::session::{
-    QuerySession, QuerySessionFactory, QuerySessionStatement, StatementAdmission,
-    StatementOutputShape, StatementSessionRequest,
-};
-use novarocks_query::session_control::{
-    ClientQueryTiming, GovernedQueryStatementOwner, GovernedStatementAction, QueryControlService,
-    QuerySessionLease, SessionIdentity, SessionToken, StatementActionReady, StatementActionValue,
-    StatementCommandCompletion, StatementCompletionProjection, StatementToken,
-};
-use novarocks_query::session_effects::SessionEffects;
-use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
-use novarocks_query::session_outcome::{
-    cancellation_error, governed_cancellation_error, governed_query_deadline,
-    governed_statement_begin_error,
-};
-use novarocks_query::session_value::{PreparedStatementSnapshot, StatementSessionError};
-use novarocks_query::sql::catalog::SessionCatalogService;
-#[cfg(test)]
-use novarocks_query::sql::session::SessionExecutionSettings;
-use novarocks_query::sql::session::SessionSqlState;
-use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
-use novarocks_query::sql::{ProductCommandRouter, ProductSqlCommand};
-use novarocks_query::statement_kind::StatementKind;
-use novarocks_query::statement_workers::StatementWorkers;
-use novarocks_query::view::command::ViewCommandExecutor;
-use novarocks_query_admission::{ResourceGroup, StatementScheduling};
-use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
-#[cfg(test)]
-use novarocks_scalar_types::CompileControlError;
-use novarocks_sql_parser::ast;
-
 #[cfg(all(test, novarocks_dev_controls))]
 mod catalog_action;
 #[cfg(test)]
@@ -97,13 +66,13 @@ pub(crate) use novarocks_query::service::compiler;
 #[cfg(test)]
 use novarocks_query::service::routed_compiler_failure;
 
+#[cfg(test)]
 use novarocks_query::service::query_options_from_session_settings;
+#[cfg(test)]
 mod command_task;
 
-use novarocks_query::service::{
-    command_worker::{TypedCommandWorker, execute_synchronous_stage},
-    table_operation,
-};
+#[cfg(test)]
+use novarocks_query::service::command_worker::execute_synchronous_stage;
 #[cfg(test)]
 mod snapshot_wait;
 #[cfg(test)]
@@ -114,21 +83,27 @@ pub(crate) use novarocks_mv::actions::mv_action;
 mod mv_integration_tests;
 #[cfg(test)]
 pub(crate) use novarocks_mv::actions::mv_read_action;
-mod query_session_action;
-pub(crate) mod read_action;
+#[cfg(test)]
 pub(crate) mod session_property_computation;
-mod set_action;
-mod statement_action;
+#[cfg(test)]
 pub(crate) mod statement_computation;
 
+#[cfg(test)]
 pub(crate) mod trino_statement;
 #[cfg(test)]
 pub(crate) use novarocks_table_write::actions::write_action;
 
-const DEFAULT_CATALOG: &str = "default_catalog";
-
+#[cfg(test)]
+use novarocks_query::command_result::routed_distributed_query_failure;
+#[cfg(test)]
+use novarocks_query::command_result::selected_execution_or_worker_fallback;
+pub use novarocks_query::service::statement_session::CoordinatorQueryService;
+#[cfg(test)]
+use novarocks_query::service::statement_session::CoordinatorQuerySession;
 #[cfg(test)]
 use novarocks_table_maintenance::execution::command::maintenance_command_error;
+#[cfg(test)]
+use novarocks_table_write::actions::dml_result;
 /// Builds the role-local product adapters at Coordinator role composition.
 ///
 /// Query Application owns the closed command router and selects a consumer
@@ -157,775 +132,10 @@ pub(crate) fn product_command_router(
     )
 }
 
-/// The distributed coordinator owns domain, root-read and selected-input
-/// projection. Keep its rich compile-control sidecar on this routed handoff.
-#[cfg(test)]
-use novarocks_query::command_result::routed_distributed_query_failure;
-use novarocks_query::command_result::selected_execution_or_worker_fallback;
-#[cfg(test)]
-use novarocks_table_write::actions::dml_result;
-async fn execute_product_statement(
-    router: ProductCommandRouter,
-    command: ProductSqlCommand,
-    request_context: RequestContext,
-    command_context: CommandContext,
-    execution_owner: StatementContext,
-    control_timing: Option<ClientQueryTiming>,
-) -> Result<
-    (
-        Result<StatementResult, RoutedExecutionError>,
-        StatementContext,
-    ),
-    QueryServiceError,
-> {
-    if let Some(timing) = control_timing
-        && command_context.scope().check().is_ok()
-    {
-        timing.start_control();
-    }
-    let result = router
-        .execute(command, request_context, command_context)
-        .await
-        .map_err(product_command_error);
-    Ok((result, execution_owner))
-}
-
-/// Design: ADR-0012 (docs/adr/ADR-0012-frontend-query-session-router.md)
-#[derive(Clone)]
-pub struct CoordinatorQueryService {
-    query_reaper: Arc<novarocks_query::query_reaper::QueryReaper>,
-    #[cfg(novarocks_dev_controls)]
-    statement_observation:
-        Option<Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
-    #[cfg(novarocks_dev_controls)]
-    result_handoff: Option<Arc<crate::test_session::result_handoff::ResultHandoffControl>>,
-    session_catalog_resolver: SessionCatalogService,
-    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
-    required_constant_interpreter:
-        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
-    query_compiler: CoordinatorQueryCompiler,
-    view: ViewCommandExecutor,
-    materialized_views:
-        Arc<dyn novarocks_query::service::materialized_view::MaterializedViewStatements>,
-    product_command_router: ProductCommandRouter,
-    maintenance_command: table_operation::TableProcedures,
-    query_control: QueryControlService,
-    logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
-    statement_service: StatementService,
-    role: ClusterRole,
-    topology: WorkerTopologyService,
-    writes: Arc<dyn novarocks_query::service::writes::WriteStatements>,
-    dispatch_executor: DispatchExecutor,
-    /// Cost budget frozen from `[runtime]` and handed to statement admission
-    /// whenever the session did not set one itself.
-    optimizer_query_mem_limit_bytes: u64,
-    statement_clock: crate::application::StatementClock,
-    serving_admission: CoordinatorServingAdmission,
-}
-
-impl CoordinatorQueryService {
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn with_statement_observation(
-        mut self,
-        owner: Option<Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
-    ) -> Self {
-        self.statement_observation = owner;
-        self
-    }
-
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn with_result_handoff(
-        mut self,
-        control: Option<Arc<crate::test_session::result_handoff::ResultHandoffControl>>,
-    ) -> Self {
-        self.result_handoff = control;
-        self
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The query processor constructor wires independent application owners and execution policies; a second aggregate would duplicate the composed service contract."
-    )]
-    pub(crate) fn new(
-        query_reaper: Arc<novarocks_query::query_reaper::QueryReaper>,
-        session_catalog_resolver: SessionCatalogService,
-        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
-        required_constant_interpreter: Arc<
-            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
-        >,
-        query_compiler: CoordinatorQueryCompiler,
-        product_command_router: ProductCommandRouter,
-        maintenance_command: table_operation::TableProcedures,
-        view: ViewCommandExecutor,
-        materialized_views: Arc<
-            dyn novarocks_query::service::materialized_view::MaterializedViewStatements,
-        >,
-        query_control: QueryControlService,
-        logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
-        statement_service: StatementService,
-        role: ClusterRole,
-        topology: WorkerTopologyService,
-        writes: Arc<dyn novarocks_query::service::writes::WriteStatements>,
-        dispatch_executor: DispatchExecutor,
-        optimizer_query_mem_limit_bytes: u64,
-        statement_clock: crate::application::StatementClock,
-        serving_admission: CoordinatorServingAdmission,
-    ) -> Self {
-        Self {
-            #[cfg(novarocks_dev_controls)]
-            statement_observation: None,
-            #[cfg(novarocks_dev_controls)]
-            result_handoff: None,
-            query_reaper,
-            session_catalog_resolver,
-            session_properties,
-            required_constant_interpreter,
-            query_compiler,
-            view,
-            materialized_views,
-            product_command_router,
-            maintenance_command,
-            query_control,
-            logical_execution_launcher,
-            statement_service,
-            role,
-            topology,
-            writes,
-            dispatch_executor,
-            optimizer_query_mem_limit_bytes,
-            statement_clock,
-            serving_admission,
-        }
-    }
-
-    // Design: ADR-0203 (docs/adr/ADR-0203-client-result-presentation-and-trino-paged-delivery.md)
-    pub(crate) fn open_coordinator_statement_session(
-        &self,
-        mut request: StatementSessionRequest,
-    ) -> Result<Arc<CoordinatorQuerySession>, StatementSessionError> {
-        let admission = request.admission();
-        let access = request.access();
-        let execution_authorization = request.execution_authorization();
-        let selection_inputs = Arc::new(request.take_selection_inputs());
-        let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
-        let prepared_statements = value.prepared_statements().clone();
-        let state = SessionSqlState::from_session_value(
-            value,
-            &self.session_properties,
-            self.session_catalog_resolver.as_ref(),
-        )?
-        .with_client_identity(statement.effective.clone());
-        let identity = SessionIdentity::client_statement(query_id.clone(), statement.clone());
-        let lease = self
-            .serving_admission
-            .register_session(|| match claim {
-                Some(claim) => self.query_control.register_claimed_session(identity, claim),
-                None => self.query_control.register_session(identity),
-            })
-            .map_err(query_service_admission_error)?
-            .map_err(|error| {
-                internal_error(format!(
-                    "register coordinator statement session failed: {error:?}"
-                ))
-            })?;
-        Ok(Arc::new(CoordinatorQuerySession {
-            access,
-            execution_authorization,
-            service: self.clone(),
-            origin: novarocks_query::session_control::SessionOrigin::ClientStatement(query_id),
-            lease: Mutex::new(Some(lease)),
-            state: Arc::new(Mutex::new(state)),
-            prepared_statements: Mutex::new(prepared_statements),
-
-            identity: statement,
-            selection_inputs,
-            #[cfg(test)]
-            selected_queries: Mutex::default(),
-            admission: Mutex::new(admission),
-            output_shape: Mutex::new(None),
-        }))
-    }
-}
-
-impl QuerySessionFactory for CoordinatorQueryService {
-    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
-        match self.serving_admission.admission_error() {
-            Some(error) => Err(query_service_admission_error(error)),
-            None => Ok(()),
-        }
-    }
-
-    fn open_statement_session(
-        &self,
-        request: StatementSessionRequest,
-    ) -> Result<Arc<dyn QuerySession>, StatementSessionError> {
-        Ok(self.open_coordinator_statement_session(request)?)
-    }
-
-    fn cancel_all(&self, reason: QueryCancellationReason) {
-        self.query_control.cancel_all(reason);
-    }
-}
-
-fn query_service_admission_error(error: CoordinatorAdmissionError) -> QueryServiceError {
-    match error {
-        CoordinatorAdmissionError::Draining => QueryServiceError::coordinator_draining(),
-        CoordinatorAdmissionError::NotReady { .. } | CoordinatorAdmissionError::Stopping => {
-            QueryServiceError::new(
-                QueryServiceErrorKind::Unavailable,
-                "coordinator is not ready for workload admission",
-            )
-        }
-    }
-}
-
-pub(crate) struct CoordinatorQuerySession {
-    pub(crate) access: novarocks_access_control::StatementAccess,
-    execution_authorization: novarocks_query::session::StatementExecutionAuthorization,
-    origin: novarocks_query::session_control::SessionOrigin,
-    service: CoordinatorQueryService,
-    lease: Mutex<Option<QuerySessionLease>>,
-    state: Arc<Mutex<SessionSqlState>>,
-    prepared_statements: Mutex<PreparedStatementSnapshot>,
-
-    identity: Arc<novarocks_query::identity::StatementIdentity>,
-    selection_inputs: Arc<novarocks_query::session::StatementSelectionInputs>,
-    #[cfg(test)]
-    selected_queries: Mutex<Vec<(String, Option<novarocks_resource_group_types::QueryType>)>>,
-    admission: Mutex<novarocks_query::session::StatementAdmissionPublisher>,
-    output_shape: Mutex<Option<novarocks_query::session::StatementOutputShape>>,
-}
-
-fn statement_scheduling(
-    group: ResourceGroup,
-    state: &SessionSqlState,
-) -> Result<StatementScheduling, QueryServiceError> {
-    let priority = state
-        .property_inputs()
-        .query_priority()
-        .map_err(novarocks_query::sql::session::session_property_error)?;
-    Ok(StatementScheduling { group, priority })
-}
-
-/// Keep the original SQL prefix for exact error locations.
-fn statement_execution_source(original: &str) -> &str {
-    original.trim_end().trim_end_matches(';').trim_end()
-}
-
-impl CoordinatorQuerySession {
-    fn statement_logical_execution_launcher(&self) -> Arc<dyn LogicalExecutionLauncher> {
-        let novarocks_query::session_control::SessionOrigin::ClientStatement(id) = &self.origin;
-        crate::query_execution::logical_execution::trace_client_statement(
-            Arc::clone(&self.service.logical_execution_launcher),
-            id.clone(),
-        )
-    }
-
-    fn token(&self) -> Result<SessionToken, QueryServiceError> {
-        self.lease
-            .lock()
-            .map_err(|_| {
-                QueryServiceError::new(
-                    QueryServiceErrorKind::Internal,
-                    "session lease lock poisoned",
-                )
-            })?
-            .as_ref()
-            .map(QuerySessionLease::token)
-            .ok_or_else(|| {
-                QueryServiceError::new(
-                    QueryServiceErrorKind::NoSuchSession,
-                    "query session is closed",
-                )
-            })
-    }
-
-    fn publish_admission(&self, admission: StatementAdmission) -> Result<(), QueryServiceError> {
-        let mut publisher = self.admission.lock().map_err(poisoned_state)?;
-        if publisher.current().is_some() {
-            *publisher = Default::default();
-        }
-        *self.output_shape.lock().map_err(poisoned_state)? = Some(admission.shape);
-        publisher.publish(admission);
-        Ok(())
-    }
-
-    pub(super) async fn execute_trino_session_action(
-        &self,
-        source: Arc<str>,
-        action: TrinoSessionAction,
-        group: ResourceGroup,
-        parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
-        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
-    ) -> Result<QuerySessionStatement, QueryServiceError> {
-        let (kind, work) = lower_trino_session_action(action);
-        let shape = StatementOutputShape::Empty;
-        self.publish_admission(StatementAdmission { kind, shape })?;
-
-        let (governed, deadline) = self.begin_session_action(&source, group).await?;
-        let output = match work {
-            TrinoSessionWork::Use {
-                catalog,
-                schema,
-                span,
-            } => {
-                let state = self.state.lock().map_err(poisoned_state)?.clone();
-                let session = self.command_context(&state, StatementAdmission { kind, shape });
-                let decision = governed.decision().clone();
-                let (mut governed, candidate, effects) = self
-                    .run_command(decision, async move {
-                        let mut governed = governed;
-                        governed.observe_control_start();
-                        let result = session
-                            .init_database_with_cancellation(
-                                SessionNamespace {
-                                    catalog: catalog.as_ref(),
-                                    schema: &schema,
-                                    source: &source,
-                                    span,
-                                },
-                                &governed.query_cancellation(),
-                                &governed,
-                            )
-                            .await;
-                        match result {
-                            Ok(effects) => {
-                                let candidate =
-                                    session.state.lock().map_err(poisoned_state)?.clone();
-                                Ok((governed, candidate, effects))
-                            }
-                            Err(error) => {
-                                governed.decision().fail(error.clone());
-                                Err(error)
-                            }
-                        }
-                    })
-                    .await?;
-                use novarocks_query::session_control::GovernedStatementVisibilitySealOutcome as Seal;
-                let mut live = self.state.lock().map_err(poisoned_state)?;
-                match governed.seal_success_visibility() {
-                    Seal::Sealed => {
-                        let old = std::mem::replace(&mut *live, candidate);
-                        drop(live);
-                        drop(old);
-                        StatementResult::GovernedCompletion(
-                            GovernedCompletionStatementResult::with_session_effects(
-                                governed, effects,
-                            ),
-                        )
-                    }
-                    Seal::Cancelled(reason) => {
-                        self.governed_typed_error(governed_cancellation_error(reason), governed)
-                    }
-                    Seal::Stale | Seal::Failed => self.governed_typed_error(
-                        internal_error("USE lost the original statement before state commit"),
-                        governed,
-                    ),
-                }
-            }
-            TrinoSessionWork::PreparedEffects(effects) => StatementResult::GovernedCompletion(
-                GovernedCompletionStatementResult::with_session_effects(governed, effects),
-            ),
-            TrinoSessionWork::Mutation(mutation) => {
-                self.execute_observed_scoped_session_mutation(
-                    source,
-                    mutation,
-                    parameters,
-                    deadline,
-                    governed,
-                    statement_time,
-                )
-                .await?
-            }
-        };
-        Ok(QuerySessionStatement::output_owned(output, kind))
-    }
-
-    async fn begin_session_action(
-        &self,
-        source: &Arc<str>,
-        group: ResourceGroup,
-    ) -> Result<(GovernedQueryStatementOwner, Option<Instant>), QueryServiceError> {
-        let ((deadline, timeout_ms), scheduling) = {
-            let state = self.state.lock().map_err(poisoned_state)?;
-            (
-                governed_query_deadline(&state)?,
-                statement_scheduling(group, &state)?,
-            )
-        };
-        let governed = self
-            .service
-            .query_control
-            .begin_queued_governed_query_statement_with_result(
-                self.token()?,
-                &self.service.statement_service,
-                deadline.map(tokio::time::Instant::from_std),
-                timeout_ms,
-                Some(Arc::clone(source)),
-                ResultWindowClass::Local,
-                scheduling,
-            )
-            .await
-            .map_err(governed_statement_begin_error)?;
-        Ok((governed, deadline))
-    }
-
-    async fn init_database_with_cancellation(
-        &self,
-        namespace: SessionNamespace<'_>,
-        cancellation: &QueryCancellationView,
-        statement: &GovernedQueryStatementOwner,
-    ) -> Result<SessionEffects, QueryServiceError> {
-        let capacity =
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-                statement.scope(),
-                statement.result_window_alias().ok_or_else(|| {
-                    internal_error("session namespace lookup requires its admitted result window")
-                })?,
-            )
-            .map_err(|error| internal_error(error.to_string()))?;
-        let (current_catalog, caller) = {
-            let state = self.state.lock().map_err(poisoned_state)?;
-            let caller = state
-                .connector_identity()
-                .ok_or_else(|| internal_error("Missing database lookup statement identity"))?;
-            (
-                state.explicit_catalog().map(ToOwned::to_owned),
-                caller.clone(),
-            )
-        };
-        let connector_context = novarocks_query::preparation::request::statement_request_context(
-            cancellation.clone(),
-            novarocks_connector_types::OperationIdentity::Statement(caller),
-        )
-        .map_err(internal_error)?;
-        let context = resolve_database_context(
-            &self.service.session_catalog_resolver,
-            &self.access,
-            cancellation,
-            current_catalog.as_deref(),
-            namespace,
-            connector_context,
-            &capacity,
-        )
-        .await?;
-        if let Some(reason) = cancellation.reason() {
-            return Err(cancellation_error(reason));
-        }
-        let mut state = self.state.lock().map_err(poisoned_state)?;
-        let effects = SessionEffects::set_catalog_schema(context.catalog, context.database);
-        state.apply_effects(&effects)?;
-        Ok(effects)
-    }
-
-    async fn finish_command_worker(
-        &self,
-        statement: GovernedQueryStatementOwner,
-        cancellation: QueryCancellationView,
-        worker: TypedCommandWorker,
-    ) -> Result<StatementResult, QueryServiceError> {
-        self.finish_command_worker_with_unknown_count(statement, cancellation, worker, None)
-            .await
-    }
-
-    // Already executing in the one original command task, including any CPU
-    // preparation preceding this stage. The protocol only waits on its join.
-    async fn finish_command_worker_with_unknown_count(
-        &self,
-        mut statement: GovernedQueryStatementOwner,
-        cancellation: QueryCancellationView,
-        worker: TypedCommandWorker,
-        count_projection: Option<StatementCompletionProjection>,
-    ) -> Result<StatementResult, QueryServiceError> {
-        let (result, execution_owner) = match worker.await {
-            Ok(output) => output,
-            Err(error) => return Ok(self.governed_typed_error(error, statement)),
-        };
-        if statement.decision().is_frozen() {
-            drop(execution_owner);
-            drop(result);
-            return Err(statement.decision().terminal_error());
-        }
-        statement.restore_execution_owner(execution_owner);
-        if cancellation.is_cancelled() {
-            return Ok(self.governed_typed_error(
-                selected_execution_or_worker_fallback(
-                    result,
-                    cancellation_error(cancellation.reason().expect("cancelled view has a reason")),
-                ),
-                statement,
-            ));
-        }
-        match result {
-            Ok(StatementResult::Query(_)) => Ok(self.governed_typed_error(
-                internal_error("command result bypassed its original Local producer"),
-                statement,
-            )),
-            Ok(StatementResult::Local(result, effect)) => Ok(
-                match GovernedImmediateStatementResult::from_owned_local(result, statement, effect)
-                {
-                    Ok(result) => StatementResult::GovernedQuery(result),
-                    Err((error, statement)) => self.governed_typed_error(error, statement),
-                },
-            ),
-            Ok(StatementResult::Ok) if count_projection.is_some() => {
-                let projection = count_projection.expect("guard selected command count projection");
-                // The branch TRUNCATE publication reports a planning summary,
-                // not the count of visible rows removed by this DELETE.
-                let mut ready = StatementActionReady::new(
-                    Ok(StatementActionValue::Ok(
-                        StatementCommandCompletion::no_count(),
-                    )),
-                    statement,
-                );
-                ready.prepare_completion(projection.shape(), projection.family());
-                let mut ready = Some(ready);
-                let mut output = None;
-                StatementActionReady::transfer_protocol_in(&mut ready, &mut output)
-                    .map_err(internal_error)?;
-                Ok(output.expect("command completion installed"))
-            }
-            Ok(StatementResult::Ok) => Ok(StatementResult::GovernedCompletion(
-                GovernedCompletionStatementResult::new(
-                    novarocks_query::session_control::StatementCommandCompletion::empty(),
-                    statement,
-                ),
-            )),
-            Ok(
-                StatementResult::GovernedQuery(_)
-                | StatementResult::StreamingQuery(_)
-                | StatementResult::GovernedCompletion(_)
-                | StatementResult::GovernedError(_),
-            ) => Ok(self.governed_typed_error(
-                internal_error("typed statement returned an already-owned protocol result"),
-                statement,
-            )),
-            Err(error) => {
-                Ok(self.governed_typed_error(routed_execution_service_error(error), statement))
-            }
-        }
-    }
-
-    fn governed_typed_error(
-        &self,
-        error: QueryServiceError,
-        statement: novarocks_query::session_control::GovernedQueryStatementOwner,
-    ) -> StatementResult {
-        statement.decision().fail(error.clone());
-        let error = statement.decision().select_error(error);
-        StatementResult::GovernedError(GovernedErrorStatementResult::new(error, statement))
-    }
-}
-
-#[async_trait]
-impl QuerySession for CoordinatorQuerySession {
-    async fn execute_statement(
-        &self,
-        statement: &str,
-    ) -> Result<novarocks_query::session::QuerySessionStatement, QueryServiceError> {
-        self.execute_trino_one_statement(statement).await
-    }
-
-    fn cancel_current(&self, reason: QueryCancellationReason) {
-        self.execution_authorization.stop();
-        let token = self
-            .lease
-            .lock()
-            .ok()
-            .and_then(|lease| lease.as_ref().map(QuerySessionLease::token));
-        if let Some(token) = token {
-            let _ = self
-                .service
-                .query_control
-                .cancel_session_statement(token, reason);
-        }
-    }
-
-    fn close(&self) {
-        self.cancel_current(QueryCancellationReason::ClientDisconnected);
-        if let Ok(mut lease) = self.lease.lock() {
-            lease.take();
-        }
-    }
-}
-
-impl Drop for CoordinatorQuerySession {
-    fn drop(&mut self) {
-        self.close();
-    }
-}
-
-#[derive(Debug)]
-struct DatabaseContext {
-    catalog: Option<String>,
-    database: String,
-}
-
-enum TrinoSessionWork {
-    Use {
-        catalog: Option<ast::Ident>,
-        schema: ast::Ident,
-        span: novarocks_sql_parser::Span,
-    },
-    Mutation(session_property_computation::ScopedSessionMutation),
-    PreparedEffects(SessionEffects),
-}
-
-fn lower_trino_session_action(action: TrinoSessionAction) -> (StatementKind, TrinoSessionWork) {
-    use session_property_computation::ScopedSessionMutation;
-    match action {
-        TrinoSessionAction::Use {
-            catalog,
-            schema,
-            span,
-        } => (
-            StatementKind::Use,
-            TrinoSessionWork::Use {
-                catalog,
-                schema,
-                span,
-            },
-        ),
-        TrinoSessionAction::Set { name, value } => (
-            StatementKind::SetSession,
-            TrinoSessionWork::Mutation(ScopedSessionMutation::Set { name, value }),
-        ),
-        TrinoSessionAction::Reset { name, span } => (
-            StatementKind::ResetSession,
-            TrinoSessionWork::Mutation(ScopedSessionMutation::Reset { name, span }),
-        ),
-        TrinoSessionAction::Prepare { name, sql } => (
-            StatementKind::Prepare,
-            TrinoSessionWork::PreparedEffects(SessionEffects::prepare(name, sql)),
-        ),
-        TrinoSessionAction::DeallocatePrepare { name } => (
-            StatementKind::DeallocatePrepare,
-            TrinoSessionWork::PreparedEffects(SessionEffects::deallocate_prepare(name)),
-        ),
-        TrinoSessionAction::SetTimeZone(node) => (
-            StatementKind::SetTimeZone,
-            TrinoSessionWork::Mutation(ScopedSessionMutation::SetTimeZone(node)),
-        ),
-    }
-}
-
-struct SessionNamespace<'a> {
-    catalog: Option<&'a ast::Ident>,
-    schema: &'a ast::Ident,
-    source: &'a str,
-    span: novarocks_sql_parser::Span,
-}
-
-fn normalize_session_namespace_part(raw: &str) -> Result<String, QueryServiceError> {
-    let normalized = normalize_identifier(raw)
-        .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::BadDatabase, error))?;
-    if !normalized.eq_ignore_ascii_case(raw) {
-        return Err(QueryServiceError::new(
-            QueryServiceErrorKind::BadDatabase,
-            format!("unsupported identifier `{raw}`"),
-        ));
-    }
-    Ok(normalized)
-}
-
-async fn resolve_database_context(
-    resolver: &SessionCatalogService,
-    access: &novarocks_access_control::StatementAccess,
-    cancellation: &QueryCancellationView,
-    current_catalog: Option<&str>,
-    namespace: SessionNamespace<'_>,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-    capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-) -> Result<DatabaseContext, QueryServiceError> {
-    let requested_catalog = namespace
-        .catalog
-        .map(|name| normalize_catalog_name(&name.value))
-        .transpose()
-        .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::BadDatabase, error))?;
-    let catalog = requested_catalog
-        .as_deref()
-        .or(current_catalog)
-        .ok_or_else(|| UseAdmitError::missing_catalog_name(namespace.source, namespace.span))?;
-    if catalog != DEFAULT_CATALOG {
-        resolver.require_external_catalog_ready(catalog)?;
-    }
-    let visible = tokio::select! {
-        biased;
-        reason = cancellation.cancelled() => return Err(cancellation_error(reason)),
-        visible = access.filter_catalogs([catalog.to_owned()].into()) => visible?,
-    };
-    if !visible.contains(catalog) {
-        return Err(novarocks_access_control::AccessError::Denied(format!(
-            "Cannot access catalog {catalog}"
-        ))
-        .into());
-    }
-    let database = normalize_session_namespace_part(&namespace.schema.value)?;
-    let exists = if catalog == DEFAULT_CATALOG {
-        resolver.database_exists(&database)?
-    } else {
-        resolver
-            .external_namespace_exists(connector_context, capacity, catalog, &database)
-            .await?
-    };
-    if !exists {
-        return Err(UseAdmitError::schema_not_found(catalog, &database));
-    }
-    let visible = tokio::select! {
-        biased;
-        reason = cancellation.cancelled() => return Err(cancellation_error(reason)),
-        visible = access.filter_schemas(catalog, [database.clone()].into()) => visible?,
-    };
-    if !visible.contains(&database) {
-        return Err(novarocks_access_control::AccessError::Denied(format!(
-            "Cannot access schema {catalog}.{database}"
-        ))
-        .into());
-    }
-    Ok(DatabaseContext {
-        catalog: requested_catalog,
-        database,
-    })
-}
-
-use novarocks_query::preparation::property_cpu_context::poisoned_state;
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use novarocks_query::api::ExecutionFailurePresentation;
-
-    #[test]
-    fn statement_origin_parser_errors_keep_the_original_source_prefix() {
-        for (sql, line, column) in [
-            ("                    SELECT );;", 1, 28),
-            ("-- 中文😀 comment\n  SELECT '中😀中', );;", 2, 24),
-            ("\n\nSELECT\n '中😀',\n );;", 5, 2),
-        ] {
-            let source = statement_execution_source(sql);
-            assert_eq!(
-                source.as_ptr(),
-                sql.as_ptr(),
-                "the original source prefix stays borrowed"
-            );
-            let error = novarocks_query::sql::parse_single_statement(source)
-                .expect_err("actual parser must reject the closing parenthesis");
-            let error = QueryServiceError::from_user_error(error.to_user_error(source));
-            let location = error.user_error().unwrap().location().unwrap();
-            assert_eq!(
-                (location.line(), location.column()),
-                (line, column),
-                "{sql}"
-            );
-        }
-        let sql = "  -- original prefix\n SELECT '中😀';;;  ";
-        let source = statement_execution_source(sql);
-        assert!(
-            novarocks_query::sql::parse_single_statement(source).is_ok(),
-            "trailing-semicolon tolerance stays intact"
-        );
-        assert_eq!(source.as_ptr(), sql.as_ptr());
-    }
 
     #[test]
     fn runtime_task_refusal_survives_distributed_dml_and_final_user_projection() {
@@ -1868,16 +1078,6 @@ mod tests {
                 .reconcile_local_stop_observation(&cancellation)
                 .kind(),
             QueryServiceErrorKind::Unavailable
-        );
-    }
-
-    #[test]
-    fn draining_admission_uses_the_fixed_retryable_error() {
-        let error = query_service_admission_error(CoordinatorAdmissionError::Draining);
-        assert_eq!(error.kind(), QueryServiceErrorKind::CoordinatorDraining);
-        assert_eq!(
-            error.message(),
-            QueryServiceError::COORDINATOR_DRAINING_MESSAGE
         );
     }
 }

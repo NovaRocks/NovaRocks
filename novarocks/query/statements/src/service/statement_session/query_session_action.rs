@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_query::{
+use crate::{
     service::{
         QueryFamily,
         query_session_action::{QueryActionEnvironment, QueryFamilyPreparation, ScopedQueryAction},
@@ -47,11 +47,11 @@ impl CoordinatorQuerySession {
         group: ResourceGroup,
         statement_source: TrinoStatementSource,
         parameters: Option<Arc<SqlPreparedParameters>>,
-        action: novarocks_query::sql::trino_admission::TrinoQueryAction,
+        action: crate::sql::trino_admission::TrinoQueryAction,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
         let family = QueryFamily::from_trino(action);
-        use novarocks_query::{
+        use crate::{
             session::{StatementAdmission, StatementOutputShape},
             statement_kind::StatementKind,
         };
@@ -80,7 +80,7 @@ impl CoordinatorQuerySession {
         statement_source: TrinoStatementSource,
         parameters: Option<Arc<SqlPreparedParameters>>,
         family: QueryFamily,
-        admitted: novarocks_query::session::StatementAdmission,
+        admitted: crate::session::StatementAdmission,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
         let source = statement_source.sql().clone();
@@ -118,7 +118,7 @@ impl CoordinatorQuerySession {
                 )
                 .await
         }
-        .map_err(novarocks_query::session_outcome::governed_statement_begin_error)?;
+        .map_err(crate::session_outcome::governed_statement_begin_error)?;
         let planning_cpu = self.service.query_compiler.new_planning_cpu_source();
         #[cfg(novarocks_dev_controls)]
         let observation = match self

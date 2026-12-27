@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{CommandEntry, CoordinatorQuerySession};
-use crate::query::{
+use crate::service::statement_session::{
     RoutedExecutionError, StatementResult, TypedCommandWorker, execute_synchronous_stage,
     internal_error,
 };
-use novarocks_query::{
+use crate::{
     query_control::{ClientQueryTime, KillClientQueryError, ManagementCancellationRequest},
     session_error::QueryServiceError,
     sql::kill_query::{KillQueryCall, control_error},
@@ -36,7 +36,7 @@ impl CoordinatorQuerySession {
             self.service.required_constant_interpreter.clone(),
             SqlCompileControl::new(
                 input.deadline,
-                novarocks_query::preparation::planning::sql_cancellation_observation(
+                crate::preparation::planning::sql_cancellation_observation(
                     input.cancellation.clone(),
                 ),
             ),
@@ -62,7 +62,7 @@ impl CoordinatorQuerySession {
             };
             let allowed = tokio::select! {
                 biased;
-                reason = cancellation.cancelled() => Err(novarocks_query::session_outcome::cancellation_error(reason)),
+                reason = cancellation.cancelled() => Err(crate::session_outcome::cancellation_error(reason)),
                 allowed = access.check_catalog("system", procedure) => allowed.map_err(QueryServiceError::from),
             };
             if let Err(error) = allowed {
@@ -97,7 +97,7 @@ impl CoordinatorQuerySession {
             };
             let authorization = tokio::select! {
                 biased;
-                reason = cancellation.cancelled() => Err(novarocks_query::session_outcome::cancellation_error(reason)),
+                reason = cancellation.cancelled() => Err(crate::session_outcome::cancellation_error(reason)),
                 result = control.authorize_query_cancellation(&access, query_id, request, ClientQueryTime::now()) => result.map_err(|error|control_error(error, query_id)),
             };
             let checked = match authorization {

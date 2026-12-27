@@ -16,11 +16,9 @@
 // under the License.
 
 use super::*;
-pub(super) use novarocks_query::service::prepared_description::capture_catalog_facts;
-use novarocks_query::service::prepared_description::{
-    DescriptionRequest, build_description_action,
-};
-use novarocks_query::sql::trino_admission::{
+pub(super) use crate::service::prepared_description::capture_catalog_facts;
+use crate::service::prepared_description::{DescriptionRequest, build_description_action};
+use crate::sql::trino_admission::{
     TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource,
 };
 use novarocks_sql::compiler::SqlPreparedParameters;

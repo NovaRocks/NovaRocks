@@ -20,15 +20,15 @@ use super::super::{
     SessionNamespace, TrinoSessionWork, lower_trino_session_action, resolve_database_context,
 };
 use super::*;
-use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
-use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_query::cancellation::deadlines::StatementService;
-use novarocks_query::sql::session::registry::{
+use crate::blocking_io::tests::OriginalExecutorsFixture;
+use crate::cancellation::deadlines::StatementService;
+use crate::sql::session::registry::{
     SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyValue,
 };
-use novarocks_query::sql::trino_admission::{TrinoStatementAction, admit_trino_statement};
-use novarocks_query::statement_kind::StatementKind;
-use novarocks_query::test_support::AdmittedQuery;
+use crate::sql::trino_admission::{TrinoStatementAction, admit_trino_statement};
+use crate::statement_kind::StatementKind;
+use crate::test_support::AdmittedQuery;
+use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_sql::compiler::SqlCancellationObservation;
@@ -112,9 +112,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let (executors, _supervisor) =
-            crate::task_execution::blocking_io::tests::original_executors(
-                tokio::runtime::Handle::current(),
-            );
+            crate::blocking_io::tests::original_executors(tokio::runtime::Handle::current());
         let cpu = CoordinatorPlanningCpuSource::new(executors.dispatcher());
         let workload =
             StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
@@ -124,7 +122,7 @@ impl Fixture {
         let window = window.retain_alias();
         let registry = Arc::new(SessionPropertyRegistry::new().unwrap());
         let mut live = SessionSqlState::default();
-        live.apply_effects(&novarocks_query::session_effects::SessionEffects::property(
+        live.apply_effects(&crate::session_effects::SessionEffects::property(
             registry
                 .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(7))
                 .unwrap(),
@@ -161,17 +159,16 @@ impl Fixture {
         mutation: SessionPropertyMutation,
         control: SqlCompileControl,
     ) -> SessionPropertyCpuInput {
-        use crate::fixtures::functions::{Numeric, Text};
+        use novarocks_numeric_functions::NumericFunctions as Numeric;
+        use novarocks_string_functions::StringFunctions as Text;
         let (interpreter, functions) =
-            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
-                &Numeric, &Text,
-            ]);
+            crate::preparation::required_constant_eval::test_constant_functions(&[&Numeric, &Text]);
 
         SessionPropertyCpuInput {
             source,
             mutation,
             staged: self.live.clone(),
-            statement_time: crate::application::test_statement_time(),
+            statement_time: crate::service::statement_clock::test_statement_time(),
             registry: Arc::clone(&self.registry),
             interpreter: Arc::new(interpreter),
             control,
@@ -181,7 +178,7 @@ impl Fixture {
                 novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
             )),
             functions,
-            policy: crate::application::test_constant_policy(),
+            policy: crate::preparation::test_constant_policy(),
         }
     }
     fn tail(&self) -> SetTail {
@@ -370,10 +367,9 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
     use novarocks_connector_types::{
         CatalogName, ConnectorName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
-    use novarocks_mv::session_properties::{
-        INCREMENTAL_REFRESH_ENABLED, incremental_refresh_enabled_declaration,
-    };
-    use novarocks_query::sql::session::registry::{
+    const INCREMENTAL_REFRESH_ENABLED: &str = "incremental_refresh_enabled";
+    use crate::sql::session::registry::SessionPropertyType;
+    use crate::sql::session::registry::{
         CatalogPropertyDeclarationFactory, CatalogPropertyIdentity, CatalogPropertyMetadata,
         PropertyDeclaration, SessionPropertyError,
     };
@@ -388,7 +384,14 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
             _: &CatalogPropertyIdentity,
             _: &[(String, String)],
         ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
-            Ok(vec![incremental_refresh_enabled_declaration()?])
+            Ok(vec![PropertyDeclaration::catalog(
+                INCREMENTAL_REFRESH_ENABLED,
+                SessionPropertyType::Boolean,
+                Some(SessionPropertyValue::Boolean(true)),
+                "Boolean property from the admitted catalog",
+                false,
+                |_| Ok(()),
+            )?])
         }
     }
 
@@ -445,9 +448,7 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
                 .unwrap();
             fixture
                 .live
-                .apply_effects(&novarocks_query::session_effects::SessionEffects::property(
-                    value,
-                ))
+                .apply_effects(&crate::session_effects::SessionEffects::property(value))
                 .unwrap();
         }
         let (kind, TrinoSessionWork::Mutation(mutation)) = parse_session_action(source) else {
@@ -513,7 +514,7 @@ fn parse_session_action(source: &str) -> (StatementKind, TrinoSessionWork) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn trino_set_time_zone_uses_original_scoped_constants_and_effects() {
-    use novarocks_query::session_effects::SessionEffects;
+    use crate::session_effects::SessionEffects;
     use novarocks_scalar_types::TimeZoneKey;
 
     for (source, expected_zone, expected_error) in [
@@ -673,11 +674,11 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
+    use crate::admitted_query_context::QueryResultCapacityBinding;
+    use crate::session_error::QueryServiceErrorKind;
+    use crate::sql::catalog::{SessionCatalogPort, SessionCatalogService};
+    use crate::sql::trino_admission::UseAdmitError;
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_query::session_error::QueryServiceErrorKind;
-    use novarocks_query::sql::catalog::{SessionCatalogPort, SessionCatalogService};
-    use novarocks_query::sql::trino_admission::UseAdmitError;
     use novarocks_resource_api::stop::StopSource;
 
     #[derive(Default)]
@@ -845,7 +846,7 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
                         novarocks_access_control_testkit::TestPolicy::default(),
                     ),
                 },
-                &novarocks_query::cancellation::QueryCancellationSource::new().view(),
+                &crate::cancellation::QueryCancellationSource::new().view(),
                 current,
                 SessionNamespace {
                     catalog: catalog.as_ref(),
@@ -922,7 +923,7 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     let original = health
         .cause()
         .source()
-        .and_then(|cause| cause.downcast_ref::<novarocks_query::cpu::ExecutorJobFailure>())
+        .and_then(|cause| cause.downcast_ref::<crate::cpu::ExecutorJobFailure>())
         .expect("the same installed worker's original failure");
     assert!(original.original_payload_is::<OriginalSetCpuPanic>());
     assert!(
