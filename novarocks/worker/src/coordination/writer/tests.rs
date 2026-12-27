@@ -606,6 +606,59 @@ async fn latest_authorized_arrival_survives_backlog_and_later_unobserved_turns()
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(start_paused = true)]
+async fn canceled_task_publishes_execution_counters_before_actual_stop() {
+    for previous in [None, Some(2)] {
+        let mut f = Fixture::active(false).await;
+        // No split or memory sampler, so only the controlled read can publish progress.
+        f.host.manual_sampling.store(true, Ordering::SeqCst);
+        f.running().await;
+        let execution = &f.writer.tasks[&task(1)].execution;
+        let measurements = execution.control.measurements.clone();
+        let bytes = measurements.physical_input_bytes().child().recorder();
+        let advance = |amount| {
+            measurements.add_cpu_time_for_test(amount).unwrap();
+            bytes.record(amount);
+        };
+        if let Some(value) = previous {
+            advance(value);
+            execution.statistics.sample_execution(None);
+            f.clock.advance(Duration::from_secs(1));
+            f.writer.turn().unwrap();
+        }
+        let binding = f.writer.route.published.binding(task(1)).unwrap();
+        let running = binding.snapshot().unwrap();
+        assert_eq!(running.status.state(), TaskState::Running);
+        let progress = running.status.execution_counters();
+        assert_eq!(
+            progress.map(|v| (v.cpu_time_nanos, v.physical_input_bytes)),
+            previous.map(|value| (Some(value), Some(value)))
+        );
+
+        advance(9 - previous.unwrap_or(0));
+        let cancel = f.cancel();
+        f.until(|w| w.core().status(task(1)).unwrap().is_terminal())
+            .await;
+        let terminal = binding.snapshot().unwrap();
+        assert_eq!(terminal.status.state(), TaskState::Canceled);
+        let logical = terminal.status.execution_counters().unwrap();
+        assert_eq!(logical.cpu_time_nanos, Some(9));
+        assert_eq!(logical.physical_input_bytes, Some(9));
+        assert!(!terminal.convergence.actual_stopped());
+        assert!(terminal.counters.is_none());
+
+        // Only a subsequent writer turn can join the receiver job.
+        f.until(|w| w.business.is_empty()).await;
+        assert!(cancel.await.is_ok());
+        let joined = binding.snapshot().unwrap();
+        assert!(joined.convergence.actual_stopped());
+        assert_eq!(joined.status, terminal.status);
+        assert_eq!(joined.counters.unwrap().final_counters(), logical);
+        f.shutdown().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn first_failure_wins_before_cancel_and_abort_but_a_late_failure_becomes_a_diagnostic() {
     for abort_first in [false, true] {

@@ -231,6 +231,16 @@ impl OriginalComputationStart {
         self.auxiliary = true;
     }
 
+    /// Output and auxiliary computations share the original statement totals,
+    /// including when no client execution details can be retained.
+    pub(crate) fn statement_usage(
+        &self,
+    ) -> Option<novarocks_query::statement_usage::StatementUsageWriter> {
+        self.decision
+            .as_ref()
+            .map(|decision| decision.usage_writer())
+    }
+
     pub(super) fn statement_execution(&self) -> Option<StatementExecutionProjection> {
         self.statement_execution.clone()
     }

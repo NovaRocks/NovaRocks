@@ -934,6 +934,20 @@ fn header_identity_is_mandatory_canonical_and_fully_invoiced() {
     }
 }
 
+fn full_width_counters() -> novarocks::TaskExecutionCounters {
+    novarocks::TaskExecutionCounters {
+        total_drivers: Some(u64::MAX),
+        queued_drivers: Some(u64::MAX),
+        running_drivers: Some(u64::MAX),
+        completed_drivers: Some(u64::MAX),
+        processed_rows: Some(u64::MAX),
+        physical_input_bytes: Some(u64::MAX),
+        internal_network_input_bytes: Some(u64::MAX),
+        physical_written_bytes: Some(u64::MAX),
+        cpu_time_nanos: Some(u64::MAX),
+    }
+}
+
 #[test]
 fn status_bound_includes_every_scan_and_peak_memory() {
     let progress = (0..novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES)
@@ -948,16 +962,23 @@ fn status_bound_includes_every_scan_and_peak_memory() {
             closed: false,
         })
         .collect();
+    let resources = novarocks::TaskResourceFacts {
+        running_drivers: Some(u32::MAX),
+        memory_reservation_bytes: Some(u64::MAX),
+        peak_memory_reservation_bytes: Some(u64::MAX),
+        cumulative_user_memory_byte_millis: Some(f64::MAX),
+    };
+    let counters = full_width_counters();
+    assert_eq!(resources.encoded_len(), size::task_resource_facts_bound());
+    assert_eq!(
+        counters.encoded_len(),
+        size::task_execution_counters_bound().unwrap()
+    );
     let status = novarocks::TaskStatus {
         installed: Some(true),
         split_progress: progress,
-        resources: Some(novarocks::TaskResourceFacts {
-            running_drivers: Some(u32::MAX),
-            memory_reservation_bytes: Some(u64::MAX),
-            peak_memory_reservation_bytes: Some(u64::MAX),
-            cumulative_user_memory_byte_millis: Some(f64::MAX),
-            cpu_time_millis: Some(u64::MAX),
-        }),
+        resources: Some(resources),
+        execution_counters: Some(counters),
         ..Default::default()
     };
     assert!(size::task_status_reply_bound().unwrap() >= status.encoded_len());
@@ -970,6 +991,7 @@ fn create_replay_and_cancel_pay_for_the_status_backing_before_decode() {
     use novarocks::task_operation_verdict::Ack;
     let mut status = novarocks::TaskStatus {
         installed: Some(true),
+        execution_counters: Some(full_width_counters()),
         split_progress: (0..novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES)
             .map(|i| novarocks::SplitProgress {
                 plan_node_id: i as i32,

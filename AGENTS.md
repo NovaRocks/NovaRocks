@@ -365,6 +365,11 @@ SQL client
   完整正文和有效类别选组。顶层查询属性整批生效后申请名额。只有需要入队且有等待位时才要求正优先级。
   默认组仍按 FIFO，见 [ADR-0410](docs/adr/ADR-0410-select-statement-groups-before-applying-session-overrides.md)。
 
+- `novarocks/execution/kernel/src/runtime/task_measurements.rs` 计 Driver 处理、退出步和写者轮询的线程 CPU。
+  `novarocks/worker/src/coordination/statistics.rs` 在接纳普通样本与封存时取数，实际停止另读原计量源。
+  FE 的 `task_execution/protocol_facts.rs` 按冻结 Task 槽补差，`novarocks/query/statements/src/statement_usage.rs`
+  独立于可选详情提供原语句 CPU 毫秒和物理输入字节。见 [ADR-0416](docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)。
+
 - `novarocks/query/admission/src/admission.rs` 与 Query Application 的
   `session_control.rs::queue_original_query` 负责原语句按 global 组排队。首次 GET 后先解析并确定期限，
   获准后再查表和规划。会话命令、SQL kill_query 与普通读写同组，子计算和发布沿用原许可。

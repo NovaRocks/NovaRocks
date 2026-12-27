@@ -556,7 +556,6 @@ impl TaskOutputFacts {
 pub struct TaskResourceFacts {
     running_drivers: Option<u32>,
     memory_reservation_bytes: Option<u64>,
-    cpu_time: Option<Duration>,
     peak_memory_reservation_bytes: Option<u64>,
     cumulative_user_memory_byte_millis: Option<CumulativeUserMemory>,
 }
@@ -583,7 +582,6 @@ impl TaskResourceFacts {
         Self {
             running_drivers: None,
             memory_reservation_bytes: None,
-            cpu_time: None,
             peak_memory_reservation_bytes: None,
             cumulative_user_memory_byte_millis: None,
         }
@@ -596,11 +594,6 @@ impl TaskResourceFacts {
 
     pub const fn with_memory_reservation_bytes(mut self, value: u64) -> Self {
         self.memory_reservation_bytes = Some(value);
-        self
-    }
-
-    pub const fn with_cpu_time(mut self, value: Duration) -> Self {
-        self.cpu_time = Some(value);
         self
     }
 
@@ -629,7 +622,6 @@ impl TaskResourceFacts {
 
     pub const fn with_non_memory_report(mut self, sample: Self) -> Self {
         self.running_drivers = sample.running_drivers;
-        self.cpu_time = sample.cpu_time;
         self
     }
 
@@ -639,10 +631,6 @@ impl TaskResourceFacts {
 
     pub const fn memory_reservation_bytes(self) -> Option<u64> {
         self.memory_reservation_bytes
-    }
-
-    pub const fn cpu_time(self) -> Option<Duration> {
-        self.cpu_time
     }
 
     pub const fn peak_memory_reservation_bytes(self) -> Option<u64> {
@@ -756,6 +744,8 @@ pub struct TaskExecutionCounters {
     pub physical_input_bytes: Option<u64>,
     pub internal_network_input_bytes: Option<u64>,
     pub physical_written_bytes: Option<u64>,
+    /// Cumulative thread CPU consumed by this task's execution.
+    pub cpu_time_nanos: Option<u64>,
 }
 
 impl TaskExecutionCounters {
@@ -770,6 +760,7 @@ impl TaskExecutionCounters {
             physical_input_bytes: Some(0),
             internal_network_input_bytes: Some(0),
             physical_written_bytes: Some(0),
+            cpu_time_nanos: Some(0),
         }
     }
 }

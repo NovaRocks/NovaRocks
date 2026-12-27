@@ -25,7 +25,8 @@ use novarocks_query::query_control::{
     StatementExecutionWriter, StatementStagePlan, USER_CANCELED,
 };
 use novarocks_query::session_control::{
-    GovernedStatementFinishOutcome, QueryControlService, SessionIdentity,
+    GovernedQueryStatementOwner, GovernedStatementFinishOutcome, QueryControlService,
+    SessionIdentity,
 };
 use novarocks_query_admission::AdmissionConfig;
 use std::sync::Arc;
@@ -33,6 +34,48 @@ use std::sync::Arc;
 pub(in crate::task_execution) fn with_statement(
     task: TaskIdentity,
     apply: impl FnOnce(&StatementExecutionWriter),
+) -> StatementExecutionSnapshot {
+    with_retained_attempt(
+        task,
+        vec![StatementStagePlan {
+            stage: task.stage_id(),
+            tasks: Box::new([task]),
+            upstream: Box::new([]),
+            table_scan: true,
+        }],
+        |_, writer| apply(writer),
+    )
+}
+
+pub(in crate::task_execution) fn with_retained_attempt(
+    root: TaskIdentity,
+    stages: Vec<StatementStagePlan>,
+    apply: impl FnOnce(&mut GovernedQueryStatementOwner, &StatementExecutionWriter),
+) -> StatementExecutionSnapshot {
+    with_statement_owner(|statement, writer| {
+        let root_window = statement
+            .execution_owner_slot()
+            .as_ref()
+            .unwrap()
+            .results()
+            .preparation();
+        let bytes = StatementExecutionWriter::attempt_retention_bytes(
+            stages.len(),
+            stages
+                .iter()
+                .map(|stage| (stage.tasks.len(), stage.upstream.len())),
+        )
+        .unwrap();
+        let charge = root_window.track_payload_bytes(bytes).unwrap();
+        writer
+            .register_retained_attempt(root, stages, true, None, charge)
+            .unwrap();
+        apply(statement, writer);
+    })
+}
+
+pub(in crate::task_execution) fn with_statement_owner(
+    apply: impl FnOnce(&mut GovernedQueryStatementOwner, &StatementExecutionWriter),
 ) -> StatementExecutionSnapshot {
     let workload =
         StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
@@ -69,33 +112,7 @@ pub(in crate::task_execution) fn with_statement(
     let writer = control
         .statement_execution_writer(statement.token())
         .unwrap();
-    let root_window = statement
-        .execution_owner_slot()
-        .as_ref()
-        .unwrap()
-        .results()
-        .preparation();
-    let stage = task.stage_id();
-    let charge = root_window
-        .track_payload_bytes(
-            StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap(),
-        )
-        .unwrap();
-    writer
-        .register_retained_attempt(
-            task,
-            vec![StatementStagePlan {
-                stage,
-                tasks: Box::new([task]),
-                upstream: Box::new([]),
-                table_scan: true,
-            }],
-            true,
-            None,
-            charge,
-        )
-        .unwrap();
-    apply(&writer);
+    apply(&mut statement, &writer);
     let conclusion = ClientQueryConclusion::Failed(USER_CANCELED);
     assert_eq!(
         control.settle_client_query(&registration, conclusion.clone(), time),
@@ -104,7 +121,6 @@ pub(in crate::task_execution) fn with_statement(
     let snapshot = registration.execution_snapshot();
     registration.release_execution_delivery();
     drop(writer);
-    drop(root_window);
     assert_eq!(
         statement.protocol_fail(),
         GovernedStatementFinishOutcome::ProtocolFailed

@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_types::{OperatorStats, TaskOutputFacts, TaskResourceFacts};
+use novarocks_execution_types::{
+    OperatorStats, TaskExecutionCounters, TaskOutputFacts, TaskResourceFacts,
+};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalIntent {
     SuccessfulProduction { completed_output: TaskOutputFacts },
@@ -29,6 +31,8 @@ pub struct TerminalStatistics {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionOutcome {
     pub intent: TerminalIntent,
+    /// Last ordinary status sample. Only ExecutionExited supplies stop counters.
+    pub counters: Option<TaskExecutionCounters>,
     pub final_statistics: Option<TerminalStatistics>,
     pub final_split_progress: novarocks_execution_types::SplitProgressSnapshot,
     pub final_memory: Option<TaskResourceFacts>,

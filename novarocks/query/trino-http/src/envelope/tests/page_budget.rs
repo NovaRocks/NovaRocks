@@ -57,6 +57,7 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
             physical_input_bytes: Some(u64::MAX - 1),
             internal_network_input_bytes: Some(1),
             physical_written_bytes: Some(u64::MAX),
+            cpu_time_nanos: Some(u64::MAX),
         },
         memory: novarocks_query::query_control::StatementMemoryStatistics {
             peak_user_reservation_bytes: Some(u64::MAX),
@@ -91,6 +92,7 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
     assert_eq!(decoded, expected);
     assert!(actual.len() as u64 <= uris.continuing_bytes);
     assert_eq!(decoded["stats"]["peakMemoryBytes"], u64::MAX);
+    assert!(decoded["stats"].get("cpuTimeMillis").is_none());
     assert!(decoded.get("partialCancelUri").is_none());
 }
 #[test]
