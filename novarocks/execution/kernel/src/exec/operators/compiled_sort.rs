@@ -210,7 +210,7 @@ enum Builder {
     Top(Candidates),
 }
 
-// Design: ADR-0417 (docs/adr/ADR-0417-merge-stable-segments-and-gather-ordered-pages.md)
+// Design: ADR-0420 (docs/adr/ADR-0420-merge-stable-segments-and-gather-ordered-pages.md)
 struct SortOperator {
     name: String,
     program: Arc<LocalProgram>,

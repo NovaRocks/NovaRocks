@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0417
+  - id: ADR-0420
     scope: "Rule 2 uses incremental heaps and peer groups. Retain the shared ranking rules and the optimizer domain."
-    link: "ADR-0417-merge-stable-segments-and-gather-ordered-pages.md"
+    link: "ADR-0420-merge-stable-segments-and-gather-ordered-pages.md"
 date: 2026-11-17
 provenance:
   - "discussion: 2026-11-17 partition rank retention and installed optimization domains"

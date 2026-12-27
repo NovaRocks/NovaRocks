@@ -1,5 +1,5 @@
 ---
-id: ADR-0417
+id: ADR-0420
 title: "Merge stable segments and gather ordered pages"
 domain: [pipeline-execution]
 status: active
