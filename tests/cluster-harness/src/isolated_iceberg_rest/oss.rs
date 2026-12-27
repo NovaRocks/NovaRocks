@@ -84,9 +84,59 @@ impl OssConfig {
         Ok((config, config_path, python))
     }
 
+    /// Read-only inspection of a runner-owned prefix. The SDK checks every
+    /// path against the task root and consumes every page before returning.
+    pub fn prefix_has_files(prefix: &str, deadline: Instant) -> Result<bool> {
+        let (_, config_path, python) = Self::load()?;
+        let mut command = sdk_command(&python, &config_path)?;
+        command.args(["list", "--uri", prefix]);
+        let output = run_managed_command_until(command, deadline)?;
+        ensure!(
+            output.status.success(),
+            "OSS fixture LIST failed for {prefix}"
+        );
+        let listing: Listing = serde_json::from_slice(&output.stdout)?;
+        listing.has_files(prefix)
+    }
+
     pub fn check_inputs() -> Result<()> {
         Self::load().map(drop)
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Listing {
+    ok: bool,
+    objects: Vec<ListedObject>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListedObject {
+    uri: String,
+}
+
+impl Listing {
+    fn has_files(&self, prefix: &str) -> Result<bool> {
+        ensure!(self.ok, "OSS fixture LIST failed for {prefix}");
+        let mut found = false;
+        for object in &self.objects {
+            ensure!(
+                object.uri.starts_with(prefix),
+                "unexpected object outside {prefix}"
+            );
+            found |= !object.uri.ends_with('/');
+        }
+        Ok(found)
+    }
+}
+
+fn sdk_command(python: &Path, config_path: &Path) -> Result<Command> {
+    let mut command = controlled_command(python);
+    command
+        .arg(repository_root()?.join("docker/iceberg-rest/oss_ops.py"))
+        .arg("--config")
+        .arg(config_path);
+    Ok(command)
 }
 
 impl OssWarehouse {
@@ -120,12 +170,7 @@ impl OssWarehouse {
     }
 
     fn command(&self) -> Result<Command> {
-        let mut command = controlled_command(&self.python);
-        command
-            .arg(repository_root()?.join("docker/iceberg-rest/oss_ops.py"))
-            .arg("--config")
-            .arg(&self.config_path);
-        Ok(command)
+        sdk_command(&self.python, &self.config_path)
     }
 
     fn check_location(&self, location: &str) -> Result<()> {
@@ -214,5 +259,24 @@ impl OssWarehouse {
             String::from_utf8_lossy(&output.stdout)
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_list_checks_every_object_and_distinguishes_directory_markers() {
+        let prefix = "s3://bucket/task/staging/";
+        let check = |json: &str| serde_json::from_str::<Listing>(json)?.has_files(prefix);
+        assert!(!check(r#"{"ok":true,"objects":[{"uri":"s3://bucket/task/staging/"}]}"#).unwrap());
+        assert!(
+            check(r#"{"ok":true,"objects":[{"uri":"s3://bucket/task/staging/nested/file"}]}"#)
+                .unwrap()
+        );
+        assert!(check(r#"{"ok":false,"objects":[]}"#).is_err());
+        assert!(check(r#"{"ok":true}"#).is_err());
+        assert!(check(r#"{"ok":true,"objects":[{"uri":"s3://bucket/task/staging/file"},{"uri":"s3://bucket/task/staging-other/file"}]}"#).is_err());
     }
 }
