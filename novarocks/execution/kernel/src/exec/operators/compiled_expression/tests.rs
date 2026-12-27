@@ -60,7 +60,11 @@ fn regexp_common_checkpoint_projects_the_original_runtime_failure() {
         }
     }
 
-    for phase in [RegexpPhase::Search, RegexpPhase::Compile] {
+    for phase in [
+        RegexpPhase::Search,
+        RegexpPhase::Compile,
+        RegexpPhase::Backtrack,
+    ] {
         let state = Arc::new(RuntimeErrorState::default());
         let mut control = RuntimeKernelControl::new(state.clone());
         let original = ExecutionFailure::from(KernelFailure::ResourceExhausted);

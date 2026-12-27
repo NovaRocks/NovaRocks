@@ -56,7 +56,7 @@ FROM orders WHERE d>=DATE '2025-02-01' AND d<DATE '2025-03-01'
 ORDER BY id;
 ```
 
-[Trino 484 的正则说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/regexp.md)将包含匹配和整串匹配分开。源查询用首尾锚点校验完整的订单号。本版 NovaRocks 支持 `regexp_like`，但此处的计数量词 `{3}` 和行尾锚点 `$` 会触发 NOT_SUPPORTED。
+[Trino 484 的正则说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/regexp.md)将包含匹配和整串匹配分开。源查询用首尾锚点校验完整的订单号。NovaRocks 可直接执行这条查询，`{3}` 要求恰好三位数字。下面保留使用 `regexp_extract` 的等价写法，方便核对已有报表。在本例的非空、无换行输入上，两条查询应得到相同的五行。
 
 ## NovaRocks 目标查询
 

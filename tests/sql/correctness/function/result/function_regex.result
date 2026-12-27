@@ -569,6 +569,16 @@ hits	pos	piece	pieces	replaced
 skipped	skipped_parts	caught	caught_parts	missing_pattern	chosen
 NULL	NULL	NULL	NULL	NULL	["x"]
 
+-- query 138
+-- types	boolean
+matched
+true
+
+-- query 139
+-- types	array(varchar(4))
+pieces
+["","b"]
+
 -- query 141
 -- types	integer	boolean	array(varchar(8))	bigint
 p	matched	pieces	n
@@ -578,6 +588,15 @@ p	matched	pieces	n
 4	false	["xy"]	2050
 5	true	["",""]	2050
 6	true	["","  "]	2050
+7	true	["",""]	2050
+8	NULL	NULL	2050
+9	true	["z",""]	2050
+10	true	["a","b"]	2050
+11	true	["","","b",""]	2050
+12	true	["x","😀"]	2050
+13	true	["","a\n","b\n"]	2050
+14	true	["中","",""]	2050
+15	false	["aab"]	2050
 
 -- query 142
 -- types	integer	boolean	array(varchar(8))
@@ -589,3 +608,132 @@ p	matched	pieces
 -- types	boolean	array(varchar)
 matched	pieces
 NULL	NULL
+
+-- query 151
+-- types	boolean	array(varchar)
+matched	pieces
+true	["",""]
+
+-- query 154
+-- types	boolean	array(varchar(4))	boolean	array(varchar(1))
+missing_space	padded	invalid_class	invalid_parts
+false	["a",""]	NULL	NULL
+
+-- query 155
+-- types	integer	boolean	array(varchar(5))
+id	matched	pieces
+1	true	["中","b😀"]
+2	true	["中","b😀"]
+3	true	["中","😀"]
+4	true	["中","😀"]
+5	true	["","b"]
+6	true	["","","b"]
+7	true	["",""]
+8	false	["aab"]
+9	true	["",""]
+10	false	["aab"]
+11	true	["",""]
+12	false	["abc"]
+13	true	["","b"]
+14	true	["","",""]
+15	true	["",""]
+16	true	["",""]
+17	true	["a",""]
+18	true	["","a",""]
+19	true	["","",""]
+20	true	["",""]
+
+-- query 156
+-- types	integer	boolean	array(varchar(6))
+id	matched	pieces
+1	true	["中",""]
+2	true	["",""]
+3	false	["b"]
+4	true	["",""]
+5	true	["a",""]
+6	true	["",""]
+7	true	["ab","c"]
+8	true	["中","ab"]
+9	true	["abc",""]
+10	true	["a","bcd",""]
+11	true	["a",""]
+12	true	["",""]
+13	false	["Kk"]
+
+-- query 157
+-- types	integer	boolean	array(varchar(6))
+id	matched	pieces
+1	true	["a","\n",""]
+2	true	["a","\n",""]
+3	true	["a\n",""]
+4	true	["a\rb","\nc","\n",""]
+5	false	["a\rb"]
+6	true	["","","ba"]
+7	true	["","aa"]
+8	true	["","a"," ","b",""]
+9	true	["a","b","c"]
+10	true	["","́a",""]
+11	true	["",""]
+12	true	["","a","b",""]
+13	true	["","AA"]
+14	true	["",""]
+
+-- query 158
+-- types	integer	boolean	array(varchar(5))
+id	matched	pieces
+1	true	["a","1"]
+2	true	["","","3"]
+3	true	["Ω","中"]
+4	true	["A","中"]
+5	true	["9","",""]
+6	true	["","A","",""]
+7	true	["a","e"]
+8	true	["","-","",""]
+9	true	["","",""]
+10	true	["","ſ",""]
+11	true	["","",""]
+12	true	["","",""]
+13	true	["","",""]
+14	true	["","","",""]
+15	false	["ßb"]
+16	true	["١",""]
+
+-- query 159
+-- types	integer	boolean	array(varchar(5))
+id	matched	pieces
+1	true	["a","c"]
+2	true	["","","",""]
+3	true	["中",""]
+4	true	["","é"]
+5	true	["a","b"]
+6	true	["a","b"]
+7	true	["ab",""]
+8	true	["a","b"]
+9	true	["a","b"]
+10	true	["a","b"]
+11	false	["😀"]
+12	true	["a",""]
+13	true	["","a"]
+14	false	["éa"]
+
+-- query 162
+-- types	integer	boolean	array(varchar(2))
+id	matched	pieces
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+4	NULL	NULL
+5	NULL	NULL
+6	NULL	NULL
+7	NULL	NULL
+8	NULL	NULL
+9	NULL	NULL
+10	NULL	NULL
+11	NULL	NULL
+12	false	["ab"]
+13	true	["","b"]
+14	NULL	NULL
+15	NULL	NULL
+16	NULL	NULL
+17	NULL	NULL
+18	true	["",""]

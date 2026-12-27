@@ -8,11 +8,12 @@ superseded-by: null
 date: 2026-11-23
 provenance:
   - "discussion: 2026-11-23 TRC-6d2 first-release Trino 484 regexp subset"
+  - "discussion: 2026-12-27 TRC-11-26 and TRC-11-27 predicate and split pattern domains"
 code-anchors:
-  - "novarocks/type-contract/src/control_flow.rs (ControlShape::OrderedRegexp)"
-  - "novarocks/expression/src/evaluator/guarded/regexp.rs (TreeDriver::evaluate_regexp)"
-  - "novarocks/functions/src/builtin/regexp_count/f10/ (prepared batch, parser, compiler and search)"
-  - "novarocks/sql/src/optimizer/rewrite/rules/fold_constant.rs (ordered_regexp_null)"
+  - "novarocks/scalar/types/src/control_flow.rs (ControlShape::OrderedRegexp)"
+  - "novarocks/scalar/expression/src/evaluator/guarded/regexp.rs (TreeDriver::evaluate_regexp)"
+  - "novarocks/scalar/string-functions/src/regexp/f10/ (prepared batch, parser, compiler and search)"
+  - "novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant/admission.rs (OrderedRegexp)"
 ---
 
 ## 问题
@@ -36,9 +37,15 @@ code-anchors:
 3. SQL 的可选优化在已知严格 NULL 时保留确切结果类型并折叠为 NULL。需要解释的 FE 常量沿原语句宿主运行。BE 使用该 Task 的原标量资源作用域。模式扫描、状态生成、边连接、搜索和输出复制按受控步骤执行。缓存保留至多 64 个常驻模式和一个已发布的临时条目，准备新条目时同时计量原存储和候选存储。实际输出的 Arrow backing 随最后持有者退出归还。
 4. 搜索以原串解释锚点，按有序分支与捕获选择匹配，空匹配按 Unicode 码点推进。首版包括字面、简单字符类、ASCII 预定义类、拼接、交替、普通分组与 ASCII 命名捕获、`?`、保证每次成功均消耗码点的 `*` 与 `+`、默认 `^`、`\A`、`\z`、点号及 dotall。替换支持数字组、命名组与转义。 [Trino 484 正则函数](https://github.com/trinodb/trino/blob/484/core/trino-main/src/main/java/io/trino/operator/scalar/JoniRegexpFunctions.java)
 
+### 谓词与拆分的模式域
+
+字符串族按已选操作将 `regexp_like`、`regexp_split` 绑定至 Trino 484 的 Airlift Joni 2.1.5.3 语义。编译缓存仅供同一批次、同一模式域和同一 CHAR 补位宽度复用。无捕获依赖的普通分支和非空体循环在语义一致时仍使用有序图。扩展程序显式保留备选、捕获撤销记录、断言和重复进度。与 JSON 路径共享固定版本的 JCodings 字符表，语法和执行状态分离。两个执行器以原串的字节跨度驱动相同的结果构造，拆分先在未提交行中借用原输入，再提交完整数组。匹配允许原始字节转义。若拆分会切断完整码点，Trino Slice 可以携带剩余字节，Arrow 字符串无法表达该值。返回可由 TRY 捕获的行数据错误并撤回整行，不构造非法 UTF-8。
+
+计数重复和回溯可能显著增加工作量。程序和恢复栈按原宿主容量计量，编译、比较、捕获与回退逐步检查同一控制。编译节点数、线性搜索字节位置、实际恢复备选次数分开观察。中止保留原失败，放弃未发布行，随 Task 退出结算。任何新的调用域仍须独立验证首选匹配和资源边界。
+
 ## 接受的妥协
 
-计数量词、可空多次重复、回溯引用、环视、占有及原子语义、多行、Unicode 属性和 POSIX 类留待后续。解析仍在已识别结构中核对整条模式，例如未闭合分组和反向计数上下界按原语法错误报告。工作上界及行长规模由现有控制和容量管理。
+对最初五个函数，计数量词、可空多次重复、回溯引用、环视、占有及原子语义、多行、Unicode 属性和 POSIX 类留待后续。解析仍在已识别结构中核对整条模式，例如未闭合分组和反向计数上下界按原语法错误报告。工作上界及行长规模由现有控制和容量管理。
 
 ## 何时重新评估
 

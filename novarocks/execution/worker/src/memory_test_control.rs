@@ -360,7 +360,7 @@ impl TaskMemoryControl for MemoryHold {
         }
         let point = match phase {
             RegexpPhase::Compile => MemoryPoint::BeforeCompileFlush,
-            RegexpPhase::Search => MemoryPoint::BeforeSearchFlush,
+            RegexpPhase::Search | RegexpPhase::Backtrack => MemoryPoint::BeforeSearchFlush,
         };
         let claim = match self.controls.claim_memory(self.task, point) {
             Ok(Some((claim, _))) => claim,

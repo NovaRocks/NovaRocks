@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Controlled compilation and ordered matching for the Trino pattern subset.
+//! Controlled compilation and ordered matching for the two installed Trino pattern domains.
 
 use allocator_api2::vec::Vec as HostVec;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
@@ -33,29 +33,97 @@ mod search;
 mod tests;
 
 use parse::PatternRejection;
-use program::Program;
+use program::{Program, joni::JoniProgram};
 use search::RegexpSearch;
 
 pub(super) use batch::RegexpOperation;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatternDomain {
+    F10,
+    Joni484,
+}
+
+enum CompiledPattern<'p> {
+    Linear(Program<'p>),
+    Joni(JoniProgram),
+}
+
+impl PatternDomain {
+    fn compile<'p>(
+        self,
+        pattern: &'p str,
+        width: Option<usize>,
+        host: Arc<dyn AggregateStateAllocator>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Result<CompiledPattern<'p>, PatternRejection>, KernelFailure> {
+        if self == Self::F10 {
+            return Ok(Program::compile(pattern, width, host, work)?.map(CompiledPattern::Linear));
+        }
+        // Only syntax with identical lexical rules can use the Thompson graph.
+        // Its parser additionally proves consumption of every loop body and
+        // excludes possessive and stacked quantifiers. Never cache a subset
+        // diagnostic for the broader domain or recover a host refusal.
+        if linear_candidate(pattern, work)? {
+            match Program::compile(pattern, width, Arc::clone(&host), work)? {
+                Ok(program) => return Ok(Ok(CompiledPattern::Linear(program))),
+                Err(PatternRejection::Data(reason)) => {
+                    return Ok(Err(PatternRejection::Data(reason)));
+                }
+                Err(PatternRejection::Capability(_)) => (),
+            }
+        }
+        Ok(JoniProgram::compile(pattern, width, host, work)?.map(CompiledPattern::Joni))
+    }
+}
+
+fn linear_candidate(
+    pattern: &str,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<bool, KernelFailure> {
+    let mut bytes = pattern.bytes().peekable();
+    let mut noncapturing = false;
+    while let Some(byte) = bytes.next() {
+        work.step()?;
+        match byte {
+            b'\\' | b'[' | b'{' | b'$' | b'^' => return Ok(false),
+            b'(' if bytes.peek() == Some(&b'?') => {
+                bytes.next();
+                if bytes.next() != Some(b':') {
+                    return Ok(false);
+                }
+                noncapturing = true;
+            }
+            // A plain group can expose a lazy repetition to reduction
+            // by its enclosing quantifier, changing the first span.
+            b'+' | b'*' | b'?' if noncapturing && bytes.peek() == Some(&b'?') => return Ok(false),
+            _ => (),
+        }
+    }
+    Ok(true)
+}
+
 struct PatternPrograms<'p> {
     // Fixed for the entire call, so the stored text alone keys the memo.
+    domain: PatternDomain,
     pattern_width: Option<usize>,
     host: Arc<dyn AggregateStateAllocator>,
-    memo: ControlledPatternMemo<'p, Program<'p>, &'static str, &'static str>,
+    memo: ControlledPatternMemo<'p, CompiledPattern<'p>, &'static str, &'static str>,
 }
 
 impl<'p> PatternPrograms<'p> {
     #[cfg(test)]
     fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
-        Self::with_width(host, None)
+        Self::new(host, None, PatternDomain::F10)
     }
 
-    fn with_width(
+    fn new(
         host: Arc<dyn AggregateStateAllocator>,
         pattern_width: Option<usize>,
+        domain: PatternDomain,
     ) -> Result<Self, KernelFailure> {
         Ok(Self {
+            domain,
             pattern_width,
             memo: ControlledPatternMemo::try_new(Arc::clone(&host))?,
             host,
@@ -66,17 +134,21 @@ impl<'p> PatternPrograms<'p> {
         &mut self,
         pattern: &'p str,
         work: &mut EvaluationCheckpoints<'_>,
-    ) -> Result<Result<&Program<'p>, PatternRejection>, KernelFailure> {
+    ) -> Result<Result<&CompiledPattern<'p>, PatternRejection>, KernelFailure> {
         let host = &self.host;
         let outcome = self.memo.get_or_compile(pattern, work, |pattern, work| {
-            Program::compile(pattern, self.pattern_width, Arc::clone(host), work).map(|outcome| {
-                outcome.map_err(|rejection| match rejection {
-                    PatternRejection::Data(message) => DeterministicPatternFailure::Data(message),
-                    PatternRejection::Capability(message) => {
-                        DeterministicPatternFailure::Capability(message)
-                    }
+            self.domain
+                .compile(pattern, self.pattern_width, Arc::clone(host), work)
+                .map(|outcome| {
+                    outcome.map_err(|rejection| match rejection {
+                        PatternRejection::Data(message) => {
+                            DeterministicPatternFailure::Data(message)
+                        }
+                        PatternRejection::Capability(message) => {
+                            DeterministicPatternFailure::Capability(message)
+                        }
+                    })
                 })
-            })
         })?;
         Ok(outcome.map_err(|rejection| match rejection {
             DeterministicPatternFailure::Data(message) => PatternRejection::Data(message),
