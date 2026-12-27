@@ -56,25 +56,20 @@ const MISSING_BASE_ROW_COUNT_FALLBACK: f64 = 100_000.0;
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Remap a CTE producer group's column statistics onto a consume's output
-/// columns. Producer and consume output columns line up positionally (the
-/// consume re-exposes the producer's projection under fresh column ids), so a
-/// producer stat at position `i` is rekeyed to the consume column at the same
-/// position. Without this, join keys on a CTE consume carry no NDV and a
-/// self-join of the same CTE (tpc-ds q4/q11/q31/q74) degrades to a
-/// cross-product, exploding the row-count estimate.
+/// Each consumer can prune a different subset of the shared producer's columns.
+/// Its retained producer IDs identify which statistics to rekey to its outputs.
 fn remap_cte_consume_column_statistics(
     props: &super::memo::LogicalProperties,
-    consume_output_columns: &[OutputColumn],
+    consume: &super::operator::CTEConsumeOp,
 ) -> HashMap<ColumnId, ColumnStatistic> {
-    let mut remapped = HashMap::with_capacity(consume_output_columns.len());
-    for (producer_col, consume_col) in props
-        .output_columns
+    let mut remapped = HashMap::with_capacity(consume.output_columns.len());
+    for (producer_id, output) in consume
+        .producer_column_ids
         .iter()
-        .zip(consume_output_columns.iter())
+        .zip(&consume.output_columns)
     {
-        if let Some(stat) = props.column_statistics.get(&producer_col.column_id) {
-            remapped.insert(consume_col.column_id, stat.clone());
+        if let Some(stat) = props.column_statistics.get(producer_id) {
+            remapped.insert(output.column_id, stat.clone());
         }
     }
     remapped
@@ -151,10 +146,7 @@ pub(crate) fn derive_statistics(
                         output_row_count: props.row_count,
                         grounded_rows: props.grounded_rows,
                         row_count_confidence: Confidence::Estimated,
-                        column_statistics: remap_cte_consume_column_statistics(
-                            props,
-                            &cte.output_columns,
-                        ),
+                        column_statistics: remap_cte_consume_column_statistics(props, cte),
                         ..Default::default()
                     }
                 } else {
