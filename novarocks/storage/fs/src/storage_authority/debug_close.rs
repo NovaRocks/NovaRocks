@@ -165,7 +165,7 @@ impl StorageAuthorityCloseControls {
     pub const DOMAIN: &'static str = "storage-authority";
     #[expect(
         clippy::disallowed_methods,
-        reason = "Authorized development-control carrier retains the original grants; see ADR-0218."
+        reason = "Authorized development-control carrier retains the original grants; see ADR-0414."
     )]
     pub fn from_grants(handles: Vec<GrantHandle>) -> Result<Self, String> {
         let owner = handles.first().map(|handle| handle.cancellation());

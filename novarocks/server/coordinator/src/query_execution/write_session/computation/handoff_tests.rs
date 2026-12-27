@@ -101,8 +101,7 @@ fn connector_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
     drop(last);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -157,8 +156,7 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
     drop(fixture);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -187,8 +185,7 @@ fn decoded_objects_keep_original_data_across_handoff() {
     drop(segment);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -237,7 +234,7 @@ fn arrival_refusal_keeps_original_resource_failure_and_leaves_query_unconfirmed(
     let mut decode = fixture.session.computation_decode(&[target]).unwrap();
     let refusal = ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        novarocks_workload_control::WorkError::Capacity("original Connector arrival"),
+        novarocks_query::statement_error::StatementError::Capacity("original Connector arrival"),
     );
     let expected = refusal.failure_fact();
     {
@@ -255,6 +252,5 @@ fn arrival_refusal_keeps_original_resource_failure_and_leaves_query_unconfirmed(
     assert_eq!(fixture.session.accumulated_row_count().unwrap(), 0);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((decode, root_decoder, fixture, binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }

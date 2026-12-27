@@ -92,6 +92,24 @@ class SourceBundleTests(unittest.TestCase):
             source_bundle.import_bundle(bundle, manifest, dest, reuse=True)
         self.assertEqual('uncommitted', (dest / 'pending').read_text())
 
+    def test_switch_preserves_tracked_edits_and_conflicting_ignored_files(self):
+        original = source_bundle.create(self.repo, self.root / 'first')
+        dest = self.root / 'checkout'
+        source_bundle.import_bundle(self.root / 'first/source.bundle', original, dest)
+        (self.repo / 'ignored').write_text('now tracked')
+        self.git('add', '-f', 'ignored')
+        self.git('commit', '-qm', 'Track a previously ignored path')
+        candidate = source_bundle.create(self.repo, self.root / 'next')
+        for name, error in [('one.txt', ValueError), ('ignored', subprocess.CalledProcessError)]:
+            path = dest / name
+            path.write_text('private work')
+            with self.assertRaises(error):
+                source_bundle.import_bundle(self.root / 'next/source.bundle', candidate, dest, reuse=True)
+            self.assertEqual(path.read_text(), 'private work')
+            self.assertEqual(source_bundle._identity(dest)[0], original['sha'])
+            if name == 'one.txt':
+                path.write_text('committed contents\n')
+
     def test_direct_switch_to_new_candidate_updates_reflog_without_touching_unchanged_files(self):
         original = source_bundle.create(self.repo, self.root / 'original')
         dest = self.root / 'checkout'

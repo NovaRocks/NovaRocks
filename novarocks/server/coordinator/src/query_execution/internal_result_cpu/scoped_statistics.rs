@@ -100,7 +100,7 @@ impl InternalResultCpu {
         &self,
         input: StatisticsPlanCpuInput,
         window: ResultWindowAlias,
-        source: WorkScope,
+        source: StatementContext,
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
@@ -241,7 +241,7 @@ pub(super) enum CreatorCpuMode {
 }
 pub(super) struct ScopedConnectorCreatorCpu {
     cpu: InternalResultCpu,
-    scope: WorkScope,
+    scope: StatementContext,
     window: ResultWindowAlias,
     descriptor: novarocks_connector_types::CatalogConnectorBinding,
     incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
@@ -329,15 +329,15 @@ impl InternalResultCpu {
     /// authenticate before any input is accepted or worker call published.
     pub(crate) fn statistics_cpu_port(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &ConnectorStatisticsSession,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn StatisticsCpuPort>, WorkError> {
-        if !window.is_for_scope(scope) || window.class() != ResultWindowClass::Internal {
-            return Err(WorkError::Conflict);
+    ) -> Result<Arc<dyn StatisticsCpuPort>, StatementError> {
+        if !window.belongs_to(scope.results()) || window.class() != ResultWindowClass::Internal {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         self.make_statistics_cpu_port(
@@ -352,18 +352,18 @@ impl InternalResultCpu {
     }
     fn make_statistics_cpu_port(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &ConnectorStatisticsSession,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
         mode: CreatorCpuMode,
-    ) -> Result<Arc<dyn StatisticsCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn StatisticsCpuPort>, StatementError> {
         // Pure authentication, no paid ticket or physical reservation.
         let _ = self.connector_creator_source(scope)?;
         let source_type = lease.scoped_cpu_source_type_id().map_err(|_| {
-            WorkError::InvalidConfig("original Statistics CPU factory is unsupported")
+            StatementError::InvalidConfig("original Statistics CPU factory is unsupported")
         })?;
         Ok(Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
@@ -384,21 +384,21 @@ impl InternalResultCpu {
     }
     pub(crate) fn statistics_read_cpu_ports(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &ConnectorStatisticsSession,
         planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<StatisticsReadCpuPorts, WorkError> {
-        if !window.is_for_scope(scope)
+    ) -> Result<StatisticsReadCpuPorts, StatementError> {
+        if !window.belongs_to(scope.results())
             || !matches!(
                 window.class(),
                 ResultWindowClass::Local | ResultWindowClass::Client
             )
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         let _ = self.connector_creator_source(scope)?;
@@ -406,17 +406,17 @@ impl InternalResultCpu {
             .binding()
             .metadata()
             .connector_metadata_cpu_author()
-            .ok_or(WorkError::InvalidConfig(
+            .ok_or(StatementError::InvalidConfig(
                 "selected metadata CPU author is unsupported",
             ))?;
         if key.catalog_name != lease.descriptor().catalog_name
             || key.incarnation != lease.incarnation()
             || lease
                 .scoped_cpu_source_type_id()
-                .map_err(|_| WorkError::Conflict)?
+                .map_err(|_| StatementError::Conflict)?
                 != source_type
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         let source = Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
@@ -436,11 +436,11 @@ impl InternalResultCpu {
         });
         Ok((source.clone(), source))
     }
-    pub(crate) fn statistics_port_metadata_bytes_for_composition() -> Result<NonZeroU64, WorkError>
-    {
+    pub(crate) fn statistics_port_metadata_bytes_for_composition()
+    -> Result<NonZeroU64, StatementError> {
         use novarocks_scalar_types::owned_resources::layout::arc_layout;
         let bytes = arc_layout(std::alloc::Layout::new::<ScopedConnectorCreatorCpu>())
-            .map_err(|_| WorkError::ArithmeticOverflow)?
+            .map_err(|_| StatementError::ArithmeticOverflow)?
             .size()
             // Marker remains live while map_message forms the new bounded
             // copy. Its old static message and original cause detail also
@@ -454,9 +454,9 @@ impl InternalResultCpu {
                     .ok()?,
                 )
             })
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        NonZeroU64::new(u64::try_from(bytes).map_err(|_| WorkError::ArithmeticOverflow)?)
-            .ok_or(WorkError::ArithmeticOverflow)
+            .ok_or(StatementError::ArithmeticOverflow)?;
+        NonZeroU64::new(u64::try_from(bytes).map_err(|_| StatementError::ArithmeticOverflow)?)
+            .ok_or(StatementError::ArithmeticOverflow)
     }
 }
 impl ScopedConnectorCreatorCpu {
@@ -563,9 +563,7 @@ impl StatisticsCpuPort for ScopedConnectorCreatorCpu {
             .map_err(|e| {
                 ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
             })?;
-        let window = self.window.try_clone().map_err(|e| {
-            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
-        })?;
+        let window = self.window.clone();
         loan.job = Some(self.cpu.submit_creator_input_with_control(
             ClosedCreatorInput::StatisticsProvider(input.take().expect("checked input")),
             window,
@@ -607,7 +605,7 @@ pub(crate) struct StatisticsCpuFixture {
 impl InternalResultCpu {
     pub(crate) fn statistics_cpu_fixture(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         descriptor: novarocks_connector_types::CatalogConnectorBinding,
         incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
@@ -615,9 +613,9 @@ impl InternalResultCpu {
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<(Arc<dyn StatisticsCpuPort>, StatisticsCpuFixture), WorkError> {
-        if !window.is_for_scope(scope) || window.class() != ResultWindowClass::Internal {
-            return Err(WorkError::Conflict);
+    ) -> Result<(Arc<dyn StatisticsCpuPort>, StatisticsCpuFixture), StatementError> {
+        if !window.belongs_to(scope.results()) || window.class() != ResultWindowClass::Internal {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         let _ = self.connector_creator_source(scope)?;
@@ -721,9 +719,7 @@ impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for ScopedConn
             .map_err(|e| {
                 ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
             })?;
-        let window = self.window.try_clone().map_err(|e| {
-            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
-        })?;
+        let window = self.window.clone();
         loan.job = Some(self.cpu.submit_creator_input_with_control(
             ClosedCreatorInput::ConnectorMetadata(input.take().unwrap()),
             window,
@@ -759,11 +755,11 @@ mod refusal_tests {
     fn original_cpu_marker_keeps_safe_detail_and_neutral_class() {
         for (work, kind) in [
             (
-                WorkError::Capacity("fixed proposal and reply cells"),
+                StatementError::Capacity("fixed proposal and reply cells"),
                 ConnectorErrorKind::ResourceExhausted,
             ),
-            (WorkError::Closed, ConnectorErrorKind::Interrupted),
-            (WorkError::Conflict, ConnectorErrorKind::Internal),
+            (StatementError::Closed, ConnectorErrorKind::Interrupted),
+            (StatementError::Conflict, ConnectorErrorKind::Internal),
         ] {
             let marker = ExecutionFailureInput::new(
                 work.failure_fact(),

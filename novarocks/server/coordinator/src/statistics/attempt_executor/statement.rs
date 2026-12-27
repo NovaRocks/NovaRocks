@@ -25,7 +25,7 @@ use novarocks_query::session_control::{
     GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
     StatementCommandCompletion,
 };
-use novarocks_workload_control::ResultWindowClass;
+use novarocks_query_results::ResultWindowClass;
 
 use crate::query::analyze_property_computation::{AnalyzeProperties, AnalyzePropertyCpuInput};
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
@@ -141,7 +141,7 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
         execution: &QueryExecutionContext,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn GovernedStatementAction>, StatisticsApplicationError> {
-        let fail = |e: WorkError| {
+        let fail = |e: StatementError| {
             StatisticsApplicationError::from_connector_error(
                 novarocks_connector_types::ConnectorError::compile_interruption(
                     novarocks_scalar_types::CompileControlError::Source(
@@ -154,7 +154,9 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
             StatisticsApplicationError::new("ANALYZE has no original statement capacity")
         })?;
         let origin = capacity.try_window_alias().map_err(fail)?;
-        if !origin.is_for_scope(capacity.scope()) || origin.class() != ResultWindowClass::Internal {
+        if !origin.belongs_to(capacity.scope().results())
+            || origin.class() != ResultWindowClass::Internal
+        {
             return Err(StatisticsApplicationError::new(
                 "ANALYZE requires its original Internal window",
             ));
@@ -219,7 +221,7 @@ struct StatementInput {
 }
 // Design: ADR-0232 (docs/adr/ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md)
 struct StatementStatisticsAction {
-    origin: novarocks_workload_control::ResultWindowAlias,
+    origin: novarocks_query_results::ResultWindowAlias,
     io: Arc<MetadataIoAdmission>,
     input: Option<Arc<StatementInput>>,
     columns: Option<StatisticsColumnIntent>,
@@ -230,12 +232,12 @@ struct StatementStatisticsAction {
     captured: Option<Result<StatisticsTargetCapture, QueryServiceError>>,
     state: Option<StatisticsState>,
     delivered: bool,
-    io_close_failure: Option<WorkError>,
+    io_close_failure: Option<StatementError>,
 }
 struct StatementResidual {
     original: StatementStatisticsAction,
 }
-fn scope_failure(error: WorkError) -> QueryServiceError {
+fn scope_failure(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
 impl StatementStatisticsAction {
@@ -248,7 +250,7 @@ impl StatementStatisticsAction {
             return Poll::Ready(Ok(()));
         }
         self.wake.0.register(cx.waker());
-        if !self.origin.is_for_scope(owner.scope()) {
+        if !self.origin.belongs_to(owner.scope().results()) {
             return Poll::Ready(Err(service_error(
                 "ANALYZE changed its original statement Root",
             )));
@@ -553,7 +555,7 @@ impl GovernedStatementAction for StatementStatisticsAction {
         if target.is_some() {
             return Err(health(
                 "ANALYZE residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         if let Some(state) = self.state.as_mut() {

@@ -49,7 +49,7 @@ SELECT x, 10 / x FROM (VALUES 2, 0) t(x) ORDER BY x;
 
 ## 区分应用、协调和执行
 
-- [FE 应用](../../../../../novarocks/server/coordinator/src/query/statement_action.rs)接收已分类操作。普通读取、创建表、写入和维护有各自的结果与外部效果。排队和许可从[工作负载控制](../../../../../novarocks/resource/workload-control/src/admission.rs)追踪。
+- [FE 应用](../../../../../novarocks/server/coordinator/src/query/statement_action.rs)接收已分类操作。普通读取、创建表、写入和维护有各自的结果与外部效果。排队和许可从[语句准入](../../../../../novarocks/query/admission/src/admission.rs)追踪。结果位置和字节由[结果窗口](../../../../../novarocks/query/results/src/result_window.rs)随持有者归还。
 - [逻辑执行](../../../../../novarocks/coordination/logical-execution/src/)管理一次执行的启动、失败和结论，[attempt](../../../../../novarocks/coordination/attempt/src/)处理一轮协议决策。[协调执行器](../../../../../novarocks/query/statements/src/coordination/executor/)落实动作并带回事实。要区分已计划动作、实际发送和对端确认。
 - [BE 的 RPC 接收](../../../../../novarocks/rpc/worker/src/)处理协议和请求预检，[Worker 执行](../../../../../novarocks/execution/worker/src/)负责计划包与 BE 本地绑定。[Worker](../../../../../novarocks/worker/src/)管理参与和每个 Task 的生命周期。一个 Task 可以运行多条流水线，`driver` 指执行流水线的驱动，不等同于进程、任务或网络连接。
 - [执行类型](../../../../../novarocks/execution/types/src/)保存双方必须一致的声明，[执行内核](../../../../../novarocks/execution/kernel/src/)处理数据批次。协议生成类型留在适配边界。

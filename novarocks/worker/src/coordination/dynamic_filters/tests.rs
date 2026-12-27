@@ -63,23 +63,19 @@ fn only_advertised_versions_are_readable_and_pins_survive_replacement() {
     let original: Arc<dyn CodecOwnedContent> = Arc::new(Body);
     let (send, receive) = mpsc::channel();
     assert_eq!(
-        writer.submit(first, 2, original.clone(), Some(Box::new(Notice(send)))),
+        writer.submit(2, original.clone(), Some(Box::new(Notice(send)))),
         DynamicFilterSubmission::Pending
     );
     assert_eq!(
-        writer.submit(next, 4, Arc::new(Body), None),
+        writer.submit(4, Arc::new(Body), None),
         DynamicFilterSubmission::Pending
     );
-    assert_eq!(
-        writer.submit(first, 2, Arc::new(Body), None),
-        DynamicFilterSubmission::Sealed
-    );
-    assert!(filters.read(first, PayloadId(1)).is_none());
+    assert!(filters.read(first, PayloadId(1), None).is_none());
     assert!(receive.try_recv().is_err());
     inbox.mark_batch();
     assert!(
         matches!(inbox.next_in_batch(), Some(NodeMessage::FilterPublished{
-        task: owner, version, domain_count: 2 }) if owner == task && version == first)
+        task: owner, version, domain_count: 1 }) if owner == task && version == first)
     );
     let commit = filters.commit(first).unwrap();
     assert!(filters.commit(first).is_none());
@@ -87,42 +83,92 @@ fn only_advertised_versions_are_readable_and_pins_survive_replacement() {
     commit.finish();
     assert_eq!(receive.recv().unwrap(), (task, first));
     assert!(receive.try_recv().is_err());
-    let pin = filters.read(first, PayloadId(1)).unwrap();
-    assert!(filters.read(next, PayloadId(2)).is_none());
+    let pin = filters.read(first, PayloadId(1), None).unwrap();
+    assert!(filters.read(next, PayloadId(2), None).is_none());
     assert!(
         matches!(inbox.next_in_batch(), Some(NodeMessage::FilterPublished{
-        task: owner, version, domain_count: 4 }) if owner == task && version == next)
+        task: owner, version, domain_count: 1 }) if owner == task && version == next)
     );
     filters.commit(next).unwrap().finish();
     assert_eq!(pin.version(), first);
-    assert!(Arc::ptr_eq(pin.payload(), &original));
-    assert!(filters.read(first, PayloadId(1)).is_none());
-    assert!(filters.read(next, PayloadId(1)).is_none());
-    assert_eq!(filters.read(next, PayloadId(2)).unwrap().version(), next);
+    assert!(Arc::ptr_eq(&pin.domains()[0].1, &original));
+    assert!(filters.read(first, PayloadId(1), None).is_none());
+    assert!(filters.read(next, PayloadId(1), None).is_none());
+    let both = filters.read(next, PayloadId(2), None).unwrap();
+    assert_eq!(both.version(), next);
+    assert_eq!(both.domains().len(), 2);
+    let later = filters.read(next, PayloadId(2), Some(first)).unwrap();
+    assert_eq!(later.domains().len(), 1);
+    assert_eq!(later.domains()[0].0, next);
+    assert!(
+        filters
+            .read(next, PayloadId(2), Some(next))
+            .unwrap()
+            .domains()
+            .is_empty()
+    );
+    assert!(filters.commit(next).is_none());
+    assert_eq!(both.domains().len(), 2);
+    assert!(Arc::ptr_eq(&pin.domains()[0].1, &original));
 }
 
 #[test]
 fn stale_weak_writers_and_closed_queues_cannot_publish() {
-    let (mut inbox, producer, filters) = fixture();
+    let (mut inbox, producer, mut filters) = fixture();
     let writer = producer.writer();
     filters.seal();
     assert_eq!(
-        writer.submit(DomainVersion::FIRST, 1, Arc::new(Body), None),
+        writer.submit(1, Arc::new(Body), None),
         DynamicFilterSubmission::Sealed
     );
     drop(producer);
     assert!(writer.identity().is_none());
     assert_eq!(
-        writer.submit(DomainVersion::FIRST, 1, Arc::new(Body), None),
+        writer.submit(1, Arc::new(Body), None),
         DynamicFilterSubmission::Sealed
     );
     assert_eq!(inbox.sender.snapshot().messages, 0);
     let (producer, _filters) = TaskDynamicFilterProducer::new(filters.task, inbox.sender.clone());
     inbox.close();
     assert_eq!(
-        producer
-            .writer()
-            .submit(DomainVersion::FIRST, 1, Arc::new(Body), None),
+        producer.writer().submit(1, Arc::new(Body), None),
         DynamicFilterSubmission::Sealed
     );
+}
+
+#[test]
+fn concurrent_channels_share_enqueue_order_and_freeze_once() {
+    let (mut inbox, producer, mut filters) = fixture();
+    std::thread::scope(|threads| {
+        for channel in 1..=8 {
+            let writer = producer.writer();
+            threads.spawn(move || {
+                assert_eq!(
+                    writer.submit(channel, Arc::new(Body), None),
+                    DynamicFilterSubmission::Pending
+                )
+            });
+        }
+    });
+    inbox.mark_batch();
+    for i in 1..=8 {
+        let Some(NodeMessage::FilterPublished { version, .. }) = inbox.next_in_batch() else {
+            panic!("missing advertisement")
+        };
+        assert_eq!(version.get(), i);
+        filters.commit(version).unwrap().finish();
+    }
+    let selected = filters
+        .read(
+            DomainVersion::new(8).unwrap(),
+            PayloadId(8),
+            DomainVersion::new(3).ok(),
+        )
+        .unwrap();
+    assert_eq!(selected.domains().len(), 5);
+    let final_read = filters.seal().unwrap();
+    assert_eq!(final_read.domains().len(), 5);
+    assert!(final_read.domains().iter().all(|(v, _)| v.get() > 3));
+    assert!(filters.seal().is_none());
+    assert!(filters.commit(final_read.version()).is_none());
 }

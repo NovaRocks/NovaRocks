@@ -74,9 +74,12 @@ async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
         assert_eq!(connector.events(), ["async-capture"]);
         drop(borrowed);
-        fixture.root.owner.cancel(CancellationReason::ExplicitKill {
-            requester_session: 31,
-        });
+        fixture
+            .root
+            .statement
+            .cancel(CancellationReason::ExplicitKill {
+                requester_session: 31,
+            });
         for _ in 0..2 {
             let mut close = Box::pin(source.close());
             assert!(futures::poll!(close.as_mut()).is_pending());
@@ -93,7 +96,7 @@ async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
         assert_eq!(error, original);
         assert_eq!(connector.events(), ["async-capture"]);
         drop(source);
-        fixture.finish(true).await;
+        fixture.finish().await;
     }
 }
 #[tokio::test]
@@ -113,9 +116,12 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
         assert_eq!(tail.calls(), 1);
         assert_eq!(tail.source_drops(), 0);
         drop(borrowed);
-        fixture.root.owner.cancel(CancellationReason::ExplicitKill {
-            requester_session: 37,
-        });
+        fixture
+            .root
+            .statement
+            .cancel(CancellationReason::ExplicitKill {
+                requester_session: 37,
+            });
         for _ in 0..2 {
             let mut close = Box::pin(source.close());
             assert!(futures::poll!(close.as_mut()).is_pending());
@@ -128,8 +134,8 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
         assert_eq!(
             fixture
                 .control
+                .results
                 .snapshot()
-                .result_windows
                 .held_positions
                 .iter()
                 .sum::<usize>(),
@@ -146,7 +152,7 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
         assert!(source.io.lock().unwrap().joined);
         assert!(source.local_health_failure().is_none());
         drop(source);
-        fixture.finish(true).await;
+        fixture.finish().await;
     }
 }
 
@@ -267,7 +273,7 @@ async fn inventory_uses_its_fixed_publication_even_after_the_same_view_advances(
     assert_eq!(read.windows.load(Ordering::SeqCst), 2);
     assert_eq!(connector.initial_observations.load(Ordering::SeqCst), 1);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -311,7 +317,7 @@ async fn inventory_classifies_missing_or_rejected_definitions_and_broken_history
             source.scope.bindings.mv_inventory_reads.lock().await[&key].for_row(&connector.current);
         assert_eq!(decision, Some(MvReadFreshness::Ineligible(reason)));
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -356,7 +362,7 @@ async fn inventory_shares_mapping_and_history_and_rewrite_rechecks_the_source() 
         assert_eq!(read.windows.load(Ordering::SeqCst), 2);
         drop(catalog);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -409,7 +415,7 @@ async fn inventory_keeps_native_record_damage_and_provider_errors_when_freshness
             }
         }
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -487,5 +493,5 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
         .unwrap();
     assert_eq!(row.qualified_freshness, Some("FRESH"));
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }

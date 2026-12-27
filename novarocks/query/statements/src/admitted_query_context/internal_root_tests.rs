@@ -16,45 +16,36 @@
 // under the License.
 
 use super::*;
-use novarocks_workload_control::{
-    WorkClass, WorkError, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use crate::cancellation::deadlines::StatementService;
+use crate::statement_error::StatementError;
+use novarocks_query_admission::AdmissionConfig;
 
-fn fixture() -> WorkloadControl {
-    let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
-    control.mark_ready().unwrap();
+fn fixture() -> StatementService {
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
     control
 }
-fn root(control: &WorkloadControl) -> novarocks_workload_control::RootWork {
-    control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap()
+fn root(control: &StatementService) -> crate::test_support::AdmittedQuery {
+    control.test_query()
 }
-fn finish(work: novarocks_workload_control::RootWork) {
-    work.business.release();
-    work.owner.complete();
+fn finish(work: crate::test_support::AdmittedQuery) {
+    work.statement.settle();
 }
 
 #[test]
 fn streamed_seal_and_exit_wait_for_registered_consumers_on_both_paths() {
     for client in [false, true] {
         let control = fixture();
-        let work = root(&control);
-        let scope = work.owner.scope();
-        let stage = scope.child_inherited().unwrap();
-        let window = if client {
-            scope
-                .result_capacity()
-                .unwrap()
-                .try_acquire(&scope, ResultWindowClass::Client)
-                .unwrap()
-                .retain_alias()
+        let (work, window) = if client {
+            let (work, grant) = control.test_window(ResultWindowClass::Client);
+            (work, grant.retain_alias())
         } else {
-            ResultWindowAlias::from_root_scope(&scope).unwrap()
+            let work = root(&control);
+            let window = work.statement.results().preparation();
+            (work, window)
         };
-        let binding = QueryResultCapacityBinding::streamed(&scope, &stage, &window).unwrap();
+        let binding = QueryResultCapacityBinding::streamed(&work.statement, &window).unwrap();
         let tail = binding.try_clone().unwrap();
         let cut = binding.streamed_computation_cut_handle().unwrap();
         let producer = binding.streamed_computation_producer().unwrap();
@@ -82,7 +73,7 @@ fn streamed_seal_and_exit_wait_for_registered_consumers_on_both_paths() {
         assert!(retired());
         assert_eq!(tail.window.retained_payload_bytes(), 8);
         drop((receipt, tail, binding, producer, cut, window));
-        stage.complete();
+
         finish(work);
     }
 }
@@ -91,9 +82,9 @@ fn streamed_seal_and_exit_wait_for_registered_consumers_on_both_paths() {
 fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     let control = fixture();
     let work = root(&control);
-    let scope = work.owner.scope();
-    let original = QueryResultCapacityBinding::from_root_owner(&work.owner).unwrap();
-    let peer = QueryResultCapacityBinding::from_root_owner(&work.owner).unwrap();
+    let scope = work.statement.clone();
+    let original = QueryResultCapacityBinding::preparation(&work.statement).unwrap();
+    let peer = QueryResultCapacityBinding::preparation(&work.statement).unwrap();
     assert!(original.is_root_backed_internal());
     assert_eq!(original.class(), ResultWindowClass::Internal);
     assert!(original.begin_result_activity().is_err());
@@ -101,7 +92,7 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     let receipt = alias.track_payload_bytes(8).unwrap();
     let bytes = vec![0u8; 8];
     assert_eq!(peer.window.retained_payload_bytes(), 8);
-    assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
+    assert_eq!(control.results.snapshot().held_positions, [0; 4]);
     let execution = QueryExecutionContext::new(
         novarocks_cluster_types::ClusterRole::Coordinator,
         crate::statement_workers::testkit::statement_workers(0),
@@ -112,8 +103,7 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     )
     .with_result_capacity(original.try_clone().unwrap())
     .unwrap();
-    let child = scope.child_inherited().unwrap();
-    let admitted = QueryResultCapacityBinding::from_internal_computation(&scope, &child).unwrap();
+    let admitted = QueryResultCapacityBinding::internal(&scope).unwrap();
     assert!(
         execution
             .for_internal_computation(admitted.try_clone().unwrap())
@@ -137,15 +127,12 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     );
     let foreign = fixture();
     let foreign_work = root(&foreign);
-    assert!(matches!(
-        alias.for_child(&foreign_work.owner.scope()),
-        Err(WorkError::ForeignAuthority)
-    ));
+    assert!(!alias.belongs_to(foreign_work.statement.results()));
     assert!(matches!(
         continued.for_statement_retention(
-            QueryResultCapacityBinding::from_root_owner(&foreign_work.owner).unwrap()
+            QueryResultCapacityBinding::preparation(&foreign_work.statement).unwrap()
         ),
-        Err(WorkError::Conflict)
+        Err(StatementError::Conflict)
     ));
     finish(foreign_work);
     drop(bytes);
@@ -156,6 +143,6 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     drop(admitted);
     drop(alias);
     drop(original);
-    child.complete();
+
     finish(work);
 }

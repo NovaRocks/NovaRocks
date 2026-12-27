@@ -23,9 +23,16 @@ use prometheus::{
     core::{Collector, Desc},
     proto::MetricFamily,
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::sync::watch;
 #[derive(Clone)]
 pub struct TrinoProtocolObservation {
     active: IntGauge,
+    pending_terminal: Arc<AtomicUsize>,
+    terminal_changes: watch::Sender<()>,
     unclaimed: IntGauge,
     original_requests: OriginalRequestMetrics,
     settled: IntCounterVec,
@@ -110,6 +117,8 @@ pub(crate) enum ResponseWriteFailure {
 impl TrinoProtocolObservation {
     pub(crate) fn new() -> Result<Self, prometheus::Error> {
         let observation = Self {
+            pending_terminal: Arc::new(AtomicUsize::new(0)),
+            terminal_changes: watch::channel(()).0,
             active: IntGauge::new(
                 "novarocks_trino_queries_active",
                 "Executing Trino entries, including sealed output awaiting acknowledgement.",
@@ -176,6 +185,22 @@ impl TrinoProtocolObservation {
                 ResponseWriteFailure::Interrupted => "interrupted",
             }])
             .inc();
+    }
+    /// Settled statements still requiring the first terminal response.
+    pub fn pending_terminal_deliveries(&self) -> usize {
+        self.pending_terminal.load(Ordering::Acquire)
+    }
+    /// Subscribe before checking live application work and then pending deliveries.
+    pub fn subscribe_terminal_deliveries(&self) -> watch::Receiver<()> {
+        self.terminal_changes.subscribe()
+    }
+    pub(crate) fn add_terminal(&self) {
+        self.pending_terminal.fetch_add(1, Ordering::AcqRel);
+        self.terminal_changes.send_replace(());
+    }
+    pub(crate) fn remove_terminal(&self) {
+        self.pending_terminal.fetch_sub(1, Ordering::AcqRel);
+        self.terminal_changes.send_replace(());
     }
     pub(crate) fn start(&self) {
         self.active.inc();

@@ -464,10 +464,10 @@ impl MaintenanceExecutionKernel {
     }
     pub(crate) fn rewrite_runtime(
         &self,
-    ) -> Result<&MaintenanceRewriteRuntime, novarocks_workload_control::WorkError> {
+    ) -> Result<&MaintenanceRewriteRuntime, novarocks_query::statement_error::StatementError> {
         self.rewrite_runtime
             .as_ref()
-            .ok_or(novarocks_workload_control::WorkError::NotReady)
+            .ok_or(novarocks_query::statement_error::StatementError::NotReady)
     }
 
     pub(crate) fn function_catalog(&self) -> &Arc<novarocks_functions::EngineFunctionCatalog> {
@@ -820,11 +820,11 @@ mod session_catalog_tests {
             .expect("connector request context");
         cancellation.request_stop();
         let (control, root, window) = crate::task_execution::blocking_io::tests::admitted_class(
-            novarocks_workload_control::ResultWindowClass::Local,
+            novarocks_query_results::ResultWindowClass::Local,
         );
         let capacity =
             novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-                &root.owner.scope(),
+                &root.statement.clone(),
                 window.retain_alias(),
             )
             .unwrap();
@@ -833,12 +833,14 @@ mod session_catalog_tests {
             .await
             .expect_err("cancelled request must not reach the connector");
         drop(capacity);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
-        crate::task_execution::blocking_io::tests::until(|| control.snapshot().scopes.is_empty());
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+        crate::task_execution::blocking_io::tests::until(|| {
+            control.results.snapshot().held_positions == [0; 4]
+        });
+        control.admission.close();
+        control.assert_idle();
         let cause = error
             .failure_cause()
             .expect("original namespace cancellation");

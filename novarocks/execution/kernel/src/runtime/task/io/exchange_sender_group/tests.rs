@@ -132,16 +132,18 @@ impl ExchangeFrameTransmitter for HoldingTransport {
         _: RuntimeEndpoint,
         _: ExchangeStreamIdentity,
         _: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
-        Ok(())
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
+        Ok(super::super::exchange_unit::ExchangeGrantRegistration::new(
+            || {},
+        ))
     }
-    fn forget_unit_facts(&self, _: ExchangeStreamIdentity) {}
     fn schedule_unit_retry(
         &self,
         _: std::time::Duration,
         _: ExchangeCallActivity,
-        _: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), FailureFact> {
+        _: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         panic!("a stopped stream attempted a retry")
     }
 }
@@ -250,4 +252,24 @@ fn the_last_local_call_wakes_every_waiter_even_if_its_captures_panic() {
             "a cleanup error does not fail the Task"
         );
     }
+}
+
+#[test]
+fn a_panicking_completion_reports_once_without_reentering_the_callback() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = calls.clone();
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let failed = failures.clone();
+    let done = super::super::exchange_unit::supervised(
+        move |()| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            panic!("control callback failed");
+        },
+        move || {
+            failed.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    done(());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(failures.load(Ordering::Relaxed), 1);
 }

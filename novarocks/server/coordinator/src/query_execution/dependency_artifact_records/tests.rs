@@ -29,13 +29,11 @@ use novarocks_plan_codec::{
     },
     physical_type_v2::{EncodedTypeTable, TypeProjectionLimits, encode_type_table_sources},
 };
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::session_control::{SessionToken, StatementToken};
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
-};
-use novarocks_workload_control::{
-    LocalResourceAuthority, ResourceConfig, WorkClass, WorkError, WorkRequest, WorkloadConfig,
-    WorkloadControl,
 };
 use prost::Message;
 #[cfg(unix)]
@@ -75,28 +73,20 @@ impl Drop for Directory {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
-fn owner() -> WorkloadControl {
-    let v = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 64 * 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 64 * 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
-    v.mark_ready().unwrap();
+fn owner() -> StatementService {
+    let v = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    v.admission.open();
     v
 }
 struct Control {
-    resources: LocalResourceAuthority,
+    resources: novarocks_query_results::ResultWindowAlias,
     used: AtomicU64,
     calls: Mutex<usize>,
     refuse: Option<(usize, CompileControlError)>,
 }
 impl Control {
     fn new(
-        resources: LocalResourceAuthority,
+        resources: novarocks_query_results::ResultWindowAlias,
         refuse: Option<(usize, CompileControlError)>,
     ) -> Self {
         Self {
@@ -111,7 +101,7 @@ impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
         assert!(n <= 256);
         self.used
-            .fetch_max(self.resources.snapshot().data_used_bytes, Ordering::Relaxed);
+            .fetch_max(self.resources.retained_payload_bytes(), Ordering::Relaxed);
         let mut c = self.calls.lock().unwrap();
         *c += 1;
         if let Some((at, cause)) = self.refuse.clone()
@@ -188,17 +178,13 @@ fn limits() -> BindingProjectionLimits {
     }
 }
 #[test]
-fn sql_dependency_original_binding_record_real_grant_charge_prost_and_drop() {
+fn sql_dependency_original_binding_record_byte_overflow_keeps_original_error() {
     source(|types, inputs| {
         let dir = Directory::new();
         let owner = owner();
-        let resources = owner.resources().expect("test workload resource authority");
-        let task = owner
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let factory =
-            SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20), resources.clone())
-                .unwrap();
+        let task = owner.test_query();
+        let resources = task.statement.results().preparation();
+        let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20)).unwrap();
         let artifact = factory
             .begin(
                 StatementToken::new(
@@ -211,7 +197,57 @@ fn sql_dependency_original_binding_record_real_grant_charge_prost_and_drop() {
                     13,
                 ),
                 &[42; 32],
-                &task.owner.scope(),
+                &task.statement.clone(),
+            )
+            .unwrap();
+        let mut writer = OriginalBindingRecordWriter::new(artifact);
+        let mut stock = writer.projection_stock();
+        let control = Control::new(resources.clone(), None);
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+        let encoded = encode_function_bindings_with_host_in(
+            types,
+            inputs,
+            64 * 1024,
+            limits(),
+            &mut |facts| stock.admit(facts).map_err(AdmissionRefusal::Host),
+            &mut work,
+        )
+        .unwrap();
+        let full = resources.track_payload_bytes(u64::MAX).unwrap();
+        assert!(matches!(
+            writer.write_bindings(encoded, &mut stock, 2, 91, &mut work),
+            Err(BindingRecordError::Work(
+                novarocks_query::statement_error::StatementError::Result(
+                    novarocks_query_results::ResultError::ArithmeticOverflow
+                )
+            ))
+        ));
+        assert!(writer.finish_storage().is_err());
+        drop(full);
+        assert_eq!(resources.retained_payload_bytes(), 0);
+    })
+}
+#[test]
+fn sql_dependency_original_binding_record_real_grant_charge_prost_and_drop() {
+    source(|types, inputs| {
+        let dir = Directory::new();
+        let owner = owner();
+        let task = owner.test_query();
+        let resources = task.statement.results().preparation();
+        let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20)).unwrap();
+        let artifact = factory
+            .begin(
+                StatementToken::new(
+                    SessionToken::new(
+                        novarocks_query::session_control::ClientSessionKey::new(
+                            (7_u64 << 32) | 11_u64,
+                        )
+                        .expect("nonzero fixture session"),
+                    ),
+                    13,
+                ),
+                &[42; 32],
+                &task.statement.clone(),
             )
             .unwrap();
         let mut writer = OriginalBindingRecordWriter::new(artifact);
@@ -229,17 +265,16 @@ fn sql_dependency_original_binding_record_real_grant_charge_prost_and_drop() {
         .unwrap();
         let dto = encoded.owned_backing_bytes_observed(&mut work).unwrap();
         let expected = encoded.as_wire()[0].encode_to_vec();
-        let grant = resources.snapshot().data_reserved_bytes;
+        let grant = stock.limit as u64;
         assert!(grant >= dto as u64);
-        assert_eq!(resources.snapshot().data_used_bytes, 0);
+        assert_eq!(resources.retained_payload_bytes(), 0);
         writer
             .write_bindings(encoded, &mut stock, 2, 91, &mut work)
             .unwrap();
         assert!(control.used.load(Ordering::Relaxed) >= dto as u64);
-        assert_eq!(resources.snapshot().data_used_bytes, 0);
-        assert!(resources.snapshot().peak_held_bytes >= grant + expected.len() as u64 + 17);
+        assert_eq!(resources.retained_payload_bytes(), 0);
         drop(stock);
-        assert_eq!(resources.snapshot().held_bytes(), 0);
+        assert_eq!(resources.retained_payload_bytes(), 0);
         writer.finish_storage().unwrap();
         let raw = std::fs::read(dir.file()).unwrap();
         assert_eq!(&raw[..8], b"NRDEPS02");
@@ -259,13 +294,9 @@ fn sql_dependency_original_binding_record_missing_grant_is_not_late_permission_a
     source(|types, inputs| {
         let dir = Directory::new();
         let owner = owner();
-        let resources = owner.resources().expect("test workload resource authority");
-        let task = owner
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let factory =
-            SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20), resources.clone())
-                .unwrap();
+        let task = owner.test_query();
+        let resources = task.statement.results().preparation();
+        let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20)).unwrap();
         let artifact = factory
             .begin(
                 StatementToken::new(
@@ -278,7 +309,7 @@ fn sql_dependency_original_binding_record_missing_grant_is_not_late_permission_a
                     13,
                 ),
                 &[42; 32],
-                &task.owner.scope(),
+                &task.statement.clone(),
             )
             .unwrap();
         let mut writer = OriginalBindingRecordWriter::new(artifact);
@@ -300,7 +331,7 @@ fn sql_dependency_original_binding_record_missing_grant_is_not_late_permission_a
         );
         assert!(writer.finish_storage().is_err());
         assert_eq!(std::fs::read(dir.file()).unwrap().len(), 64);
-        assert_eq!(resources.snapshot().held_bytes(), 0);
+        assert_eq!(resources.retained_payload_bytes(), 0);
         let encoded = encode_function_bindings_with_host_in(
             types,
             inputs,
@@ -323,12 +354,9 @@ fn sql_dependency_original_binding_record_output_failure_releases_dto_before_sto
     source(|types, inputs| {
         let dir = Directory::new();
         let owner = owner();
-        let resources = owner.resources().expect("test workload resource authority");
-        let task = owner
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let factory =
-            SqlDependencyArtifactFactory::try_new(dir.descriptor(64), resources.clone()).unwrap();
+        let task = owner.test_query();
+        let resources = task.statement.results().preparation();
+        let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(64)).unwrap();
         let artifact = factory
             .begin(
                 StatementToken::new(
@@ -341,7 +369,7 @@ fn sql_dependency_original_binding_record_output_failure_releases_dto_before_sto
                     13,
                 ),
                 &[42; 32],
-                &task.owner.scope(),
+                &task.statement.clone(),
             )
             .unwrap();
         let mut writer = OriginalBindingRecordWriter::new(artifact);
@@ -366,32 +394,27 @@ fn sql_dependency_original_binding_record_output_failure_releases_dto_before_sto
                 dependency_artifact_storage::CaptureStorageError::StatementLimit { .. }
             ))
         ));
-        assert_eq!(resources.snapshot().data_used_bytes, 0);
+        assert_eq!(resources.retained_payload_bytes(), 0);
         drop(stock);
-        assert_eq!(resources.snapshot().held_bytes(), 0);
+        assert_eq!(resources.retained_payload_bytes(), 0);
         assert!(writer.finish_storage().is_err());
         assert_eq!(std::fs::read(dir.file()).unwrap().len(), 64);
     })
 }
 #[test]
-fn sql_dependency_original_binding_record_foreign_stock_keeps_actual_authority_cause() {
+fn sql_dependency_original_binding_record_foreign_stock_rejected_before_encoding() {
     source(|types, inputs| {
         let dir = Directory::new();
         let a = owner();
         let b = owner();
-        let ar = a.resources().expect("test workload resource authority");
-        let br = b.resources().expect("test workload resource authority");
-        let ta = a
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let tb = b
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let fa =
-            SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20), ar.clone()).unwrap();
+        let ta = a.test_query();
+        let ar = ta.statement.results().preparation();
+        let tb = b.test_query();
+        let br = tb.statement.results().preparation();
+        let fa = SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20)).unwrap();
         let mut other_descriptor = dir.descriptor(1 << 20);
         other_descriptor.run_namespace = "other".into();
-        let fb = SqlDependencyArtifactFactory::try_new(other_descriptor, br.clone()).unwrap();
+        let fb = SqlDependencyArtifactFactory::try_new(other_descriptor).unwrap();
         let mut writer = OriginalBindingRecordWriter::new(
             fa.begin(
                 StatementToken::new(
@@ -404,7 +427,7 @@ fn sql_dependency_original_binding_record_foreign_stock_keeps_actual_authority_c
                     13,
                 ),
                 &[42; 32],
-                &ta.owner.scope(),
+                &ta.statement,
             )
             .unwrap(),
         );
@@ -420,7 +443,7 @@ fn sql_dependency_original_binding_record_foreign_stock_keeps_actual_authority_c
                     13,
                 ),
                 &[42; 32],
-                &tb.owner.scope(),
+                &tb.statement,
             )
             .unwrap(),
         );
@@ -439,16 +462,12 @@ fn sql_dependency_original_binding_record_foreign_stock_keeps_actual_authority_c
         let error = writer
             .write_bindings(encoded, &mut stock, 2, 91, &mut work)
             .unwrap_err();
-        // The original authority validates its scope pointer before any DTO charge.
-        assert!(matches!(
-            error,
-            BindingRecordError::Work(WorkError::ForeignAuthority)
-        ));
-        assert_eq!(ar.snapshot().data_used_bytes, 0);
-        assert_eq!(br.snapshot().data_used_bytes, 0);
+        assert!(matches!(error, BindingRecordError::ForeignStock));
+        assert_eq!(ar.retained_payload_bytes(), 0);
+        assert_eq!(br.retained_payload_bytes(), 0);
         drop(stock);
-        assert_eq!(ar.snapshot().held_bytes(), 0);
-        assert_eq!(br.snapshot().held_bytes(), 0);
+        assert_eq!(ar.retained_payload_bytes(), 0);
+        assert_eq!(br.retained_payload_bytes(), 0);
     })
 }
 
@@ -466,15 +485,10 @@ fn sql_dependency_original_binding_record_every_control_refusal_has_no_footer_or
             for at in range {
                 let dir = Directory::new();
                 let owner = owner();
-                let resources = owner.resources().expect("test workload resource authority");
-                let task = owner
-                    .try_begin_root(WorkRequest::new(WorkClass::Query))
-                    .unwrap();
-                let factory = SqlDependencyArtifactFactory::try_new(
-                    dir.descriptor(1 << 20),
-                    resources.clone(),
-                )
-                .unwrap();
+                let task = owner.test_query();
+                let resources = task.statement.results().preparation();
+                let factory =
+                    SqlDependencyArtifactFactory::try_new(dir.descriptor(1 << 20)).unwrap();
                 let artifact = factory
                     .begin(
                         StatementToken::new(
@@ -487,7 +501,7 @@ fn sql_dependency_original_binding_record_every_control_refusal_has_no_footer_or
                             13,
                         ),
                         &[42; 32],
-                        &task.owner.scope(),
+                        &task.statement.clone(),
                     )
                     .unwrap();
                 let mut writer = OriginalBindingRecordWriter::new(artifact);
@@ -525,9 +539,9 @@ fn sql_dependency_original_binding_record_every_control_refusal_has_no_footer_or
                         assert!(!std::fs::read(dir.file()).unwrap().ends_with(b"NRFLUSH1"));
                     }
                 }
-                assert_eq!(resources.snapshot().data_used_bytes, 0);
+                assert_eq!(resources.retained_payload_bytes(), 0);
                 drop(stock);
-                assert_eq!(resources.snapshot().held_bytes(), 0);
+                assert_eq!(resources.retained_payload_bytes(), 0);
             }
         }
     })

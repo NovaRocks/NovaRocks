@@ -26,30 +26,30 @@ use std::{
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile,
 };
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::session_control::GovernedStatementResidual;
+use novarocks_query::statement_error::StatementError;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 use novarocks_resource_api::SharedDependency;
-use novarocks_workload_control::{
-    CancellationReason, RootWork, WorkClass, WorkError, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-};
 
 use super::MetadataIoAdmission;
 
 // This creates the real original substrate and actual result configuration;
 // neither the dependency count nor profile geometry is a quota.
-pub(crate) fn original_governor() -> (WorkloadControl, RootWork) {
+pub(crate) fn original_governor() -> (StatementService, AdmittedQuery) {
     let count = 8;
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: count,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
+    let control = StatementService::new(
+        AdmissionConfig {
+            query_concurrency_limit: count,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
 
-    control.mark_ready().unwrap();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    control.admission.open();
+    let root = control.test_query();
     (control, root)
 }
 
@@ -82,22 +82,22 @@ fn refused_statement_io_case(
         vec![SharedDependency::LocalHost],
     )
     .unwrap();
-    let io = MetadataIoAdmission::new(root.owner.scope(), profile, bytes).unwrap();
+    let io = MetadataIoAdmission::new(root.statement.clone(), profile, bytes).unwrap();
     let mut cx = Context::from_waker(Waker::noop());
     if started {
-        assert!(io.poll_progress(&root.owner, &mut cx).unwrap());
+        assert!(io.poll_progress(&root.statement, &mut cx).unwrap());
         let mut refused = Box::pin(io.request(SharedDependency::LocalHost).unwrap().admitted());
-        root.owner.cancel(CancellationReason::Requested);
-        io.poll_progress(&root.owner, &mut cx).unwrap();
+        root.statement.cancel(CancellationReason::Requested);
+        io.poll_progress(&root.statement, &mut cx).unwrap();
         assert!(matches!(
             refused.as_mut().poll(&mut cx),
             Poll::Ready(Err(_))
         ));
     } else {
-        root.owner.cancel(CancellationReason::Requested);
-        assert!(io.poll_progress(&root.owner, &mut cx).is_err());
+        root.statement.cancel(CancellationReason::Requested);
+        assert!(io.poll_progress(&root.statement, &mut cx).is_err());
     }
-    assert!(matches!(io.failure(), Some(WorkError::Cancelled(_))));
+    assert!(matches!(io.failure(), Some(StatementError::Cancelled(_))));
     assert!(io.health_failure().is_none());
 
     let mut residual = residual(io);
@@ -108,8 +108,8 @@ fn refused_statement_io_case(
         ))
     ));
     drop(residual);
-    root.business.release();
-    root.owner.complete_after_terminal_cancel_settled();
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+
+    root.statement.settle();
+    control.admission.close();
+    control.assert_idle();
 }

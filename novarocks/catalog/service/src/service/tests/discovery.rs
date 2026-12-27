@@ -277,7 +277,7 @@ async fn transient_failure_stays_private_until_explicit_resubmission() {
     assert_eq!(cause.detail(), "injected projection failure");
     assert_eq!(events.opened.load(SeqCst), 0);
     assert_eq!(factory.calls.load(SeqCst), 1);
-    assert!(service.scheduler.attempts.lock().unwrap().is_empty());
+    assert!(service.scheduler.state.lock().unwrap().attempts.is_empty());
     assert!(service.desired_catalogs().unwrap().is_empty());
     assert!(service.current_catalog_names().unwrap().is_empty());
     assert_eq!(service.admit_catalog(name), CatalogAdmission::Absent);
@@ -428,6 +428,26 @@ async fn stops_before_lock_or_permit_do_not_start_connector_work() {
     assert_eq!(cause.class(), ConnectorMaterializationErrorClass::Timeout);
     assert_eq!(events.opened.load(SeqCst), 0);
     assert_eq!(factory.calls.load(SeqCst), 0);
+    assert!(service.current_catalog_names().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn shutdown_stops_private_create_without_publishing_a_generation() {
+    let (service, factory, release, admissions) = controlled();
+    let (mutation, events) = memory_mutation(true);
+    let mut pending = service.create_catalog_in_memory(memory_create(), mutation);
+    assert!(futures::poll!(&mut pending).is_pending());
+    assert_eq!(factory.blocking.available_permits(), 0);
+    service.request_materialization_stop();
+    let error = tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), CatalogApplicationErrorKind::Unavailable);
+    release.send(true).unwrap();
+    let _released = factory.blocking.acquire().await.unwrap();
+    assert_eq!(events.opened.load(SeqCst), 0);
+    assert_eq!(admissions.0.load(SeqCst), 0);
     assert!(service.current_catalog_names().unwrap().is_empty());
 }
 

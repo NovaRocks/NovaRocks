@@ -23,14 +23,14 @@ use novarocks_iceberg::catalog_config::{
     PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY as SIZE, parse_parquet_read_block_size,
     validate_parquet_read_block_rows,
 };
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::sql::session::registry::{
     CatalogPropertyDeclarationFactory, CatalogPropertyIdentity, CatalogPropertyMetadata,
     PropertyDeclaration, SessionCatalogPropertyAdmission, SessionPropertyError,
     SessionPropertyValue,
 };
-use novarocks_workload_control::{
-    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::AdmissionConfig;
 use std::collections::BTreeMap;
 
 struct SystemOnly;
@@ -47,30 +47,17 @@ impl SessionCatalogPropertyPort for SystemOnly {
 }
 
 struct Fixture {
-    root: RootWork,
+    root: AdmittedQuery,
     window: ResultWindowAlias,
-    _control: WorkloadControl,
+    _control: StatementService,
 }
 impl Fixture {
     fn new() -> Self {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1 << 20,
-                control_bytes: 1024,
-                per_scope_bytes: (1 << 20) - 1024,
-            },
-        )
-        .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        control.mark_ready().unwrap();
-        let (root, grant) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                novarocks_workload_control::ResultWindowClass::Local,
-            )
-            .unwrap();
+        control.admission.open();
+        let (root, grant) = control.test_window(novarocks_query_results::ResultWindowClass::Local);
         Self {
             root,
             window: grant.retain_alias(),
@@ -120,7 +107,7 @@ impl Fixture {
             registry,
             interpreter: Arc::new(interpreter),
             control: SqlCompileControl::unbounded(),
-            scope: self.root.owner.scope(),
+            scope: self.root.statement.clone(),
             window: self.window.clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
             functions,
@@ -130,28 +117,19 @@ impl Fixture {
     fn close(self) {
         assert_eq!(self.window.retained_payload_bytes(), 0);
         drop(self.window);
-        self.root.owner.complete();
-        self.root.business.release();
+        self.root.statement.settle();
     }
 }
 #[test]
 fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
-    let workload = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1024,
-            per_scope_bytes: (1 << 20) - 1024,
-        },
-    )
-    .unwrap();
+    let workload =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    workload.mark_ready().unwrap();
-    let root = workload
-        .root_admission()
-        .begin_query_root_with_deferred_deadline()
-        .unwrap();
-    let window = ResultWindowAlias::from_root_owner(&root.owner).unwrap();
+    workload.admission.open();
+    let root = novarocks_query::test_support::AdmittedQuery {
+        statement: workload.prepare(),
+    };
+    let window = root.statement.results().preparation();
     let registry = Arc::new(SessionPropertyRegistry::new().unwrap());
     let live = SessionSqlState::default();
     let source = "WITH SESSION query_priority = 3 + 4, query_max_run_time = concat(CAST(1 + 2 AS VARCHAR), 's'), novarocks_enable_scan_datacache = true AND false, novarocks_explain_detail = 'LOGICAL_VERBOSE' SELECT 1 AS answer";
@@ -184,7 +162,7 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
                 sql_semantics: live.sql_semantics().clone(),
                 interpreter: Arc::new(interpreter),
                 control: SqlCompileControl::unbounded(),
-                scope: root.owner.scope(),
+                scope: root.statement.clone(),
                 window: window.clone(),
                 catalog: Arc::new(RwLock::new(Default::default())),
                 functions,
@@ -247,7 +225,7 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
     assert!(live.execution_settings().enable_scan_datacache());
     assert_eq!(window.retained_payload_bytes(), 0);
     drop(window);
-    root.owner.complete();
+    root.statement.settle();
 }
 
 struct IcebergReadProperties(ConnectorName);
@@ -366,7 +344,7 @@ pub(crate) fn capture_catalog_read_settings(
     let catalog = Arc::new(RwLock::new(Default::default()));
     let functions: Arc<dyn SqlFunctionCatalog> = metadata;
     let control = SqlCompileControl::unbounded();
-    let scope = fixture.root.owner.scope();
+    let scope = fixture.root.statement.clone();
     let prepare_query = |source: &str, live: &SessionSqlState| {
         let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
         let evaluator = SessionPropertyEvaluation {

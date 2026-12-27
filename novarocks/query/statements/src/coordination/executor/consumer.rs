@@ -20,6 +20,7 @@
 
 use super::ExecutorStep;
 use crate::api::*;
+use crate::cancellation::deadlines::StatementContext;
 use futures::{FutureExt, future::Shared};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, QueryFailureReason,
@@ -34,7 +35,6 @@ use novarocks_logical_execution::{
     input::{ConsumerFact, FailureReport, InternalEndReceiptId, InternalRequest},
     start::{LogicalPlanIdentity, RootCarrier},
 };
-use novarocks_workload_control::WorkCancellationRequester;
 use std::{
     collections::BTreeMap,
     num::{NonZeroU64, NonZeroUsize},
@@ -184,13 +184,13 @@ struct Pending {
     reply: Reply,
 }
 struct StartReply {
-    requester: WorkCancellationRequester,
+    requester: StatementContext,
     reply: Option<oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>>,
     published: Option<Result<(), QueryExecutionError>>,
 }
 type StartHandoff = (
     oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
-    WorkCancellationRequester,
+    StatementContext,
 );
 impl StartReply {
     fn reserve_success(&mut self) -> Result<Option<StartHandoff>, QueryExecutionError> {
@@ -327,7 +327,7 @@ impl ConsumerExecutor {
     /// belongs to the statement start. Completion owns no row/schema channel.
     pub fn new_completion(
         activation: AttemptActivationIdentity,
-        requester: WorkCancellationRequester,
+        requester: StatementContext,
         original_reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
     ) -> Self {
         let owner = Self::new(
@@ -344,7 +344,7 @@ impl ConsumerExecutor {
     /// Rows/Ready publication owns this reply; installation owns no success.
     pub(in crate::coordination) fn with_start_reply(
         self,
-        requester: WorkCancellationRequester,
+        requester: StatementContext,
         reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
     ) -> Self {
         {

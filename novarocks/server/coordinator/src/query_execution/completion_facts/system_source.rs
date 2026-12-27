@@ -147,7 +147,7 @@ fn health_error(health: StatementBackendHealthFailure) -> SystemTableError {
     )
     .into()
 }
-fn work_error(error: novarocks_workload_control::WorkError) -> SystemTableError {
+fn work_error(error: novarocks_query::statement_error::StatementError) -> SystemTableError {
     crate::system_tables::control_error(novarocks_scalar_types::CompileControlError::Source(
         novarocks_failure_types::SharedFailureCause::new(error),
     ))
@@ -324,7 +324,9 @@ impl CoordinatorSystemTableFacts {
             .require_catalog_observation_allowed()
             .map_err(SystemTableError::Internal)?;
         if self._io.is_none() {
-            return Err(work_error(novarocks_workload_control::WorkError::NotReady));
+            return Err(work_error(
+                novarocks_query::statement_error::StatementError::NotReady,
+            ));
         }
         let pin = crate::connector::metadata_binding_typed(
             self.owners.connector_control.as_ref(),

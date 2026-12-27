@@ -207,7 +207,7 @@ impl Core {
         if require_all_task_terminals {
             execution.require_all_task_terminals();
         }
-        execution.bind_dynamic_feedback(dynamic_filters);
+        execution.bind_dynamic_feedback(dynamic_filters, retry);
         let mut projected = BTreeMap::new();
         for (p, material) in headers {
             let pending = execution

@@ -20,12 +20,14 @@ use super::property_cpu_context::PropertyCpuContext;
 use super::query_session_action::QueryFamily;
 use novarocks_expression::RequiredExpressionRowError;
 use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::sql::session::registry::{
     SessionCatalogPropertyPort, SessionPropertyRegistry, SessionPropertyType,
     sql_session_property_error_at,
 };
 use novarocks_query::sql::{session::SessionSqlState, session_admit::SessionAdmitError};
 use novarocks_query::{session_effects::SessionEffects, session_error::QueryServiceError};
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, TemporalValue, TimeZoneKey, ValueKind,
 };
@@ -35,7 +37,6 @@ use novarocks_sql::compiler::{
     prepare_required_constant,
 };
 use novarocks_sql_parser::{Span, ast};
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::{Arc, RwLock};
 
 /// Semantic input from a typed statement owner. P09 moves the original
@@ -66,7 +67,7 @@ pub(crate) struct SessionPropertyCpuInput {
     pub(crate) registry: Arc<SessionPropertyRegistry>,
     pub(crate) interpreter: Arc<crate::RequiredConstantInterpreter>,
     pub(crate) control: SqlCompileControl,
-    pub(crate) scope: WorkScope,
+    pub(crate) scope: StatementContext,
     pub(crate) window: ResultWindowAlias,
     pub(crate) catalog: Arc<RwLock<novarocks_sql::planning::catalog::PlannerMemoryCatalog>>,
     pub(crate) functions: Arc<dyn SqlFunctionCatalog>,
@@ -485,7 +486,7 @@ impl QuerySessionPreparation {
             }
             let window = owner
                 .result_window_alias()
-                .filter(|alias| alias.is_for_scope(owner.scope()))
+                .filter(|alias| alias.belongs_to(owner.scope().results()))
                 .ok_or_else(|| {
                     super::internal_error("query session CPU lacks its original retention")
                 })?;
@@ -578,7 +579,9 @@ impl QuerySessionPreparation {
                     .queue_after_session_preparation(timeout, priority)
                     .map_err(|error| match error {
                         SessionQueryAdmissionError::BindDeadline(
-                            novarocks_workload_control::WorkError::ArithmeticOverflow,
+                            novarocks_query::statement_error::StatementError::Admission(
+                                novarocks_query_admission::AdmissionError::DeadlineOverflow,
+                            ),
                         ) => super::internal_error("query deadline exceeds monotonic clock range"),
                         SessionQueryAdmissionError::BindDeadline(error)
                         | SessionQueryAdmissionError::Queue(error) => {
@@ -604,9 +607,12 @@ impl QuerySessionPreparation {
 
 fn session_query_work_error(
     owner: &novarocks_query::session_control::GovernedActionContext<'_>,
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> QueryServiceError {
-    if matches!(error, novarocks_workload_control::WorkError::Cancelled(_)) {
+    if matches!(
+        error,
+        novarocks_query::statement_error::StatementError::Cancelled(_)
+    ) {
         let view = owner.query_cancellation();
         if let Some(reason) = view.reason() {
             return novarocks_query::session_outcome::cancellation_error(reason);
@@ -614,8 +620,11 @@ fn session_query_work_error(
     }
     if matches!(
         error,
-        novarocks_workload_control::WorkError::QueryQueueFull(_)
-            | novarocks_workload_control::WorkError::NonPositiveQueryPriority
+        novarocks_query::statement_error::StatementError::Admission(
+            novarocks_query_admission::AdmissionError::QueryQueueFull(_)
+                | novarocks_query_admission::AdmissionError::Closed
+                | novarocks_query_admission::AdmissionError::NonPositiveQueryPriority
+        )
     ) {
         return novarocks_query::session_outcome::governed_statement_begin_error(
             novarocks_query::session_control::GovernedQueryStatementBeginError::Admission(error),
@@ -628,7 +637,7 @@ struct SessionPropertyEvaluation<'a> {
     interpreter: &'a crate::RequiredConstantInterpreter,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     control: &'a SqlCompileControl,
-    scope: &'a WorkScope,
+    scope: &'a StatementContext,
     window: &'a ResultWindowAlias,
     catalog: &'a RwLock<novarocks_sql::planning::catalog::PlannerMemoryCatalog>,
     functions: &'a Arc<dyn SqlFunctionCatalog>,

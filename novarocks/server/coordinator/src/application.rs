@@ -36,6 +36,7 @@ use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::api::QueryExecutionClient;
+use novarocks_query::cancellation::deadlines::StatementService;
 #[cfg(test)]
 use novarocks_query::coordination::LogicalExecutionRowsConfig;
 use novarocks_query::coordination::{
@@ -45,10 +46,7 @@ use novarocks_query::coordination::{
 #[cfg(test)]
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_query::cpu::{CoordinatorCpuExecutorOwner, DispatchExecutor, DispatchExecutorOwner};
-use novarocks_workload_control::{
-    CancellationReason, RootAdmissionHandle, WorkloadConfig, WorkloadControl,
-    WorkloadObservationHandle, WorkloadShutdownError,
-};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
@@ -212,7 +210,7 @@ impl std::error::Error for CoordinatorApplicationError {
 ///
 /// Keeping all process owners here makes startup and shutdown ownership
 /// concrete: services may clone only the narrow capabilities below, never the
-/// supervisor, Registry, workload control, or decode join handles.
+/// supervisor, Registry, statement service, or decode join handles.
 // Design: ADR-0147 (docs/adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
 struct CoordinatorExecutionRuntimeOwner {
     #[cfg(novarocks_dev_controls)]
@@ -226,10 +224,9 @@ struct CoordinatorExecutionRuntimeOwner {
     supervisor: LogicalExecutionSupervisor,
     logical_execution_client: QueryExecutionClient,
     lifecycle_diagnostics: Arc<CoordinatorLifecycleDiagnostics>,
-    workload: Option<WorkloadControl>,
+    statements: StatementService,
+    supervision_joined: bool,
     deadline_supervisor: CoordinatorWorkloadDeadlineSupervisor,
-    root_admission: RootAdmissionHandle,
-    workload_observation: WorkloadObservationHandle,
     dispatcher: DispatchExecutorOwner,
     cpu: CoordinatorCpuExecutorOwner,
     /// The original strong pool capability outlives the worker owner.
@@ -238,7 +235,7 @@ struct CoordinatorExecutionRuntimeOwner {
     /// Statements take windows through admission; closing deliveries take
     /// their separate positions here.
     #[allow(dead_code, reason = "closing deliveries acquire through this handle")]
-    result_capacity: novarocks_workload_control::ResultCapacityHandle,
+    result_capacity: novarocks_query_results::QueryResults,
     terminal_error: Option<String>,
     shutdown_complete: bool,
     statement_control_installed: bool,
@@ -259,10 +256,11 @@ struct CoordinatorQueryRuntimeConfig {
 impl CoordinatorExecutionRuntimeOwner {
     fn try_new(
         runtime: Handle,
+        coordination: &novarocks_coordination_runtime::CoordinationExecutor,
         connector_blocking_io: ConnectorBlockingIoSupervisor,
         coordinator_process_id: CoordinatorProcessId,
         supervisor_config: LogicalExecutionSupervisorConfig,
-        workload_config: WorkloadConfig,
+        workload_config: AdmissionConfig,
         capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     ) -> Result<Self, CoordinatorApplicationError> {
         let cpu_config = capacity_profile.inputs().cpu_capacity();
@@ -274,14 +272,15 @@ impl CoordinatorExecutionRuntimeOwner {
                     error,
                 )
             })?;
-        let mut workload =
-            WorkloadControl::try_new_counted(workload_config.clone()).map_err(|error| {
+        let (dispatch, notifications) = CoordinatorWorkloadDeadlineSupervisor::channel();
+        let mut statements =
+            StatementService::new(workload_config.clone(), dispatch).map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::WorkloadControlOpen,
                     error,
                 )
             })?;
-        let result_capacity = workload.owner.result_handles();
+        let result_capacity = statements.results.clone();
         let dispatcher = DispatchExecutorOwner::new();
         let mut cpu = CoordinatorCpuExecutorOwner::try_new(cpu_config).map_err(|error| {
             CoordinatorApplicationError::new(
@@ -290,7 +289,7 @@ impl CoordinatorExecutionRuntimeOwner {
             )
         })?;
         let internal_result_cpu_runtime =
-            InternalResultCpu::bind_for_composition(&mut cpu, &mut workload.owner).map_err(
+            InternalResultCpu::bind_for_composition(&mut cpu, &mut statements).map_err(
                 |error| {
                     CoordinatorApplicationError::new(
                         CoordinatorApplicationErrorKind::CoordinatorCpuOpen,
@@ -328,9 +327,7 @@ impl CoordinatorExecutionRuntimeOwner {
         let lifecycle_diagnostics = Arc::new(CoordinatorLifecycleDiagnostics::default());
         let clock: Arc<dyn novarocks_coordination_types::MonotonicClock> =
             Arc::new(novarocks_query::coordination::ProcessMonotonicClock::new());
-        let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::try_with_clock(
-            &mut workload.owner,
-            0,
+        let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::with_clock(
             // Preserve the existing cooperative yield interval for the logical
             // supervisor. It bounds work per turn only.
             NonZeroUsize::new(7).unwrap(),
@@ -341,16 +338,11 @@ impl CoordinatorExecutionRuntimeOwner {
             coordinator_process_id,
             supervisor_config,
             Arc::clone(&clock),
-        )
-        .map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::WorkloadControlOpen,
-                error,
-            )
-        })?;
+        );
         let deadline_supervisor = CoordinatorWorkloadDeadlineSupervisor::start(
-            &runtime,
-            workload.owner.deadline_expiry_handle(),
+            coordination,
+            statements.clone(),
+            notifications,
         );
         Ok(Self {
             #[cfg(novarocks_dev_controls)]
@@ -360,10 +352,10 @@ impl CoordinatorExecutionRuntimeOwner {
             supervisor,
             logical_execution_client,
             lifecycle_diagnostics,
-            workload: Some(workload.owner),
+            statements,
+            supervision_joined: false,
             deadline_supervisor,
-            root_admission: workload.root_admission,
-            workload_observation: workload.observation,
+
             dispatcher,
             cpu,
             _retained_internal_result_cpu_runtime: internal_result_cpu_runtime,
@@ -374,33 +366,17 @@ impl CoordinatorExecutionRuntimeOwner {
         })
     }
 
-    fn mark_ready(&self) -> Result<(), novarocks_workload_control::WorkError> {
+    fn mark_ready(&self) -> Result<(), novarocks_query::statement_error::StatementError> {
         if self.deadline_supervisor.has_exited() || self.supervisor.service_has_exited() {
             self.close_admission();
-            return Err(novarocks_workload_control::WorkError::Closed);
+            return Err(novarocks_query::statement_error::StatementError::Closed);
         }
-        self.workload
-            .as_ref()
-            .expect("workload owner exists until execution runtime shutdown")
-            .mark_ready()
-    }
-
-    fn close_root_admission(&self) {
-        if let Some(workload) = self.workload.as_ref() {
-            workload.close_root_admission();
-        }
+        self.statements.admission.open();
+        Ok(())
     }
 
     fn close_admission(&self) {
-        if let Some(workload) = self.workload.as_ref() {
-            workload.close_admission();
-        }
-    }
-
-    fn cancel_active_roots_at_drain_deadline(&self) -> usize {
-        self.workload.as_ref().map_or(0, |workload| {
-            workload.cancel_active_roots(CancellationReason::CoordinatorDrainDeadlineExceeded)
-        })
+        self.statements.admission.close();
     }
 
     async fn drain_workload_until(&mut self, deadline: Instant) -> Result<(), String> {
@@ -409,9 +385,7 @@ impl CoordinatorExecutionRuntimeOwner {
             return Ok(());
         }
 
-        // Once the same WC has actually drained, later executor-join retries
-        // must not classify the already requested service stop as a failure.
-        if self.workload.is_some() {
+        if !self.supervision_joined {
             let mut registry_errors = 0;
             loop {
                 trace_shutdown_stage("logical_supervisor_join_started");
@@ -454,14 +428,14 @@ impl CoordinatorExecutionRuntimeOwner {
                 }
             }
 
-            trace_shutdown_stage("workload_control_join_started");
-            self.shutdown_workload_until(deadline).await?;
-            trace_shutdown_stage("workload_control_joined");
+            self.supervision_joined = true;
         }
         trace_shutdown_stage("deadline_service_join_started");
-        self.deadline_supervisor
-            .shutdown_after_workload_drained()
+        tokio::time::timeout_at(deadline.into(), self.deadline_supervisor.shutdown())
             .await
+            .map_err(|_| {
+                "coordinator statement notification shutdown deadline exceeded".to_string()
+            })?
             .map_err(|_| "coordinator deadline service failed before actual join".to_string())?;
         trace_shutdown_stage("deadline_service_joined");
 
@@ -494,7 +468,6 @@ impl CoordinatorExecutionRuntimeOwner {
         self.supervisor.abandon_for_process_exit();
         self.dispatcher.request_shutdown_for_process_exit();
         self.cpu.request_shutdown_for_process_exit();
-        self.workload.take();
         self.shutdown_complete = true;
     }
 
@@ -508,81 +481,12 @@ impl CoordinatorExecutionRuntimeOwner {
         }
     }
 
-    async fn shutdown_workload_until(&mut self, deadline: Instant) -> Result<(), String> {
-        loop {
-            if self.deadline_supervisor.has_exited() {
-                let _ = std::future::poll_fn(|cx| self.deadline_supervisor.poll_exit(cx)).await;
-                return Err(
-                    "coordinator deadline service terminated before workload drain".to_string(),
-                );
-            }
-            let revision = self
-                .workload
-                .as_ref()
-                .expect("workload owner remains until a successful shutdown proof")
-                .progress_revision();
-            let owner = self
-                .workload
-                .take()
-                .expect("workload owner remains until a successful shutdown proof");
-            match owner.shutdown() {
-                Ok(_) => return Ok(()),
-                Err(failure) => {
-                    let (error, owner) = failure.into_parts();
-                    self.workload = Some(owner);
-                    if error == WorkloadShutdownError::AdmissionOpen {
-                        return Err(
-                            "coordinator workload admission remained open during shutdown"
-                                .to_string(),
-                        );
-                    }
-                    // `wait_progress` may resolve immediately when a
-                    // concurrent owner/control transition advanced the
-                    // revision. Check the shared deadline between shutdown
-                    // attempts as well, so a stream of immediate revisions
-                    // cannot bypass the bounded process-exit contract.
-                    if Instant::now() >= deadline {
-                        return Err(
-                            "coordinator workload shutdown deadline exceeded before drain"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-
-            tokio::task::yield_now().await;
-
-            let wait = self
-                .workload
-                .as_ref()
-                .expect("failed workload shutdown returns the exact owner")
-                .wait_progress(revision);
-            tokio::select! {
-                _ = wait => {},
-                _ = std::future::poll_fn(|cx| self.deadline_supervisor.poll_exit(cx)) => {
-                    return Err("coordinator deadline service terminated before workload drain".to_string());
-                }
-                _ = tokio::time::sleep_until(deadline.into()) => {
-                    return Err("coordinator workload shutdown deadline exceeded before drain".to_string());
-                }
-            }
-        }
-    }
-
     fn logical_execution_client(&self) -> QueryExecutionClient {
         self.logical_execution_client.clone()
     }
 
     fn lifecycle_diagnostics(&self) -> Arc<CoordinatorLifecycleDiagnostics> {
         Arc::clone(&self.lifecycle_diagnostics)
-    }
-
-    fn root_admission(&self) -> RootAdmissionHandle {
-        self.root_admission.clone()
-    }
-
-    fn workload_observation(&self) -> WorkloadObservationHandle {
-        self.workload_observation.clone()
     }
 
     fn dispatch_executor(&self) -> DispatchExecutor {
@@ -637,15 +541,19 @@ impl CoordinatorCatalogRoleRuntime {
     }
 
     pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
+        self.application.request_materialization_stop();
         if let Some(prune) = self.prune.take() {
             prune
                 .shutdown(deadline.saturating_duration_since(Instant::now()))
                 .await;
         }
-        Ok(())
+        self.application
+            .shutdown_materializations_until(deadline)
+            .await
     }
 
     pub(crate) fn request_stop_for_process_exit(&self) {
+        self.application.request_materialization_stop();
         if let Some(prune) = self.prune.as_ref() {
             prune.request_stop_for_process_exit();
         }
@@ -713,13 +621,13 @@ impl Default for CoordinatorQueryControlTimeouts {
 pub struct CoordinatorLogicalExecutionRuntimeConfig {
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     supervisor: LogicalExecutionSupervisorConfig,
-    workload: WorkloadConfig,
+    workload: AdmissionConfig,
 }
 
 impl CoordinatorLogicalExecutionRuntimeConfig {
     pub fn new(
         supervisor: LogicalExecutionSupervisorConfig,
-        workload: WorkloadConfig,
+        workload: AdmissionConfig,
         capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     ) -> Self {
         Self {
@@ -881,7 +789,7 @@ pub struct CoordinatorExecutionConfig {
     /// RPC message limits validated and frozen at coordinator startup.
     transport_budget: CoordinatorTaskTransportBudget,
     logical_execution_supervisor: LogicalExecutionSupervisorConfig,
-    workload: WorkloadConfig,
+    workload: AdmissionConfig,
     /// Connector split enumeration's bounded, server-owned initial feedback
     /// wait. This is frozen at startup and deliberately has no SQL override.
     connector_split_initial_dynamic_filter_wait_cap: Duration,
@@ -957,7 +865,7 @@ impl CoordinatorExecutionConfig {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_statement_limits(mut self, workload: WorkloadConfig) -> Self {
+    pub(crate) fn with_statement_limits(mut self, workload: AdmissionConfig) -> Self {
         self.workload = workload;
         self.try_with_empty_connector_read_profile_for_test()
             .expect("consistent statement test profile")
@@ -992,7 +900,7 @@ impl CoordinatorExecutionConfig {
     #[cfg(test)]
     pub(crate) fn try_with_empty_connector_read_profile_for_test(
         mut self,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
+    ) -> Result<Self, novarocks_query::statement_error::StatementError> {
         use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
         let inputs = CoordinatorCapacityInputs::new(self.capacity_profile.inputs().cpu_capacity());
         self.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
@@ -1262,6 +1170,7 @@ impl CoordinatorApplicationHost {
             })?;
         let execution_runtime_owner = CoordinatorExecutionRuntimeOwner::try_new(
             query_runtime,
+            &coordination,
             data_runtime.connector_blocking_io().clone(),
             coordinator_process_id,
             execution.logical_execution_supervisor,
@@ -1571,37 +1480,49 @@ impl CoordinatorApplicationHost {
     pub fn serving_snapshot_reader(&self) -> Arc<dyn CoordinatorServingSnapshotReader> {
         Arc::new(CoordinatorServingWorkloadSnapshotReader::new(
             Arc::clone(&self.serving_lifecycle),
-            self.workload_observation(),
+            self.statement_service(),
         ))
     }
 
-    /// Begins the one-way serving drain. Close governed-root admission before
-    /// publishing Draining so no new workload root can enter after the role
-    /// has started refusing statements.
-    pub fn begin_serving_drain(&self, timeout: Duration) {
-        self.execution_runtime_owner.close_root_admission();
-        self.serving_lifecycle.begin_drain(timeout);
+    pub(crate) fn begin_serving_drain_at(&self, requested: Instant, timeout: Duration) {
+        self.serving_lifecycle.business().close_client_claims();
+        self.execution_runtime_owner.close_admission();
+        let started = std::time::SystemTime::now() - requested.elapsed();
+        self.serving_lifecycle
+            .admission()
+            .begin_drain_at(started, timeout);
     }
 
-    /// Closes ordinary roots before exposing final teardown, including when
+    /// Close client claims and grants before publishing Draining.
+    pub fn begin_serving_drain(&self, timeout: Duration) {
+        self.begin_serving_drain_at(Instant::now(), timeout);
+    }
+
+    /// Closes statement admission before exposing final teardown, including when
     /// startup stops before the public serving cut has ever opened.
     pub(crate) fn mark_serving_stopping(&self) {
-        self.execution_runtime_owner.close_root_admission();
+        if let Some(process) = &self.executions {
+            process.running.stop_accepting();
+        }
+        self.execution_runtime_owner.close_admission();
         if let Some(manager) = &self.memory_manager {
             manager.stop();
         }
         self.serving_lifecycle.mark_stopping();
     }
 
-    /// Requests drain-deadline cancellation through the sole governed
-    /// workload authority. The serving lifecycle observes the transition but
-    /// never owns a business root or cancellation bridge.
-    pub fn cancel_governed_work_at_drain_deadline(&self) -> usize {
-        self.execution_runtime_owner
-            .cancel_active_roots_at_drain_deadline()
+    pub(crate) fn cancel_statements_at(&self, reason: CancellationReason, cut: Instant) -> usize {
+        let deadline = reason == CancellationReason::CoordinatorDrainDeadlineExceeded;
+        let won = self
+            .execution_runtime_owner
+            .statements
+            .cancel_at(reason, cut.into());
+        if deadline {
+            self.serving_lifecycle.count_drain_cancellations(won);
+        }
+        won
     }
 
-    /// Pure level observation; original joins and causes stay with their owners.
     pub(crate) fn workload_progress_has_failed(&self) -> bool {
         self.memory_manager
             .as_ref()
@@ -1676,6 +1597,8 @@ impl CoordinatorApplicationHost {
     #[cfg(test)]
     pub(crate) fn install_statement_control_for_test(&mut self) {
         let owner = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
+        self.serving_lifecycle
+            .install_business(&owner, self.execution_process().running.clone());
         self.install_statement_control(
             novarocks_query::session_control::QueryControlService::new(owner)
                 .with_reclaimer(self.execution_process().reaper.clone()),
@@ -1896,22 +1819,8 @@ impl CoordinatorApplicationHost {
         )) as Arc<dyn LogicalExecutionLauncher>
     }
 
-    #[allow(
-        dead_code,
-        reason = "Product integrations consume this governed root admission handle."
-    )]
-    pub(crate) fn workload_root_admission(&self) -> RootAdmissionHandle {
-        self.execution_runtime_owner.root_admission()
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Management integrations consume this read-only observation handle."
-    )]
-    /// Read-only governed-root observation consumed by the Server role runner
-    /// while it drains admitted Coordinator work.
-    pub fn workload_observation(&self) -> WorkloadObservationHandle {
-        self.execution_runtime_owner.workload_observation()
+    pub(crate) fn statement_service(&self) -> StatementService {
+        self.execution_runtime_owner.statements.clone()
     }
 
     pub(crate) fn worker_membership_ingress(&self) -> Arc<CoordinatorNodeManager> {
@@ -2175,7 +2084,6 @@ mod tests {
 
     use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
     use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
-    use novarocks_workload_control::{WorkClass, WorkRequest};
 
     use super::{
         CoordinatorApplicationHost, CoordinatorExecutionConfig, CoordinatorExecutionRuntimeOwner,
@@ -2190,13 +2098,15 @@ mod tests {
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ));
-        let mut workload = novarocks_workload_control::WorkloadControl::try_new_counted(
+        let (dispatch, receiver) = super::CoordinatorWorkloadDeadlineSupervisor::channel();
+        let mut workload = novarocks_query::cancellation::deadlines::StatementService::new(
             crate::workload::original_owner_test_workload(),
+            dispatch,
         )
         .unwrap();
         let mut cpu = crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
             profile.inputs().cpu_capacity(),
-            &mut workload.owner,
+            &mut workload,
         )
         .unwrap();
         profile
@@ -2206,21 +2116,22 @@ mod tests {
             )
             .unwrap();
         let mut supervisor = super::CoordinatorWorkloadDeadlineSupervisor::start(
-            &tokio::runtime::Handle::current(),
-            workload.owner.deadline_expiry_handle(),
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
+            workload,
+            receiver,
         );
-        workload.owner.close_admission();
-        assert!(workload.owner.shutdown().is_ok());
         // Cancel a borrowed wait after requesting stop; the same owner still
         // holds its original join until the subsequent actual join.
-        let mut first = Box::pin(supervisor.shutdown_after_workload_drained());
+        let mut first = Box::pin(supervisor.shutdown());
         let was_pending = std::future::poll_fn(|cx| {
             std::task::Poll::Ready(std::future::Future::poll(first.as_mut(), cx).is_pending())
         })
         .await;
         drop(first);
-        let joined = supervisor.shutdown_after_workload_drained().await;
-        let retried = supervisor.shutdown_after_workload_drained().await;
+        let joined = supervisor.shutdown().await;
+        let retried = supervisor.shutdown().await;
         let deadline = Instant::now() + Duration::from_secs(1);
         let cpu_exit = cpu.shutdown_until(deadline).await;
         // Observe all original exits before assertions can unwind the fixture.
@@ -2231,49 +2142,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execution_runtime_shutdown_deadline_retains_the_same_workload_owner_for_retry() {
-        let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
-            tokio::runtime::Handle::current(),
-            ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            LogicalExecutionSupervisorConfig::new(
-                std::time::Duration::from_secs(60),
-                novarocks_execution_types::OperationWaitCaps::DEFAULT,
-                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
-            ),
-            crate::workload::original_owner_test_workload(),
-            super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                CoordinatorCpuExecutorConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
-                ),
-            ),
+    async fn deadlines_and_other_notifications_progress_while_one_callback_is_blocked() {
+        use super::CoordinatorWorkloadDeadlineSupervisor as Supervisor;
+        use novarocks_query_admission::CancellationReason;
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Wake, Waker};
+        struct Block(
+            Mutex<
+                Option<(
+                    tokio::sync::oneshot::Sender<()>,
+                    std::sync::mpsc::Receiver<()>,
+                )>,
+            >,
+        );
+        impl Wake for Block {
+            fn wake(self: Arc<Self>) {
+                let (entered, release) = self.0.lock().unwrap().take().unwrap();
+                let _ = entered.send(());
+                let _ = release.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        struct Panic(tokio::sync::Notify);
+        impl Wake for Panic {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+                panic!("controlled notification panic")
+            }
+        }
+        let (dispatch, receiver) = Supervisor::channel();
+        let statements = novarocks_query::cancellation::deadlines::StatementService::new(
+            Default::default(),
+            dispatch,
         )
-        .expect("execution runtime opens");
-        runtime.mark_ready().expect("workload authority ready");
-        let work = runtime
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("root work admitted");
-
-        let error = runtime
-            .shutdown_until(Instant::now() + Duration::from_millis(20))
-            .await
-            .expect_err("live work must keep the owner graph open");
-        assert!(error.contains("workload shutdown deadline exceeded"));
-
-        work.owner.complete();
-        work.business.release();
-        runtime
-            .shutdown_until(Instant::now() + Duration::from_secs(1))
-            .await
-            .expect("retry converges the exact retained owner graph");
+        .unwrap();
+        let mut supervisor = Supervisor::start(
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
+            statements.clone(),
+            receiver,
+        );
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let blocked = Waker::from(Arc::new(Block(Mutex::new(Some((entered, held))))));
+        let panic = Arc::new(Panic(tokio::sync::Notify::new()));
+        let failing = Waker::from(panic.clone());
+        let one = statements.statement(None);
+        let view = one.cancellation();
+        let mut first = Box::pin(view.cancelled());
+        let mut second = Box::pin(view.cancelled());
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(&blocked))
+                .is_pending()
+        );
+        assert!(
+            second
+                .as_mut()
+                .poll(&mut Context::from_waker(&failing))
+                .is_pending()
+        );
+        one.cancel(CancellationReason::Requested);
+        waiting.await.unwrap();
+        panic.0.notified().await;
+        let two = statements.statement(Some(
+            tokio::time::Instant::now() + Duration::from_millis(25),
+        ));
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(1), two.cancellation().cancelled()).await;
+        let pending = tokio::time::timeout(Duration::from_millis(20), supervisor.shutdown()).await;
+        release.send(()).unwrap();
+        supervisor.shutdown().await.unwrap();
+        assert_eq!(outcome.unwrap(), CancellationReason::DeadlineExceeded);
+        assert!(pending.is_err());
     }
 
     #[tokio::test]
     async fn execution_runtime_supervises_admitted_statement_deadlines() {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
@@ -2291,30 +2242,27 @@ mod tests {
         )
         .expect("execution runtime opens");
         runtime.mark_ready().expect("workload authority ready");
-        let mut request = WorkRequest::new(WorkClass::Query);
-        request.deadline = Some(tokio::time::Instant::from_std(
-            Instant::now() + Duration::from_millis(20),
+        let work = runtime.statements.statement(Some(
+            tokio::time::Instant::now() + Duration::from_millis(20),
         ));
-        let work = runtime
-            .root_admission()
-            .try_begin_root(request)
-            .expect("deadline-bound root work admitted");
-        let cancellation = work
-            .owner
-            .scope()
-            .cancellation()
-            .expect("root cancellation view");
+        work.submit(
+            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            None,
+        )
+        .unwrap()
+        .await
+        .unwrap();
+        let cancellation = work.cancellation();
 
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), cancellation.cancelled())
                 .await
                 .expect("role deadline supervisor delivers cancellation"),
-            novarocks_workload_control::CancellationReason::DeadlineExceeded
+            novarocks_query_admission::CancellationReason::DeadlineExceeded
         );
 
         drop(cancellation);
-        work.owner.complete();
-        work.business.release();
+        work.settle();
         runtime
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
@@ -2325,6 +2273,9 @@ mod tests {
     async fn execution_runtime_shutdown_consumes_terminal_control_notifications() {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
@@ -2342,14 +2293,9 @@ mod tests {
         )
         .expect("execution runtime opens");
         runtime.mark_ready().expect("workload authority ready");
-        let work = runtime
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("root work admitted");
-        work.owner
-            .cancel(novarocks_workload_control::CancellationReason::Requested);
-        work.owner.complete();
-        work.business.release();
+        let work = runtime.statements.test_query().statement;
+        work.cancel(novarocks_query_admission::CancellationReason::Requested);
+        work.settle();
 
         runtime
             .shutdown_until(Instant::now() + Duration::from_secs(1))
@@ -2399,14 +2345,10 @@ mod tests {
         let mut host = blocking_test_host().await;
         let (root, window) = host
             .execution_runtime_owner
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                novarocks_workload_control::ResultWindowClass::Internal,
-            )
-            .unwrap();
+            .statements
+            .test_window(novarocks_query_results::ResultWindowClass::Internal);
         let responsibility =
-            ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+            ConnectorBlockingIoResponsibility::admit(&root.statement, &window.retain_alias())
                 .unwrap();
         let (release, held) = std::sync::mpsc::channel();
         let (started, entered) = tokio::sync::oneshot::channel();
@@ -2427,14 +2369,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
         drop(window);
         let first = host
             .shutdown_until(Instant::now() + Duration::from_millis(40))
             .await;
         let remained_held = exited.is_empty();
-        let retained = host.execution_runtime_owner.workload_observation.snapshot();
+        let retained = host.execution_runtime_owner.statements.results.snapshot();
         release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(1), exited)
             .await
@@ -2445,15 +2386,15 @@ mod tests {
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await;
         assert!(first.is_err() && remained_held);
-        assert_eq!(retained.root_responsibilities, 1);
-        assert_eq!(retained.result_windows.held_positions, [0, 0, 1, 0]);
+        assert_eq!(retained.held_positions, [0, 0, 1, 0]);
         retry.expect("same Host drains after original join");
-        assert!(
+        assert_eq!(
             host.execution_runtime_owner
-                .workload_observation
+                .statements
+                .results
                 .snapshot()
-                .scopes
-                .is_empty()
+                .held_positions,
+            [0; 4]
         );
     }
 

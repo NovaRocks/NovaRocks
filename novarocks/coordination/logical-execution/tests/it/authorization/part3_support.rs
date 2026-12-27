@@ -26,9 +26,8 @@ pub(crate) fn started() -> Fixture {
 pub(crate) fn no_finish(f: &Fixture) {
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Governance(
-            GovernanceEffect::ResolveObligation { .. } | GovernanceEffect::CompleteWorkOwner
-        ) | LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
+            | LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
     )));
     assert!(!f.core.facts().protocol_join_ready());
 }

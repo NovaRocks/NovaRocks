@@ -188,7 +188,7 @@ impl MetadataProductPreparation {
     fn bind_metadata_cpu(
         &self,
         io: &super::io_admission::MetadataIoAdmission,
-    ) -> Result<MetadataCpu, novarocks_workload_control::WorkError> {
+    ) -> Result<MetadataCpu, novarocks_query::statement_error::StatementError> {
         let runtime = self.kernel.rewrite_runtime()?;
         let capacity = io.root_capacity()?;
         let wake = Arc::new(MetadataCpuWake::default());
@@ -383,11 +383,11 @@ impl MaintenanceCommandCall {
             })
     }
 
-    /// Only the original registered Source borrows its stable WorkOwner.
+    /// Only the original registered Source borrows its stable StatementContext.
     /// A cancelled UI never owns this sole owner, Product F, or request table.
     pub fn poll_result(
         &mut self,
-        owner: &novarocks_workload_control::WorkOwner,
+        owner: &novarocks_query::cancellation::deadlines::StatementContext,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<
         Result<MaintenanceStatementResult, novarocks_table_maintenance::runtime::TerminalError>,
@@ -657,7 +657,7 @@ mod original_producer_tests {
 }
 
 fn io_terminal_error(
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> novarocks_table_maintenance::runtime::TerminalError {
     use novarocks_failure_types::FailureProjection;
     novarocks_table_maintenance::runtime::TerminalError::from(format!(

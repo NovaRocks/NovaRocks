@@ -38,12 +38,13 @@ use novarocks_mv::{
     ports::{MvConnectorFailure, MvConnectorFailureKind},
     product::MvTarget,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
+use novarocks_query_results::ResultWindowAlias;
 pub(crate) use public_drop::{
     observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
 };
@@ -75,7 +76,7 @@ pub(super) struct ControlSource {
     request: MvControlRequest,
     target: MvTarget,
     operation: uuid::Uuid,
-    root: WorkScope,
+    root: StatementContext,
     window: ResultWindowAlias,
     cpu: InternalResultCpu,
     runtime: tokio::runtime::Handle,
@@ -84,7 +85,7 @@ pub(super) struct ControlSource {
     result_purge: CatalogCall,
     state_drop: CatalogCall,
     comment_carry: CatalogCall,
-    business_refusal: OnceLock<novarocks_workload_control::WorkError>,
+    business_refusal: OnceLock<novarocks_query::statement_error::StatementError>,
 }
 struct Body {
     input: Arc<CommandInput>,
@@ -194,7 +195,7 @@ impl ControlSource {
         input: Arc<CommandInput>,
         request: MvControlRequest,
         context: ConnectorRequestContext,
-        root: WorkScope,
+        root: StatementContext,
         window: ResultWindowAlias,
         cancel: QueryCancellationView,
         wake: Arc<MvWake>,
@@ -259,7 +260,10 @@ impl ControlSource {
             body: Some(body),
         }
     }
-    pub(super) fn receive_business_refusal(&self, error: novarocks_workload_control::WorkError) {
+    pub(super) fn receive_business_refusal(
+        &self,
+        error: novarocks_query::statement_error::StatementError,
+    ) {
         let _ = self.business_refusal.set(error);
     }
     fn check_business_refusal(&self) -> Result<(), MvConnectorFailure> {

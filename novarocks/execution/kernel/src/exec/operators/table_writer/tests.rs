@@ -3266,13 +3266,10 @@ fn a_finished_writer_leaves_only_after_its_actor_returns() {
     let actor = runtime_state
         .sink_io_executor()
         .expect("sink-I/O executor")
-        .spawn(
-            &crate::runtime::execution_services::test_io_control(),
-            async move {
-                let permit = actor_gate.acquire().await.expect("actor exit gate");
-                permit.forget();
-            },
-        )
+        .spawn_task_actor(&runtime_state.error_state(), None, None, || async move {
+            let permit = actor_gate.acquire().await.expect("actor exit gate");
+            permit.forget();
+        })
         .expect("admit the original test actor");
     writer
         .kernel_for_test_mut()

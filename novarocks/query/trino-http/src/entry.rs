@@ -29,7 +29,7 @@ use novarocks_query::{
     query_control::{ClientQueryRegistration, ClientQueryText},
     session_effects::SessionEffects,
 };
-use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
+use novarocks_query_results::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -42,7 +42,7 @@ pub(crate) struct QueryResultsResponse {
     pub(crate) status: StatusCode,
     // A response body may outlive acknowledgement and must retain the original window.
     pub(crate) _window: Option<ResultWindowAlias>,
-    pub(crate) wire: Option<novarocks_workload_control::ResponseBytes>,
+    pub(crate) wire: Option<novarocks_query_results::ResponseBytes>,
 }
 pub(crate) struct StreamProgress {
     pub(crate) decision: Arc<novarocks_query::cancellation::StatementDecision>,
@@ -65,6 +65,13 @@ pub(crate) struct Production {
     pub(crate) update_count: Option<u64>,
 }
 impl Production {
+    /// An available prefix, or the last partial page once the producer ended.
+    pub(crate) fn data_ready(&self) -> bool {
+        self.pipeline
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.ready() || (!self.producing() && pipeline.has_rows()))
+    }
+
     pub(crate) fn stream_failed(&self) -> bool {
         self.stream
             .as_ref()
@@ -182,8 +189,7 @@ pub(crate) struct QueryEntry {
     pub(crate) delivery_panic:
         Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
     pub(crate) progress: Arc<Notify>,
-    pub(crate) touched: Mutex<Instant>,
-    pub(crate) long_polls: std::sync::atomic::AtomicUsize,
+    pub(crate) delivery: Mutex<crate::delivery::Delivery>,
     pub(crate) created: Instant,
     pub(crate) started: Mutex<Option<Instant>>,
     pub(crate) command: watch::Sender<Option<Disposition>>,
@@ -243,10 +249,5 @@ impl QueryEntry {
             .external_effect
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub(crate) fn touch(&self) {
-        *self.touched.lock().expect("query request clock") = Instant::now();
-        self.requests.notify_one();
     }
 }

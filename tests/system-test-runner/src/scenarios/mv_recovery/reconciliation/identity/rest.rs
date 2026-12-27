@@ -88,7 +88,11 @@ impl Java {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
             root: fixture.rest_uri().trim_end_matches('/').into(),
-            warehouse: fixture.rest_fixture().endpoints().rest_mv_warehouse.clone(),
+            warehouse: fixture
+                .rest_fixture()?
+                .endpoints()
+                .rest_mv_warehouse
+                .clone(),
             deadline: context.deadline(),
             trace: fs::File::create_new(context.scenario_root().join("identity-java.jsonl"))?,
         })

@@ -736,7 +736,7 @@ struct TrinoSetupPeer {
 #[cfg(unix)]
 impl TrinoSetupPeer {
     fn start() -> Self {
-        Self::start_with_management("200 OK", 7, Some(SETUP_PROCESS_ID))
+        Self::start_with_management("200 OK", 8, Some(SETUP_PROCESS_ID))
     }
 
     fn start_with_management(
@@ -1151,13 +1151,13 @@ fn external_coordinator_proof_rechecks_the_process_on_the_same_endpoint() {
     for (status, version, process_id, diagnostic) in [
         (
             "403 Forbidden",
-            7,
+            8,
             Some(SETUP_PROCESS_ID),
             "returned HTTP 403",
         ),
         ("200 OK", 5, Some(SETUP_PROCESS_ID), "schema"),
         ("200 OK", 6, Some(SETUP_PROCESS_ID), "schema"),
-        ("200 OK", 7, None, "omitted coordinator process_id"),
+        ("200 OK", 8, None, "omitted coordinator process_id"),
     ] {
         let peer = TrinoSetupPeer::start_with_management(status, version, process_id);
         let proof = load(peer.port, SETUP_PROCESS_ID);

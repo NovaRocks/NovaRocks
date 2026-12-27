@@ -26,6 +26,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::{CatalogTableReadBinding, CommandContext, CommandError, StatementBackendHealthFailure},
     cancellation::QueryCancellationView,
@@ -33,7 +34,6 @@ use novarocks_query::{
     session_error::QueryServiceError,
     session_outcome::{cancellation_error, governed_cancellation_error},
 };
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -55,7 +55,7 @@ pub(crate) struct TableExistsSource {
     bootstrapped: bool,
     call: Option<Call>,
     outcome: Option<Result<bool, QueryServiceError>>,
-    progress_failure: Option<WorkError>,
+    progress_failure: Option<StatementError>,
     delivered: bool,
     in_foreign: bool,
     health: Option<StatementBackendHealthFailure>,
@@ -69,11 +69,11 @@ impl TableExistsSource {
     ) -> Result<Self, QueryServiceError> {
         if !command
             .result_window_alias()
-            .is_some_and(|window| window.is_for_scope(command.scope()))
+            .is_some_and(|window| window.belongs_to(command.scope().results()))
             || command.connector_context().io_admission().is_some()
             || command.connector_context().metadata_cpu().is_some()
         {
-            return Err(work(WorkError::Conflict));
+            return Err(work(StatementError::Conflict));
         }
         Ok(Self {
             binding,
@@ -108,7 +108,7 @@ impl TableExistsSource {
                 self.in_foreign.then(|| {
                     unproven(
                         "table existence source exit is unproven",
-                        WorkError::Conflict,
+                        StatementError::Conflict,
                     )
                 })
             })
@@ -136,8 +136,8 @@ impl TableExistsSource {
         let original = owner
             .execution_owner_slot()
             .as_ref()
-            .filter(|original| original.is_for_scope(self.command.scope()))
-            .ok_or_else(|| work(WorkError::Conflict))?;
+            .filter(|original| original.same_statement(self.command.scope()))
+            .ok_or_else(|| work(StatementError::Conflict))?;
         let dependencies = self
             .binding
             .planning()
@@ -203,7 +203,7 @@ impl TableExistsSource {
                 owner
                     .execution_owner_slot()
                     .as_ref()
-                    .ok_or(WorkError::Conflict)
+                    .ok_or(StatementError::Conflict)
                     .and_then(|original| io.poll_progress(original, cx))
             };
             self.in_foreign = false;
@@ -300,7 +300,7 @@ impl TableExistsSource {
     }
 }
 
-fn work(error: WorkError) -> QueryServiceError {
+fn work(error: StatementError) -> QueryServiceError {
     product_command_service_error(CommandError::from_failure_cause(SharedFailureCause::new(
         error,
     )))
@@ -308,6 +308,6 @@ fn work(error: WorkError) -> QueryServiceError {
 fn connector(error: ConnectorError) -> QueryServiceError {
     product_command_service_error(command_error_from_connector(error))
 }
-fn unproven(message: &'static str, error: WorkError) -> StatementBackendHealthFailure {
+fn unproven(message: &'static str, error: StatementError) -> StatementBackendHealthFailure {
     StatementBackendHealthFailure::actual_exit_unproven(message, Arc::new(error))
 }

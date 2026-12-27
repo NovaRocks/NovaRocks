@@ -135,8 +135,8 @@ fn verify_original_scope(
     let command_window = command
         .result_window_alias()
         .ok_or_else(|| internal("table property CPU has no original command window"))?;
-    if !context.window.is_for_scope(&context.scope)
-        || !context.window.is_for_scope(command.scope())
+    if !context.window.belongs_to(context.scope.results())
+        || !context.window.belongs_to(command.scope().results())
         || !context.window.shares_capacity_with(&command_window)
     {
         return Err(internal(

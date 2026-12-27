@@ -1323,7 +1323,7 @@ impl CoordinatorPlanningCpuSource {
             return Ok(Err(crate::system_tables::control_error(
                 novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(
-                        novarocks_workload_control::WorkError::Conflict,
+                        novarocks_query::statement_error::StatementError::Conflict,
                     ),
                 ),
             )));
@@ -1381,7 +1381,7 @@ impl CoordinatorPlanningCpuSource {
             return Ok(Err(crate::system_tables::control_error(
                 novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(
-                        novarocks_workload_control::WorkError::Conflict,
+                        novarocks_query::statement_error::StatementError::Conflict,
                     ),
                 ),
             )));

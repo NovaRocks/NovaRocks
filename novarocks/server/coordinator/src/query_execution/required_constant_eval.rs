@@ -36,6 +36,8 @@ use novarocks_functions::{
     ConstantValidation, ConstantValue, KernelDiagnostic, KernelFailure, PureEngineFunctionCatalog,
     ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionArgumentType,
     PureCompileControl, ValueSchemaCreationFactory, ValueSchemaCreationScope,
@@ -43,13 +45,12 @@ use novarocks_scalar_types::{
 use novarocks_sql::compiler::{
     PackageSemanticsError, PreparedRequiredConstant, SqlConstantEvaluationError,
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::{fmt, sync::Arc};
 
 mod resources;
 
 pub(super) fn work_error_to_compile(
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> novarocks_sql::compiler::SqlCompileError {
     novarocks_sql::compiler::SqlCompileError::from(CompileControlError::Source(
         novarocks_failure_types::SharedFailureCause::new(error),
@@ -85,7 +86,7 @@ impl RequiredConstantInterpreter {
     pub fn evaluate(
         &self,
         prepared: PreparedRequiredConstant,
-        root: &WorkScope,
+        root: &StatementContext,
         window: &ResultWindowAlias,
     ) -> Result<ConstantValue, SqlConstantEvaluationError> {
         self.evaluate_prepared(&prepared, root, window)
@@ -94,7 +95,7 @@ impl RequiredConstantInterpreter {
     pub(crate) fn evaluate_prepared(
         &self,
         prepared: &PreparedRequiredConstant,
-        root: &WorkScope,
+        root: &StatementContext,
         window: &ResultWindowAlias,
     ) -> Result<ConstantValue, SqlConstantEvaluationError> {
         let control = prepared.control();
@@ -107,9 +108,9 @@ impl RequiredConstantInterpreter {
         if let Some(original) = prepared.original_value() {
             // SQL retained this already-admitted selected value and applied no
             // conversion. Borrowing it does not construct a new backing.
-            if !window.is_for_scope(root) {
+            if !window.belongs_to(root.results()) {
                 return Err(SqlConstantEvaluationError::from_domain(
-                    novarocks_workload_control::WorkError::ForeignAuthority,
+                    novarocks_query::statement_error::StatementError::Conflict,
                 ));
             }
             root.check()

@@ -163,7 +163,7 @@ impl LogicalOwnerFailureObserver {
                     return;
                 }
                 // A prior unproven return already detached this source.
-                // Continue in the original credentialed role job, uncounted.
+                // Continue in the original supervised role job, uncounted.
                 work.await
             }
         };
@@ -398,7 +398,7 @@ impl BackendExecutor {
     }
 
     /// Inspect only retained original rows. This linear snapshot belongs in the
-    /// credentialed cleanup job, never the bounded actor/Source poller. It does
+    /// supervised cleanup job, never the bounded actor/Source poller. It does
     /// not wait for a borrowed Backend owner or infer any missing owner exited.
     pub fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
         let storage = self.lock();

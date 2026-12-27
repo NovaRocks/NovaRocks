@@ -121,7 +121,7 @@ async fn an_input_dies_on_the_call_thread_and_keeps_its_window_until_then() {
     let (mut executors, io) = original_executors(tokio::runtime::Handle::current());
     let (control, root, window) = admitted();
     let responsibility =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+        ConnectorBlockingIoResponsibility::admit(&root.statement.clone(), &window.retain_alias())
             .unwrap();
     let (entered, destructor) = mpsc::channel();
     let (release, released) = mpsc::channel();
@@ -130,20 +130,16 @@ async fn an_input_dies_on_the_call_thread_and_keeps_its_window_until_then() {
         release: released,
     };
     let mut job = io.start(&mut Some((slow, responsibility)), drop).unwrap();
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
     assert_ne!(destructor.recv_timeout(LIMIT).unwrap(), current().id());
-    assert_eq!(
-        control.snapshot().result_windows.held_positions,
-        [0, 0, 1, 0]
-    );
+    assert_eq!(control.results.snapshot().held_positions, [0, 0, 1, 0]);
     assert!(waiting(&mut job));
     release.send(()).unwrap();
     job.finish().await.unwrap();
-    assert!(control.snapshot().scopes.is_empty());
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    control.admission.close();
+    control.assert_idle();
     executors.shutdown().await;
 }
 

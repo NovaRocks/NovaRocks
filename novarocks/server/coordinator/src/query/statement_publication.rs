@@ -564,7 +564,7 @@ mod tests {
         drop(publication);
         drop(fixture);
         drop(binding);
-        root.owner.complete();
+        root.statement.settle();
     }
     #[test]
     fn actual_needed_ready_returns_before_gc_and_same_publication_retires_later() {
@@ -867,7 +867,7 @@ mod tests {
             );
             assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
             drop(binding);
-            root.owner.complete();
+            root.statement.settle();
         }
     }
 }

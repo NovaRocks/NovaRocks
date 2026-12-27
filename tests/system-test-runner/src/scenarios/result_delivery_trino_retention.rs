@@ -375,41 +375,39 @@ impl Scenario for RetainedRoot {
                 .handle()
                 .drain_query_lifecycle_statement_binding(observation, deadline)
         });
-        let accepted_end_ack = if self.mode == ProtocolMode::MinimumNewRow && verified.is_ok() {
+        let release = if self.mode == ProtocolMode::MinimumNewRow && verified.is_ok() {
             (|| -> Result<()> {
-                use novarocks_observation_markers::ROOT_ACK_ACCEPTED;
+                use novarocks_observation_markers::{
+                    NODE_EXECUTION_RELEASE_APPLIED, ROOT_ACK_ACCEPTED,
+                };
                 let identity = released
                     .as_ref()
                     .context("original Root identity is absent")?;
                 let log = context
                     .handle()
                     .be_stdout_contents(identity.backend_index, 2 * 1024 * 1024)?;
-                let identity_field = format!("root={}", identity.root);
-                let attempt_field = format!(
-                    "attempt={}",
-                    identity.root.query_execution_id().attempt_id().get()
+                let execution = identity.root.query_execution_id();
+                let release = format!(
+                    "{NODE_EXECUTION_RELEASE_APPLIED} execution_id={}:{}:{} coordinator={} backend={}",
+                    execution.query_id().high(),
+                    execution.query_id().low(),
+                    execution.attempt_id().get(),
+                    identity.caller,
+                    identity.root.worker_process_id(),
                 );
-                let receipt = log
-                    .lines()
-                    .find(|line| {
-                        line.contains(ROOT_ACK_ACCEPTED)
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == identity_field)
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == attempt_field)
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == "requested=3")
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == "accepted_consumed=3")
-                    })
-                    .context(
-                        "original BE did not accept the Coordinator ACK for the observed End",
-                    )?;
-                evidence["accepted_end_ack"] = json!(receipt);
+                ensure!(
+                    log.lines().any(|line| line == release),
+                    "original BE did not apply Release for the observed execution"
+                );
+                evidence["node_release"] = json!(release);
+                // Release may seal the channel before the final ACK arrives.
+                // FinalAckInterference checks acceptance and replay on a held Root.
+                let receipt = format!(
+                    "{ROOT_ACK_ACCEPTED} root={} attempt={} requested=3 accepted_consumed=3",
+                    identity.root,
+                    execution.attempt_id().get(),
+                );
+                evidence["accepted_end_ack"] = json!(log.lines().find(|line| *line == receipt));
                 Ok(())
             })()
         } else {
@@ -425,7 +423,7 @@ impl Scenario for RetainedRoot {
         let proxy = control.observation();
         evidence["proxy_after_shutdown"] = serde_json::to_value(&proxy)?;
         let owners = check_joined_proxy(&proxy, self.mode);
-        let owners = combine(combine(owners, before_serialized), accepted_end_ack);
+        let owners = combine(combine(owners, before_serialized), release);
         let recorded = write(context, &evidence);
         let result = combine(
             combine(
@@ -587,6 +585,12 @@ fn check_joined_proxy(proxy: &RootReplyFaultObservation, mode: ProtocolMode) -> 
             && proxy.joined_connections > 0,
         "original proxy listener/child/connection/byte owners did not join cleanly"
     );
+    if mode == ProtocolMode::MinimumNewRow {
+        ensure!(
+            proxy.target_last_ack_consumed == Some(3),
+            "original Coordinator did not send an ACK-only request for End 3"
+        );
+    }
     if mode == ProtocolMode::FinalAckInterference {
         ensure!(
             proxy.target_consumed_positive_requests == 0,

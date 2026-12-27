@@ -18,9 +18,9 @@
 //! Original root read bindings, typed failures and producer-exit cuts.
 
 use crate::api::{BoundedRootReadPort, QueryExecutionError};
+use crate::statement_error::StatementError;
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::TaskIdentity;
-use novarocks_workload_control::WorkError;
 use std::sync::Arc;
 
 /// Typed adapter failure, its original failure class and whether the same
@@ -66,7 +66,7 @@ impl RootResultFetchFailure {
 pub struct RootRelayBinding {
     pub port: Arc<dyn BoundedRootReadPort>,
     pub frontier: super::RootRelayFrontier,
-    pub window: novarocks_workload_control::ResultWindowAlias,
+    pub window: novarocks_query_results::ResultWindowAlias,
     pub max_wait: std::time::Duration,
     /// How long consecutive transient read failures may last.
     pub error_window: std::time::Duration,
@@ -80,7 +80,7 @@ pub struct StreamedRowsComputedCut {
     source: crate::admitted_query_context::StreamedComputationCutHandle,
     _activation: novarocks_coordination_types::AttemptActivationIdentity,
     _root: TaskIdentity,
-    sealing: Result<(), WorkError>,
+    sealing: Result<(), StatementError>,
 }
 impl StreamedRowsComputedCut {
     pub(crate) fn new(
@@ -103,7 +103,7 @@ impl StreamedRowsComputedCut {
     ) -> bool {
         self.source.same_source(source)
     }
-    pub async fn retire_after_pump_exit(self) -> Result<(), WorkError> {
+    pub async fn retire_after_pump_exit(self) -> Result<(), StatementError> {
         self.sealing.clone()?;
         let source = self.source.clone();
         source.retire_after_pump_exit(self).await

@@ -674,18 +674,15 @@ mod tests {
         );
         let state = RuntimeState::for_local_execution(None, None, None, None, Some(runtime));
         let exec = state.sink_io_executor().expect("sink_io executor");
+        let (tx, rx) = std::sync::mpsc::channel();
         let handle = exec
-            .spawn(
-                &crate::runtime::execution_services::test_io_control(),
-                async {
-                    std::thread::current()
-                        .name()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default()
-                },
-            )
+            .spawn_task_actor(&state.error_state(), None, None, || async move {
+                tx.send(std::thread::current().name().unwrap_or_default().to_owned())
+                    .unwrap();
+            })
             .unwrap();
-        let name = futures::executor::block_on(handle).expect("join");
+        futures::executor::block_on(handle).expect("join");
+        let name = rx.recv().unwrap();
         assert!(
             name.contains("novarocks-sink-io"),
             "sink_io task ran on unexpected thread: {name}"

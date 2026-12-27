@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Loopback transport fault for the actual MinIO signed write. The selected
+//! Loopback transport fault for the actual signed object write. The selected
 //! successful operation exits upstream before its downstream connection is
 //! dropped, so any retry or HTTP refusal still belongs to the real clients.
 
@@ -241,6 +241,7 @@ struct Observations {
 
 struct Shared {
     upstream: Url,
+    oss_bucket: Option<String>,
     client: Client,
     observations: Mutex<Observations>,
 }
@@ -266,12 +267,32 @@ impl S3WriteFault {
                 && upstream.fragment().is_none(),
             "S3 write proxy requires the original loopback HTTP endpoint"
         );
+        Self::bind(upstream, None, timeout)
+    }
+
+    /// The original role signs virtual-host requests. Only the loopback hop
+    /// uses HTTP. Forward the original authority and target over HTTPS.
+    pub fn start_oss(bucket: &str, region: &str, timeout: Duration) -> Result<Self> {
+        ensure!(
+            [bucket, region].iter().all(|s| !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+            "invalid OSS bucket or region"
+        );
+        let origin = Url::parse(&format!(
+            "https://{bucket}.oss-{region}-internal.aliyuncs.com"
+        ))?;
+        Self::bind(origin, Some(bucket.to_owned()), timeout)
+    }
+
+    fn bind(upstream: Url, oss_bucket: Option<String>, timeout: Duration) -> Result<Self> {
         ensure!(
             !timeout.is_zero(),
             "S3 write proxy requires a positive timeout"
         );
         let shared = Arc::new(Shared {
             upstream,
+            oss_bucket,
             client: Client::builder()
                 .http1_only()
                 .no_proxy()
@@ -520,9 +541,33 @@ async fn pause_response(
     pause.resumed.notified().await;
 }
 
+fn observed_path(
+    upstream: &Url,
+    oss_bucket: Option<&str>,
+    uri: &http::Uri,
+    headers: &HeaderMap,
+) -> io::Result<String> {
+    let Some(bucket) = oss_bucket else {
+        return Ok(uri.path().to_owned());
+    };
+    let host = upstream.host_str().ok_or_else(transport_error)?;
+    if uri.authority().map(|value| value.as_str()) != Some(host)
+        || headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(host)
+    {
+        return Err(transport_error());
+    }
+    // Only the event uses path-style addressing. Forward the signed URI unchanged.
+    Ok(format!("/{bucket}{}", uri.path()))
+}
+
 async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<Response<Body>> {
     let (mut parts, incoming) = request.into_parts();
-    let path = parts.uri.path().to_owned();
+    let path = observed_path(
+        &shared.upstream,
+        shared.oss_bucket.as_deref(),
+        &parts.uri,
+        &parts.headers,
+    )?;
     let origin = shared.upstream.as_str().trim_end_matches('/');
     let url = Url::parse(&format!(
         "{origin}{}",
@@ -755,6 +800,25 @@ async fn finish_upstream(
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+
+    #[test]
+    fn oss_events_use_the_original_signed_bucket_and_encoded_path() {
+        let origin = Url::parse("https://bucket.oss-cn-beijing-internal.aliyuncs.com").unwrap();
+        let host = origin.host_str().unwrap();
+        let uri = format!("http://{host}/table/id%3D1/data?partNumber=2")
+            .parse()
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, host.parse().unwrap());
+        assert_eq!(
+            observed_path(&origin, Some("bucket"), &uri, &headers).unwrap(),
+            "/bucket/table/id%3D1/data"
+        );
+        let other = "http://other.example/table/data".parse().unwrap();
+        assert!(observed_path(&origin, Some("bucket"), &other, &headers).is_err());
+        headers.insert(header::HOST, HeaderValue::from_static("other.example"));
+        assert!(observed_path(&origin, Some("bucket"), &uri, &headers).is_err());
+    }
 
     #[test]
     fn matches_partition_object_gets_independent_of_the_response() {

@@ -44,8 +44,8 @@ use novarocks_query::{
     session_outcome::{cancellation_failure_input, governed_cancellation_failure_input},
     session_value::StatementSessionError,
 };
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
 use novarocks_user_error::{ErrorPhase, UserError};
-use novarocks_workload_control::CancellationReason as WorkCancellationReason;
 use serde::Serialize;
 use std::fmt;
 

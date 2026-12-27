@@ -24,6 +24,7 @@ use crate::{
 use axum::http::{HeaderMap, HeaderValue};
 use novarocks_execution_types::SafeDetail;
 use novarocks_execution_types::failure::FailureProjection;
+use novarocks_query::cancellation::deadlines::{StatementContext, StatementService};
 use novarocks_query::{
     api::{StatementExternalEffectDisposition, build_string_query_result},
     cancellation::{QueryCancellationReason, QueryCancellationView},
@@ -54,9 +55,8 @@ use novarocks_query::{
     },
     statement_kind::StatementKind,
 };
-use novarocks_workload_control::{
-    ResultCapacityHandle, ResultWindowClass, WorkError, WorkScope, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::{QueryResults, ResultWindowClass};
 use serde_json::Value;
 use std::{
     sync::{
@@ -69,7 +69,7 @@ use tokio::sync::Notify;
 
 #[derive(Clone)]
 pub(crate) struct Captured {
-    pub(crate) scope: WorkScope,
+    pub(crate) scope: StatementContext,
     pub(crate) cancellation: QueryCancellationView,
     pub(crate) session: SessionToken,
     pub(crate) statement: novarocks_query::session_control::StatementToken,
@@ -159,8 +159,8 @@ impl SessionCatalogPropertyPort for FixtureCatalogs {
 pub(crate) struct FixtureState {
     property_registry: SessionPropertyRegistry,
     pub(crate) catalogs: FixtureCatalogs,
-    pub(crate) host: WorkloadControl,
-    pub(crate) capacity: ResultCapacityHandle,
+    pub(crate) host: StatementService,
+    pub(crate) capacity: QueryResults,
     pub(crate) control: QueryControlService,
     pub(crate) captured: Mutex<Vec<Captured>>,
     pub(crate) before_install: Mutex<Option<novarocks_query::api::QueryExecutionError>>,
@@ -168,7 +168,7 @@ pub(crate) struct FixtureState {
         Option<tokio::sync::oneshot::Sender<novarocks_query::test_support::GovernedStreamProducer>>,
     >,
     pub(crate) observation_window:
-        Mutex<Option<tokio::sync::oneshot::Sender<novarocks_workload_control::ResultWindowAlias>>>,
+        Mutex<Option<tokio::sync::oneshot::Sender<novarocks_query_results::ResultWindowAlias>>>,
     pub(crate) opened: AtomicUsize,
     pub(crate) completed: AtomicUsize,
     pub(crate) terminal_drops: AtomicUsize,
@@ -232,14 +232,16 @@ impl Fixture {
         history: ClientQueryHistoryConfig,
         query_concurrency_limit: usize,
     ) -> Self {
-        let host = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        let capacity = host.result_handles();
-        host.mark_ready().unwrap();
+        let host = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
+        let capacity = host.results.clone();
+        host.admission.open();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
                 novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -363,7 +365,7 @@ impl Fixture {
         let owner = futures::FutureExt::now_or_never(
             self.state.control.begin_queued_governed_query_statement(
                 lease.token(),
-                &self.state.host.root_admission(),
+                &self.state.host,
                 None,
                 None,
                 None,
@@ -410,8 +412,7 @@ impl Fixture {
         .expect("driver must publish original outcome");
     }
     pub(crate) fn assert_decided(&self) {
-        let snapshot = self.state.host.observation().snapshot();
-        assert_eq!(snapshot.businesses, 0);
+        let snapshot = self.state.host.admission.snapshot();
         assert_eq!(snapshot.admitted_queries, 0);
         assert_eq!(self.state.completed.load(Ordering::Acquire), 1);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 1);
@@ -422,13 +423,11 @@ impl Fixture {
         assert!(self.captured().scope.check().is_ok());
     }
     pub(crate) fn assert_retained_original(&self) {
-        let snapshot = self.state.host.observation().snapshot();
+        let snapshot = self.state.host.admission.snapshot();
         let internal = matches!(
             self.state.mode,
             OutputMode::InternalRows | OutputMode::Counted(_) | OutputMode::NoCount
         );
-        assert_eq!(snapshot.root_responsibilities, 1);
-        assert_eq!(snapshot.businesses, 0);
         assert_eq!(snapshot.admitted_queries, 1);
         assert_eq!(
             self.state.capacity.snapshot().held_positions,
@@ -437,25 +436,25 @@ impl Fixture {
         assert_eq!(self.state.completed.load(Ordering::Acquire), 0);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 0);
     }
+    pub(crate) async fn wait_for_terminal_drop(&self) {
+        while self.state.terminal_drops.load(Ordering::Acquire) == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
     pub(crate) async fn assert_released(&self) {
         tokio::time::timeout(Duration::from_secs(5), async {
-            self.state
-                .host
-                .observation()
-                .wait_until_no_root_responsibilities()
-                .await;
+            self.wait_for_terminal_drop().await;
             while self.state.capacity.snapshot().held_positions != [0; 4] {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("original owner and window must actually exit");
-        let snapshot = self.state.host.observation().snapshot();
-        assert_eq!(snapshot.businesses, 0);
+        let snapshot = self.state.host.admission.snapshot();
         assert_eq!(snapshot.admitted_queries, 0);
         assert_eq!(self.state.completed.load(Ordering::Acquire), 1);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 1);
-        assert_eq!(self.captured().scope.check(), Err(WorkError::Released));
+        assert!(!self.captured().scope.place().is_granted());
     }
     pub(crate) fn release_execute(&self) {
         self.state.held.store(false, Ordering::Release);
@@ -612,12 +611,12 @@ impl QuerySession for Session {
             .control
             .begin_queued_governed_query_statement_with_result(
                 self.token,
-                &self.state.host.root_admission(),
+                &self.state.host,
                 deadline,
                 self.state.deadline_ms,
                 None,
                 class,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();

@@ -51,7 +51,7 @@ fn registry_close_shortens_the_existing_remote_bound_without_claiming_local_exit
     assert!(
         f.effects.iter().any(|e| matches!(
             e.body,
-            LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTrackingUnknown { .. })
         )),
         "effects: {:#?}; next: {:?}",
         f.effects,
@@ -83,11 +83,11 @@ fn buffered_positive_closure_is_not_overwritten_by_end_of_tracking() {
     assert!(f.core.facts().attempt().all_node_executions_closed);
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
     )));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking { .. })
+        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTrackingUnknown { .. })
     )));
 }
 
@@ -107,6 +107,6 @@ fn logical_deadline_waits_for_the_original_backend_cut_before_choosing_governanc
     assert!(f.core.facts().attempt().all_node_executions_closed);
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
     )));
 }

@@ -21,7 +21,7 @@ use super::{input::RawInput, operator::DriverBlockDeadline, schedule::observer::
 use crate::{
     exec::chunk::Chunk,
     runtime::{
-        exchange::ExchangeHandoffObligation,
+        exchange::ExchangeInputHandoff,
         task::{ExecutionFailure, ExecutionResult},
     },
 };
@@ -107,7 +107,7 @@ pub struct StepResult {
     pub output: Option<Chunk>,
     pub next: NextStep,
     pub committed_rows: u64,
-    pub(crate) exchange_handoff: Option<ExchangeHandoffObligation>,
+    pub(crate) exchange_handoff: Option<ExchangeInputHandoff>,
 }
 impl StepResult {
     pub fn new(output: Option<Chunk>, next: NextStep, committed_rows: u64) -> Self {
@@ -121,7 +121,7 @@ impl StepResult {
 
     /// The driver settles this prefix only when its edge accepts the output.
     /// Empty exchange units use the same checked step without a data batch.
-    pub(crate) fn with_exchange_handoff(mut self, handoff: ExchangeHandoffObligation) -> Self {
+    pub(crate) fn with_exchange_handoff(mut self, handoff: ExchangeInputHandoff) -> Self {
         self.exchange_handoff = Some(handoff);
         self
     }

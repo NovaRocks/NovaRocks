@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Neutral actual Root/bank/receipt tests; installed physical cases tracked separately.
+// Original execution, supervisor and independent exit observations.
 struct OriginalOpenPanic {
     dropped: Arc<AtomicU64>,
 }
@@ -38,29 +38,19 @@ impl LogicalExecutionBackendPort for OriginalOpenPanicPort {
         std::panic::panic_any(OriginalOpenPanic { dropped })
     }
 }
-struct OriginalExitPanicWake;
-impl std::task::Wake for OriginalExitPanicWake {
-    fn wake(self: Arc<Self>) {
-        std::panic::panic_any(OriginalExitWakePanic);
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        std::panic::panic_any(OriginalExitWakePanic);
-    }
-}
-struct OriginalExitWakePanic;
 
 #[tokio::test]
 async fn cancelled_unpolled_start_answers_and_reports_its_exit_separately() {
-    let (control, root) = governance().await;
+    let (control, root) = governance();
     let mut control = {
-        let retirement = root.owner.retirement_observer().unwrap();
+        let statement = root.statement.clone();
         let executions = Arc::new(TestExecutions::default());
-        let (bank, _shutdown, mut registry, client) =
+        let (_shutdown, mut registry, client) =
             unpolled_test_driver(&control, Arc::new(BindingBackendPort));
         let mut start = StartSlots::new(
             &client,
             completion_request_in(&executions, UnreachablePreparationPort),
-            root.owner,
+            root.statement,
         );
         start.accept(&client).unwrap();
         assert!(start.input.is_none() && start.owner.is_none());
@@ -93,21 +83,14 @@ async fn cancelled_unpolled_start_answers_and_reports_its_exit_separately() {
             receipt.view().actor_phase(),
             crate::api::LogicalActorExitPhase::Unreserved
         );
-        root.business.release();
+
         executions.join().await;
-        drop(bank);
         registry
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
         drop(receipt);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !retirement.is_reclaimed().unwrap() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        statement.settle();
         control
     };
     control.finish().await;
@@ -115,11 +98,11 @@ async fn cancelled_unpolled_start_answers_and_reports_its_exit_separately() {
 
 #[tokio::test]
 async fn observed_real_open_panic_survives_cancelled_wait_and_registry_retirement() {
-    let (control, root) = governance().await;
+    let (control, root) = governance();
     let mut control = {
         let dropped = Arc::new(AtomicU64::new(0));
         let executions = Arc::new(TestExecutions::default());
-        let (bank, _shutdown, mut registry, client) = unpolled_test_driver(
+        let (_shutdown, mut registry, client) = unpolled_test_driver(
             &control,
             Arc::new(OriginalOpenPanicPort {
                 dropped: Arc::clone(&dropped),
@@ -128,7 +111,7 @@ async fn observed_real_open_panic_survives_cancelled_wait_and_registry_retiremen
         let mut start = StartSlots::new(
             &client,
             completion_request_in(&executions, UnreachablePreparationPort),
-            root.owner,
+            root.statement,
         );
         start.accept(&client).unwrap();
         let mut observer = start.exit.take().unwrap();
@@ -151,8 +134,7 @@ async fn observed_real_open_panic_survives_cancelled_wait_and_registry_retiremen
             "Session return is not fabricated from no actor"
         );
         drop(observer);
-        root.business.release();
-        drop(bank);
+
         registry
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
@@ -209,31 +191,22 @@ async fn original_supervisor_poll_panic_stops_the_process() {
     ) {
         return;
     }
-    let control = governance_empty();
-    let (bank, shutdown, registry, client) =
-        unpolled_test_driver(&control, Arc::new(PanickingOpenBackendPort));
-    let mut work = MountedBackground::start(&control, &client, WorkClass::Query).await;
-    work.signals.release.store(true, Ordering::Release);
-    let wake = std::task::Waker::from(Arc::new(OriginalExitPanicWake));
-    assert!(
-        work.exit
-            .poll_exit(&mut std::task::Context::from_waker(&wake))
-            .is_pending()
-    );
+    let registry = LogicalExecutionRuntimeRegistry::new();
+    let (_shutdown, receiver) = watch::channel(false);
+    let statements = crate::session_control::StatementProgressSlot::empty();
+    statements.inject_shared_panic();
     run_supervisor_owned(
         registry.handle(),
-        bank,
         NonZeroUsize::new(7).unwrap(),
-        shutdown.subscribe(),
-        OriginalRootPanic::empty(),
-        crate::session_control::StatementProgressSlot::empty(),
+        receiver,
+        statements,
     )
     .await;
-    panic!("a panic beyond the original role must stop the process");
+    panic!("a shared supervisor panic must stop the process");
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn confirmed_shutdown_cancellation_retains_background_work_without_escalation() {
+async fn cancelled_supervisor_preserves_join_failure_and_refuses_unstarted_work() {
     for after_poll in [false, true] {
         let control = governance_empty();
         let (mut supervisor, client) = test_supervisor(
@@ -244,102 +217,57 @@ async fn confirmed_shutdown_cancellation_retains_background_work_without_escalat
             novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
-        // No await between spawning this original root and aborting it in the
-        // first branch: current_thread proves its body has never been polled.
-        let mut first = MountedBackground::start(&control, &client, WorkClass::Query).await;
-        let second = control.begin_root().await;
-        let dropped = Arc::clone(&first.signals);
+        let second = control.begin_root();
         if after_poll {
-            let receipt = first.ready.take().unwrap().await.unwrap();
-            receipt.finish();
+            tokio::task::yield_now().await;
         }
         supervisor.shutdown.send_replace(true);
         supervisor.join.as_ref().unwrap().abort();
-        let joined =
-            tokio::time::timeout(Duration::from_secs(2), supervisor.join.as_mut().unwrap())
-                .await
-                .expect("same original root JoinHandle must actually exit");
-        let raw = match joined {
-            Err(raw) => raw,
-            Ok(_) => panic!("the actual root was aborted before normal completion"),
-        };
-        let was_cancelled = raw.is_cancelled();
-        let outcome = supervisor.receive_original_root_join_failure(raw);
-        supervisor.run_outcome = Some(outcome);
-        supervisor.join.take();
-        let shutdown_started = *supervisor.shutdown.borrow();
+        assert_eq!(
+            supervisor
+                .shutdown_until(Instant::now() + Duration::from_secs(2))
+                .await,
+            Err(LogicalExecutionSupervisorShutdownError::ShutdownCancelled)
+        );
+        assert!(
+            supervisor
+                .original_root_join_failure()
+                .is_some_and(tokio::task::JoinError::is_cancelled)
+        );
+        assert!(!supervisor.shutdown_complete);
 
         let mut start = StartSlots::new(
             &client,
             completion_request(UnreachablePreparationPort),
-            second.owner,
+            second.statement,
         );
         let refused = start.accept(&client).is_err();
         let sources_preserved = start.input.is_some()
             && start.owner.is_some()
             && start.ready.is_none()
             && start.exit.is_none();
-        let original_input_retained = dropped.residual_dropped.load(Ordering::SeqCst) == 0;
-        let not_released = first.scope.check().is_ok();
-        let cancelled_bank_retained = supervisor
-            .original_root_panic()
-            .is_some_and(|view| view.was_cancelled() && view.primary().is_none());
-        let exact_join_retained = supervisor
-            .original_root_join_failure()
-            .is_some_and(tokio::task::JoinError::is_cancelled);
-        let same_raw_join = Arc::ptr_eq(
-            supervisor.original_root_failure.as_ref().unwrap(),
-            supervisor
-                .original_root_panic
-                .as_ref()
-                .unwrap()
-                .shared
-                .join_failure
-                .get()
-                .unwrap(),
-        );
-
-        // These are abnormal-root facts, not normal shutdown success. Dispose
-        // through the original process-exit author before asserting them.
+        assert!(client.reserve_identity().is_err());
         drop(start.input.take());
-        start
-            .owner
-            .take()
-            .unwrap()
-            .complete_after_terminal_cancel_settled();
-        second.business.release();
+        start.owner.take().unwrap().settle();
+
         supervisor.abandon_for_process_exit();
-        let MountedBackground { ready, exit, .. } = first;
-        drop((ready, exit, client));
-        let after_disposition = dropped.residual_dropped.load(Ordering::SeqCst);
+        drop(client);
         let mut control = control;
-        // Explicit process-exit disposal destroys the unpolled original owner
-        // as Orphaned; it does not author normal completion or WC Drained.
-        control.finish_for_process_exit().await;
-        assert!(was_cancelled && exact_join_retained && same_raw_join);
-        assert!(
-            shutdown_started,
-            "the original supervisor initiated shutdown before cancellation"
-        );
+        control.finish().await;
         assert!(
             refused && sources_preserved,
-            "a retained but service-less original ingress must refuse without consuming sources"
-        );
-        assert!(original_input_retained && not_released && cancelled_bank_retained);
-        assert_eq!(
-            after_disposition, 1,
-            "only explicit original process disposition destroyed the accepted source"
+            "shutdown must leave all original caller slots intact"
         );
     }
 }
 
 #[tokio::test]
 async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() {
-    let (control, root) = governance().await;
+    let (control, root) = governance();
     let mut control = {
-        let scope = root.owner.scope();
-        let retirement = root.owner.retirement_observer().unwrap();
-        let requester = root.owner.cancellation_requester();
+        let scope = root.statement.clone();
+
+        let requester = root.statement.clone();
         let entered = Arc::new(tokio::sync::Notify::new());
         let drops = Arc::new(AtomicU64::new(0));
         let (mut supervisor, client) = test_supervisor(
@@ -358,7 +286,7 @@ async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() 
                 },
                 entered: Arc::clone(&entered),
             }),
-            root.owner,
+            root.statement,
         );
         start.accept(&client).unwrap();
         tokio::time::timeout(Duration::from_secs(2), entered.notified())
@@ -367,7 +295,7 @@ async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() 
         let mut observer = start.exit.take().unwrap();
         assert!(futures::poll!(std::future::poll_fn(|cx| observer.poll_exit(cx))).is_pending());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        requester.request(CancellationReason::Requested).unwrap();
+        requester.cancel(CancellationReason::Requested);
         assert!(start.ready.take().unwrap().await.is_err());
         let receipt = tokio::time::timeout(
             Duration::from_secs(2),
@@ -400,20 +328,14 @@ async fn cancelled_placement_ends_the_execution_and_the_job_releases_its_port() 
         })
         .await
         .expect("the returned job dropped its original port");
-        assert!(
-            !retirement.is_reclaimed().unwrap(),
-            "original receipt footer is still live"
-        );
-        root.business.release();
+        assert!(scope.place().is_granted());
         supervisor
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
         drop(receipt);
         drop(observer);
-        tokio::time::timeout(Duration::from_secs(2), scope.wait_released())
-            .await
-            .unwrap();
+        scope.settle();
         control
     };
     control.finish().await;
@@ -445,7 +367,7 @@ async fn original_supervisor_destruction_panic_stops_the_process() {
     }
     let control = governance_empty();
     {
-        let (bank, shutdown, registry, _client) =
+        let (shutdown, registry, _client) =
             unpolled_test_driver(&control, Arc::new(PanickingOpenBackendPort));
         let statements = crate::session_control::StatementProgressSlot::empty();
         statements
@@ -481,7 +403,6 @@ async fn original_supervisor_destruction_panic_stops_the_process() {
                 )
                 .is_pending()
         );
-        let retirement = OriginalRootPanic::empty();
         // Tokio spawn never synchronously polls; current-thread abort occurs
         // before yielding, while the real pre-poll guard already exists.
         #[expect(
@@ -490,10 +411,8 @@ async fn original_supervisor_destruction_panic_stops_the_process() {
         )]
         let join = Handle::current().spawn(run_supervisor_owned(
             registry.handle(),
-            bank,
             budget,
             shutdown.subscribe(),
-            retirement.clone(),
             Arc::clone(&statements),
         ));
         shutdown.send_replace(true);

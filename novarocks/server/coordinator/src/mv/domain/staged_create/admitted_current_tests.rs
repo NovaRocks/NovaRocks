@@ -555,8 +555,8 @@ fn context() -> ConnectorRequestContext {
 
 struct CurrentCpuFixture {
     owner: crate::query_execution::internal_result_cpu::InternalResultCpuOwner,
-    control: novarocks_workload_control::WorkloadControl,
-    root: novarocks_workload_control::RootWork,
+    control: novarocks_query::cancellation::deadlines::StatementService,
+    root: novarocks_query::test_support::AdmittedQuery,
     factory: super::CurrentBindingMetadataCpu,
 }
 impl CurrentCpuFixture {
@@ -566,17 +566,12 @@ impl CurrentCpuFixture {
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new_for_test()
                 .unwrap();
         let control = root_control(&mut owner);
-        let root = control
-            .try_begin_root(novarocks_workload_control::WorkRequest::new(
-                novarocks_workload_control::WorkClass::Query,
-            ))
-            .unwrap();
-        let window =
-            novarocks_workload_control::ResultWindowAlias::from_root_owner(&root.owner).unwrap();
+        let root = control.test_query();
+        let window = root.statement.results().preparation();
         let cancel = novarocks_query::cancellation::QueryCancellationSource::new();
         let factory = super::CurrentBindingMetadataCpu::business(
             owner.runtime(),
-            root.owner.scope(),
+            root.statement.clone(),
             window,
             cancel.view(),
             tokio::runtime::Handle::current(),
@@ -597,8 +592,8 @@ impl CurrentCpuFixture {
             factory,
         } = self;
         drop(factory);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(control);
         owner
             .shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(5))

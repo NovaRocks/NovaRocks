@@ -20,15 +20,15 @@ use super::*;
 #[derive(Clone, Debug)]
 pub struct CoordinatorWorkloadCapacityProfile {
     pub(super) inputs: CoordinatorCapacityInputs,
-    pub(super) workload: WorkloadConfig,
+    pub(super) workload: AdmissionConfig,
     pub(super) transport_budget: Option<novarocks_coordinator_rpc::CoordinatorTaskTransportBudget>,
 }
 impl CoordinatorWorkloadCapacityProfile {
     pub(super) fn from_configuration(
         inputs: CoordinatorCapacityInputs,
-        workload: &WorkloadConfig,
+        workload: &AdmissionConfig,
         transport_budget: Option<novarocks_coordinator_rpc::CoordinatorTaskTransportBudget>,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<Self, StatementError> {
         workload.validate()?;
         inputs.validate_pool_declarations(workload, inputs.cpu_capacity())?;
         Ok(Self {
@@ -40,12 +40,15 @@ impl CoordinatorWorkloadCapacityProfile {
     pub const fn inputs(&self) -> &CoordinatorCapacityInputs {
         &self.inputs
     }
-    pub(crate) fn with_sources(mut self, rpc: &CoordinatorDataRuntime) -> Result<Self, WorkError> {
+    pub(crate) fn with_sources(
+        mut self,
+        rpc: &CoordinatorDataRuntime,
+    ) -> Result<Self, StatementError> {
         self.inputs = self.inputs.with_sources(rpc)?;
         if let Some(budget) = self.transport_budget {
-            let source = self.inputs.rpc.as_ref().ok_or(WorkError::NotReady)?;
+            let source = self.inputs.rpc.as_ref().ok_or(StatementError::NotReady)?;
             if source.transport != budget.into_codec() {
-                return Err(WorkError::InvalidConfig(
+                return Err(StatementError::InvalidConfig(
                     "coordinator actual backend source configuration",
                 ));
             }
@@ -54,23 +57,23 @@ impl CoordinatorWorkloadCapacityProfile {
     }
     pub(crate) fn validate_pool_declarations(
         &self,
-        workload: &WorkloadConfig,
+        workload: &AdmissionConfig,
         blocking: CoordinatorCpuExecutorConfig,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         if !self.matches_workload(workload) {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         self.inputs.validate_pool_declarations(workload, blocking)
     }
     pub(crate) fn capture_sources(
         &self,
-        workload: &WorkloadConfig,
+        workload: &AdmissionConfig,
         cpu: &InternalResultCpu,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         self.validate_pool_declarations(workload, cpu.configured_capacity())?;
         self.inputs.capture_sources(workload, cpu)
     }
-    fn matches_workload(&self, other: &WorkloadConfig) -> bool {
+    fn matches_workload(&self, other: &AdmissionConfig) -> bool {
         self.workload == *other
     }
 }
@@ -79,10 +82,10 @@ impl CoordinatorWorkloadCapacityProfile {
 #[path = "installation_tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(crate) fn original_owner_test_workload() -> WorkloadConfig {
-    WorkloadConfig {
+pub(crate) fn original_owner_test_workload() -> AdmissionConfig {
+    AdmissionConfig {
         query_concurrency_limit: 1,
-        ..WorkloadConfig::default()
+        ..AdmissionConfig::default()
     }
 }
 #[cfg(test)]

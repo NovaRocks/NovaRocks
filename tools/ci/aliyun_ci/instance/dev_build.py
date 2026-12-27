@@ -15,21 +15,17 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Identify a completed workspace build separately from its tests and credentials."""
+"""Bind native workspace builds to the verified checkout and development account."""
 from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
-import tempfile
 import tomllib
-import uuid
 
 RECEIPT = 'artifacts.json'
 COMMAND = ['cargo', 'build', '--workspace', '--profile', 'dev', '--locked',
@@ -37,41 +33,15 @@ COMMAND = ['cargo', 'build', '--workspace', '--profile', 'dev', '--locked',
 DISK = Path('/etc/novarocks-dev/storage.json')
 
 
-def reservation(uid):
-    return Path('/run') / ('novarocks-dev-publishing-' + str(uid) + '.json')
-
-
 @contextmanager
-def workspace(home, *, publishing=False):
+def workspace(home):
     # The home inode remains on the system volume, including during work disk unmount.
     descriptor = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if not publishing and reservation(os.fstat(descriptor).st_uid).exists():
-            raise ValueError('a snapshot operation owns the development workspace')
         yield
     finally:
         os.close(descriptor)
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
-                                     allow_nan=False).encode()).hexdigest()
-
-
-def sha256(path):
-    with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def write(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as out:
-        json.dump(value, out, sort_keys=True)
-        out.write('\n')
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(out.name, path)
 
 
 def layout(home, checkout=None):
@@ -112,37 +82,10 @@ def tools(env):
                 host=host, target=host, native=native)
 
 
-def settings(read):
-    channel = tomllib.loads(read('rust-toolchain.toml'))['toolchain']['channel']
-    profile = tomllib.loads(read('Cargo.toml'))['profile']['dev']
-    if type(profile.get('incremental')) is not bool:
-        raise ValueError('build must explicitly select incremental mode')
-    return dict(channel=channel, profile=profile, command=COMMAND)
-
-
-def compatibility(paths, toolset, build, registry):
-    if (toolset['rust_version'] != build['channel'] or not toolset['native']['linker']
-            or not all(toolset[k] for k in ('rustc', 'cargo', 'host', 'target'))
-            or not all(toolset['native'].values())):
-        raise ValueError('candidate and proven image build tools do not match')
-    fields = dict(schema=1, layout=paths, tools=toolset, build=build, registry=registry)
-    return dict(key=digest(fields), fields=fields)
-
-
-def candidate(repo, sha, image, home, registry):
-    def read(name):
-        return output(['git', 'show', sha + ':' + name], cwd=repo)
-    if output(['git', 'ls-tree', '-r', '--name-only', sha, '--', '.cargo/config', '.cargo/config.toml'], cwd=repo):
-        raise ValueError('cannot derive build settings for a candidate with local Cargo overrides')
-    if image.get('home') != home or not image.get('build_tools'):
-        raise ValueError('snapshot selection requires image build tool evidence')
-    return compatibility(layout(home), image['build_tools'], settings(read), registry)
-
-
 def source_identity(root, env):
     git = ['git', '--no-optional-locks', '-C', str(root)]
     if output([*git, 'status', '--porcelain', '--untracked-files=no'], env=env):
-        raise ValueError('tracked changes invalidate build publication')
+        raise ValueError('tracked files changed during the build')
     sha, tree = output([*git, 'rev-parse', 'HEAD', 'HEAD^{tree}'], env=env).splitlines()
     return dict(sha=sha, tree=tree)
 
@@ -171,7 +114,6 @@ def verify_receipt(directory, paths, identity, env):
     programs = json.loads((directory / RECEIPT).read_bytes())['programs']
     if not {'novarocks', 'novarocks-sql-test'} <= programs.keys():
         raise ValueError('workspace build program bindings missing')
-    bound = {}
     for name, item in programs.items():
         path = Path(item['path'])
         if path != root / 'target/debug' / name or path.resolve(strict=True) != path or Path(name).name != name:
@@ -180,38 +122,14 @@ def verify_receipt(directory, paths, identity, env):
             info = json.loads(output([path, '--build-info'], cwd=root, env=env))
             if info['source_commit'] != identity['sha']:
                 raise ValueError('program belongs to another source commit')
-        bound[name] = dict(path=str(path), sha256=sha256(path))
-    return dict(directory=str(directory), argv=command['argv'], programs=bound,
-                cargo_jsonl=str(messages), cargo_sha256=sha256(messages), units=count, exit_code=0)
-
-
-def isolate_generation(paths, toolset):
-    """Retain previous compiler generations outside the live incremental root."""
-    target = Path(paths['target'])
-    target.mkdir(exist_ok=True)
-    state = target / '.novarocks-compiler.json'
-    generation = digest({k: toolset[k] for k in ('rustc', 'cargo', 'host', 'target')})
-    prior = json.loads(state.read_bytes()) if state.exists() else None
-    incremental = target / 'debug/incremental'
-    if prior != generation and incremental.exists():
-        if incremental.is_symlink() or incremental.resolve() != incremental:
-            raise ValueError('redirected compiler incremental directory')
-        saved = target / 'saved-incremental'
-        saved.mkdir(exist_ok=True)
-        incremental.rename(saved / (uuid.uuid4().hex + '-' + (digest(prior) if prior else 'unknown')))
-    if prior != generation:
-        write(state, generation)
-    return generation
 
 
 def prepare(root, home, jobs):
-    from aliyun_ci.instance import dev_registry
-    from aliyun_ci.instance.dev_snapshot_cache import existing_outputs
     paths = layout(home, root)
     if root.resolve(strict=True) != root:
         raise ValueError('build checkout is redirected')
-    build = settings(lambda name: (root / name).read_text())
-    env = environment(paths, jobs, build['channel'])
+    channel = tomllib.loads((root / 'rust-toolchain.toml').read_text())['toolchain']['channel']
+    env = environment(paths, jobs, channel)
     for base in (root, *root.parents, Path(paths['cargo_home'])):
         cargo = base if base == Path(paths['cargo_home']) else base / '.cargo'
         for name in ('config', 'config.toml'):
@@ -221,76 +139,13 @@ def prepare(root, home, jobs):
                 values = tomllib.loads(config.read_text())
                 if set(values) != {'source'} or cargo != Path(paths['cargo_home']):
                     raise ValueError('unverified Cargo build configuration')
-    toolset = tools(env)
-    registry = dev_registry.identify(dev_registry.account_config(Path(paths['cargo_home'])))
-    key = compatibility(paths, toolset, build, registry)
-    generation = isolate_generation(paths, toolset)
-    return env, key, generation, existing_outputs(paths)
-
-
-def finish(directory, record_path, owner, identity, binding, generation, env, before):
-    from aliyun_ci.instance.dev_snapshot_cache import capture_generated
-    paths = binding['fields']['layout']
-    root = Path(paths['checkout'])
-    if source_identity(root, env) != identity:
-        raise ValueError('build checkout changed')
-    receipt = verify_receipt(directory, paths, identity, env)
-    receipt['generated'] = capture_generated(paths, before)
-    record = dict(schema=1, owner=owner, source=identity, compatibility=binding,
-                  compiler_generation=generation, jobs=int(env['CARGO_BUILD_JOBS']), build=receipt)
-    write(record_path, record)
-    write(root / 'target/.novarocks-build.json', dict(record_sha256=digest(record)))
-    return record
-
-
-def verify_source(record):
-    from aliyun_ci.instance import dev_registry
-    fields = record['compatibility']['fields']
-    paths = fields['layout']
-    root = Path(paths['checkout'])
-    env = environment(paths, record['jobs'], fields['build']['channel'])
-    latest = json.loads((root / 'target/.novarocks-build.json').read_bytes())
-    if latest != dict(record_sha256=digest(record)) or source_identity(root, env) != record['source']:
-        raise ValueError('original build has been superseded')
-    registry = dev_registry.identify(dev_registry.account_config(Path(paths['cargo_home'])))
-    if registry not in dev_registry.CHOICES:
-        raise ValueError('snapshot publication requires a reproducible public Cargo source')
-    binding = compatibility(paths, tools(env), settings(lambda name: (root / name).read_text()), registry)
-    original = {k:v for k, v in record['build'].items() if k != 'generated'}
-    if (record['compatibility'] != binding or original != verify_receipt(
-            Path(record['build']['directory']), paths, record['source'], env)):
-        raise ValueError('build or compiler evidence changed')
+    if tools(env)['rust_version'] != channel:
+        raise ValueError('Rust version differs from the candidate toolchain')
     return env
-
-
-def manual(args):
-    root, home = args.checkout.resolve(strict=True), Path.home()
-    if os.geteuid() == 0 or root != args.checkout or args.output.is_relative_to(root):
-        raise ValueError('manual build needs an ordinary account and separate evidence directory')
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    with workspace(home):
-        env, binding, generation, before = prepare(root, home, args.jobs)
-        identity = source_identity(root, env)
-        owner = dict(kind='manual', instance_id=args.instance_id, disk_id=args.disk_id,
-                     uid=os.geteuid(), gid=os.getegid())
-        subprocess.run([root / 'tools/ci/dev-test.sh', 'prepare', args.output / RECEIPT],
-                       cwd=root, env=env, check=True)
-        finish(args.output, args.output / 'build.json', owner, identity, binding, generation, env, before)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    modes = parser.add_subparsers(dest='action', required=True)
-    modes.add_parser('tools')
-    run = modes.add_parser('manual')
-    run.add_argument('--checkout', type=Path, required=True)
-    run.add_argument('--output', type=Path, required=True)
-    run.add_argument('--instance-id', required=True)
-    run.add_argument('--disk-id', required=True)
-    run.add_argument('--jobs', type=int, required=True)
-    options = parser.parse_args()
-    if options.action == 'tools':
-        print(json.dumps(tools(os.environ)))
-    else:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        manual(options)
+    parser.add_argument('action', choices=['tools'])
+    parser.parse_args()
+    print(json.dumps(tools(os.environ)))

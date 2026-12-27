@@ -570,7 +570,7 @@ async fn delivery_gate(entry: &QueryEntry) {
 fn initialize(
     entry: &QueryEntry,
     schema: &novarocks_result_types::ClientRenderSchema,
-    window: novarocks_workload_control::ResultWindowAlias,
+    window: novarocks_query_results::ResultWindowAlias,
 ) -> Result<(), QueryServiceError> {
     // These are immutable protocol metadata. The frozen presentation bounds
     // the column graph and its encoded shape independently of the result window.

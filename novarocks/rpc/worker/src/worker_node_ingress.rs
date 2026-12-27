@@ -1021,27 +1021,16 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             )) => crate::task_protocol::encode_dynamic_filter_read(request.identity(), None)
                 .map_err(host_rejection_status),
             WorkerNodeExecutionReplyBody::ReadPayload { version, .. } => {
-                let (selected, payload) = original.dynamic_filter_payload().ok_or_else(|| {
-                    Status::internal("the original selected dynamic-filter loan is missing")
-                })?;
-                if selected != *version {
+                let read = original
+                    .dynamic_filters()
+                    .ok_or_else(|| Status::internal("missing selected dynamic filter response"))?;
+                if read.version() != *version {
                     return Err(Status::internal(
-                        "the original dynamic-filter loan version differs from its Core reply",
+                        "dynamic filter version differs from selected version",
                     ));
                 }
-                // Codec getters run on this original RPC thread, outside the
-                // NodeExecution/Task/store locks. `original` retains the same R pin.
-                let domain = novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(
-                    selected, payload,
-                )
-                .map_err(|error| Status::internal(error.to_string()))?;
-                Ok(proto::FetchTaskDynamicFiltersResponse {
-                    identity: Some(novarocks_rpc_codec::identity::encode_task_identity(
-                        request.identity(),
-                    )),
-                    version: selected.get(),
-                    domains: vec![domain],
-                })
+                crate::task_protocol::encode_dynamic_filter_read(request.identity(), Some(read))
+                    .map_err(host_rejection_status)
             }
             WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::Outcome(_))
             | WorkerNodeExecutionReplyBody::Domain(_) => Err(Status::failed_precondition(

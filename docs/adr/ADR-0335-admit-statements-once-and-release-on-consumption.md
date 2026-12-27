@@ -6,6 +6,9 @@ status: active
 supersedes: [ADR-0230]
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0414
+    scope: "Separate admission, result accounting and management observations. Retain the single grant and settlement conditions."
+    link: "ADR-0414-own-statement-admission-delivery-and-execution-separately.md"
   - id: ADR-0362
     scope: "Check EXECUTE before parsing on first receipt and KILL outside query locks. Preserve admission, original decisions and settlement."
     link: "ADR-0362-authorize-original-operations-with-role-local-policies.md"
@@ -54,7 +57,7 @@ provenance:
   - "discussion: 2026-12-15 statement admission, client delivery and control progress"
   - "reference: Trino 484 default resource group, e2d50bb733e193607c44be84ad80ce2430ba1d01"
 code-anchors:
-  - "novarocks/resource/workload-control/src/admission.rs (WorkScope::queue_query)"
+  - "novarocks/query/admission/src/admission.rs (StatementPlace::submit)"
   - "novarocks/query/statements/src/session_control.rs (queue_original_query)"
   - "novarocks/query/trino-http/src/registry.rs (reconcile)"
   - "novarocks/server/coordinator/src/rpc/apply_send_owner.rs (ApplySendPort::enter)"

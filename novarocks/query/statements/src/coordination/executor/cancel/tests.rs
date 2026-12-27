@@ -17,10 +17,9 @@
 
 use super::*;
 use crate::api::logical_runtime::LogicalHostFact;
+use crate::cancellation::deadlines::StatementService;
 use novarocks_logical_execution::LogicalSourceId;
-use novarocks_workload_control::{
-    ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
 use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex},
@@ -41,27 +40,18 @@ impl LogicalFactSource for Source {
         })
     }
 }
-fn control() -> WorkloadControl {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 128,
-            control_bytes: 16,
-            per_scope_bytes: 112,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
+fn control() -> StatementService {
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
     control
 }
 
 #[tokio::test]
 async fn stop_wakes_original_observer_without_cancelling_work() {
     let control = control();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let view = root.owner.scope().cancellation().unwrap();
+    let root = control.test_query();
+    let view = root.statement.clone().cancellation();
     let observer = CancelObserver::new(view.clone());
     let facts = Arc::new(Mutex::new(Vec::new()));
     let mut source = Source(facts.clone());
@@ -71,18 +61,15 @@ async fn stop_wakes_original_observer_without_cancelling_work() {
     assert_eq!(observed.await, Ok(()));
     assert_eq!(view.reason(), None);
     assert!(facts.lock().unwrap().is_empty());
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[tokio::test]
 async fn sealed_success_still_needs_observer_stop_for_actual_exit() {
     let control = control();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let view = root.owner.scope().cancellation().unwrap();
-    root.owner.success_sealer().seal().unwrap();
+    let root = control.test_query();
+    let view = root.statement.clone().cancellation();
+    root.statement.place().seal_success();
     let observer = CancelObserver::new(view.clone());
     let mut source = Source(Arc::new(Mutex::new(Vec::new())));
     let mut observed = observer.observe(&mut source);
@@ -90,19 +77,17 @@ async fn sealed_success_still_needs_observer_stop_for_actual_exit() {
     observer.stop();
     assert_eq!(observed.await, Ok(()));
     assert_eq!(view.reason(), None);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[tokio::test]
 async fn original_first_winner_is_forwarded_once() {
     let control = control();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let observer = CancelObserver::new(root.owner.scope().cancellation().unwrap());
-    root.owner.cancel(CancellationReason::ClientCancelRequested);
-    root.owner.cancel(CancellationReason::ServerShutdown);
+    let root = control.test_query();
+    let observer = CancelObserver::new(root.statement.clone().cancellation());
+    root.statement
+        .cancel(CancellationReason::ClientCancelRequested);
+    root.statement.cancel(CancellationReason::ServerShutdown);
     let facts = Arc::new(Mutex::new(Vec::new()));
     let mut source = Source(facts.clone());
     assert_eq!(observer.observe(&mut source).await, Ok(()));
@@ -116,8 +101,7 @@ async fn original_first_winner_is_forwarded_once() {
             LogicalCancellationReason::ClientCancelRequested
         )]
     ));
-    root.owner.complete_after_terminal_cancel_settled();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -143,7 +127,7 @@ fn cancellation_projection_preserves_all_reason_categories() {
         (R::DeadlineExceeded, L::DeadlineExceeded),
         (
             R::PlanningTimeExceeded {
-                limit: novarocks_workload_control::PlanningTimeLimit::new(
+                limit: novarocks_query_admission::PlanningTimeLimit::new(
                     std::time::Duration::from_millis(1),
                     "1.00ms",
                 ),
@@ -155,7 +139,7 @@ fn cancellation_projection_preserves_all_reason_categories() {
             L::CoordinatorDrainDeadlineExceeded,
         ),
         (R::ServerShutdown, L::ServerShutdown),
-        (R::OwnerDropped, L::OwnerDropped),
+        (R::StatementAbandoned, L::OwnerDropped),
     ] {
         assert_eq!(project_reason(original), expected);
     }
@@ -182,11 +166,9 @@ async fn stop_does_not_forge_delivery_for_selected_pending_cancellation() {
         }
     }
     let control = control();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let observer = CancelObserver::new(root.owner.scope().cancellation().unwrap());
-    root.owner.cancel(CancellationReason::Requested);
+    let root = control.test_query();
+    let observer = CancelObserver::new(root.statement.clone().cancellation());
+    root.statement.cancel(CancellationReason::Requested);
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut source = ClosingSource(closed.clone());
     let mut observed = observer.observe(&mut source);
@@ -196,8 +178,7 @@ async fn stop_does_not_forge_delivery_for_selected_pending_cancellation() {
     // Only the original carrier source close settles its selected send.
     closed.store(true, Ordering::Release);
     assert_eq!(observed.await, Err(LogicalSourceClosed));
-    root.owner.complete_after_terminal_cancel_settled();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[tokio::test]
@@ -206,13 +187,12 @@ async fn cluster_memory_first_reason_survives_original_observer_and_early_consum
     use novarocks_logical_execution::{cancel::cancellation_decision, start::LogicalConclusion};
     for failure in [UserLimit(111), TotalLimit(222), Pressure] {
         let control = control();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let observer = CancelObserver::new(root.owner.scope().cancellation().unwrap());
+        let root = control.test_query();
+        let observer = CancelObserver::new(root.statement.clone().cancellation());
         let reason = CancellationReason::ClusterMemory(failure);
-        root.owner.cancel(reason.clone());
-        root.owner.cancel(CancellationReason::ClientCancelRequested);
+        root.statement.cancel(reason.clone());
+        root.statement
+            .cancel(CancellationReason::ClientCancelRequested);
         let facts = Arc::new(Mutex::new(Vec::new()));
         let mut source = Source(facts.clone());
         observer.observe(&mut source).await.unwrap();
@@ -229,7 +209,6 @@ async fn cluster_memory_first_reason_survives_original_observer_and_early_consum
         let early = crate::session_outcome::governed_cancellation_failure_input(reason);
         assert_eq!(decision.failure.execution_failure(), Some(&early));
         assert_eq!(early.cluster_memory_failure(), Some(failure));
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
+        root.statement.settle();
     }
 }

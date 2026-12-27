@@ -169,12 +169,12 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::DeadlineExceeded
         } else if self.fact().class() == FailureClass::Resource
-            && self.fact().reason() == novarocks_workload_control::QUERY_QUEUE_FULL
+            && self.fact().reason() == novarocks_query_admission::QUERY_QUEUE_FULL
             && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator) {
             K::QueryQueueFull
         } else if self.fact().class() == FailureClass::Data
-            && self.fact().reason() == novarocks_workload_control::NON_POSITIVE_QUERY_PRIORITY
+            && self.fact().reason() == novarocks_query_admission::NON_POSITIVE_QUERY_PRIORITY
             && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator) {
             K::NonPositiveQueryPriority

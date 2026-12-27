@@ -105,7 +105,7 @@ impl Scenario for ManualMaintenance {
         let catalog =
             TwoStagePublicationProxy::start(fixture.rest_uri(), root, "manual-maintenance")?;
         let objects =
-            S3WriteFault::start(fixture.object_store_endpoint(), Duration::from_secs(30))?;
+            S3WriteFault::start(fixture.object_store_endpoint()?, Duration::from_secs(30))?;
         let mut launch = fixture.static_launch_with_properties(
             &root.join("catalog-snapshot"),
             CATALOG,

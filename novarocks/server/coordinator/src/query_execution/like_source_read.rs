@@ -32,6 +32,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorTableObjectSelector};
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::{CatalogTableReadBinding, CommandContext, CommandError, StatementBackendHealthFailure},
     cancellation::QueryCancellationView,
@@ -39,7 +40,7 @@ use novarocks_query::{
     session_error::QueryServiceError,
     session_outcome::governed_cancellation_error,
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkError};
+use novarocks_query_results::ResultWindowAlias;
 use std::{
     future::Future,
     pin::Pin,
@@ -124,12 +125,12 @@ impl LikeSourceRead {
     ) -> Result<Self, QueryServiceError> {
         let window = command
             .result_window_alias()
-            .ok_or_else(|| work(WorkError::Conflict))?;
-        if !window.is_for_scope(command.scope())
+            .ok_or_else(|| work(StatementError::Conflict))?;
+        if !window.belongs_to(command.scope().results())
             || command.connector_context().io_admission().is_some()
             || command.connector_context().metadata_cpu().is_some()
         {
-            return Err(work(WorkError::Conflict));
+            return Err(work(StatementError::Conflict));
         }
         Ok(Self {
             binding,
@@ -142,7 +143,7 @@ impl LikeSourceRead {
             capture: MetadataCapture::new(
                 unproven(
                     "LIKE source metadata capture exit is unproven",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ),
                 "LIKE source metadata capture receiver is occupied",
                 "LIKE source metadata CPU exit is unproven",
@@ -191,7 +192,7 @@ impl LikeSourceRead {
                     .then(|| {
                         unproven(
                             "LIKE source original exit is unproven",
-                            Arc::new(WorkError::Conflict),
+                            Arc::new(StatementError::Conflict),
                         )
                     })
             })
@@ -205,9 +206,9 @@ impl LikeSourceRead {
             let original = owner
                 .execution_owner_slot()
                 .as_ref()
-                .ok_or_else(|| work(WorkError::Conflict))?;
-            if !original.is_for_scope(self.command.scope()) {
-                return Err(work(WorkError::Conflict));
+                .ok_or_else(|| work(StatementError::Conflict))?;
+            if !original.same_statement(self.command.scope()) {
+                return Err(work(StatementError::Conflict));
             }
             if let Some(io) = &self.io {
                 io.check_original_positive_owner(original).map_err(work)?;
@@ -245,9 +246,9 @@ impl LikeSourceRead {
             match owner {
                 Some(owner) => match owner.execution_owner_slot().as_ref() {
                     Some(original) => io.poll_progress(original, cx),
-                    None => Err(WorkError::Conflict),
+                    None => Err(StatementError::Conflict),
                 },
-                None => Err(WorkError::Conflict),
+                None => Err(StatementError::Conflict),
             }
         };
         self.io_in_foreign = false;
@@ -320,14 +321,14 @@ impl LikeSourceRead {
             return Poll::Pending;
         }
         if !self.call.started && self.business_failure.is_none() {
-            if !self.window.is_for_scope(owner.scope()) {
-                self.fail(work(WorkError::Conflict));
+            if !self.window.belongs_to(owner.scope().results()) {
+                self.fail(work(StatementError::Conflict));
             }
             if let Some(reason) = owner.cancellation().reason() {
                 self.fail(governed_cancellation_error(reason));
             }
             if self.closing {
-                self.fail(work(WorkError::Released));
+                self.fail(work(StatementError::Released));
             }
         }
         self.setup(owner);
@@ -473,7 +474,7 @@ impl LikeSourceRead {
         Poll::Ready(())
     }
 }
-fn work(error: WorkError) -> QueryServiceError {
+fn work(error: StatementError) -> QueryServiceError {
     product_command_service_error(CommandError::from_failure_cause(SharedFailureCause::new(
         error,
     )))

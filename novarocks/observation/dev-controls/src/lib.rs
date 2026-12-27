@@ -914,6 +914,7 @@ pub use typed::*;
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
 pub const STATEMENT_WORK_HOLD_DOMAIN: &str = "statement-work-hold";
+pub const HOLD_FEEDBACK_READ: &str = "feedback-read";
 pub const HOLD_FE_COMMAND: &str = "fe-command";
 pub const HOLD_REST_HANDOFF: &str = "rest-handoff";
 pub const HOLD_COMMITTED_CLEANUP: &str = "committed-cleanup";

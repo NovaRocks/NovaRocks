@@ -465,7 +465,7 @@ async fn missing_material_cannot_dispatch_and_waiting_creations_keep_their_admis
         failure::{HostFailureKind, HostFailureRef},
         input::LocalDispatchResult,
     };
-    use novarocks_workload_control::WorkError;
+    use novarocks_query::statement_error::StatementError;
     let (_, effect, dispatch, requests, payloads) = creation();
     let node = match dispatch.header().unwrap() {
         ProtocolIntent::CreationHeader { node_execution, .. } => *node_execution,
@@ -520,7 +520,7 @@ async fn missing_material_cannot_dispatch_and_waiting_creations_keep_their_admis
     for op in &dispatch.operations {
         let report = reports.try_recv().unwrap();
         assert!(
-            matches!(&report.outcome,SendOutcome::Operation{acknowledgement,..} if acknowledgement.governance_failure()==Some(&WorkError::NotReady))
+            matches!(&report.outcome,SendOutcome::Operation{acknowledgement,..} if acknowledgement.governance_failure()==Some(&StatementError::NotReady))
         );
         let Some(ExecutorFact::Operation(fact)) = state.settle(report, &mut failures) else {
             panic!("missing typed refusal")
@@ -536,7 +536,7 @@ async fn missing_material_cannot_dispatch_and_waiting_creations_keep_their_admis
         );
         assert_eq!(
             failures.project_failure(original).unwrap(),
-            crate::task_execution::error::TaskExecutionError::Workload(WorkError::NotReady)
+            crate::task_execution::error::TaskExecutionError::Workload(StatementError::NotReady)
                 .preparation_input()
         );
         assert!(matches!(

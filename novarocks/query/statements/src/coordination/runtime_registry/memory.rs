@@ -21,9 +21,10 @@ use super::{
     Arc, Instant, LogicalExecutionRuntimeRegistryHandle, LogicalExecutionRuntimeReservation, Mutex,
     QueryId, RegistryEntry,
 };
+use crate::cancellation::deadlines::CancellationReceipt;
+use crate::statement_error::StatementError;
 use crate::{session_control::StatementMemoryControl, sql::session::ClusterMemoryLimits};
 use novarocks_coordination_types::{ClusterMemoryFailure, QueryExecutionError};
-use novarocks_workload_control::{WorkCancellationRequestOutcome, WorkError};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug)]
@@ -59,8 +60,8 @@ pub enum MemoryRequest {
     Sealed,
     Withdrawn,
     Failed {
-        error: WorkError,
-        recorded: Option<novarocks_workload_control::CancellationReason>,
+        error: StatementError,
+        recorded: Option<novarocks_query_admission::CancellationReason>,
     },
 }
 
@@ -182,14 +183,11 @@ impl LogicalExecutionRuntimeRegistryHandle {
             .filter_map(|(query, generation, target)| {
                 let slot = target.control.lock().unwrap();
                 let control = slot.as_ref()?;
-                control
-                    .cancellation
-                    .accepts_request()
-                    .then_some(MemoryCandidate {
-                        query,
-                        generation,
-                        limits: control.limits.unwrap_or(deployment),
-                    })
+                control.cancellation.is_open().then_some(MemoryCandidate {
+                    query,
+                    generation,
+                    limits: control.limits.unwrap_or(deployment),
+                })
             })
             .collect()
     }
@@ -263,14 +261,10 @@ impl LogicalExecutionRuntimeRegistryHandle {
             failure,
             crate::session_control::StatementRequestGuard { _original: slot },
         ) {
-            Ok(Some(WorkCancellationRequestOutcome::Requested)) => {
-                MemoryRequest::Requested(target.end)
-            }
-            Ok(Some(WorkCancellationRequestOutcome::AlreadyRequested(_))) => {
-                MemoryRequest::AlreadyRequested
-            }
-            Ok(Some(WorkCancellationRequestOutcome::SuccessSealed)) => MemoryRequest::Sealed,
-            Ok(None) => MemoryRequest::Withdrawn,
+            Ok(Some(CancellationReceipt::Requested)) => MemoryRequest::Requested(target.end),
+            Ok(Some(CancellationReceipt::AlreadyRequested(_))) => MemoryRequest::AlreadyRequested,
+            Ok(Some(CancellationReceipt::SuccessSealed)) => MemoryRequest::Sealed,
+            Ok(None | Some(CancellationReceipt::Rejected(_))) => MemoryRequest::Withdrawn,
             Err(error) => MemoryRequest::Failed {
                 error,
                 recorded: control.cancellation.recorded_reason(),

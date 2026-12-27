@@ -126,13 +126,8 @@ struct NodeExecutionFacts {
     /// `None` either because the query installs no runtime filter on this
     /// backend, or because the side that tore the node execution down already took it.
     participant: Option<Arc<RuntimeFilterParticipant>>,
-    /// The one task carrying this node execution's terminal filter feedback to the
-    /// coordinator, and the only strong reference to that sink.
-    ///
-    /// The participant holds it weakly, so this is what keeps it alive. Taking
-    /// it at tear-down is what makes a released node execution stop publishing rather
-    /// than keep a status reporter reachable from a background publisher.
-    feedback: Option<Arc<TaskRuntimeFilterFeedbackEgress>>,
+    /// Sessions hold weak sinks. Releasing the execution drops all task publishers.
+    feedback: BTreeMap<UniqueId, Arc<TaskRuntimeFilterFeedbackEgress>>,
 }
 
 /// Everything one node execution installed on this backend.
@@ -503,12 +498,12 @@ impl WorkerNodeExecutionHost {
         self.participant_for_execution(execution)
     }
 
-    /// Which task carries this node execution's dynamic filter feedback.
-    ///
-    /// This is the supply observable of the backend half of that loop: a sink
-    /// that is built and never installed answers `None` here, and no test of
-    /// the sink itself can see that.
-    pub fn feedback_carrier(&self, execution: QueryExecutionId) -> Option<TaskIdentity> {
+    #[cfg(test)]
+    fn feedback_carrier(
+        &self,
+        execution: QueryExecutionId,
+        task_key: UniqueId,
+    ) -> Option<TaskIdentity> {
         let node_execution = self.node_execution_for_execution(execution)?;
         let node_executions = self
             .node_executions
@@ -519,7 +514,10 @@ impl WorkerNodeExecutionHost {
             .facts
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        facts.feedback.as_ref().map(|sink| sink.as_ref().carrier())
+        facts
+            .feedback
+            .get(&task_key)
+            .map(|sink| sink.as_ref().carrier())
     }
 
     pub fn node_execution_for_execution(
@@ -587,7 +585,7 @@ impl WorkerNodeExecutionHost {
             // Dropped with the participant: it is the only strong reference to
             // the feedback sink, so releasing the node execution is what makes a late
             // publication find nothing to publish through.
-            facts.feedback = None;
+            facts.feedback.clear();
             facts.participant.take()
         };
         if let Some(participant) = participant {
@@ -1884,19 +1882,13 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         if facts.released {
             return false;
         }
-        // First-wins. A second carrier would replace the sink on every channel
-        // session of the participant, so which task publishes a domain would
-        // depend on submission order and the coordinator would poll a task that
-        // no longer publishes.
-        if facts.feedback.is_some() {
-            return false;
-        }
-        // A query with no participant on this backend has no channel that could
-        // ever reduce, so there is nothing to carry.
         let Some(participant) = facts.participant.clone() else {
             return false;
         };
-        if !participant.admits_coordinator_feedback_carrier(task_key) {
+        let Some(bindings) = participant.feedback_bindings(task_key) else {
+            return false;
+        };
+        if facts.feedback.contains_key(&task_key) {
             return false;
         }
         let sink = TaskRuntimeFilterFeedbackEgress::new(carrier, producer);
@@ -1913,10 +1905,13 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
         // The participant holds this weakly, exactly as the lifecycle egress
         // was held: a background publisher must not be able to keep the query
         // node execution alive through its own sink.
-        participant.set_coordinator_feedback_sink(Arc::downgrade(
-            &(Arc::clone(&sink) as Arc<dyn WorkerCoordinatorFeedbackSink>),
-        ));
-        facts.feedback = Some(sink);
+        facts.feedback.insert(task_key, Arc::clone(&sink));
+        drop(facts);
+        participant.set_coordinator_feedback_sink(
+            bindings,
+            Arc::downgrade(&(Arc::clone(&sink) as Arc<dyn WorkerCoordinatorFeedbackSink>)),
+        );
+
         true
     }
 

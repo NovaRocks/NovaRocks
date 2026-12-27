@@ -18,7 +18,6 @@
 """Prepare the dedicated task data disk before tool installation or candidate delivery."""
 import base64
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,8 +37,6 @@ FSTAB = Path('/etc/fstab')
 SYSTEM = Path('/')
 SYSTEM_TOOLS = 'system-tools'
 IMAGE_INFO = Path('/opt/novarocks-dev/image.json')
-# Supplied by the controller from the same trusted preparation as this script.
-BUILD_PROBE: bytes
 
 
 def output(*args):
@@ -139,17 +136,17 @@ def retained_identity(args, dev, home, device, probe, metadata, recorded):
         if (metadata.get('UUID'), metadata.get('TYPE'), metadata.get('LABEL')) != (identity['uuid'], 'ext4', LABEL):
             raise ValueError('retained filesystem probe does not match original identity')
         state = 'formatted'
-    elif 'snapshot' in args or volume is not None or (recorded and recorded['format_state'] != 'pending'):
+    elif volume is not None or (recorded and recorded['format_state'] != 'pending'):
         raise ValueError('previously initialized work disk has no filesystem')
     else:
         state = 'pending'
     record = dict(identity, layout=SYSTEM_TOOLS, format_state=state)
-    if 'snapshot' not in args and record != recorded:
+    if record != recorded:
         save_record(record)
     return record
 
 
-def ext4_state(path, *, capacity=False):
+def ext4_state(path):
     header = output('env', 'LC_ALL=C', 'dumpe2fs', '-h', path)
     fields = {key.strip(): value.strip() for key, value in
               (line.split(':', 1) for line in header.splitlines() if ':' in line)}
@@ -157,92 +154,7 @@ def ext4_state(path, *, capacity=False):
     if (fields['Filesystem state'] != 'clean' or 'has_journal' not in features
             or 'journal_dev' in features or int(fields.get('FS Error count', '0'))):
         raise ValueError('ext4 requires inspection beyond journal recovery')
-    result = {'state': fields['Filesystem state'], 'needs_recovery': 'needs_recovery' in features}
-    if capacity:
-        result.update(block_count=int(fields['Block count']), block_size=int(fields['Block size']))
-    return result
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
-                                     allow_nan=False).encode()).hexdigest()
-
-
-def actual_tools(dev, home, channel):
-    cargo = home / '.cargo'
-    env = dict(HOME=str(home), CARGO_HOME=str(cargo), RUSTUP_HOME=str(home / '.rustup'),
-               RUSTUP_TOOLCHAIN=channel, LANG='C.UTF-8', PATH=str(cargo / 'bin') + ':/usr/local/bin:/usr/bin:/bin')
-    return json.loads(subprocess.check_output(
-        ['/usr/bin/python3', '-I', '-', 'tools'], input=BUILD_PROBE, user=dev.pw_uid, group=dev.pw_gid,
-        extra_groups=[], cwd=home, env=env))
-
-
-def check_snapshot(args, dev, home):
-    selected = args['snapshot']
-    marker, manifest = MOUNT / 'build-marker.json', MOUNT / 'build-manifest.json'
-    if any(p.is_symlink() or not p.is_file() for p in (marker, manifest)):
-        raise ValueError('snapshot requires regular marker and manifest files')
-    expected = dict(schema=1, request_id=selected['request_id'], disk_id=selected['source_disk_id'],
-                    key=selected['key'], manifest_sha256=selected['manifest_sha256'])
-    raw = manifest.read_bytes()
-    if json.loads(marker.read_bytes()) != expected or hashlib.sha256(raw).hexdigest() != expected['manifest_sha256']:
-        raise ValueError('snapshot marker or manifest digest mismatch')
-    data = json.loads(raw)
-    binding = data['compatibility']
-    fields = binding['fields']
-    checkout = home / '.novarocks-dev/build/checkout'
-    paths = dict(home=str(home), checkout=str(checkout), target=str(checkout / 'target'),
-                 cargo_home=str(home / '.cargo'), rustup_home=str(home / '.rustup'))
-    if (data['schema'] != 1 or data['source']['sha'] != selected['git_sha']
-            or (data['owner']['uid'], data['owner']['gid']) != (dev.pw_uid, dev.pw_gid)
-            or binding['key'] != selected['key'] or digest(fields) != selected['key'] or fields['schema'] != 1
-            or digest(paths) != selected['layout_sha256'] or fields['layout'] != paths):
-        raise ValueError('snapshot source, layout or compatibility key mismatch')
-    for name in (*stores_for(home, SYSTEM_TOOLS), 'tasks/build/checkout', 'tasks/build/checkout/target'):
-        path = MOUNT / name
-        if (path.resolve() != path or not path.is_dir()
-                or (path.stat().st_uid, path.stat().st_gid) != (dev.pw_uid, dev.pw_gid)):
-            raise ValueError('invalid snapshot build directory or owner')
-    image = json.loads(IMAGE_INFO.read_bytes())
-    channel = selected['rust_version']
-    if (image['preparation_sha'] != args['preparation_sha'] or image['home'] != str(home)
-            or (image['user'], image['uid'], image['gid']) != (dev.pw_name, dev.pw_uid, dev.pw_gid)
-            or fields['build']['channel'] != channel or fields['tools']['rust_version'] != channel
-            or fields['tools'] != image['build_tools'] or fields['tools'] != actual_tools(dev, home, channel)):
-        raise ValueError('snapshot environment differs from the active system image')
-
-
-def inspect_snapshot(args, dev, home, device, identity):
-    path = device['path']
-    if ext4_state(path)['needs_recovery']:
-        raise ValueError('snapshot must be clean before read-only inspection')
-    MOUNT.mkdir(parents=True, exist_ok=True)
-    mounted = mountpoint(MOUNT)
-    if not mounted:
-        if any(device.get('mountpoints') or []):
-            raise ValueError('snapshot device is already in use')
-        subprocess.run(['mount', '-t', 'ext4', '-o', 'ro,noload,nodev,nosuid,noexec', path, MOUNT], check=True)
-    if (mountpoint(MOUNT) != identity
-            or 'ro' not in output('findmnt', '-n', '-o', 'OPTIONS', '--mountpoint', MOUNT).split(',')):
-        raise ValueError('snapshot inspection requires the original read-only mount')
-    try:
-        check_snapshot(args, dev, home)
-    finally:
-        subprocess.run(['umount', '--', MOUNT], check=True)
-
-
-def snapshot_capacity(args, path):
-    # Online ext4 growth may already have completed when the preceding command was interrupted.
-    target = args['disk']['Size'] * 1024**3
-    original = args['snapshot']['size_gib'] * 1024**3
-    state = ext4_state(path, capacity=True)
-    if (target > original and state['block_count'] * state['block_size'] == original
-            and args['first_attempt'] and args['volume'] is None):
-        output('resize2fs', path)
-        state = ext4_state(path, capacity=True)
-    if state['block_count'] * state['block_size'] != target:
-        raise ValueError('restored ext4 capacity differs from the requested disk size')
-    return state
+    return {'state': fields['Filesystem state'], 'needs_recovery': 'needs_recovery' in features}
 
 
 def check_writable(target):
@@ -300,14 +212,8 @@ def prepare(args):
     if layout not in (None, SYSTEM_TOOLS) or args['mode'] not in ('cold', 'prebaked'):
         raise ValueError('unknown development storage layout or startup mode')
     disk = args['disk']
-    snapshot = args.get('snapshot')
-    if 'snapshot' in args and (not retained or args['mode'] != 'prebaked' or not snapshot
-            or snapshot['source'] != 'snapshot' or not snapshot['snapshot_id']
-            or snapshot['uuid'] != args['initial_uuid'] or disk['DiskId'] == snapshot['source_disk_id']
-            or disk['Size'] < snapshot['size_gib']):
-        raise ValueError('invalid retained build snapshot request')
     if layout == SYSTEM_TOOLS and (disk.get('Type') != 'data' or disk.get('DeleteWithInstance') is not (not retained)
-            or (disk.get('SourceSnapshotId') or None) != (snapshot['snapshot_id'] if snapshot else None)
+            or disk.get('SourceSnapshotId')
             or any(disk.get(k) not in (None, '') for k in ('SnapshotId', 'SourceDiskId', 'ImageId'))
             or not re.fullmatch(r'd-[A-Za-z0-9-]+', str(disk.get('DiskId', '')))
             or type(disk.get('Size')) is not int or disk['Size'] <= 0):
@@ -352,16 +258,7 @@ def prepare(args):
         if not isinstance(recorded, dict) or not recorded.get('uuid'):
             raise ValueError('invalid saved disk binding')
     if retained:
-        previous = recorded
         recorded = retained_identity(args, dev, home, device, probe, metadata, recorded)
-        if snapshot:
-            recorded['snapshot'] = snapshot
-            if previous and previous != recorded:
-                raise ValueError('local storage receipt differs from the original snapshot')
-            if not previous:
-                if args['volume'] is None:
-                    inspect_snapshot(args, dev, home, device, [recorded['uuid'], '/', number])
-                save_record(recorded)
     elif recorded is None:
         if ((layout is None and args['mode'] != 'cold') or probe.returncode != 2 or metadata
                 or any(device.get('mountpoints') or [])):
@@ -380,7 +277,7 @@ def prepare(args):
         raise ValueError('disk binding belongs to a different task volume')
     if args.get('unmount'):
         return unmount_retained(path, number, recorded, stores_for(home, layout))
-    if not snapshot and probe.returncode == 2:
+    if probe.returncode == 2:
         may_format = recorded.get('format_state') == 'pending' if layout == SYSTEM_TOOLS else args['mode'] == 'cold'
         signatures = json.loads(output('wipefs', '--json', '--output', 'TYPE', path))['signatures']
         if not may_format or metadata or signatures or any(device.get('mountpoints') or []):
@@ -396,8 +293,6 @@ def prepare(args):
     MOUNT.mkdir(parents=True, exist_ok=True)
     if retained:
         recovery = mount_retained(path, [recorded['uuid'], '/', number])
-        if snapshot:
-            recovery['capacity'] = snapshot_capacity(args, path)
     elif not mountpoint(MOUNT):
         if any(MOUNT.iterdir()):
             raise ValueError('data mount would cover existing files')
@@ -411,7 +306,7 @@ def prepare(args):
         if source.resolve() != source or target.resolve() != target:
             raise ValueError('storage target is a symlink')
         if not source.exists():
-            if retained and (snapshot or args['volume'] is not None):
+            if retained and args['volume'] is not None:
                 raise ValueError('retained work disk lacks an original directory')
             source.mkdir()
             if target.is_relative_to(home):

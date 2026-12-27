@@ -1234,7 +1234,7 @@ impl CoordinatorCpuExecutorOwner {
     pub fn bind_internal_result_closed_factory_for_composition<I, C, T, F>(
         &mut self,
         _factory: fn(I, C) -> F,
-    ) -> Result<InternalCpuFactoryBinding, novarocks_workload_control::WorkError>
+    ) -> Result<InternalCpuFactoryBinding, crate::statement_error::StatementError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,

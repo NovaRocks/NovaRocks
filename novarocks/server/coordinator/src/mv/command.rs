@@ -908,9 +908,10 @@ mod original_publication_effect_tests {
 
     #[test]
     fn original_publication_fact_survives_the_independent_connector_failure() {
-        let source = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original connector operation failed",
-        ));
+        let source =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "original connector operation failed",
+            ));
         let original_fact = source.failure_fact();
         for (kind, effect) in [
             (

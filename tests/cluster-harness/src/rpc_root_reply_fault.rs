@@ -228,6 +228,9 @@ pub struct RootReplyFaultObservation {
     pub frozen_request: Option<serde_json::Value>,
     pub target_requests: u64,
     pub target_consumed_positive_requests: u64,
+    /// The last ACK-only request from the original coordinator on the
+    /// selected ClientRows route. This says nothing about BE acceptance.
+    pub target_last_ack_consumed: Option<u64>,
     pub joined_connections: u64,
     pub joined_children: u64,
     pub pressure_listeners: usize,
@@ -508,6 +511,7 @@ struct State {
     target_attempt_requests: Vec<serde_json::Value>,
     target_requests: u64,
     target_consumed_positive_requests: u64,
+    target_last_ack_consumed: Option<u64>,
     shutdown_joined: bool,
     failures: Vec<String>,
     failure_overflow: bool,
@@ -812,6 +816,7 @@ impl RootReplyFaultControl {
             frozen_request: state.frozen_request.clone(),
             target_requests: state.target_requests,
             target_consumed_positive_requests: state.target_consumed_positive_requests,
+            target_last_ack_consumed: state.target_last_ack_consumed,
             joined_connections: self.core.joined_connections.load(Ordering::Acquire),
             joined_children: self.core.joined_children.load(Ordering::Acquire),
             pressure_listeners: self.core.pressure_listeners.load(Ordering::Acquire),
@@ -3413,6 +3418,13 @@ async fn forward_stream_bound(
                 if state.frozen_root == normal.map(|caller| (read.root_task(), caller)) {
                     state.target_requests += 1;
                     state.target_consumed_positive_requests += u64::from(read.consumed() > 0);
+                    if state.frozen_backend_index == Some(backend_index)
+                        && read.profile() == RootProfileId::V1
+                        && read.kind() == RootOutputKind::ClientRows
+                        && read.wanted().is_none()
+                    {
+                        state.target_last_ack_consumed = Some(read.consumed());
+                    }
                 }
                 // Observation never rejects ACKs. A healthy query with another
                 // exact TaskIdentity is excluded from these counters.

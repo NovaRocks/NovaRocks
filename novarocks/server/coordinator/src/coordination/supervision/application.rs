@@ -22,9 +22,7 @@ use novarocks_logical_execution::{
     effect::{BackendEffect, GovernanceEffect},
     input::{BackendFact, GovernanceFact},
 };
-use novarocks_query::coordination::executor::{
-    GovernanceObligationState, GovernanceOwnerState, LogicalExecutors,
-};
+use novarocks_query::coordination::executor::{LogicalExecutors, RemoteTrackingState};
 
 pub(super) fn fail(owners: &LogicalExecutors, error: QueryExecutionError) {
     if let Some(memory) = &owners.memory {
@@ -77,20 +75,17 @@ pub(super) async fn recover(
     if let Some(row) = owners.governance.cleanup_inventory() {
         let activation = row.activation;
         match row.state {
-            GovernanceObligationState::Held => {
+            RemoteTrackingState::Active => {
                 let effect = if positive {
-                    GovernanceEffect::ResolveObligation { activation }
+                    GovernanceEffect::SettleRemoteTracking { activation }
                 } else {
-                    GovernanceEffect::EndRemoteTracking { activation }
+                    GovernanceEffect::EndRemoteTrackingUnknown { activation }
                 };
                 govern(&owners, effect).await?;
             }
-            GovernanceObligationState::Resolved => positive = true,
-            GovernanceObligationState::RemoteTrackingEnded => positive = false,
-            GovernanceObligationState::Absent => {}
-            GovernanceObligationState::Registering | GovernanceObligationState::Settling => {
-                return Err(infrastructure("governance action did not return"));
-            }
+            RemoteTrackingState::SettledWithEvidence => positive = true,
+            RemoteTrackingState::EndedUnknown => positive = false,
+            RemoteTrackingState::Absent => {}
         }
     }
     if let Some(row) = inventory.active {
@@ -135,11 +130,5 @@ pub(super) async fn finish(owners: LogicalExecutors) -> Result {
             .await,
     )?;
     owners.backend.close_original_body_for_cleanup().await?;
-    if owners.governance.stage_held() {
-        govern(&owners, GovernanceEffect::ReleaseExecutionStage).await?;
-    }
-    if owners.governance.owner_state() != GovernanceOwnerState::Completed {
-        govern(&owners, GovernanceEffect::CompleteWorkOwner).await?;
-    }
     Ok(())
 }

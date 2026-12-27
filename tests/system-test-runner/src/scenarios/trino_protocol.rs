@@ -143,7 +143,12 @@ impl Case {
     fn uses_private_warehouse(self) -> bool {
         matches!(
             self,
-            Self::Session | Self::UpdateType | Self::Completion | Self::QueryObservation
+            Self::Session
+                | Self::UpdateType
+                | Self::Completion
+                | Self::QueryObservation
+                | Self::Drain
+                | Self::Paging
         )
     }
 }
@@ -213,6 +218,14 @@ impl Scenario for TrinoProtocol {
         let mut launch = ScenarioLaunchConfig::default();
         let overlay = &mut launch.config_overlay;
         match self.case {
+            Case::Drain | Case::Paging => {
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Config,
+                    "query.max-concurrent-queries",
+                    "1",
+                );
+            }
             Case::Completion => {
                 overlay.set(
                     RoleTarget::AllBe,
@@ -361,14 +374,15 @@ impl Scenario for TrinoProtocol {
             &context.scenario_root().join("trino-http"),
         )?;
         let outcome = match self.case {
-            Case::Paging => paging(context, &actor),
+            Case::Paging => paging(context, &actor)
+                .and_then(|()| self.verify_insert_delivery(context, &actor, false)),
             Case::Interrupted => interrupted(context, &actor),
             Case::Session => {
                 self.prepare_catalog(context, &actor)?;
                 session_effects(context, &actor)
             }
             Case::Delete => cancel(context, &actor, &self.statement_controls),
-            Case::Drain => drain(context, &actor),
+            Case::Drain => self.verify_insert_delivery(context, &actor, true),
             Case::Refusals => refusals(context, &actor),
             Case::RowBudget => row_budget(context, &actor),
             Case::UpdateType => {
@@ -403,8 +417,9 @@ impl Scenario for TrinoProtocol {
         } else {
             outcome?;
         }
-        if !matches!(self.case, Case::Drain) {
-            await_idle(context, "trino", "after", epoch)?;
+        await_idle(context, "trino", "after", epoch)?;
+        if matches!(self.case, Case::Drain) {
+            drain(context, &actor)?;
         }
         Ok(())
     }
@@ -2272,6 +2287,175 @@ fn lose_running_backend(
     Ok(())
 }
 
+fn await_terminal_count(context: &mut ScenarioContext, expected: u64) -> Result<()> {
+    loop {
+        let budget = context
+            .remaining("observe original terminal delivery")?
+            .min(Duration::from_secs(2));
+        let response = context
+            .handle()
+            .coordinator_management_get("/novarocks/v1/cluster", budget)?;
+        ensure!(
+            response.status == 200,
+            "cluster observation returned {}",
+            response.status
+        );
+        let state: Value = serde_json::from_str(&response.body)?;
+        ensure!(
+            state["schema_version"] == 8,
+            "unexpected coordinator schema"
+        );
+        let workload = &state["workload"];
+        let governance = &workload["governance"];
+        let pending = governance["pending_terminal_deliveries"]
+            .as_u64()
+            .context("missing pending terminal count")?;
+        let mut settled = true;
+        for field in [
+            &workload["active"]["statement"],
+            &governance["admitted_queries"],
+            &governance["queued_queries"],
+            &governance["active_executions"],
+            &governance["remote_tracking"]["active"],
+        ] {
+            settled &= field
+                .as_u64()
+                .context("missing statement or execution count")?
+                == 0;
+        }
+        if settled && pending == expected {
+            return Ok(());
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn insert_to_count(actor: &TrinoClient) -> Result<String> {
+    let mut page = actor.submit("INSERT INTO trc1_catalog.first.delivery VALUES (37)")?;
+    loop {
+        let value = page.assert_success()?;
+        let next = page
+            .next_uri()?
+            .context("INSERT ended without a count acknowledgement URI")?;
+        if let Some(data) = value.get("data") {
+            ensure!(
+                *data == json!([[1]]) && value["updateCount"] == 1,
+                "incorrect INSERT count: {value}"
+            );
+            return Ok(next);
+        }
+        page = actor.get(&next)?;
+    }
+}
+
+fn check_insert_terminal(page: &RawResponse) -> Result<()> {
+    let value = page.assert_success()?;
+    ensure!(
+        page.next_uri()?.is_none()
+            && value["stats"]["state"] == "FINISHED"
+            && value["updateCount"] == 1
+            && value["updateType"] == "INSERT"
+            && value.get("data").is_none(),
+        "not the original INSERT terminal: {value}"
+    );
+    Ok(())
+}
+
+fn finish_insert(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    uri: &str,
+    drain_only: bool,
+) -> Result<()> {
+    let (_, rows) = result_rows_and_columns(actor, "SELECT 41")?;
+    ensure!(
+        rows == [json!([41])],
+        "second statement did not consume the released permit"
+    );
+    await_terminal_count(context, 1)?;
+    if drain_only {
+        context.handle().begin_fe_drain()?;
+        super::coordinator_lifecycle::wait_for_drain_observation(context)?;
+        await_terminal_count(context, 1)?;
+        check_insert_terminal(&actor.get(uri)?)?;
+        let deadline = context.deadline();
+        context.handle().wait_fe_exit_until(deadline)?;
+        context.action("delivered the last INSERT terminal from the original draining coordinator");
+    } else {
+        let barrier = std::sync::Barrier::new(2);
+        let get = || {
+            barrier.wait();
+            actor.get(uri)
+        };
+        let (first, second) = thread::scope(|scope| -> Result<_> {
+            let other = scope.spawn(get);
+            let first = get();
+            let second = other
+                .join()
+                .map_err(|_| anyhow::anyhow!("concurrent terminal GET panicked"))?;
+            Ok((first?, second?))
+        })?;
+        check_insert_terminal(&first)?;
+        check_insert_terminal(&second)?;
+        await_terminal_count(context, 0)?;
+        let replay = actor.get(uri)?;
+        check_insert_terminal(&replay)?;
+        ensure!(
+            first.body == second.body && first.body == replay.body,
+            "INSERT terminal bytes changed on replay"
+        );
+        await_terminal_count(context, 0)?;
+    }
+    Ok(())
+}
+
+impl TrinoProtocol {
+    fn verify_insert_delivery(
+        &self,
+        context: &mut ScenarioContext,
+        actor: &TrinoClient,
+        drain_only: bool,
+    ) -> Result<()> {
+        let warehouse = super::connector::create_warehouse(context, "terminal-delivery")?;
+        let attach = super::connector::local_rest_catalog_sql("trc1_catalog", &warehouse);
+        *self
+            .resource
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Trino warehouse cleanup lock poisoned"))? =
+            Some(warehouse);
+        success(actor, &attach)?;
+        success(actor, "CREATE SCHEMA trc1_catalog.first")?;
+        success(actor, "CREATE TABLE trc1_catalog.first.delivery (id INT)")?;
+        let outcome = (|| -> Result<()> {
+            let uri = insert_to_count(actor)?;
+            if let Err(error) = finish_insert(context, actor, &uri, drain_only) {
+                let _ = actor.delete(&uri);
+                return Err(error);
+            }
+            if drain_only {
+                let deadline = context.deadline();
+                context.handle().restart_fe_until(deadline)?;
+                success(actor, &attach)?;
+            }
+            let (_, rows) =
+                result_rows_and_columns(actor, "SELECT id FROM trc1_catalog.first.delivery")?;
+            ensure!(
+                rows == [json!([37])],
+                "original INSERT did not leave exactly one row: {rows:?}"
+            );
+            Ok(())
+        })();
+        let dropped = success(actor, "DROP TABLE IF EXISTS trc1_catalog.first.delivery");
+        match (outcome, dropped) {
+            (Err(error), Err(cleanup)) => {
+                anyhow::bail!("{error:#}. Table cleanup failed: {cleanup:#}")
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (Ok(()), Ok(_)) => Ok(()),
+        }
+    }
+}
+
 pub(super) fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let post = actor.submit("SELECT sleep(5)")?;
     let details = actor.bind_query_details(&post)?;
@@ -3549,6 +3733,10 @@ pub(super) fn require_original_statement_held(
         "original statement observation is unavailable"
     );
     let value: Value = serde_json::from_str(&response.body)?;
+    ensure!(
+        value["schema_version"] == 8,
+        "unsupported coordinator schema"
+    );
     let active = value["workload"]["active"]["statement"]
         .as_u64()
         .context("original active-statement observation is absent")?;

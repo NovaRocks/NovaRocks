@@ -23,7 +23,7 @@ fn activated_with_registration_and_output_pending()
     let original = start(LogicalOutputMode::ResultStream);
     let mut r = AttemptFixture::unstarted(original);
     r.f.send(LogicalInput::Started);
-    let registration = r.f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { activation: a,  }) if *a == activation(1)));
+    let registration = r.f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { activation: a,  }) if *a == activation(1)));
     let expose = r.f.take(|b| {
         matches!(
             b,
@@ -94,12 +94,12 @@ fn mandatory_output_failure_refuses_new_business_permissions() {
     let register = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
         )
     });
     r.f.ack(
         register.action,
-        ActionResult::Governance(GovernanceFact::ObligationRegistered {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
             activation: activation(1),
         }),
     );
@@ -113,7 +113,7 @@ fn supervision_failure_rejects_new_permissions_but_keeps_original_settlements_an
     let (mut r, registration, expose) = activated_with_registration_and_output_pending();
     r.f.ack(
         registration,
-        ActionResult::Governance(GovernanceFact::ObligationRegistered {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
             activation: activation(1),
         }),
     );

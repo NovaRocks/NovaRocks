@@ -33,7 +33,7 @@ use novarocks_attempt::{
 };
 use novarocks_coordination_types::{AttemptActionId, ExecutionFailureInput, MonotonicInstant};
 use novarocks_execution_types::{OperationKind, TaskOperationId};
-use novarocks_workload_control::WorkError;
+use novarocks_query::statement_error::StatementError;
 use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,7 +64,7 @@ pub(crate) enum SendOutcome {
 }
 
 enum OriginalFailure {
-    Workload(WorkError),
+    Workload(StatementError),
     Execution(Box<ExecutionFailureInput>),
 }
 

@@ -96,16 +96,18 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
         destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: super::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_failure_types::FailureFact>;
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity);
+    ) -> Result<
+        crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+        novarocks_failure_types::FailureFact,
+    >;
     /// Keep the retry activity through the timer, callback and their captures.
-    /// A refused submission must destroy the callback before its activity.
+    /// Report a refused submission through the original callback before exit.
     fn schedule_unit_retry(
         &self,
         delay: std::time::Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_failure_types::FailureFact>;
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    );
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
@@ -470,7 +472,7 @@ pub(crate) mod test_support {
         fn changed(&self, observation: ExchangeStreamObservation) {
             let wake = self.0.lock().unwrap().get(&observation.stream).cloned();
             if let Some(wake) = wake {
-                wake(ExchangeGrantNotice::Facts(observation.facts));
+                wake.deliver(ExchangeGrantNotice::Facts(observation.facts));
             }
         }
     }
@@ -544,7 +546,10 @@ pub(crate) mod test_support {
             _destination: RuntimeEndpoint,
             stream: ExchangeStreamIdentity,
             wake: ExchangeGrantWake,
-        ) -> Result<(), novarocks_failure_types::FailureFact> {
+        ) -> Result<
+            crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+            novarocks_failure_types::FailureFact,
+        > {
             self.watches.lock().unwrap().insert(stream, wake.clone());
             let mut current = None;
             if let Ok(endpoint) = self.inputs.find(stream) {
@@ -556,32 +561,37 @@ pub(crate) mod test_support {
                 });
             }
             if let Some(facts) = current {
-                wake(ExchangeGrantNotice::Facts(facts));
+                wake.deliver(ExchangeGrantNotice::Facts(facts));
             }
-            Ok(())
-        }
-        fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-            self.watches.lock().unwrap().remove(&stream);
+            let watches = self.watches.clone();
+            Ok(ExchangeGrantRegistration::new(move || {
+                let mut table = watches.lock().unwrap();
+                if table
+                    .get(&stream)
+                    .is_some_and(|entry| entry.same_watch(&wake))
+                {
+                    table.remove(&stream);
+                }
+            }))
         }
         #[cfg_attr(
             not(test),
             expect(
                 clippy::disallowed_methods,
-                reason = "The development-only loopback holds the sender's ExchangeCallActivity through the retry callback and reports exit on drop. See ADR-0218."
+                reason = "The development-only loopback holds the sender's ExchangeCallActivity through the retry callback and reports exit on drop."
             )
         )]
         fn schedule_unit_retry(
             &self,
             delay: std::time::Duration,
             activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-            task: Box<dyn FnOnce() + Send + 'static>,
-        ) -> Result<(), novarocks_failure_types::FailureFact> {
+            task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+        ) {
             std::thread::spawn(move || {
                 std::thread::sleep(delay);
-                task();
+                task(Ok(()));
                 drop(activity);
             });
-            Ok(())
         }
     }
 
@@ -621,16 +631,18 @@ pub(crate) mod test_support {
             _: RuntimeEndpoint,
             _: ExchangeStreamIdentity,
             _: ExchangeGrantWake,
-        ) -> Result<(), novarocks_failure_types::FailureFact> {
+        ) -> Result<
+            crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+            novarocks_failure_types::FailureFact,
+        > {
             panic!("result-only fixture attempted subscription")
         }
-        fn forget_unit_facts(&self, _: ExchangeStreamIdentity) {}
         fn schedule_unit_retry(
             &self,
             _: std::time::Duration,
             _: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-            _: Box<dyn FnOnce() + Send + 'static>,
-        ) -> Result<(), novarocks_failure_types::FailureFact> {
+            _: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+        ) {
             panic!("result-only fixture attempted retry")
         }
     }

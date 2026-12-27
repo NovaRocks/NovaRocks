@@ -53,11 +53,11 @@ fn pending() -> RemoteProgress {
         closure_confirmed: false,
     }
 }
-fn record(relay: bool, resources: bool, running_work: bool) -> ConvergenceRecord {
-    let mut r = ConvergenceRecord::new(activation(), relay, resources, running_work);
+fn record(relay: bool, resources: bool, remote_tracking: bool) -> ConvergenceRecord {
+    let mut r = ConvergenceRecord::new(activation(), relay, resources, remote_tracking);
     r.begin(AttemptConvergenceMode::Normal, time(100));
-    if running_work {
-        r.observe_obligation_registered().unwrap();
+    if remote_tracking {
+        r.observe_tracking_started().unwrap();
     }
     r
 }
@@ -81,7 +81,7 @@ fn closure_confirmed_resolves_before_finish_and_waits_for_real_exit() {
     let mut r = record(false, true, true);
     assert_eq!(
         issued(&mut r, 0, positive(), 1),
-        CleanupIntent::ResolveObligation
+        CleanupIntent::SettleRemoteTracking
     );
     r.observe_governance_result(action(1), Ok(())).unwrap();
     assert_eq!(poll(&mut r, 0, positive(), 2), CleanupPoll::Idle);
@@ -105,7 +105,7 @@ fn tracking_end_waits_for_original_deadline_and_abandons_instead_of_finishing() 
     assert_eq!(r.selected_path(), None);
     assert_eq!(
         issued(&mut r, 100, unknown(), 1),
-        CleanupIntent::EndRemoteTracking
+        CleanupIntent::EndRemoteTrackingUnknown
     );
     gov(&mut r, 1);
     assert_eq!(
@@ -148,10 +148,10 @@ fn awaiting_registration_is_not_an_absent_original_obligation() {
     r.begin(AttemptConvergenceMode::Cleanup, time(100));
     assert_eq!(poll(&mut r, 0, positive(), 1), CleanupPoll::Idle);
     assert!(!r.cleanup_complete(positive()));
-    r.observe_obligation_registered().unwrap();
+    r.observe_tracking_started().unwrap();
     assert_eq!(
         issued(&mut r, 0, positive(), 1),
-        CleanupIntent::ResolveObligation
+        CleanupIntent::SettleRemoteTracking
     );
 }
 

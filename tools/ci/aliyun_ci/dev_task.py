@@ -30,7 +30,7 @@ import time
 import uuid
 
 from . import dev_cloud as cloud
-from . import dev_disk, dev_snapshot
+from . import dev_disk
 from . import dev_regression as regression
 from . import source_bundle
 from .config import positive
@@ -49,8 +49,10 @@ def add_commands(sub):
     run.add_argument('--run-input', type=Path, help='Public regression description, never credentials or commands')
     run.add_argument('--rust-filter', help='Exact nextest filter expression for a targeted Rust batch')
     run.add_argument('--request-id', help='Idempotency key for an intentional rerun of the same candidate')
-    run.add_argument('--data-disk-size-gib', type=int, metavar='N',
-                     help='Size of a new work disk in GiB (defaults to the deployment selection)')
+    disk = run.add_mutually_exclusive_group()
+    disk.add_argument('--data-disk-id', metavar='D', help='Reuse the retained work disk of a closed task')
+    disk.add_argument('--data-disk-size-gib', type=int, metavar='N',
+                      help='Size of a new work disk in GiB (defaults to the deployment selection)')
     resume = sub.add_parser('dev-resume', help='Recover the original work disk without importing or running a candidate')
     resume.add_argument('--task', required=True)
     resume.add_argument('--use-template-spot', action='store_true',
@@ -71,7 +73,7 @@ def execute(config, args):
     if args.command == 'dev-run':
         value = run_dev(config, None, None, task=args.task, source=args.source, sha=args.sha, test=args.test,
                         rust_filter=args.rust_filter, request_id=args.request_id, run_input=args.run_input,
-                        data_disk_size_gib=args.data_disk_size_gib,
+                        data_disk_size_gib=args.data_disk_size_gib, data_disk_id=args.data_disk_id,
                         requested_ns=args.requested_ns,
                         requested_utc=args.requested_utc, **args_root)
         return value, int(not value.get('passed'))
@@ -84,7 +86,7 @@ def execute(config, args):
         return value, 0
     value = close_dev(config, services['ecs'], services['oss'], task=args.task, cancel=args.cancel, **args_root)
     return value, int(value.get('compute') != 'released' or value.get('archive') not in ('verified', 'not_run')
-                      or ('disk' in value and value['disk']['state'] != 'retained'))
+                      or ('disk' in value and value['disk']['state'] not in ('retained', 'not_acquired')))
 
 
 def evidence_parent(task, source, evidence_root):
@@ -95,12 +97,12 @@ def put_local(directory, name, value):
     (directory / name).write_bytes(cloud.encode(value))
 
 
-# Design: ADR-0405 (docs/adr/ADR-0405-retain-development-work-disks-and-publish-verified-builds.md)
+# Design: ADR-0413 (docs/adr/ADR-0413-pin-development-runtime-scripts-independently-of-system-images.md)
 class Actions:
     """A close competes for precisely the same next slot as a new round."""
-    def __init__(self, config, oss, opening):
-        self.history = None
-        self.oss = oss
+    def __init__(self, config, oss, opening, ecs=None):
+        self.config, self.ecs, self.oss, self.opening = config, ecs, oss, opening
+        self.names = {}
         self.opening_expiry = opening['auto_release']
         self.root = cloud.attempt_root(config, opening)
 
@@ -116,7 +118,47 @@ class Actions:
             number += 1
 
     def result(self, action):
-        return cloud.optional(self.oss, self.base(action['slot']) + '/result.json')
+        slot = action['slot']
+        result = cloud.optional(self.oss, self.base(slot) + '/result.json')
+        if result and 'disk_owner' in self.opening:
+            try:
+                name = (cloud.optional(self.oss, self.base(slot) + '/disk-name.json')
+                        or self.names.get(slot)
+                        or cloud.optional(self.oss, self.base(slot) + '/disk-name-unconfirmed.json'))
+            except Exception as error:
+                name = dict(self.names.get(slot, {'state': 'unconfirmed'}),
+                            record_error=getattr(error, 'code', type(error).__name__))
+            if name:
+                result['disk_name'] = name
+        return result
+
+    def record_source(self, request, source, timeline):
+        slot = request['round']
+        if 'disk_owner' not in self.opening or slot in self.names:
+            return
+        base = self.base(slot)
+        try:
+            confirmed = cloud.optional(self.oss, base + '/disk-name.json')
+        except Exception as error:
+            self.names[slot] = dict(state='unconfirmed', record_error=getattr(error, 'code', type(error).__name__))
+            return
+        if confirmed:
+            self.names[slot] = confirmed
+            return
+        report = dev_disk.name_verified(self.config, self.ecs, self.oss, self.opening, request, source)
+        self.names[slot] = report
+        try:
+            # A failed observation must not occupy the write-once confirmation on reconnect.
+            if report['state'] == 'confirmed':
+                self.names[slot] = cloud.elect(self.oss, base + '/disk-name.json', report)
+            else:
+                cloud.elect(self.oss, base + '/disk-name-unconfirmed.json', report)
+        except Exception as error:
+            report['record_error'] = getattr(error, 'code', type(error).__name__)
+        try:
+            timeline.append('disk-name', dict(round=slot, **report))
+        except OSError as error:
+            report['local_error'] = type(error).__name__
 
     @staticmethod
     def check_proposal(actual, proposal):
@@ -191,9 +233,8 @@ def make_request(opening, action, identifier):
             'deadline': opening['deadline'], 'qualify': opening['qualify']}
     if 'disk_owner' in opening:
         request['checkout_layout'] = 'fixed'
-    if opening.get('record_build') and action['test'] in ('rust', 'oss-smoke'):
-        request['build_owner'] = {k: opening[k] for k in ('account_id', 'region', 'repository')}
-        request['build_owner'].update(deployment=opening['tags']['deployment'], uuid=opening['work_disk']['uuid'])
+        if action['test'] in ('rust', 'oss-smoke'):
+            request['volume_uuid'] = opening['work_disk']['uuid']
     request['checkout'] = str(checkout_path(request, Path(request['round_dir'])))
     if action['test'] == 'regression':
         request.update(request_id=action['key'], input_sha256=action['input_sha256'], run_input=action['run_input'])
@@ -202,6 +243,8 @@ def make_request(opening, action, identifier):
     if opening.get('image_binding'):
         from .dev_image_binding import digest
         request['image_binding_sha256'] = digest(opening['image_binding'])
+        if opening['qualify']:
+            request['image_preparation_sha'] = opening['image_binding']['preparation_sha']
     if 'work_disk' in opening:
         request.update(storage_layout=opening['storage_layout'], data_disk_size_gib=opening['data_disk_size_gib'])
     if opening['qualify']:
@@ -249,7 +292,7 @@ def terminal_end(status, request):
     return end
 
 
-def validate_archive(payload, request, end):
+def validate_archive(payload, request, end, *, on_source=None):
     with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as archive:
         names = set()
         for item in archive.getmembers():
@@ -270,6 +313,12 @@ def validate_archive(payload, request, end):
                 required.update(('sdk-probe.json', 'image-reuse.json'))
             if missing := sorted(required - names):
                 raise ValueError('successful round lacks archived materials: ' + ', '.join(missing))
+        if on_source and 'source-verified.json' in names:
+            try:
+                source = json.load(archive.extractfile('source-verified.json'))
+            except (ValueError, UnicodeError, AttributeError):
+                source = None
+            on_source(source)
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -305,7 +354,8 @@ def finish_round(oss, actions, action, request, end, guest, timeline, live):
             archive = oss.get(archive_key)
             if hashlib.sha256(archive).digest() != expected:
                 raise ValueError('archive readback differs from the uploaded evidence')
-        digest = validate_archive(archive, request, end)
+        digest = validate_archive(archive, request, end,
+                                  on_source=lambda source: actions.record_source(request, source, timeline))
         (timeline.directory / 'evidence.tar.gz').write_bytes(archive)
         evidence = {'key': archive_key, 'sha256': digest, 'bytes': len(archive)}
         oss.put(base + '/archive.json', cloud.encode(evidence), write_once=True)
@@ -316,30 +366,19 @@ def finish_round(oss, actions, action, request, end, guest, timeline, live):
                     'state': 'terminal', 'passed': end['exit_code'] == 0 and sql_ok and native_ok and end['cleanup'] == 'passed' and end['writers_exited'],
                     'archive': 'verified', 'evidence': evidence, 'sql': end['sql'], 'cleanup': end['cleanup'],
                     'writers_exited': end['writers_exited'], 'end': end, 'compute': 'retained'}
-        if actions.history is not None:
-            finished['snapshot_cleanup'] = actions.history
         if request['test'] == 'regression':
             finished.update(request_id=request['request_id'], input_sha256=request['input_sha256'],
                             native=end.get('native'), round_dir=request['round_dir'])
         oss.put(base + '/result.json', cloud.encode(finished), write_once=True)
+    if name := actions.names.get(action['slot']):
+        finished = dict(finished, disk_name=name)
     timeline.mark('archive_verified')
     value = {**finished, 'timing': saved_timing(oss, base, timeline)}
     put_local(timeline.directory, 'result.json', value)
     return value
 
 
-def history_cleanup(config, ecs, timeline):
-    """Retiring old published baselines is independent of this round's result."""
-    try:
-        report = dev_snapshot.cleanup(config, ecs)
-    except Exception as error:
-        report = dict(errors=[dict(phase='cleanup', error=type(error).__name__)])
-    put_local(timeline.directory, 'snapshot-cleanup.json', report)
-    return report
-
-
-def observe_round(oss, actions, action, request, guest, timeline, *, allow_start, now, sleep,
-                  cleanup_history=None):
+def observe_round(oss, actions, action, request, guest, timeline, *, allow_start, now, sleep):
     base = actions.base(action['slot'])
     live = allow_start and action['observer'] == timeline.observer
     with ThreadPoolExecutor(max_workers=1) as progress, guest.observe(request) as events:
@@ -356,12 +395,12 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
             if dispatch['state'] != 'issued':
                 raise ValueError('dispatch was closed before a job could start')
             live = live and dispatch['observer'] == timeline.observer
-            if cleanup_history and dispatch['observer'] == timeline.observer:
-                actions.history = cleanup_history()
             guest.start(request)
-        end, published_q3 = None, None
+        end, published_q3, naming = None, None, None
         for event, received in events:
             receive(timeline, event, received, request, live)
+            if event['kind'] == 'source_ready' and naming is None:
+                naming = progress.submit(actions.record_source, request, event, timeline)
             if event['kind'] == 'verified_step' and live and published_q3 is None:
                 # Store the original live time outside the ECS while the reader
                 # continues consuming subsequent rows and the real cleanup exit.
@@ -370,6 +409,8 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
             if event['kind'] == 'end':
                 end = event
                 break
+        if naming is not None:
+            naming.result()
         if published_q3 is not None:
             published_q3.result()
         if end is None:
@@ -379,6 +420,8 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
         status = guest.status(request)
         confirmed = terminal_end(status, request)
         if confirmed:
+            if 'verified_source' in status:
+                actions.record_source(request, status['verified_source'], timeline)
             if confirmed != end:
                 raise ValueError('live stream and confirmed terminal record disagree')
             return finish_round(oss, actions, action, request, end, guest, timeline, live)
@@ -389,8 +432,9 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
         sleep(1)
 
 
-def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filter=None, request_id=None, data_disk_size_gib=None,
-            qualify=False, evidence_root=None, requested_ns=None, requested_utc=None, run_input=None,
+def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filter=None, request_id=None,
+            data_disk_size_gib=None, data_disk_id=None, qualify=False, evidence_root=None,
+            requested_ns=None, requested_utc=None, run_input=None,
             guest_factory=SSHGuest, now=cloud.utcnow, sleep=time.sleep, build_preparation=preparation_archive):
     cloud.task_root(config, task)
     if data_disk_size_gib is not None:
@@ -412,7 +456,7 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
     source = Path(source).resolve(strict=True)
     put_local(timeline.directory, 'invocation.json', {'command': 'dev-run', 'source': str(source), 'sha': sha,
               'test': test, 'task': task, 'request_id': request_id, 'rust_filter': rust_filter, 'qualify': qualify,
-              'requested_data_disk_size_gib': data_disk_size_gib})
+              'requested_data_disk_id': data_disk_id, 'requested_data_disk_size_gib': data_disk_size_gib})
     source_dir = timeline.directory / 'source'
     manifest = source_bundle.create(source, source_dir, sha=sha)
     if test == 'regression' and not any(m['path'] == 'tools/ci/ecs-regression.sh' and m['mode'] in ('100644', '100755')
@@ -423,27 +467,10 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
         from .sdk import adapters
         services = adapters(config)
         ecs, oss = services['ecs'], services['oss']
-    def open_current():
-        return cloud.open_attempt(config, oss, task, qualify, now, ecs=ecs, source=source, sha=sha,
-                                  data_disk_size_gib=data_disk_size_gib)
-
-    opening = open_current()
-    while True:
-        try:
-            return run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filter, request_id,
-                               extra, timeline, guest_factory, now, sleep, build_preparation)
-        except dev_disk.SnapshotGone:
-            # Only the original, reconciled CreateDisk refusal permits a fresh selection.
-            closed = cloud.optional(oss, cloud.attempt_root(config, opening) + '/closed.json')
-            if not closed or closed.get('disk', {}).get('state') != 'snapshot_gone':
-                raise
-            put_local(timeline.directory, 'snapshot-refusal.json', closed)
-            previous = opening
-            opening = open_current()
-            if (opening['attempt'] <= previous['attempt'] or opening['token'] == previous['token']
-                    or opening['work_disk']['ClientToken'] == previous['work_disk']['ClientToken']):
-                raise ValueError('refused snapshot attempt did not advance')
-            timeline = Timeline(timeline.directory.parent, requested_ns, requested_utc)
+    opening = cloud.open_attempt(config, oss, task, qualify, now, ecs=ecs,
+                                 data_disk_size_gib=data_disk_size_gib, data_disk_id=data_disk_id)
+    return run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filter, request_id,
+                       extra, timeline, guest_factory, now, sleep, build_preparation)
 
 
 def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filter, request_id,
@@ -451,12 +478,11 @@ def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filt
     task, sha = opening['task'], manifest['sha']
     if test == 'regression' and ('disk_owner' not in opening or opening['template']['mode'] != 'prebaked'):
         raise ValueError('regression requires a prebaked system image on independent storage')
-    saved = None
     if 'disk_owner' in opening:
         saved = cloud.optional(oss, cloud.attempt_root(config, opening) + '/instance.json')
         if saved and not cloud.exact(config, ecs, opening, saved['instance_id']):
             raise ValueError('original instance not visible; verify dev-status and use dev-resume')
-    actions = Actions(config, oss, opening)
+    actions = Actions(config, oss, opening, ecs)
     source_key = f"{actions.root}/sources/{manifest['bundle_sha256']}"
     key = request_id or hashlib.sha256(cloud.encode([sha, test, rust_filter])).hexdigest()
     proposal = {'kind': 'round', 'key': key, 'explicit_key': request_id is not None,
@@ -467,10 +493,6 @@ def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filt
     if original is not None:
         put_local(timeline.directory, 'result.json', original)
         return original
-    if opening.get('record_build') and saved:
-        rows = list(actions.rows())
-        if rows and rows[-1].get('key') != key and actions.result(rows[-1]):
-            check_publication(config, ecs, oss, opening, saved['instance_id'], now, sleep)
     action = actions.submit_round(proposal)
     put_local(timeline.directory, 'attempt.json', opening)
     put_local(timeline.directory, 'action.json', action)
@@ -480,10 +502,6 @@ def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filt
             return {**finished, 'timing': saved_timing(oss, base, timeline)}
         if now() >= parse_time(opening['deadline']):
             raise TimeoutError('original work deadline expired')
-        # Close the race between checking idle and acquiring the next action. A
-        # publisher starting later must observe this slot after reserving the guest.
-        if opening.get('record_build') and saved and action['slot'] > 1:
-            check_publication(config, ecs, oss, opening, saved['instance_id'], now, sleep)
         # Check the trusted preparation before acquiring a billable instance.
         archive = build_preparation(opening['preparation_sha'], timeline.directory)
         # Archive source while the fixed instance is being allocated and booted.
@@ -512,18 +530,15 @@ def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filt
             if existing_dispatch:
                 status = guest.status(request)
                 check_identity(status, request)
+                if 'verified_source' in status:
+                    actions.record_source(request, status['verified_source'], timeline)
                 if status['state'] == 'terminal':
                     return finish_round(oss, actions, action, request, terminal_end(status, request), guest, timeline, False)
                 if existing_dispatch['state'] != 'issued' or status['state'] not in ('running', 'not_started'):
                     raise ValueError('the original dispatch cannot be confirmed; inspect with dev-status')
                 allow_start = status['state'] == 'not_started'
-            cleanup = None
-            if (test in ('rust', 'oss-smoke') and opening.get('work_disk', {}).get('selection', {}).get('key')
-                    and dev_snapshot.enabled(config)):
-                def cleanup():
-                    return history_cleanup(config, ecs, timeline)
             return observe_round(oss, actions, action, request, guest, timeline, allow_start=allow_start,
-                                 now=now, sleep=sleep, cleanup_history=cleanup)
+                                 now=now, sleep=sleep)
     except BaseException as error:
         value = {'error': type(error).__name__, 'task': task, 'attempt': opening['attempt'], 'round': action['slot'],
                  'timing': timeline.report(action['observer'] == timeline.observer)}
@@ -594,6 +609,8 @@ def recover_round(config, ecs, oss, opening, actions, action, instance, timeline
         if cancel and status['state'] in ('running', 'unknown', 'not_started'):
             status = guest.cancel(request)
             check_identity(status, request)
+        if 'verified_source' in status:
+            actions.record_source(request, status['verified_source'], timeline)
         if action['test'] == 'regression' and status['state'] == 'cancelled_before_start':
             return missing_result(actions, action, opening, identifier, 'not_started')
         if (end := terminal_end(status, request)) is not None:
@@ -605,6 +622,8 @@ def recover_round(config, ecs, oss, opening, actions, action, instance, timeline
             from .instance.dev_privileged import unit_name
             details = dict(request_id=action['key'], input_sha256=action['input_sha256'], round_dir=request['round_dir'],
                            unit=unit_name(request), main_pid=status.get('unit', {}).get('MainPID'))
+        if action['slot'] in actions.names:
+            details['disk_name'] = actions.names[action['slot']]
         return {**details, 'task': opening['task'], 'attempt': opening['attempt'], 'round': action['slot'], 'sha': action['sha'],
                 'instance_id': identifier, 'state': status['state'], 'compute': 'retained', 'sql': 'unknown',
                 'archive': 'pending', 'cleanup': 'unknown', 'timing': timeline.report(False)}
@@ -639,7 +658,7 @@ def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, gues
             return closed
         raise ValueError('the active image builder is managed by dev-image')
     timeline = Timeline(evidence_parent(task, Path.cwd(), evidence_root))
-    actions = Actions(config, oss, opening)
+    actions = Actions(config, oss, opening, ecs)
     rows = list(actions.rows())
     if closed:
         # The compact, write-once release receipt is separate from each
@@ -729,19 +748,6 @@ def verify_before_release(config, ecs, oss, opening, actions, action, result, in
     return 'verified'
 
 
-def check_publication(config, ecs, oss, opening, identifier, now, sleep):
-    from types import SimpleNamespace
-    from .image import run_command
-    from .instance.dev_build import reservation
-    volume = cloud.optional(oss, dev_disk.root(config, opening) + '/volume.json')
-    if volume:
-        path = reservation(int(volume['uid']))
-        result = run_command(config, SimpleNamespace(deadline=opening['auto_release']), ecs, identifier,
-                             f'if test -e {path}; then echo busy; else echo idle; fi', now=now, sleep=sleep)
-        if result.strip() != 'idle':
-            raise ValueError('a publication still owns the original workspace')
-
-
 def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest_factory=SSHGuest,
               now=cloud.utcnow, sleep=time.sleep):
     opening, closed = cloud.latest(config, oss, task)
@@ -754,10 +760,8 @@ def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest
     if opening['purpose'] == 'image-builder':
         raise ValueError('the active image builder can only be released by dev-image')
     timeline = Timeline(evidence_parent(task, Path.cwd(), evidence_root))
-    actions = Actions(config, oss, opening)
+    actions = Actions(config, oss, opening, ecs)
     identifier, instance = existing_instance(config, ecs, oss, opening, ownership_only=True)
-    if opening.get('record_build') and instance and instance['Status'] == 'Running':
-        check_publication(config, ecs, oss, opening, identifier, now, sleep)
     reserved = actions.reserve_close()
     if not identifier:
         identifier, instance = existing_instance(config, ecs, oss, opening, ownership_only=True)
@@ -820,6 +824,8 @@ def close_dev(config, ecs, oss, *, task, cancel=False, evidence_root=None, guest
             return {'task': task, 'attempt': opening['attempt'], 'instance_id': identifier, 'compute': 'retained',
                     'state': 'awaiting_writer_exit', 'round': result}
         facts = {k: result[k] for k in ('round', 'sha', 'sql', 'archive', 'cleanup', 'writers_exited')}
+        if 'disk_name' in result:
+            facts['disk_name'] = result['disk_name']
         facts['result_key'] = actions.base(action['slot']) + '/result.json'
         if facts['archive'] == 'verified':
             facts['archive'] = verify_before_release(config, ecs, oss, opening, actions, action, result,

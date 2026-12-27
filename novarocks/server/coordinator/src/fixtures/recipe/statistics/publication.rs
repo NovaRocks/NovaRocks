@@ -174,14 +174,7 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
     run.publication = Some(OriginalStatisticsPublication::new(Box::new(session), ready));
     let context = crate::connector::statement_request_context(
         QueryCancellationView::governed(
-            run.typed
-                .as_ref()
-                .unwrap()
-                .root
-                .owner
-                .scope()
-                .cancellation()
-                .unwrap(),
+            run.typed.as_ref().unwrap().root.statement.cancellation(),
             None,
         ),
         novarocks_connector_types::testkit::statement_operation_identity(),

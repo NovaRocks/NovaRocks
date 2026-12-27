@@ -171,7 +171,6 @@ mod tests {
         session_control::SessionToken,
         test_support::ResultStreamTestProducer,
     };
-    use novarocks_workload_control::ResourceConfig;
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -290,18 +289,8 @@ mod tests {
         fn open() -> Self {
             let id =
                 QueryExecutionId::new(QueryId::new(71, 1), AttemptId::new(1).unwrap()).unwrap();
-            let (producer, mut execution, _resources, _schema_receipt) =
-                ResultStreamTestProducer::open(
-                    id,
-                    Vec::new(),
-                    1,
-                    ResourceConfig {
-                        total_bytes: 1024 * 1024,
-                        control_bytes: 1024,
-                        per_scope_bytes: 1024 * 1024 - 1024,
-                    },
-                )
-                .unwrap();
+            let (producer, mut execution, _schema_receipt) =
+                ResultStreamTestProducer::open(id, Vec::new(), 1).unwrap();
             let Some(ExecutionOutput::Rows(stream)) = execution.take_output() else {
                 panic!("real producer must hand off a row stream")
             };

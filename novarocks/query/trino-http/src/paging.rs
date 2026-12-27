@@ -18,10 +18,9 @@
 //! Whole-row page admission with backing shared by replay and response bodies.
 use crate::json_bytes::BoundedJsonBytes;
 use bytes::Bytes;
+use novarocks_query_results::ResultError;
+use novarocks_query_results::{ResultPayloadBytes, ResultReplayUsage, ResultWindowAlias};
 use novarocks_result_types::{BorrowedPayloadSpan, RootProfileV1};
-use novarocks_workload_control::{
-    ResultPayloadBytes, ResultReplayUsage, ResultWindowAlias, WorkError,
-};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -246,9 +245,9 @@ pub(crate) enum AppendOutcome {
     WaitForPublished,
 }
 
-fn page_reserve_error(error: WorkError) -> PageAppendError {
+fn page_reserve_error(error: ResultError) -> PageAppendError {
     match error {
-        WorkError::Capacity(_) | WorkError::ArithmeticOverflow => PageAppendError::Capacity,
+        ResultError::ArithmeticOverflow => PageAppendError::Capacity,
         _ => PageAppendError::Invalid("Trino page has lost its original result window".into()),
     }
 }

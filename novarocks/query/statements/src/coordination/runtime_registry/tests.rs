@@ -1156,30 +1156,20 @@ enum OriginalOutcome {
 }
 
 async fn check_memory_target_retirement(outcome: OriginalOutcome) {
+    use crate::cancellation::deadlines::StatementService;
     use crate::session_control::GovernedActionContext;
     use novarocks_coordination_types::{
         ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
     };
-    use novarocks_workload_control::{
-        CancellationReason, ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 128,
-            control_bytes: 16,
-            per_scope_bytes: 112,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let view = scope.cancellation().unwrap();
-    let mut owner = Some(root.owner);
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let view = scope.cancellation();
+    let mut owner = Some(root.statement);
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let mut stale = None;
@@ -1284,11 +1274,8 @@ async fn check_memory_target_retirement(outcome: OriginalOutcome) {
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    owner
-        .take()
-        .unwrap()
-        .complete_after_terminal_cancel_settled();
-    root.business.release();
+    owner.take().unwrap().settle();
+
     if outcome == OriginalOutcome::Supervised {
         assert_eq!(observed.unwrap().get(), Some(MemoryEnd::Supervised));
         return;
@@ -1304,6 +1291,7 @@ async fn check_memory_target_retirement(outcome: OriginalOutcome) {
 
 #[tokio::test]
 async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_retirement() {
+    use crate::cancellation::deadlines::StatementService;
     use crate::{
         cancellation::QueryCancellationReason,
         query_control::QueryApplicationControl,
@@ -1313,20 +1301,12 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
     use novarocks_coordination_types::{
         ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
     };
-    use novarocks_workload_control::{
-        CancellationReason, ResourceConfig, ResultWindowClass, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+    use novarocks_query_results::ResultWindowClass;
 
-    let workload = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1023,
-        },
-    )
-    .unwrap();
-    workload.mark_ready().unwrap();
+    let workload =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    workload.admission.open();
     let service = QueryApplicationControl::service();
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
@@ -1348,12 +1328,12 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         let mut statement = service
             .begin_queued_governed_query_statement_with_result(
                 lease.token(),
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
                 ResultWindowClass::Local,
-                novarocks_workload_control::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();

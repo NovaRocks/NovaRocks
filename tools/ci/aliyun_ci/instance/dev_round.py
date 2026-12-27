@@ -46,7 +46,7 @@ from aliyun_ci import dev_regression as regression
 
 FIELDS = ('task', 'attempt', 'round', 'sha')
 ARCHIVE_FILES = ('request.json', 'source-verified.json', 'platform.json', 'fixture.json', 'sdk-probe.json', 'image-reuse.json',
-                 'artifacts.json', 'build.json', 'server-build-info.json', 'runner-build-info.json', 'workload.log',
+                 'artifacts.json', 'server-build-info.json', 'runner-build-info.json', 'workload.log',
                  'events.jsonl', 'verified-steps.jsonl', 'results.jsonl', 'end.json')
 
 
@@ -77,17 +77,29 @@ def unit_state(request):
 
 def status(directory, request):
     properties = unit_state(request)
+    facts = identity(request)
+    # A detached observer may have missed source_ready. Regression archives stay restricted.
+    receipt = directory / 'source-verified.json'
+    if request.get('checkout_layout') == 'fixed' and receipt.is_file() and not receipt.is_symlink():
+        try:
+            source = read_json(receipt)
+            if (source['sha'] == request['sha'] and source['tree'] == request['tree']
+                    and type(source['members_verified']) is int and source['members_verified'] > 0):
+                facts['verified_source'] = {k: source[k] for k in ('sha', 'tree', 'members_verified')}
+        except (OSError, ValueError, KeyError, TypeError):
+            # An unusable receipt cannot attest to an import or hide the native exit.
+            pass
     active, sub = properties.get('ActiveState'), properties.get('SubState')
     if active in ('activating', 'deactivating') or active == 'active' and sub != 'exited':
         state = 'running'
     elif (directory / 'end.json').is_file() and (sub == 'exited' or active in ('failed', 'inactive')):
         end = read_json(directory / 'end.json')
-        return {**identity(request), 'state': 'terminal', 'end': end, 'unit': properties}
+        return {**facts, 'state': 'terminal', 'end': end, 'unit': properties}
     elif properties.get('LoadState') == 'not-found' and not (directory / 'start.json').exists():
         state = 'cancelled_before_start' if (directory / 'cancelled.json').exists() else 'not_started'
     else:
         state = 'unknown'
-    return {**identity(request), 'state': state, 'unit': properties}
+    return {**facts, 'state': state, 'unit': properties}
 
 
 def privileged(directory, name):

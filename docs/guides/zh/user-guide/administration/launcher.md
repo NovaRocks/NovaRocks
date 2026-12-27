@@ -113,13 +113,13 @@ chart 的 `worker.gracefulShutdown` 在 `preStop` 中向本机发送 `PUT /v1/in
 
 | 管理入口 | 读取内容 |
 |---|---|
-| `/novarocks/v1/cluster` | schema 7 的 `coordinator` 身份和 `cluster.eligible_worker_count` |
+| `/novarocks/v1/cluster` | schema 8 的 `coordinator` 身份和 `cluster.eligible_worker_count` |
 | `/novarocks/v1/workers` | schema 5 的 `workers[]` 和 `conflicts[]` |
 | `/novarocks/v1/memory/authority` | 内存仲裁，按响应中的 schema 读取 |
 | `/novarocks/v1/catalogs/activity` | 目录活动，按响应中的 schema 读取 |
 
 coordinator 默认允许 `global` 组同时运行 1000 条语句，另有 5000 条可排队。两项只在
-`config.properties` 设置。集群管理 schema 7 使用 `workload.governance.queued_queries`
+`config.properties` 设置。集群管理 schema 8 使用 `workload.governance.queued_queries`
 观察实际排队。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](queries.md#单次执行与重提)。
 
 catalog 活动响应使用 schema 2。Exchange 发送指标和 DML 发布阶段同步改名，四个 Task 许可配置键保持不变。未结的 Iceberg 数据变更留在原进程核验，V4 证据不跨版本移交。详见[发送与发布观测](metrics-migration.md#发送与发布观测)。

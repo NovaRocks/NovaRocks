@@ -231,7 +231,7 @@ grep -F 'NOVAROCKS_DETACHED_WORK' /path/to/server.log | grep -F 'query_id=<id> '
 
 DML 的 `family`、`disposition`、`finalization` 不变。明确拒绝和调用前中止均可能从 `initial` 结束，阶段不能换算成提交调用次数。Exchange 的发送数也不能换算成对端已确认数。测试专用的 Task 车道深度没有生产替代指标。
 
-`GET /novarocks/v1/catalogs/activity` 保持原鉴权，响应 `schema_version` 从 1 升为 2。根汇总、catalog 和 generation 的阶段值 `pre_dispatch`、`dispatch` 分别改为 `publication_preparation`、`publication_execution`。后者含本地步骤，可与证据阶段重叠。catalog 与 generation 事件 `pre_dispatch_cancelled`、`pre_dispatch_timed_out` 改为 `publication_preparation_cancelled`、`publication_preparation_timed_out`。无观察来源仍返回空观察。当前 `/novarocks/v1/cluster` 使用 schema 7，`/novarocks/v1/workers` 使用 schema 5。表维护状态 `PRE_DISPATCH_FAILED` 改为 `PRE_EFFECT_FAILED`，`CANCELLED_BEFORE_DISPATCH` 改为 `LOCALLY_CANCELLED`，SQL 诊断保持原分类。
+`GET /novarocks/v1/catalogs/activity` 保持原鉴权，响应 `schema_version` 从 1 升为 2。根汇总、catalog 和 generation 的阶段值 `pre_dispatch`、`dispatch` 分别改为 `publication_preparation`、`publication_execution`。后者含本地步骤，可与证据阶段重叠。catalog 与 generation 事件 `pre_dispatch_cancelled`、`pre_dispatch_timed_out` 改为 `publication_preparation_cancelled`、`publication_preparation_timed_out`。无观察来源仍返回空观察。当前 `/novarocks/v1/cluster` 使用 schema 8，`/novarocks/v1/workers` 使用 schema 5。表维护状态 `PRE_DISPATCH_FAILED` 改为 `PRE_EFFECT_FAILED`，`CANCELLED_BEFORE_DISPATCH` 改为 `LOCALLY_CANCELLED`，SQL 诊断保持原分类。
 
 整组同版更新或使用隔离的蓝绿环境。删除发送许可、队列及参与票据监控。按[参与创建、断流和关闭](queries.md#参与创建断流和关闭)移除旧配置键并核对新时限。Iceberg 数据变更证据只读写 V4，`publication.phase` 的 `dispatched` 改为 `with_facts`，`marker_only` 不变。冻结事实不能证明请求已发。未结操作由原版本的原进程处理，不能转交另一版本重新解释。回退时同步恢复程序、场景、监控和读取器，保留原操作证据，不重写湖上 marker。
 

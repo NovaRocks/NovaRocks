@@ -184,7 +184,6 @@ fn runtime_completion_is_distinct_from_role_and_backend_actual_exit() {
     let state = source.lock();
     assert!(!state.body_exited);
     assert!(!state.role_ended);
-    assert!(state.role.is_none());
     drop(state);
     assert!(!source.has_failure());
 }
@@ -213,7 +212,7 @@ fn isolated_owner_failure_keeps_original_verdict_without_process_health_or_inven
     assert!(!source.has_unhandled_failure());
     let state = source.lock();
     assert_eq!(state.phase, LogicalActorExitPhase::Installed);
-    assert!(state.runtime.is_none() && state.role.is_none());
+    assert!(state.runtime.is_none());
     drop(state);
     assert!(
         source.disposition().is_none(),
@@ -385,7 +384,7 @@ async fn explicit_body_close_records_actual_drop_without_actor_join_or_health_re
         let state = source.lock();
         assert!(state.body_exited && !state.backend_pre_actor_started);
         assert_eq!(state.phase, LogicalActorExitPhase::Installed);
-        assert!(state.runtime.is_none() && state.role.is_none());
+        assert!(state.runtime.is_none());
         assert!(state.role_ended && !state.role_failed);
         assert_eq!(state.owner_failure.as_ref(), Some(&owner_error));
         assert_eq!(

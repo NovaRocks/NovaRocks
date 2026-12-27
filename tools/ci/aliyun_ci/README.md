@@ -41,9 +41,9 @@ local `deploy render/plan/apply/check` 仅管理独立安全组和实例执行�
 
 带 `work_disk` 的开发任务默认使用阿里云 Cargo 稀疏索引 `sparse+https://mirrors.aliyun.com/crates.io-index/`。要使用官方源，在申请前将部署 JSON 的顶层 `cargo_registry` 设为 `"crates-io"`。省略或填 `"aliyun"` 选择镜像。保留账户的显式配置。镜像失败直接报告，不自动切源。仓库的 `Cargo.lock` 和校验和保持原样。
 
-控制端在冷装和预装激活前设置开发账户，普通空盘任务可继续使用原系统镜像。换机和隔离重放的处理见[开发机 Cargo 源](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#开发机-cargo-源)。
+顶层 `preparation_sha` 固定受信仓库中完整的运行时脚本提交，`dev-run --sha` 指定待测代码。脚本可独立升级，重连与换机仍使用原申请的版本。控制端在冷装和预装激活前用该提交中的程序配置开发账户。换机和接盘的处理见[开发机 Cargo 源](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#开发机-cargo-源)。
 
-控制端先记录原始 UUID 和创盘请求，再核对独立盘 ID，随后启动并挂载，要求 `DeleteWithInstance=false`。工作盘容纳固定 checkout、编译产物、依赖缓存和各轮证据。省略 `--data-disk-size-gib` 时采用 `work_disk.size_gib`。下面的命令为一次 SQL 冒烟测试申请 80 GiB。
+新建时控制端先记录原始 UUID 和创盘请求，再核对独立盘 ID，随后启动并挂载，要求 `DeleteWithInstance=false`。工作盘容纳固定 checkout、编译产物、依赖缓存和各轮证据。省略 `--data-disk-size-gib` 时采用 `work_disk.size_gib`。下面的命令为一次 SQL 冒烟测试申请 80 GiB。
 
 ```bash
 cd tools/ci
@@ -54,11 +54,19 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量可共用同一镜像和模板版本。控制端将容量写入任务尝试记录，之后各轮可省略该参数。改变独立盘容量需新任务。原机断线先 `dev-status --task "$task" --follow`，确认已释放后 `dev-resume --task "$task"` 按原盘接回现场。普通关闭在受管回归仍活动时返回占用，只有退出、清理和归档已核实才正常卸载。分别回查实例释放和原盘保留，保留盘继续计费。受管输入和凭据边界见[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#受管运行)。旧版双盘镜像继续按原数据快照恢复。
 
-### 复用已发布的编译快照
+### 按 ID 接用已结束任务的工作盘
 
-预制镜像仅提供系统工具及默认 CI 的 OSS 服务输入。北京 F 区独立计算模板 `lt-2ze35zyxh9agmeeoynic` 固定第 1 版。按[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#镜像资格与编译快照)启用 `work_disk.snapshots` 并从制镜回执填入 `work_disk.snapshot_image` 后，新任务按工具链、目标、路径和构建配置选键内最新基线。没有匹配项或容量明确不足时用空盘。已有任务固定原盘 ID。每次新构建保护各键的最新基线，只清理可确认闲置的旧快照。重连不重复清理。编译器换代会隔离旧增量目录。
+前一任务须完成清理、归档和计算释放。已挂载的盘还须有正常卸载回执。接盘任务若在挂载前结束，须能确认原卷未被使用。用阿里云控制台或 `DescribeDisks` 选取原工作盘，核对任务回执、真实 DiskId、同区可用和 `DeleteWithInstance=false`。接盘与原任务换机只能有一个成功。仅被抢占的任务仍需按原名恢复。
 
-`dev-snapshot-publish` 接受受管轮次或手动构建回执。先估算并单独授权，再用整理盘离线重放、发布盘封存和试创盘验证。所有临时盘独立保留并计费。用 `dev-snapshot-status --request-id "$request_id"` 回查，删盘另需逐 ID 授权。详见[命令、权限和收费边界](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#镜像资格与编译快照)和 [ADR-0405](../../../docs/adr/ADR-0405-retain-development-work-disks-and-publish-verified-builds.md)。
+```bash
+python3 -m aliyun_ci --config "$dev_config" dev-run \
+  --task "$next_task" --source "$next_repo" --sha "$next_sha" --test oss-smoke \
+  --data-disk-id "$disk_id"
+```
+
+首次申请只选已有盘 ID 或新盘容量。指定 ID 时沿用原容量和 UUID，失败不会另建盘。重连省略 ID 仍沿用原申请。盘上保留工作树、`target/` 和依赖，Cargo 自行决定复用。脏工作树和覆盖冲突会阻止切换。每项任务独立记录源码、OSS 前缀及测试结果。
+
+`--task` 使用 Workbench 任务名。源码导入核实后按 ID 改名，例如 `nr-dev-BUILD-02-8ca24ee3c3fa`。最后一段为提交 SHA 前 12 位。仅挂回或导入失败时保留原名。后续测试失败不回退名称。查看 `disk_name` 独立核对改名结果。详见[操作与权限](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#按-id-交接工作盘)和 [ADR-0413](../../../docs/adr/ADR-0413-pin-development-runtime-scripts-independently-of-system-images.md)。
 
 ### 开发机 OSS 端点和权限
 
@@ -67,8 +75,8 @@ FE 和各 BE 的 REST catalog 使用原生内网端点 `https://oss-<region>-int
 开发机部署的 `instance_ram_role` 为 `novarocks-ecs`。FE/BE 产品身份分别需要角色前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 清理由同一实例角色按任务前缀保留所需权限，包括列举未结束的分段上传。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/zh/user-guide/storage/README.md#阿里云-oss)
 
 `fixture.json` 记录准备提交、实际安装器提交、候选提交、普通配置目录、
-S3 兼容端点、原生 OSS 端点及各角色存储配置。热机激活使用候选安装器和 profile，
-冷机保留获授权准备包的真实来源。冒烟先列举 `--suite iceberg-rest-object-store --include-explicit`，
+S3 兼容端点、原生 OSS 端点及各角色存储配置。独立盘任务的冷机准备和热机激活都使用
+`preparation_sha` 固定的安装器和 profile。冒烟先列举 `--suite iceberg-rest-object-store --include-explicit`，
 随后以相同选择运行 1FE+3BE，保存写删、查询 3/5、四个角色和真实退出。
 
 ## GitHub 手动 Rust CI（后续接入）

@@ -36,13 +36,14 @@ pub(super) struct StreamPreparationFlow {
     config: ScanPreparationConfig,
     timer: Arc<ScanPreparationTimer>,
     changed: tokio::sync::Notify,
+    failure_waker: futures::task::AtomicWaker,
     state: Mutex<FlowState>,
 }
 
 /// One BE-local timer worker schedules all scan pause deadlines. Short pauses
 /// create a queued deadline, never an OS thread per buffered chunk.
 pub struct ScanPreparationTimer {
-    sender: mpsc::Sender<TimerEntry>,
+    sender: Mutex<Option<mpsc::Sender<TimerEntry>>>,
     observation: LaneShards,
     next_sequence: AtomicU64,
 }
@@ -74,29 +75,133 @@ impl Ord for TimerEntry {
     }
 }
 
-impl ScanPreparationTimer {
+/// Kept by the Worker, never by an operation running on the timer.
+pub struct ScanPreparationTimerService {
+    scheduler: Arc<ScanPreparationTimer>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    finished: Mutex<mpsc::Receiver<()>>,
+    stopping: bool,
+}
+
+impl ScanPreparationTimerService {
     #[expect(
         clippy::disallowed_methods,
-        reason = "One process-owned preparation timer service per scan host; see ADR-0218."
+        reason = "The Worker owns this timer thread and joins it on rollback and shutdown."
     )]
-    pub fn new(observation: LaneShards) -> Arc<Self> {
+    pub fn start(observation: LaneShards) -> std::io::Result<Self> {
         let (sender, receiver) = observation.run_service(mpsc::channel);
         let timer_observation = observation.clone();
-        std::thread::Builder::new()
+        let (exit, finished) = mpsc::channel();
+        let thread = std::thread::Builder::new()
             .name("nova-scan-pause-timer".to_string())
             .spawn(move || {
+                // Disconnect on return or unwind, after the timer loop has exited.
+                let _exit = exit;
                 novarocks_memory::attribution::roles::enter_registered_thread_role("scan_control");
                 run_timer(receiver, timer_observation)
-            })
-            .expect("start backend scan preparation timer");
-        Arc::new(Self {
-            sender,
-            observation,
-            next_sequence: AtomicU64::new(0),
+            })?;
+        Ok(Self {
+            scheduler: Arc::new(ScanPreparationTimer {
+                sender: Mutex::new(Some(sender)),
+                observation,
+                next_sequence: AtomicU64::new(0),
+            }),
+            thread: Some(thread),
+            finished: Mutex::new(finished),
+            stopping: false,
         })
     }
 
-    fn schedule(&self, flow: &Arc<StreamPreparationFlow>, pause_epoch: u64, deadline: Instant) {
+    pub fn scheduler(&self) -> Arc<ScanPreparationTimer> {
+        self.scheduler.clone()
+    }
+
+    pub fn request_stop(&mut self) {
+        self.stopping = true;
+        self.scheduler.close();
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn interrupt_for_test(&self) {
+        self.scheduler.close();
+    }
+
+    pub fn poll_failure(&mut self) -> Option<String> {
+        if self.stopping
+            || !self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.is_finished())
+        {
+            return None;
+        }
+        Some(
+            self.collect()
+                .err()
+                .unwrap_or_else(|| "scan preparation timer exited unexpectedly".to_owned()),
+        )
+    }
+
+    fn collect(&mut self) -> Result<(), String> {
+        if let Some(thread) = self.thread.take()
+            && let Err(payload) = thread.join()
+        {
+            discard_panic(payload);
+            return Err("scan preparation timer panicked".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn shutdown_before(&mut self, deadline: Option<Instant>) -> Option<Result<(), String>> {
+        self.request_stop();
+        if let Some(deadline) = deadline
+            && self.thread.is_some()
+        {
+            let finished = self
+                .finished
+                .get_mut()
+                .expect("exclusive timer exit receiver");
+            if matches!(
+                finished.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return None;
+            }
+        }
+        Some(self.collect())
+    }
+}
+
+impl Drop for ScanPreparationTimerService {
+    fn drop(&mut self) {
+        // A partially built Worker has no host yet to drive normal shutdown.
+        if self.thread.is_some() {
+            self.request_stop();
+            if let Err(error) = self.collect() {
+                tracing::error!(%error, "scan preparation timer failed during cleanup");
+            }
+        }
+    }
+}
+
+fn discard_panic(payload: Box<dyn std::any::Any + Send>) {
+    if let Err(secondary) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
+    {
+        std::mem::forget(secondary);
+    }
+}
+
+impl ScanPreparationTimer {
+    fn close(&self) {
+        self.sender.lock().expect("scan timer admission").take();
+    }
+
+    fn schedule(
+        &self,
+        flow: &Arc<StreamPreparationFlow>,
+        pause_epoch: u64,
+        deadline: Instant,
+    ) -> bool {
         let entry = TimerEntry {
             deadline,
             sequence: self.next_sequence.fetch_add(1, AtomicOrdering::Relaxed),
@@ -104,9 +209,13 @@ impl ScanPreparationTimer {
             flow: Arc::downgrade(flow),
         };
         // The shared channel block can outlive the Work that sends this deadline.
-        self.observation
-            .run_service(|| self.sender.send(entry))
-            .expect("backend scan preparation timer is running");
+        self.observation.run_service(|| {
+            self.sender
+                .lock()
+                .expect("scan timer admission")
+                .as_ref()
+                .is_some_and(|sender| sender.send(entry).is_ok())
+        })
     }
 }
 
@@ -160,6 +269,7 @@ struct FlowState {
     retired: BTreeSet<u64>,
     /// Exit errors of retired candidates that already left `controls`.
     exit_errors: Vec<ConnectorError>,
+    control_failure: Option<ConnectorError>,
 }
 
 impl StreamPreparationFlow {
@@ -171,6 +281,7 @@ impl StreamPreparationFlow {
             config,
             timer,
             changed: tokio::sync::Notify::new(),
+            failure_waker: futures::task::AtomicWaker::new(),
             state: Mutex::new(FlowState {
                 closed: false,
                 paused_since: None,
@@ -186,6 +297,7 @@ impl StreamPreparationFlow {
                 controls: BTreeMap::new(),
                 retired: BTreeSet::new(),
                 exit_errors: Vec::new(),
+                control_failure: None,
             }),
         })
     }
@@ -371,9 +483,12 @@ impl StreamPreparationFlow {
         for control in controls {
             self.sync_control(&control);
         }
-        if paused {
-            self.timer
-                .schedule(self, epoch, now + self.config.pause_release);
+        if paused
+            && !self
+                .timer
+                .schedule(self, epoch, now + self.config.pause_release)
+        {
+            self.stop();
         }
     }
 
@@ -399,8 +514,38 @@ impl StreamPreparationFlow {
         // requests are nonblocking; keeping the small flow lock prevents a
         // concurrent resume or rearm from skipping or overtaking reclaim.
         for control in state.controls.values() {
-            control.request_reclaim();
+            // Keep the unwind inside the guard so this stream can still
+            // stop and collect all its original candidates.
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                control.request_reclaim();
+            })) {
+                Self::record_control_failure(&mut state);
+                drop(state);
+                discard_panic(payload);
+                self.stop();
+                self.failure_waker.wake();
+                break;
+            }
         }
+    }
+
+    fn record_control_failure(state: &mut FlowState) {
+        state.closed = true;
+        state.control_failure.get_or_insert_with(|| {
+            ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Internal,
+                "scan preparation control panicked",
+            )
+        });
+    }
+
+    pub(super) fn poll_failure(&self, waker: &std::task::Waker) -> Option<ConnectorError> {
+        self.failure_waker.register(waker);
+        self.state
+            .lock()
+            .expect("connector preparation flow lock")
+            .control_failure
+            .take()
     }
 
     pub(super) fn on_nonempty_chunk_consumed(&self) {
@@ -489,6 +634,7 @@ impl StreamPreparationFlow {
                         let mut state = original.state.lock().expect("connector preparation flow lock");
                         if state.control_epoch != epoch { continue; }
                         let mut errors = std::mem::take(&mut state.exit_errors);
+                        errors.extend(state.control_failure.take());
                         errors.extend(outcomes.into_iter().filter_map(Result::err));
                         return errors;
                     }
@@ -519,14 +665,27 @@ impl StreamPreparationFlow {
                     state.rearm_required,
                 )
             };
-            if closed {
-                control.request_stop();
-            } else if paused && reclaimed {
-                control.request_reclaim();
-            } else if paused || reclaimed {
-                control.request_pause();
-            } else {
-                control.request_resume();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if closed {
+                    control.request_stop();
+                } else if paused && reclaimed {
+                    control.request_reclaim();
+                } else if paused || reclaimed {
+                    control.request_pause();
+                } else {
+                    control.request_resume();
+                }
+            }));
+            if let Err(payload) = result {
+                discard_panic(payload);
+                Self::record_control_failure(
+                    &mut self.state.lock().expect("connector preparation flow lock"),
+                );
+                if !closed {
+                    self.stop();
+                }
+                self.failure_waker.wake();
+                return;
             }
             if self
                 .state

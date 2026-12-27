@@ -2084,83 +2084,122 @@ fn a_participant_whose_close_fails_is_still_dropped_and_release_stays_idempotent
     );
 }
 
-/// The first submitted task of a node execution becomes its feedback carrier.
+fn feedback_contribution() -> proto::RuntimeFilterContribution {
+    use novarocks_execution::runtime_filter::{
+        RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
+    };
+    use novarocks_proto::plan;
+    let ty = arrow::datatypes::DataType::Boolean;
+    let digest = RuntimeFilterMembershipSchema::new(&ty, RuntimeFilterNullSemantics::NullSafeEqual)
+        .unwrap()
+        .digest();
+    let mut contribution = participant_contribution(1);
+    let install = contribution.install.as_mut().unwrap();
+    let template = install.core_channels.pop().unwrap();
+    for number in [5u32, 6] {
+        let mut channel = template.clone();
+        let mut contract = crate::runtime_filter_install::typed_domain_creation_tests::domain(
+            &novarocks_functions::FunctionValueType::new(ty.clone(), false),
+        );
+        contract.kind = Some(plan::runtime_filter_contract::Kind::Membership(
+            plan::RuntimeFilterMembershipContract {
+                null_semantics: plan::RuntimeFilterMembershipNullSemantics::NullSafeEqual as i32,
+            },
+        ));
+        channel.logical_domain.as_mut().unwrap().contract = Some(contract);
+        channel.channel_id = number;
+        let producer = channel.producer.as_mut().unwrap();
+        let task = novarocks_proto::common::UniqueId {
+            hi: 4,
+            lo: number.into(),
+        };
+        producer.binding_id = number;
+        producer.expected_tasks = vec![task];
+        channel.coordinator_feedback_publication =
+            Some(filter::RuntimeFilterCoordinatorFeedbackPublication {
+                publisher_owner: filter::RuntimeFilterOutboundMaterializationOwner::DirectSource
+                    as i32,
+                contract_digest: digest.to_vec(),
+                max_encoded_domain_bytes: 1024,
+                task_key: Some(task),
+                required_scope_presence: true,
+                publish_empty_content_demand: false,
+            });
+        install.core_channels.push(channel);
+        install
+            .routing_channels
+            .push(filter::RuntimeFilterChannelRoutingView {
+                channel_id: number,
+                local_roles: vec![filter::RuntimeFilterRouteRole {
+                    role: Some(filter::runtime_filter_route_role::Role::ProducerBindingId(
+                        number,
+                    )),
+                }],
+                producer_instances: vec![filter::RuntimeFilterProducerInstanceRoute {
+                    binding_id: number,
+                    task_key: Some(task),
+                    participant_id: 1,
+                }],
+                ..Default::default()
+            });
+    }
+    contribution
+}
+
 #[test]
-fn the_first_submitted_task_carries_the_node_execution_dynamic_filter_feedback() {
-    // The defect this catches: nothing installed a feedback sink on the
-    // participant, so a reduced filter domain was published into a sink
-    // that did not exist and no coordinator ever learned about it. The
-    // symptom is unpruned connector enumeration with identical rows, which
-    // no result assertion can see.
-    //
-    // It also pins first-wins. A second carrier would replace the sink on
-    // every channel session, so which task publishes a domain would depend
-    // on submission order and the coordinator would be polling a task that no
-    // longer publishes.
-    let fixture = Fixture::new();
-    let node_execution = node_execution(1);
-    let first = task_identity(node_execution, 1);
-    let second = task_identity(node_execution, 2);
-    let execution = node_execution.query_execution_id();
-    let original = RpcNodePreparation::with_node_execution_each(
-        node_execution,
-        fixture.host.clone(),
-        NodeExecutionContents {
-            catalog: catalog_payload(vec![]),
-            filters: filter_payload(participant_contribution(1)),
-            options: query_options_payload(),
-            credential: credential(1, ANNOUNCED_SCOPE, live_until()),
-        },
-        &[first, second],
-        |ordinal, original| {
-            if ordinal == 0 {
-                assert_eq!(
-                    fixture.host.feedback_carrier(execution),
-                    None,
-                    "an established node execution with no submitted task carries nothing yet"
-                );
-                assert!(
+fn only_the_installed_task_carries_each_channels_feedback_in_either_order() {
+    for numbers in [[5u32, 6], [6, 5]] {
+        let fixture = Fixture::new();
+        let node = node_execution(1);
+        let execution = node.query_execution_id();
+        let tasks = numbers.map(|number| task_identity(node, number));
+        let original = RpcNodePreparation::with_node_execution_each(
+            node,
+            fixture.host.clone(),
+            NodeExecutionContents {
+                catalog: catalog_payload(vec![]),
+                filters: filter_payload(feedback_contribution()),
+                options: query_options_payload(),
+                credential: credential(1, ANNOUNCED_SCOPE, live_until()),
+            },
+            &tasks,
+            |ordinal, original| {
+                let key = filter_task(numbers[ordinal].into());
+                assert_eq!(fixture.host.feedback_carrier(execution, key), None);
+                let bind = |key| {
                     fixture.host.bind_runtime_filter_feedback(
                         execution,
-                        novarocks_cluster_types::UniqueId::new(0, 1),
-                        first,
-                        original.dynamic_filter_writer()
-                    ),
-                    "the first submitted task takes the carrier role"
-                );
-            } else {
-                assert_eq!(ordinal, 1);
-                assert!(
-                    !fixture.host.bind_runtime_filter_feedback(
-                        execution,
-                        novarocks_cluster_types::UniqueId::new(0, 2),
-                        second,
-                        original.dynamic_filter_writer()
-                    ),
-                    "a second task must not replace the carrier"
-                );
-            }
-            assert_eq!(
-                fixture.host.feedback_carrier(execution),
-                Some(first),
-                "the carrier is first-wins, not last-writer"
-            );
-        },
-    );
-    // Releasing the node execution drops the only strong reference to the sink,
-    // so a late publication finds nothing to publish through.
-    RpcNodePreparation::release_node_execution(&original);
-    // ACK closes admission. Only physical teardown releases the carrier.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while let Some(owner) = fixture.host.feedback_carrier(execution) {
-        assert_eq!(owner, first);
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the original carrier survived host teardown"
+                        key,
+                        tasks[ordinal],
+                        original.dynamic_filter_writer(),
+                    )
+                };
+                assert!(!bind(filter_task(7)));
+                assert!(bind(key));
+                assert!(!bind(key));
+                for n in 0..=ordinal {
+                    assert_eq!(
+                        fixture
+                            .host
+                            .feedback_carrier(execution, filter_task(numbers[n].into())),
+                        Some(tasks[n])
+                    );
+                }
+            },
         );
-        std::thread::yield_now();
+        RpcNodePreparation::release_node_execution(&original);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for i in 0..2 {
+            while let Some(owner) = fixture
+                .host
+                .feedback_carrier(execution, filter_task(numbers[i].into()))
+            {
+                assert_eq!(owner, tasks[i]);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
     }
-    assert_eq!(fixture.host.feedback_carrier(execution), None);
 }
 
 /// A query with no participant on this backend has nothing to carry.
@@ -2191,7 +2230,10 @@ fn a_node_execution_without_a_participant_declines_the_carrier_role() {
         ),
         "there is no channel that could ever reduce, so there is nothing to carry"
     );
-    assert_eq!(fixture.host.feedback_carrier(execution), None);
+    assert_eq!(
+        fixture.host.feedback_carrier(execution, filter_task(5)),
+        None
+    );
     RpcNodePreparation::release_node_execution(&original);
 }
 

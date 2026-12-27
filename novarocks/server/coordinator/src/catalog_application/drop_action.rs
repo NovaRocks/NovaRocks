@@ -35,6 +35,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -49,7 +50,6 @@ use novarocks_query::{
     session_error::QueryServiceError,
 };
 use novarocks_sql::semantic::CatalogSqlCommand;
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -268,7 +268,7 @@ struct State {
 struct Action(Option<State>);
 struct Residual(State);
 
-fn work_error(error: WorkError) -> QueryServiceError {
+fn work_error(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
 }
 
@@ -319,7 +319,9 @@ impl State {
             .unwrap_or_else(|p| p.into_inner())
             .connector_exit_unproven()
         {
-            return Poll::Ready(Err(health(SharedFailureCause::new(WorkError::Conflict))));
+            return Poll::Ready(Err(health(SharedFailureCause::new(
+                StatementError::Conflict,
+            ))));
         }
         if let Some(cpu) = &self.metadata_cpu {
             std::task::ready!(cpu.port.poll_closed(cx)).map_err(|cause| {
@@ -361,9 +363,9 @@ impl State {
         let work = owner
             .execution_owner_slot()
             .as_ref()
-            .ok_or_else(|| work_error(WorkError::NotReady))?;
-        if !work.is_for_scope(self.command.scope()) {
-            return Poll::Ready(Err(work_error(WorkError::Conflict)));
+            .ok_or_else(|| work_error(StatementError::NotReady))?;
+        if !work.same_statement(self.command.scope()) {
+            return Poll::Ready(Err(work_error(StatementError::Conflict)));
         }
         if self.io.is_none() {
             let dependencies = self
@@ -411,7 +413,7 @@ impl State {
             let window = self
                 .command
                 .result_window_alias()
-                .ok_or_else(|| work_error(WorkError::NotReady))?;
+                .ok_or_else(|| work_error(StatementError::NotReady))?;
             let wake = Arc::new(MetadataCpuWake::default());
             let cpu = blocking
                 .connector_creator_cpu()
@@ -507,7 +509,7 @@ impl GovernedStatementAction for Action {
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
     ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
-            return Err(health(SharedFailureCause::new(WorkError::Conflict)));
+            return Err(health(SharedFailureCause::new(StatementError::Conflict)));
         }
         if let Some(state) = self.0.take() {
             *target = Some(Box::new(Residual(state)));

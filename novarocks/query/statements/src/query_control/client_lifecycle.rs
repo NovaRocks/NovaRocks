@@ -25,7 +25,7 @@ use crate::session_control::{
     ClientQueryId, QueryCancelOutcome, QueryControlError, SessionIdentity, SessionToken,
     StatementToken,
 };
-use novarocks_workload_control::WorkError;
+use crate::statement_error::StatementError;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -297,7 +297,7 @@ pub struct ClientQueryRegistration(Arc<ClientRegistration>);
 
 struct ClientRegistration {
     decision: OnceLock<Weak<StatementDecision>>,
-    admission: OnceLock<novarocks_workload_control::StatementAdmission>,
+    admission: OnceLock<crate::cancellation::deadlines::StatementObservation>,
     statement: Arc<crate::identity::StatementIdentity>,
     brand: Weak<()>,
     id: ClientQueryId,
@@ -358,7 +358,7 @@ impl ClientQueryRegistration {
         self.0.decision.get()?.upgrade()
     }
 
-    pub fn admission(&self) -> Option<&novarocks_workload_control::StatementAdmission> {
+    pub fn admission(&self) -> Option<&crate::cancellation::deadlines::StatementObservation> {
         self.0.admission.get()
     }
 
@@ -454,6 +454,7 @@ impl ClientQueryClaim {
 }
 
 pub enum ClientQueryStart {
+    Draining,
     Claimed(ClientQueryClaim),
     Cancelled,
     Unavailable,
@@ -494,7 +495,7 @@ pub struct ClientQueryObservation {
     pub user: Option<ClientQueryText>,
     pub source: Option<ClientQueryText>,
     pub query: Option<ClientQueryText>,
-    pub admission: Option<novarocks_workload_control::StatementAdmission>,
+    pub admission: Option<crate::cancellation::deadlines::StatementObservation>,
     /// Legacy protocol interval from registration to admission or settlement.
     pub queued: Duration,
     pub resource_group_wait: Duration,
@@ -590,7 +591,7 @@ pub enum KillClientQueryError {
     PermissionDenied,
     NotFound,
     NotRunning,
-    Work(WorkError),
+    Work(StatementError),
 }
 
 #[doc(hidden)]
@@ -642,7 +643,7 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
     fn record_admission(
         &self,
         statement: StatementToken,
-        admission: novarocks_workload_control::StatementAdmission,
+        admission: crate::cancellation::deadlines::StatementObservation,
     ) -> bool;
     fn record_client_query_event(
         &self,
@@ -719,7 +720,7 @@ impl EventTimes {
 struct ObservationTimes {
     registered_at: Instant,
     resource_group_wait: Duration,
-    admission: Option<novarocks_workload_control::StatementAdmission>,
+    admission: Option<crate::cancellation::deadlines::StatementObservation>,
     queued: Duration,
     analysis: Option<Duration>,
     planning: Option<Duration>,
@@ -745,7 +746,7 @@ impl ObservationTimes {
                 .registration
                 .admission()
                 .map_or(Duration::ZERO, |admission| {
-                    admission.wait_duration(now.monotonic.into())
+                    admission.admission.wait_duration(now.monotonic.into())
                 }),
             analysis: times
                 .analysis_started
@@ -821,7 +822,7 @@ impl LiveQuery {
             || self
                 .registration
                 .admission()
-                .is_some_and(|a| a.granted_at().is_some())
+                .is_some_and(|a| a.admission.granted_at().is_some())
         {
             ClientQueryState::Running
         } else {
@@ -843,7 +844,18 @@ impl LiveQuery {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClientBusiness {
+    pub active: usize,
+    pub rejected: u64,
+    pub completed_during_drain: u64,
+}
+
 pub(super) struct ClientQueries {
+    rejected: u64,
+    completed_during_drain: u64,
+    closed: bool,
+    changed: tokio::sync::watch::Sender<()>,
     brand: Arc<()>,
     active: BTreeMap<ClientQueryId, LiveQuery>,
     history: RecentClientQueries,
@@ -858,6 +870,10 @@ impl Default for ClientQueries {
 impl ClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
+            closed: false,
+            rejected: 0,
+            completed_during_drain: 0,
+            changed: tokio::sync::watch::Sender::new(()),
             brand: Arc::new(()),
             active: BTreeMap::new(),
             history: RecentClientQueries::new(config),
@@ -960,10 +976,6 @@ impl ClientQueries {
         if let Some(live) = self.active.get(query)
             && live.session == Some(session)
             && live.statement.is_some()
-            && live
-                .registration
-                .admission()
-                .is_some_and(|entry| entry.queued_at().is_some() && entry.granted_at().is_none())
             && live.registration.0.cancellation.get().is_none()
             && protocol_cancellation_error(&reason).is_some()
         {
@@ -983,6 +995,41 @@ impl ClientQueries {
     }
 }
 
+impl QueryApplicationControl {
+    /// Serialize closure with both POST and first GET. A claim is visible
+    /// before a session exists and remains visible until protocol settlement.
+    pub fn close_client_claims(&self) {
+        let changed = {
+            let mut state = self.lock();
+            state.client_queries.closed = true;
+            state.client_queries.changed.clone()
+        };
+        changed.send_replace(());
+    }
+
+    pub fn subscribe_client_business(&self) -> tokio::sync::watch::Receiver<()> {
+        self.lock().client_queries.changed.subscribe()
+    }
+
+    pub fn client_business(&self) -> ClientBusiness {
+        let state = self.lock();
+        let queries = &state.client_queries;
+        ClientBusiness {
+            active: queries
+                .active
+                .values()
+                .filter(|live| live.claimed.is_some())
+                .count(),
+            rejected: queries.rejected,
+            completed_during_drain: queries.completed_during_drain,
+        }
+    }
+
+    pub fn claimed_client_queries(&self) -> usize {
+        self.client_business().active
+    }
+}
+
 impl ClientQueryLifecyclePort for QueryApplicationControl {
     fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals {
         &self.rule_totals
@@ -997,6 +1044,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         time: ClientQueryTime,
     ) -> Result<ClientQueryRegistration, QueryControlError> {
         let mut state = self.lock();
+        if state.client_queries.closed {
+            state.client_queries.rejected += 1;
+            return Err(QueryControlError::Draining);
+        }
         if state.by_client_query.contains_key(&id)
             || state.client_queries.reserve_unclaimed_identity(&id)
         {
@@ -1043,6 +1094,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         time: ClientQueryTime,
     ) -> ClientQueryStart {
         let mut state = self.lock();
+        let closed = state.client_queries.closed;
         let Some(query) = state.client_queries.live_for(registration) else {
             return ClientQueryStart::Unavailable;
         };
@@ -1052,7 +1104,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if query.claimed.is_some() {
             return ClientQueryStart::Unavailable;
         }
+        if closed {
+            state.client_queries.rejected += 1;
+            return ClientQueryStart::Draining;
+        }
         query.claimed = Some(time);
+        let changed = state.client_queries.changed.clone();
+        drop(state);
+        changed.send_replace(());
         ClientQueryStart::Claimed(ClientQueryClaim(registration.clone()))
     }
 
@@ -1165,6 +1224,23 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .upgrade()
             .expect("original execution information belongs to the active delivery");
         let decision = live.decision.take();
+        if live.claimed.is_some() {
+            if queries.closed {
+                queries.completed_during_drain += 1;
+            }
+            if decision.as_ref().is_some_and(|d| {
+                matches!(
+                    d.place.outcome(),
+                    novarocks_query_admission::DecisionOutcome::Failed(
+                        novarocks_query_admission::AdmissionError::Closed
+                            | novarocks_query_admission::AdmissionError::QueryQueueFull(_),
+                        _
+                    )
+                )
+            }) {
+                queries.rejected += 1;
+            }
+        }
         if let Some(decision) = &decision {
             decision.freeze_silent();
         }
@@ -1186,6 +1262,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .as_ref()
             .map(|decision| decision.rule_summaries())
             .unwrap_or_default();
+        let changed = queries.changed.clone();
         let released = queries
             .history
             .retain(live, conclusion.failure(), time, execution, rules);
@@ -1193,6 +1270,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if let Some(decision) = decision {
             decision.publish_settlement();
         }
+        changed.send_replace(());
         drop(released);
         Some(conclusion)
     }
@@ -1200,7 +1278,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
     fn record_admission(
         &self,
         statement: StatementToken,
-        admission: novarocks_workload_control::StatementAdmission,
+        admission: crate::cancellation::deadlines::StatementObservation,
     ) -> bool {
         let state = self.lock();
         let Some(session) = state.sessions.get(&statement.session().key()) else {

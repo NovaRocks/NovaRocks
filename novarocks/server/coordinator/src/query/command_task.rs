@@ -10,32 +10,6 @@ use novarocks_query::reclaim::RemainingQueryWork;
 use novarocks_query::reclaim::{DetachedQuery, QueryWorkKind};
 use tokio::time::Instant as Clock;
 
-pub(super) struct CommandRoot {
-    owner: Option<WorkOwner>,
-    decision: Option<Arc<StatementDecision>>,
-}
-impl CommandRoot {
-    pub(super) fn new(owner: WorkOwner, cancellation: &QueryCancellationView) -> Self {
-        Self {
-            owner: Some(owner),
-            decision: cancellation.decision().cloned(),
-        }
-    }
-    pub(super) fn returned(mut self) -> WorkOwner {
-        self.owner.take().expect("command root returned once")
-    }
-}
-impl Drop for CommandRoot {
-    fn drop(&mut self) {
-        if let Some(decision) = &self.decision {
-            decision.preserve_command_root(&mut self.owner, None);
-        }
-        if let Some(owner) = self.owner.take() {
-            owner.complete_after_terminal_cancel_settled();
-        }
-    }
-}
-
 impl CoordinatorQuerySession {
     /// No lease, next generation, or shared output slot is visible to the
     /// task. Dropping an old command cannot close a successor session.

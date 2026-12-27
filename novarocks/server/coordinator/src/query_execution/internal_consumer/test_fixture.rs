@@ -41,7 +41,7 @@ use novarocks_secret::SecretValue;
 use std::sync::Arc;
 /// Profile freezes an effect-free internal read.
 pub(crate) async fn internal_profile_description(
-    scope: &novarocks_workload_control::WorkScope,
+    scope: &novarocks_query::cancellation::deadlines::StatementContext,
 ) -> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
     let completed = original_profile_completed_plan(scope).await;
     let (candidate, access) = completed.into_parts();
@@ -52,7 +52,7 @@ pub(crate) async fn internal_profile_description(
 /// The encoder and logical description share the SAME completed candidate and
 /// original access sidecar. No task graph, Root or distributed acceptance is rebuilt.
 pub(crate) async fn internal_profile_encoded_description(
-    scope: &novarocks_workload_control::WorkScope,
+    scope: &novarocks_query::cancellation::deadlines::StatementContext,
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
@@ -72,7 +72,7 @@ pub(crate) async fn internal_profile_encoded_description(
 }
 
 async fn original_profile_completed_plan(
-    scope: &novarocks_workload_control::WorkScope,
+    scope: &novarocks_query::cancellation::deadlines::StatementContext,
 ) -> novarocks_query::preparation::CompletedPlanWithAccess<
     crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
 > {
@@ -84,7 +84,7 @@ async fn original_profile_completed_plan(
 /// The peer supplies domain frames; SELECT 1 is not a Statistics/TableWriter
 /// physical implementation, a Worker execution or an M5 fixture.
 async fn original_literal_completed_plan(
-    scope: &novarocks_workload_control::WorkScope,
+    scope: &novarocks_query::cancellation::deadlines::StatementContext,
     root_output: novarocks_result_types::FrozenRootOutput,
 ) -> novarocks_query::preparation::CompletedPlanWithAccess<
     crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,

@@ -146,11 +146,8 @@ pub(super) async fn run(
     if !task.commands.borrow().committed {
         task.writer.inbox.sender.close();
         task.writer.executors.cancel.stop();
-        let release = task.writer.executors.governance.close_uninstalled();
-        if release.is_ok() {
-            drop(guard.0.take());
-        }
-        return LogicalExit::OwnerFailed(release.err().unwrap_or_else(failed));
+        drop(guard.0.take());
+        return LogicalExit::OwnerFailed(failed());
     }
     let error = if task.writer.in_attempt {
         QueryExecutionError::from_execution(port_projection::owner_failure())

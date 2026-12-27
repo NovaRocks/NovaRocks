@@ -24,8 +24,8 @@ use novarocks_plan_codec::physical_constant_v2::{
 };
 use novarocks_plan_codec_testkit::Control;
 use novarocks_plan_codec_testkit::constant::{Receipt, Stage, fixtures, limits, source, workflow};
+use novarocks_query::statement_error::StatementError;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
-use novarocks_workload_control::{ResourceClass, WorkClass, WorkError, WorkRequest};
 
 fn original(pool: &ConstantPool) -> Receipt {
     let control = Control::new(None);
@@ -55,14 +55,10 @@ fn original(pool: &ConstantPool) -> Receipt {
 fn sql_dependency_constant_host_abort_full_flat_recursive_bytes_metadata_and_ordinals() {
     for pool in fixtures() {
         let before = original(&pool);
-        let actual = owner(256 * 1024 * 1024);
-        let task = actual
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = task.owner.scope();
-        let authority = actual
-            .resources()
-            .expect("test workload resource authority");
+        let actual = owner();
+        let task = actual.test_query();
+        let scope = task.statement.clone();
+        let authority = actual.clone();
         let mut held = None;
         let mut stages = Vec::new();
         let after = workflow(&pool, &Control::new(None), &mut |stage, facts| {
@@ -79,38 +75,28 @@ fn sql_dependency_constant_host_abort_full_flat_recursive_bytes_metadata_and_ord
         assert_eq!(after, before);
         assert!(stages.contains(&Stage::Prepare));
         assert!(stages.contains(&Stage::Emit));
-        assert!(authority.snapshot().data_reserved_bytes > 0);
-        assert_eq!(authority.snapshot().data_used_bytes, 0);
+        assert!(authority.results.snapshot().retained_bytes > 0);
         drop(after);
         drop(held);
-        assert_eq!(authority.snapshot().held_bytes(), 0);
+        assert_eq!(authority.results.snapshot().retained_bytes, 0);
     }
 }
 #[test]
 fn sql_dependency_constant_host_abort_every_prepare_callback_preserves_nominal_first_cause() {
     for pool in [fixtures().remove(0), fixtures().remove(2)] {
-        let actual = owner(256 * 1024 * 1024);
-        let foreign = owner(256 * 1024 * 1024);
-        let task = actual
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = task.owner.scope();
-        let authority = actual
-            .resources()
-            .expect("test workload resource authority");
-        let cause = foreign
-            .resources()
-            .expect("test workload resource authority")
-            .reserve(&scope, 1, ResourceClass::Data)
-            .err()
-            .unwrap();
-        assert_eq!(cause, WorkError::ForeignAuthority);
+        let actual = owner();
+        let foreign = owner();
+        let task = actual.test_query();
+        let scope = task.statement.clone();
+        let authority = actual.clone();
+        let cause = stock(&mut None, &foreign, &task.statement, 1).unwrap_err();
+        assert_eq!(cause, StatementError::Conflict);
         let mut count = 0;
         workflow(&pool, &Control::new(None), &mut |stage, _| {
             if stage == Stage::Prepare {
                 count += 1;
             }
-            Ok::<_, AdmissionRefusal<&WorkError>>(())
+            Ok::<_, AdmissionRefusal<&StatementError>>(())
         })
         .unwrap();
         for at in 1..=count {
@@ -142,34 +128,25 @@ fn sql_dependency_constant_host_abort_every_prepare_callback_preserves_nominal_f
             assert_eq!(seen, at);
             assert!(!emitted);
             drop(held);
-            assert_eq!(authority.snapshot().held_bytes(), 0);
+            assert_eq!(authority.results.snapshot().retained_bytes, 0);
         }
     }
 }
 #[test]
 fn sql_dependency_constant_host_abort_every_emit_callback_consumes_one_original_token() {
     for pool in [fixtures().remove(0), fixtures().remove(2)] {
-        let actual = owner(256 * 1024 * 1024);
-        let foreign = owner(256 * 1024 * 1024);
-        let task = actual
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = task.owner.scope();
-        let authority = actual
-            .resources()
-            .expect("test workload resource authority");
-        let cause = foreign
-            .resources()
-            .expect("test workload resource authority")
-            .reserve(&scope, 1, ResourceClass::Data)
-            .err()
-            .unwrap();
+        let actual = owner();
+        let foreign = owner();
+        let task = actual.test_query();
+        let scope = task.statement.clone();
+        let authority = actual.clone();
+        let cause = stock(&mut None, &foreign, &task.statement, 1).unwrap_err();
         let mut count = 0;
         workflow(&pool, &Control::new(None), &mut |stage, _| {
             if stage == Stage::Emit {
                 count += 1;
             }
-            Ok::<_, AdmissionRefusal<&WorkError>>(())
+            Ok::<_, AdmissionRefusal<&StatementError>>(())
         })
         .unwrap();
         for at in 1..=count {
@@ -197,7 +174,7 @@ fn sql_dependency_constant_host_abort_every_emit_callback_consumes_one_original_
             assert!(matches!(error,ProjectionFailure::Host(error) if std::ptr::eq(error,&cause)));
             assert_eq!(seen, at);
             drop(held);
-            assert_eq!(authority.snapshot().held_bytes(), 0);
+            assert_eq!(authority.results.snapshot().retained_bytes, 0);
         }
     }
 }
@@ -205,25 +182,15 @@ fn sql_dependency_constant_host_abort_every_emit_callback_consumes_one_original_
 #[test]
 fn sql_dependency_constant_host_abort_only_actual_capacity_uses_original_control_projection() {
     let pool = fixtures().remove(0);
-    let actual = owner(256 * 1024 * 1024);
-    let task = actual
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = task.owner.scope();
-    let authority = actual
-        .resources()
-        .expect("test workload resource authority");
+    let actual = owner();
+    let authority = actual.clone();
     let mut cause = None;
     let mut calls = 0;
     let error = workflow(&pool, &Control::new(None), &mut |_, _| {
         calls += 1;
-        let raw = authority
-            .reserve(&scope, u64::MAX, ResourceClass::Data)
-            .err()
-            .unwrap();
-        assert_eq!(raw, WorkError::Capacity("scope allocation bytes"));
+        let raw = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
         cause = Some(raw);
-        Err::<(), AdmissionRefusal<WorkError>>(AdmissionRefusal::Control(
+        Err::<(), AdmissionRefusal<StatementError>>(AdmissionRefusal::Control(
             CompileControlError::ResourceExhausted,
         ))
     })
@@ -236,6 +203,6 @@ fn sql_dependency_constant_host_abort_only_actual_capacity_uses_original_control
         ))
     ));
     assert_eq!(calls, 1);
-    assert_eq!(cause, Some(WorkError::Capacity("scope allocation bytes")));
-    assert_eq!(authority.snapshot().held_bytes(), 0);
+    assert!(cause.is_some());
+    assert_eq!(authority.results.snapshot().retained_bytes, 0);
 }

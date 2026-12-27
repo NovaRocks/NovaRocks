@@ -162,18 +162,18 @@ async fn failed_query_admits_waiter_while_reader_still_holds_next_segment() {
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
-    let admission = f.state.host.root_admission();
+    let admission = f.state.host.clone();
     let waiter =
         control.begin_queued_governed_query_statement(second.token(), &admission, None, None, None);
     tokio::pin!(waiter);
     assert!(futures::poll!(&mut waiter).is_pending());
-    assert_eq!(f.state.host.observation().snapshot().queued_queries, 1);
+    assert_eq!(f.state.host.admission.snapshot().queued_queries, 1);
     let now = tokio::time::Instant::now();
     stream.fail(failure()).await;
     let second_owner = waiter.await.unwrap();
     assert_eq!(tokio::time::Instant::now(), now);
     assert_eq!(f.state.completed.load(Ordering::Acquire), 1);
-    assert_eq!(f.state.host.observation().snapshot().admitted_queries, 1);
+    assert_eq!(f.state.host.admission.snapshot().admitted_queries, 1);
     let again = get(&f.registry, &entry, 0).await;
     assert_eq!(bytes(&page), bytes(&again));
     check_failure(&f, &entry, next(&page), "GENERIC_INTERNAL_ERROR").await;
@@ -181,7 +181,7 @@ async fn failed_query_admits_waiter_while_reader_still_holds_next_segment() {
     assert_ne!(f.state.capacity.snapshot().held_positions, [0; 4]);
     release.send(()).unwrap();
     f.registry.finalize().await;
-    assert_eq!(f.state.host.observation().snapshot().admitted_queries, 1);
+    assert_eq!(f.state.host.admission.snapshot().admitted_queries, 1);
     second_owner.finish();
     f.assert_released().await;
 }
@@ -219,7 +219,7 @@ async fn complete_and_partial_rows_are_discarded_after_a_failure() {
         check_failure(&f, &entry, 1, "GENERIC_INTERNAL_ERROR").await;
         assert_eq!(
             f.registry.get(&entry, 0).await.err(),
-            Some(StatusCode::GONE)
+            Some(crate::delivery::GetError::Status(StatusCode::GONE))
         );
         drop(stream);
         f.registry.finalize().await;
@@ -273,7 +273,7 @@ async fn failure_and_cancellation_on_each_side_of_the_publication_decision() {
             }
             assert_eq!(
                 f.registry.get(&entry, 0).await.err(),
-                Some(StatusCode::GONE)
+                Some(crate::delivery::GetError::Status(StatusCode::GONE))
             );
             drop(stream);
             f.registry.finalize().await;
@@ -371,7 +371,7 @@ async fn last_sender_exits_with_end_and_success_waits_only_for_publication() {
             let mut page = None;
             if order == "page first" {
                 page = Some(get(&f.registry, &entry, 0).await);
-                assert_eq!(f.state.host.observation().snapshot().admitted_queries, 1);
+                assert_eq!(f.state.host.admission.snapshot().admitted_queries, 1);
             }
             let decision = decision(&entry);
             let end = stream.enqueue_end().await;
@@ -381,7 +381,7 @@ async fn last_sender_exits_with_end_and_success_waits_only_for_publication() {
             drop(stream);
             assert!(end.await);
             if rows && page.is_none() {
-                assert_eq!(f.state.host.observation().snapshot().admitted_queries, 1);
+                assert_eq!(f.state.host.admission.snapshot().admitted_queries, 1);
                 page = Some(get(&f.registry, &entry, 0).await);
             }
             f.outcome(&entry).await;
@@ -595,6 +595,8 @@ async fn reader_reports_typed_allocation_error_before_original_delivery_is_dropp
 
 fn with_reclaimer() -> (Fixture, Arc<Observer>) {
     let mut f = fixture(1);
+    // Let the first long poll return, then expire both clocks before the reader cut.
+    f.idle_timeout = Duration::from_secs(2);
     let observer = Arc::new(Observer::default());
     f.registry = TrinoQueryRegistry::new(
         tokio::runtime::Handle::current(),
@@ -625,15 +627,16 @@ async fn page_expiry_leaves_the_original_reader_supervised_until_exit_or_cut() {
         f.outcome(&entry).await;
         f.assert_decided();
         drop(stream);
-        *entry.touched.lock().unwrap() = std::time::Instant::now() - f.idle_timeout;
-        entry.requests.notify_one();
+        assert_eq!(f.registry.observation.pending_terminal_deliveries(), 1);
+        tokio::time::advance(2 * f.idle_timeout).await;
         while !matches!(entry.state.lock().await.phase, Phase::Expired) {
             tokio::task::yield_now().await;
         }
+        assert_eq!(f.registry.observation.pending_terminal_deliveries(), 0);
         assert!(retained.upgrade().is_none());
         assert_eq!(
             f.registry.get(&entry, 0).await.err(),
-            Some(StatusCode::NOT_FOUND)
+            Some(crate::delivery::GetError::Status(StatusCode::NOT_FOUND))
         );
         assert!(observer.0.lock().unwrap().is_empty());
         assert!(deadline > tokio::time::Instant::now());

@@ -412,11 +412,12 @@ pub(crate) fn awaited_channel(
         channel_id: CHANNEL,
         contract_digest: [9; 32],
         max_encoded_domain_bytes: 1024,
-        publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+        publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+            task_key: novarocks_cluster_types::UniqueId::new(5, 7),
             participant_id: 1,
             worker_process_id: publisher,
             owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-        }],
+        },
         scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
             fragment_id: scan.fragment_id(),
             plan_node_id: scan.plan_node_id(),
@@ -426,7 +427,6 @@ pub(crate) fn awaited_channel(
         wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
         content_demand: true,
         required_scope_scans: Default::default(),
-        required_scope_task_key: None,
     }
 }
 

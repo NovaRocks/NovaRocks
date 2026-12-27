@@ -20,17 +20,19 @@ use super::CoordinatorDataRuntime;
 async fn capacity_capture_uses_original_rpc_pools_without_legacy_transport_owners() {
     use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
     use crate::workload::CoordinatorCapacityInputs;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
-    use novarocks_workload_control::{WorkError, WorkloadConfig, WorkloadControl};
+    use novarocks_query::statement_error::StatementError;
+    use novarocks_query_admission::AdmissionConfig;
     use std::{
         num::NonZeroUsize,
         time::{Duration, Instant},
     };
     let data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let workload = WorkloadConfig::default();
-    let mut control = WorkloadControl::try_new_counted(workload.clone()).unwrap();
+    let workload = AdmissionConfig::default();
+    let mut control = StatementService::new(workload.clone(), std::task::Waker::wake).unwrap();
     let config = CoordinatorCpuExecutorConfig::for_workers(NonZeroUsize::new(2).unwrap());
-    let mut internal = InternalResultCpuOwner::try_new(config, &mut control.owner).unwrap();
+    let mut internal = InternalResultCpuOwner::try_new(config, &mut control).unwrap();
     let inputs = CoordinatorCapacityInputs::new(config)
         .with_sources(&data_runtime)
         .unwrap();
@@ -43,19 +45,14 @@ async fn capacity_capture_uses_original_rpc_pools_without_legacy_transport_owner
     ));
     let pool_refused = matches!(
         wrong_pool.capture_sources(&workload, &internal.runtime()),
-        Err(WorkError::InvalidConfig(
+        Err(StatementError::InvalidConfig(
             "coordinator actual source configuration"
         ))
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     internal.shutdown_until(deadline).await.unwrap();
-    control.owner.close_admission();
-    control.owner.shutdown().unwrap_or_else(|failure| {
-        panic!(
-            "empty capacity-capture workload did not close: {}",
-            failure.error()
-        )
-    });
+    control.admission.close();
+    control.assert_idle();
     assert_eq!(
         inputs.rpc.unwrap().transport,
         data_runtime.transport_budget()

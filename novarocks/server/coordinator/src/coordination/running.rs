@@ -28,7 +28,8 @@ use novarocks_logical_execution::input::RegistryClose;
 use novarocks_query::api::logical_runtime::{
     AcceptedExecution, InstalledLogicalExecution, LogicalExit, LogicalInstallRefusal,
 };
-use novarocks_workload_control::{CancellationReason, WorkCancellationRequester};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query_admission::CancellationReason;
 use parking_lot::Mutex;
 use std::{
     collections::BTreeMap,
@@ -45,7 +46,7 @@ struct Entry {
 
 /// Who can stop the execution. Before installation only its work can be cancelled.
 enum Control {
-    Accepted(WorkCancellationRequester),
+    Accepted(StatementContext),
     Installed(Weak<Handle>),
 }
 
@@ -63,7 +64,21 @@ fn leave(table: &Weak<Mutex<Table>>, id: QueryExecutionId) {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Running(Arc<Mutex<Table>>);
+pub(crate) struct Running(
+    Arc<Mutex<Table>>,
+    pub(super) novarocks_query::coordination::executor::RemoteTracking,
+);
+
+impl Running {
+    pub(crate) fn snapshot(
+        &self,
+    ) -> (
+        usize,
+        novarocks_query::coordination::executor::RemoteTrackingSnapshot,
+    ) {
+        (self.0.lock().tasks.len(), self.1.snapshot())
+    }
+}
 
 impl Running {
     /// Starts the execution's own task. A refusal drops the task unpolled.
@@ -154,7 +169,7 @@ impl Running {
         };
         for cancel in uninstalled {
             // An execution that already ended needs no cancellation.
-            let _ = cancel.request(CancellationReason::ServerShutdown);
+            let _ = cancel.cancel(CancellationReason::ServerShutdown);
         }
     }
 

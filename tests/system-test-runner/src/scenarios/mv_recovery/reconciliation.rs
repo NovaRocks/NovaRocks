@@ -108,7 +108,7 @@ fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<Sce
         let prefix = format!("NOVAROCKS_{}_S3", name.to_ascii_uppercase());
         let access = format!("{prefix}_ACCESS_KEY_ID");
         let secret = format!("{prefix}_SECRET_ACCESS_KEY");
-        let rest = lake.rest.rest_fixture();
+        let rest = lake.rest.rest_fixture()?;
         let identity = rest.static_s3_identity();
         for env in [
             &mut launch.child_environment.fe,
@@ -121,7 +121,7 @@ fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<Sce
             name,
             proxy.uri(),
             &rest.endpoints().rest_mv_warehouse,
-            lake.rest.object_store_endpoint(),
+            lake.rest.object_store_endpoint()?,
             (&access, &secret),
             BTreeMap::from([(
                 "iceberg.rest-catalog.view-endpoints-enabled".into(),

@@ -703,7 +703,21 @@ impl novarocks_execution_types::failure::FailureProjection for DynamicFilterProj
     }
 }
 
-/// Projects one task's retained dynamic filter domain back onto the wire.
+/// Account for the repeated message field, including every tag and length prefix.
+pub fn check_dynamic_filter_list(
+    domains: &[novarocks::TaskDynamicFilterDomain],
+) -> Result<(), DynamicFilterProjectionError> {
+    let actual = prost::encoding::message::encoded_len_repeated(3, domains);
+    if actual > MAX_DYNAMIC_FILTER_ENCODED_BYTES {
+        return Err(DynamicFilterProjectionError::PayloadTooLarge {
+            limit: MAX_DYNAMIC_FILTER_ENCODED_BYTES,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+/// Projects one retained dynamic filter domain back onto the wire.
 ///
 /// This is the read side of [`decode_task_domain`]'s filter branch: the owner
 /// retains what a task advertised as codec-owned content, and this recovers
@@ -1020,6 +1034,45 @@ mod tests {
         let installed = contribution(&[5, 6]);
         assert_eq!(installed.fingerprint(), contribution(&[5, 6]).fingerprint());
         assert_ne!(installed.fingerprint(), contribution(&[5, 7]).fingerprint());
+    }
+
+    #[test]
+    fn filter_list_accounts_for_each_length_prefix_at_the_protocol_limit() {
+        use prost::Message;
+        let mut reply = novarocks::FetchTaskDynamicFiltersResponse {
+            version: 2,
+            domains: (1..=2)
+                .map(|version| novarocks::TaskDynamicFilterDomain {
+                    version,
+                    envelope: Some(filter::RuntimeFilterEnvelope {
+                        payload: vec![0; MAX_DYNAMIC_FILTER_ENCODED_BYTES / 2],
+                        ..Default::default()
+                    }),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let header = novarocks::FetchTaskDynamicFiltersResponse {
+            version: 2,
+            ..Default::default()
+        }
+        .encoded_len();
+        let excess = reply.encoded_len() - header - MAX_DYNAMIC_FILTER_ENCODED_BYTES;
+        reply.domains[0]
+            .envelope
+            .as_mut()
+            .unwrap()
+            .payload
+            .truncate(MAX_DYNAMIC_FILTER_ENCODED_BYTES / 2 - excess);
+        assert_eq!(
+            reply.encode_to_vec().len() - header,
+            MAX_DYNAMIC_FILTER_ENCODED_BYTES
+        );
+        super::check_dynamic_filter_list(&reply.domains).unwrap();
+        reply.domains[1].envelope.as_mut().unwrap().payload.push(1);
+        assert!(
+            matches!(super::check_dynamic_filter_list(&reply.domains),Err(DynamicFilterProjectionError::PayloadTooLarge {actual,..}) if actual==MAX_DYNAMIC_FILTER_ENCODED_BYTES+1)
+        );
     }
 
     #[test]

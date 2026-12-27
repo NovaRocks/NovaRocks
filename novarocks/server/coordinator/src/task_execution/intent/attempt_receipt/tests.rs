@@ -109,8 +109,8 @@ fn exact_send_projects_its_original_worker_and_local_branches() {
 fn original_local_governance_refusal_maps_to_its_retained_host_error() {
     let operation = novarocks_execution_types::testkit::task_operation_id();
     let kind = OperationKind::CreationHeader;
-    let original = novarocks_workload_control::WorkError::Cancelled(
-        novarocks_workload_control::CancellationReason::Requested,
+    let original = novarocks_query::statement_error::StatementError::Cancelled(
+        novarocks_query_admission::CancellationReason::Requested,
     );
     let refusal =
         OperationAcknowledgement::local_governance_refusal(operation, kind, original.clone());

@@ -32,7 +32,7 @@ import unittest
 from unittest.mock import patch
 
 from aliyun_ci.config import validate_config
-from aliyun_ci import dev_cloud as cloud
+from aliyun_ci import dev_cloud as cloud, dev_disk
 from aliyun_ci.dev_task import close_dev, make_request, run_dev, status_dev
 from aliyun_ci.dev_timing import first_query
 from aliyun_ci.ports import APIError
@@ -159,6 +159,7 @@ class Guest:
         self.requests, self.states, self.starts = {}, {}, []
         self.disconnect, self.cancel_unknown, self.omit_query, self.fail_sql = False, False, False, False
         self.disconnect_after_q3 = False
+        self.import_failed = False
         self.archives = {}
 
     def factory(self, cfg, ecs, opening, instance, directory, timeline, now, sleep):
@@ -196,8 +197,10 @@ class Guest:
             if self.disconnect:
                 self.disconnect = False
                 raise ConnectionError('test connection lost')
-            for kind in ('source_ready', 'fixture_ready', 'binary_ready'):
-                yield self.event(request, kind=kind), time.monotonic_ns()
+            if not self.import_failed:
+                yield self.event(request, kind='source_ready', tree=request['tree'], members_verified=2), time.monotonic_ns()
+                for kind in ('fixture_ready', 'binary_ready'):
+                    yield self.event(request, kind=kind), time.monotonic_ns()
             if not self.omit_query:
                 yield self.event(request, **QUERY), time.monotonic_ns()
             if self.disconnect_after_q3:
@@ -215,6 +218,10 @@ class Guest:
             files = dict.fromkeys(('platform.json', 'source-verified.json', 'fixture.json', 'events.jsonl',
                                    'workload.log', 'artifacts.json', 'server-build-info.json', 'runner-build-info.json',
                                    'results.jsonl', 'sdk-probe.json', 'image-reuse.json'), b'{}')
+            if self.import_failed:
+                del files['source-verified.json']
+            else:
+                files['source-verified.json'] = cloud.encode(dict(sha=request['sha'], tree=request['tree'], members_verified=2))
             files.update({'end.json': cloud.encode(self.end(request)), 'request.json': cloud.encode(request)})
             for name, data_in in files.items():
                 member = tarfile.TarInfo(name)
@@ -279,88 +286,101 @@ class DevTests(unittest.TestCase):
 
         self.options.update(guest_factory=mounted)
 
-    def test_refusal_reopens_with_the_same_input_and_only_starts_one_machine(self):
-        from aliyun_ci import dev_disk
+    def close_mounted(self):
+        proof = dict(self.guest.storage['layout'], unmounted=True, ext4={'needs_recovery': False})
+        with patch('aliyun_ci.dev_storage.prepare_guest', return_value={'layout': proof}):
+            return self.close()
+
+    def test_verified_source_updates_disk_name_even_after_a_failed_test_and_task_switch(self):
         self.retained_fixture()
-        # Exercise the actual election, close, identity and disk paths. Inject only
-        # the result of the warm template's selection at the disk boundary.
-        original_select = dev_disk.select
-        seen = []
+        self.options['task'] = 'BUILD-02'
+        self.guest.fail_sql = True
+        self.ecs.lost.add('ModifyDiskAttribute')
+        first = self.run_round()
+        self.assertFalse(first['passed'])
+        self.assertEqual(first['disk_name']['state'], 'confirmed')
+        self.assertEqual(self.ecs.disk['DiskName'], 'nr-dev-BUILD-02-' + self.sha[:12])
+        self.assertEqual(len(self.ecs.calls_for('ModifyDiskAttribute')), 1)
+        self.assertFalse(self.ecs.disk['DeleteWithInstance'])
+        original = self.guest.starts[0]
+        self.close_mounted()
+        self.guest.fail_sql = False
+        self.options['task'] = 'TST-V5-check'
+        second = self.run_round(data_disk_id='d-retained')
+        self.assertTrue(second['passed'])
+        self.assertEqual(self.ecs.disk['DiskName'], 'nr-dev-TST-V5-check-' + self.sha[:12])
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+        current = self.guest.starts[-1]
+        self.assertEqual(original['checkout'], current['checkout'])
+        self.assertNotEqual(original['round_dir'], current['round_dir'])
+        self.assertNotEqual(original['object_store']['root_prefix'], current['object_store']['root_prefix'])
+        self.assertEqual(self.run_round()['disk_name'], second['disk_name'])
+        self.assertEqual(len(self.ecs.calls_for('ModifyDiskAttribute')), 2)
+        previous, _ = cloud.latest(self.cfg, self.store, 'BUILD-02')
+        receipt = dict(sha=original['sha'], tree=original['tree'], members_verified=2)
+        stale = dev_disk.name_verified(self.cfg, self.ecs, self.store, previous, original, receipt)
+        self.assertEqual(stale['state'], 'unconfirmed')
+        self.assertEqual(len(self.ecs.calls_for('ModifyDiskAttribute')), 2)
 
-        def choose(opening, settings, size, *, selection):
-            if not seen:
-                selection = dict(source='snapshot', snapshot_id='s-old', key='a' * 64, uuid='old')
-            seen.append(opening['token'])
-            return original_select(opening, settings, size, selection=selection)
+    def test_late_or_unverified_sources_cannot_rename_the_disk(self):
+        self.retained_fixture()
+        self.run_round()
+        first = self.guest.starts[0]
+        opening, _ = cloud.latest(self.cfg, self.store, 'feature-a')
+        receipt = dict(sha=first['sha'], tree=first['tree'], members_verified=2)
+        self.sha = self.commit('next')
+        self.run_round()
+        for bad in (receipt, dict(receipt, tree='0' * 40), dict(receipt, members_verified=0)):
+            observed = dev_disk.name_verified(self.cfg, self.ecs, self.store, opening, first, bad)
+            self.assertEqual(observed['state'], 'unconfirmed')
+        name = 'nr-dev-feature-a-' + self.sha[:12]
+        self.assertEqual(self.ecs.disk['DiskName'], name)
+        self.sha = self.commit('not imported')
+        self.guest.import_failed = self.guest.fail_sql = True
+        self.assertFalse(self.run_round()['passed'])
+        self.assertEqual(self.ecs.disk['DiskName'], name)
+        self.assertEqual(len(self.ecs.calls_for('ModifyDiskAttribute')), 2)
 
-        call = self.ecs.call
-
-        def refuse(action, **kwargs):
-            if action == 'CreateDisk' and kwargs.get('SnapshotId') == 's-old':
-                self.ecs.refuse = APIError('InvalidSnapshotId.NotFound')
-            else:
-                self.ecs.refuse = None
-            return call(action, **kwargs)
-
-        with patch.object(dev_disk, 'select', side_effect=choose), patch.object(self.ecs, 'call', side_effect=refuse):
-            result = self.run_round(request_id='same', data_disk_size_gib=150)
-            self.assertTrue(result['passed'])
-            self.assertEqual(result['attempt'], 2)
-            self.assertEqual(self.run_round(request_id='same')['instance_id'], result['instance_id'])
-        self.assertEqual(len(set(seen)), 2)
-        first, second = self.ecs.calls_for('CreateDisk')
-        self.assertNotEqual(first['ClientToken'], second['ClientToken'])
-        self.assertNotIn('SnapshotId', second)
-        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
-        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+    def test_terminal_reconnect_uses_verified_archive_without_restarting_or_replaying(self):
+        self.retained_fixture()
+        self.guest.disconnect = True
+        with self.assertRaises(ConnectionError):
+            self.run_round()
+        self.assertNotIn('DiskName', self.ecs.disk)
+        self.guest.states[self.guest.starts[0]['round_dir']] = 'terminal'
+        result = self.status(follow=True)['rounds'][0]
+        self.assertEqual(result['disk_name']['observed'], 'nr-dev-feature-a-' + self.sha[:12])
         self.assertEqual(len(self.guest.starts), 1)
-        root = cloud.task_root(self.cfg, 'feature-a') + '/attempts/1'
-        self.assertEqual(cloud.optional(self.store, root + '/closed.json')['disk']['state'], 'snapshot_gone')
-        self.assertEqual(cloud.optional(self.store, root + '/actions/1/result.json')['state'], 'not_started')
+        self.assertEqual(len(self.ecs.calls_for('ModifyDiskAttribute')), 1)
 
-    def test_history_failure_is_independent_and_reconnect_is_read_only(self):
-        from aliyun_ci import dev_disk
+    def test_reconnect_can_confirm_a_name_after_a_failed_observation(self):
         self.retained_fixture()
-        original = dev_disk.select
+        self.ecs.reject_name = True
+        self.guest.disconnect_after_q3 = True
+        with self.assertRaises(ConnectionError):
+            self.run_round()
+        self.assertNotIn('DiskName', self.ecs.disk)
+        self.ecs.reject_name = False
+        result = self.status(follow=True)['rounds'][0]
+        self.assertTrue(result['passed'])
+        self.assertEqual(result['disk_name']['state'], 'confirmed')
+        self.assertEqual(self.status()['rounds'][0]['disk_name'], result['disk_name'])
+        self.assertEqual(self.close_mounted()['rounds'][0]['disk_name'], result['disk_name'])
+        self.assertEqual(len(self.ecs.calls_for('ModifyDiskAttribute')), 2)
+        self.assertEqual(len(self.guest.starts), 1)
 
-        def selected(opening, settings, size, *, selection):
-            return original(opening, settings, size, selection=dict(source='empty', key='c' * 64))
-
-        with patch.object(dev_disk, 'select', side_effect=selected), \
-                patch('aliyun_ci.dev_snapshot.enabled', return_value=True), \
-                patch('aliyun_ci.dev_snapshot.cleanup', side_effect=TimeoutError()) as cleanup:
-            first = self.run_round(request_id='one')
-            self.assertTrue(first['passed'])
-            self.assertEqual(first['snapshot_cleanup']['errors'][0]['error'], 'TimeoutError')
-            self.run_round(request_id='one')
-            self.status(follow=True)
-            self.assertEqual(cleanup.call_count, 1)
-            self.assertTrue(self.run_round(request_id='two')['passed'])
-            self.assertEqual(cleanup.call_count, 2)
-
-    def test_publication_racing_a_new_slot_does_not_dispatch_until_reconnect(self):
+    def test_rename_refusal_keeps_native_result_and_release_evidence(self):
         self.retained_fixture()
-        self.run_round(request_id='one')
-        with patch('aliyun_ci.image.run_command', side_effect=['idle', 'busy', 'busy', 'idle']):
-            for _ in range(2):
-                with self.assertRaisesRegex(ValueError, 'publication'):
-                    self.run_round(request_id='two')
-                self.assertEqual(len(self.guest.starts), 1)
-            self.assertTrue(self.run_round(request_id='two')['passed'])
-        self.assertEqual(len(self.guest.starts), 2)
-        self.assertEqual(self.guest.starts[-1]['round'], 2)
-
-    def test_publication_prevents_source_switch_and_close_before_slot_election(self):
-        self.retained_fixture()
-        self.run_round(request_id='one')
-        with patch('aliyun_ci.image.run_command', return_value='busy'):
-            with self.assertRaisesRegex(ValueError, 'publication'):
-                self.run_round(request_id='two')
-            with self.assertRaisesRegex(ValueError, 'publication'):
-                self.close()
-        self.assertEqual(self.status()['state'], 'open')
-        self.assertEqual(len(self.status()['rounds']), 1)
-        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+        self.ecs.reject_name = True
+        result = self.run_round()
+        self.assertTrue(result['passed'])
+        report = result['disk_name']
+        self.assertEqual(report['error'], 'Forbidden.RAM')
+        self.assertEqual(report['observed'], '')
+        self.assertEqual(report['expected'], 'nr-dev-feature-a-' + self.sha[:12])
+        closed = self.close_mounted()
+        self.assertEqual(closed['disk']['state'], 'retained')
+        self.assertEqual(closed['rounds'][0]['disk_name'], report)
 
     def test_lost_response_repeats_only_the_original_fixed_template_and_token(self):
         self.ecs.lose_create = True

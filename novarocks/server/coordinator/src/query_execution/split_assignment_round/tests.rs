@@ -73,7 +73,7 @@ fn borrowed_initialization_close_keeps_original_receipt_until_actual_source_exit
         crate::task_execution::blocking_io::tests::original_executors(runtime.handle().clone());
     let (control, root, window) = admitted();
     let responsibility =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+        ConnectorBlockingIoResponsibility::admit(&root.statement.clone(), &window.retain_alias())
             .unwrap();
     let (source, log, gate) = held_source();
     // Release on assertion unwind too: the real worker must never leave
@@ -94,13 +94,10 @@ fn borrowed_initialization_close_keeps_original_receipt_until_actual_source_exit
         assert!(futures::poll!(wait.as_mut()).is_pending());
     });
     assert!(closing.is_running());
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
-    assert_eq!(
-        control.snapshot().result_windows.held_positions,
-        [0, 0, 1, 0]
-    );
+    assert_eq!(control.results.snapshot().held_positions, [0, 0, 1, 0]);
     assert_eq!(log.drops.load(Ordering::SeqCst), 0);
     gate.release();
     runtime.block_on(async {
@@ -111,9 +108,9 @@ fn borrowed_initialization_close_keeps_original_receipt_until_actual_source_exit
     });
     assert_eq!(log.counts(), (0, 1, 1));
     drop(opened);
-    until(|| control.snapshot().scopes.is_empty());
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    until(|| control.results.snapshot().held_positions == [0; 4]);
+    control.admission.close();
+    control.assert_idle();
     runtime.block_on(executors.shutdown());
 }
 
@@ -227,7 +224,7 @@ fn typed_close_cause_survives_its_real_source_drop_panic() {
         crate::task_execution::blocking_io::tests::original_executors(runtime.handle().clone());
     let (control, root, window) = admitted();
     let responsibility =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+        ConnectorBlockingIoResponsibility::admit(&root.statement.clone(), &window.retain_alias())
             .unwrap();
     let cause_drops = Arc::new(AtomicUsize::new(0));
     let source_drops = Arc::new(AtomicUsize::new(0));
@@ -260,16 +257,16 @@ fn typed_close_cause_survives_its_real_source_drop_panic() {
     assert_eq!(source_drops.load(Ordering::SeqCst), 1);
     assert_eq!(panic_drops.load(Ordering::SeqCst), 1);
     assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
     drop(health);
     drop(closing);
     assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
     drop(sources);
-    until(|| control.snapshot().scopes.is_empty());
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    until(|| control.results.snapshot().held_positions == [0; 4]);
+    control.admission.close();
+    control.assert_idle();
     runtime.block_on(executors.shutdown());
 }
 
@@ -285,7 +282,7 @@ fn unclaimed_open_preserves_work_and_window_while_original_close_is_held() {
         crate::task_execution::blocking_io::tests::original_executors(runtime.handle().clone());
     let (control, root, window) = admitted();
     let responsibility =
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+        ConnectorBlockingIoResponsibility::admit(&root.statement.clone(), &window.retain_alias())
             .unwrap();
     let (source, log, gate) = held_source();
     let _release = gate.release_guard();
@@ -299,8 +296,8 @@ fn unclaimed_open_preserves_work_and_window_while_original_close_is_held() {
         })
         .unwrap();
     open.recv_timeout(Duration::from_secs(2)).unwrap();
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
     let late = runtime.block_on(job.finish()).unwrap();
     let mut retiring = OpenRoundSplitSources::with_capacity(1, supervisor);
@@ -312,7 +309,7 @@ fn unclaimed_open_preserves_work_and_window_while_original_close_is_held() {
         assert!(futures::poll!(wait.as_mut()).is_pending());
     });
     until(|| gate.entered());
-    let held = control.snapshot();
+    let held = control.results.snapshot();
     let still_live = log.drops.load(Ordering::SeqCst) == 0;
     gate.release();
     runtime
@@ -320,13 +317,12 @@ fn unclaimed_open_preserves_work_and_window_while_original_close_is_held() {
         .unwrap();
     drop(retiring);
     drop(job);
-    until(|| control.snapshot().scopes.is_empty());
-    assert_eq!(held.root_responsibilities, 1);
-    assert_eq!(held.result_windows.held_positions, [0, 0, 1, 0]);
+    until(|| control.results.snapshot().held_positions == [0; 4]);
+    assert_eq!(held.held_positions, [0, 0, 1, 0]);
     assert!(still_live);
     assert_eq!(log.counts(), (0, 1, 1));
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    control.admission.close();
+    control.assert_idle();
     runtime.block_on(executors.shutdown());
 }
 
@@ -344,16 +340,18 @@ fn a_panicking_batch_close_still_closes_the_remaining_original_sources() {
     let mut logs = Vec::new();
     let mut opened = OpenRoundSplitSources::with_capacity(2, supervisor);
     for close in [CloseResult::Panic, CloseResult::Closed] {
-        let responsibility =
-            ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
-                .unwrap();
+        let responsibility = ConnectorBlockingIoResponsibility::admit(
+            &root.statement.clone(),
+            &window.retain_alias(),
+        )
+        .unwrap();
         let mut source = ScriptedSource::new([]);
         source.close = close;
         logs.push(source.log());
         opened.push(round_source(source, Some(responsibility)));
     }
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(window);
     let mut closing = SourceClosing::default();
     let outcome = runtime.block_on(closing.run(|| opened.start_close()));
@@ -362,9 +360,9 @@ fn a_panicking_batch_close_still_closes_the_remaining_original_sources() {
         assert_eq!(log.counts(), (0, 1, 1));
     }
     drop(opened);
-    until(|| control.snapshot().scopes.is_empty());
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    until(|| control.results.snapshot().held_positions == [0; 4]);
+    control.admission.close();
+    control.assert_idle();
     runtime.block_on(executors.shutdown());
 }
 

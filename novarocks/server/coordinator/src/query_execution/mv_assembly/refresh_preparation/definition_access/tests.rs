@@ -29,9 +29,10 @@ use novarocks_access_control_testkit::{Call, TestPolicy, TestUserGroups};
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ViewExecutionMode};
 use novarocks_failure_types::{FailureProjection, connector_reason::DDL_NOT_SUPPORTED};
+use novarocks_query::cancellation::deadlines::*;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
+use novarocks_query_admission::*;
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
-use novarocks_workload_control::*;
 
 use crate::mv::domain::application::{
     MvApplicationError, MvCreateStatement, MvCreateStorage, MvRefreshRequest, MvRefreshRequestMode,
@@ -89,9 +90,9 @@ impl UserGroups for RemoteGroups {
 
 /// One statement with its real CPU, I/O and stop owners.
 struct Statement {
-    control: WorkloadControl,
+    control: StatementService,
     cpu: InternalResultCpuOwner,
-    root: RootWork,
+    root: novarocks_query::test_support::AdmittedQuery,
     io: Arc<MetadataIoAdmission>,
     gate: Arc<MvRefreshPreparationIo>,
     turn: MvRefreshTurnCustody,
@@ -102,27 +103,26 @@ struct Statement {
 
 impl Statement {
     async fn new() -> Self {
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
         let one = NonZeroUsize::new(1).unwrap();
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(one, one),
             &mut control,
         )
         .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let scope = root.owner.scope();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         watchdog(std::future::poll_fn(|cx| {
-            if io.poll_progress(&root.owner, cx).unwrap() {
+            if io.poll_progress(&root.statement, cx).unwrap() {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -139,7 +139,7 @@ impl Statement {
         .unwrap()
         .with_io_admission(io.clone());
         let wake = Arc::new(Wake::default());
-        let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
         let gate = Arc::new(MvRefreshPreparationIo::new(
             MvRefreshPreparationServices {
                 workers: novarocks_query::statement_workers::testkit::statement_workers(1),
@@ -302,8 +302,8 @@ impl Statement {
         .await
         .unwrap();
         drop(self.io);
-        self.root.owner.complete();
-        self.root.business.release();
+        self.root.statement.settle();
+
         drop(self.control);
         self.cpu
             .shutdown_until(Instant::now() + Duration::from_secs(5))

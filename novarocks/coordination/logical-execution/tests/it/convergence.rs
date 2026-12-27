@@ -46,7 +46,7 @@ fn resolve(f: &mut Fixture) -> LogicalActionId {
     f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
         )
     })
     .action
@@ -54,7 +54,7 @@ fn resolve(f: &mut Fixture) -> LogicalActionId {
 fn resolved(f: &mut Fixture, action: LogicalActionId) {
     f.result(
         action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled {
             activation: activation(1),
         }),
     );
@@ -116,12 +116,12 @@ fn original_early_retirement(terminal: OriginalTerminal) {
         let register = f.take(|body| {
             matches!(
                 body,
-                LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
             )
         });
         f.ack(
             register.action,
-            ActionResult::Governance(GovernanceFact::ObligationRegistered {
+            ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
                 activation: activation(1),
             }),
         );
@@ -200,15 +200,10 @@ fn original_early_retirement(terminal: OriginalTerminal) {
     );
     assert!(!f.core.facts().attempt().cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
-    assert!(!f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Governance(
-            GovernanceEffect::ReleaseExecutionStage | GovernanceEffect::CompleteWorkOwner
-        )
-    )));
+    assert!(!f.core.facts().retirable());
     assert!(f.effects.iter().any(|effect| matches!(
         effect.body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
     )));
     if activation_refused {
         assert!(!f.core.facts().attempt().activated);
@@ -291,26 +286,6 @@ fn resources_and_attempt_local_exit_remain_independent_until_retirement() {
         )
     });
     f.ack(prep.action, ActionResult::Backend(BackendFact::Applied));
-    let stage = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Governance(GovernanceEffect::ReleaseExecutionStage)
-        )
-    });
-    f.ack(
-        stage.action,
-        ActionResult::Governance(GovernanceFact::StageReleased),
-    );
-    let owner = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Governance(GovernanceEffect::CompleteWorkOwner)
-        )
-    });
-    f.ack(
-        owner.action,
-        ActionResult::Governance(GovernanceFact::WorkOwnerCompleted),
-    );
     assert!(f.core.facts().protocol_join_ready());
     assert!(!f.core.facts().retirable());
     let source = LogicalSourceId::new(std::num::NonZeroU64::new(4).unwrap());
@@ -420,10 +395,7 @@ fn failed_obligation_settlement_retains_the_exact_error_and_never_completes_owne
         Some(LogicalConclusion::Succeeded)
     );
     assert_eq!(f.core.facts().supervision_failure(), Some(&error));
-    assert!(!f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::CompleteWorkOwner)
-    )));
+    assert!(!f.core.facts().retirable());
     assert_eq!(f.core.next_deadline(), None);
 }
 #[test]
@@ -462,12 +434,12 @@ fn cancellation_stops_an_issued_relay_before_local_exit() {
     );
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
     )));
     f.all_closed();
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
     )));
 }
 

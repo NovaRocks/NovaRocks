@@ -35,11 +35,11 @@ use novarocks_execution_types::{
 use novarocks_logical_execution::{
     effect::ConsumerEffect, input::ConsumerFact, start::RootCarrier,
 };
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_result_types::{
     ClientPresentationFamily, ClientRenderSchema, ClientRowProfile, ClientRowStreamCursor,
     RenderColumn, RootOutputKind, RootProfileId, RootProfileV1,
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkOwner};
 use std::{
     num::{NonZeroU64, NonZeroUsize},
     sync::Arc,
@@ -48,19 +48,10 @@ use std::{
 pub struct GovernedStreamProducer {
     consumer: Arc<ConsumerExecutor>,
     activation: AttemptActivationIdentity,
-    owner: Option<WorkOwner>,
     window: ResultWindowAlias,
     cursor: ClientRowStreamCursor,
     profile: ClientRowProfile,
     sequence: u64,
-}
-
-impl Drop for GovernedStreamProducer {
-    fn drop(&mut self) {
-        if let Some(owner) = self.owner.take() {
-            owner.complete_after_terminal_cancel_settled();
-        }
-    }
 }
 
 impl GovernedStreamProducer {
@@ -114,7 +105,7 @@ impl GovernedStreamProducer {
         let window = statement.result_window_alias().unwrap();
         let result = StreamingStatementResult::try_from_execution(
             ExecutionOutputObligation::new(
-                owner.cancellation_requester(),
+                owner,
                 ExecutionOutput::Rows(consumer.take_exposed_output().unwrap()),
             ),
             statement,
@@ -124,7 +115,6 @@ impl GovernedStreamProducer {
             Self {
                 consumer: Arc::new(consumer),
                 activation,
-                owner: Some(owner),
                 window,
                 cursor: ClientRowStreamCursor::new(),
                 profile,
