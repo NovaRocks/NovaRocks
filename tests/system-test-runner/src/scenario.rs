@@ -184,15 +184,20 @@ impl ScenarioDeclaration {
         if matches!(fixture, ScenarioFixture::PrivateRestWithSpark) {
             self.programs.push("bash");
         }
-        if matches!(fixture, ScenarioFixture::PrivateAggregateRest) {
-            self.owned_inputs.push(OwnedInput {
-                path: "docker/iceberg-rest/oss_ops.py".into(),
-                kind: InputKind::Container,
-            });
+        if fixture.uses_selected_mv_storage() {
+            for path in [
+                "tests/system-test-runner/src/scenarios/mv_uea7.rs",
+                "docker/iceberg-rest/oss_ops.py",
+            ] {
+                self.owned_inputs.push(OwnedInput {
+                    path: path.into(),
+                    kind: InputKind::Container,
+                });
+            }
             self = self.with_environment(&[
                 ScenarioEnv::optional_value(
                     "NOVA_ENV_OBJECT_STORE_KIND",
-                    "private aggregate storage",
+                    "object store for the private MV catalog",
                 ),
                 ScenarioEnv::new(
                     "NOVA_ENV_OBJECT_STORE_CONFIG",
@@ -278,6 +283,7 @@ pub enum ScenarioFixture {
     LocalFilesystem,
     InProcessRest,
     PrivateRest,
+    PrivateMvRest,
     PrivateAggregateRest,
     PrivateLocalWarehouseRest,
     PrivateRestWithSpark,
@@ -290,6 +296,10 @@ pub enum ScenarioFixture {
 }
 
 impl ScenarioFixture {
+    pub(crate) fn uses_selected_mv_storage(self) -> bool {
+        matches!(self, Self::PrivateMvRest | Self::PrivateAggregateRest)
+    }
+
     /// Whether the fixture starts Spark or needs a Spark image. The default
     /// scenarios must run without either.
     pub(crate) fn uses_spark(self) -> bool {

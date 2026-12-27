@@ -2953,7 +2953,10 @@ impl Scenario for MvContentRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(match self.mode {
+                ContentRecoveryMode::Restart => ScenarioFixture::PrivateMvRest,
+                ContentRecoveryMode::Budget => ScenarioFixture::PrivateRest,
+            })
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2973,7 +2976,14 @@ impl Scenario for MvContentRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let fixture = match self.mode {
+            ContentRecoveryMode::Restart => {
+                ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?
+            }
+            ContentRecoveryMode::Budget => {
+                ManagedMvRestFixture::start_unbound(scenario_root, deadline)?
+            }
+        };
         let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
         let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
@@ -4985,7 +4995,7 @@ impl Scenario for MvCurrentDependencyRecheck {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5004,8 +5014,12 @@ impl Scenario for MvCurrentDependencyRecheck {
     ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir)?;
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let mut launch = fixture.static_launch(
+            scenario_root,
+            "system_mv_dependency_recheck",
+            fixture.rest_uri(),
+        )?;
         super::mv_uea7_documents::install_document_diagnostics(scenario_root, &mut launch)?;
         let mut slot = self
             .fixture
@@ -5181,7 +5195,7 @@ impl Scenario for MvStagedPublishedRecovery {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5202,8 +5216,9 @@ impl Scenario for MvStagedPublishedRecovery {
         fs::create_dir_all(&fault_dir).with_context(|| {
             format!("create MV recovery fault directory {}", fault_dir.display())
         })?;
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_recovery", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let launch =
+            fixture.static_launch(scenario_root, "system_mv_recovery", fixture.rest_uri())?;
 
         let mut slot = self
             .fixture
@@ -6673,6 +6688,32 @@ fn remove_if_exists(path: &Path) -> Result<()> {
 mod control_plan_tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn recovery_catalogs_declare_the_selected_object_store_without_requiring_spark() {
+        for declaration in [
+            MvCurrentDependencyRecheck::default().declaration(),
+            MvContentRefresh::default().declaration(),
+            MvStagedPublishedRecovery::default().declaration(),
+        ] {
+            assert!(matches!(
+                declaration.fixture,
+                ScenarioFixture::PrivateMvRest
+            ));
+            assert!(!declaration.fixture.uses_spark());
+            assert!(declaration.env_inputs.iter().any(|input| {
+                input.name == "NOVA_ENV_OBJECT_STORE_CONFIG" && input.kind == "file-content"
+            }));
+        }
+        let budget = MvContentRefresh {
+            mode: ContentRecoveryMode::Budget,
+            ..Default::default()
+        };
+        assert!(matches!(
+            budget.declaration().fixture,
+            ScenarioFixture::PrivateRest
+        ));
+    }
 
     struct PlanInputs {
         root: tempfile::TempDir,

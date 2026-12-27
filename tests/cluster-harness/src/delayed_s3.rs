@@ -147,6 +147,7 @@ type ReadClassKey = (String, String, Option<String>);
 struct ProxyState {
     started_at: Instant,
     downstream: reqwest::Url,
+    virtual_bucket: Option<String>,
     delay: Duration,
     client: reqwest::Client,
     gets: AtomicU64,
@@ -535,13 +536,13 @@ fn wait_for_flag(
 }
 
 impl HoldMatcher {
-    fn matches(&self, request: &Request) -> bool {
+    fn matches(&self, request: &Request, observed_path: &str) -> bool {
         match self {
             Self::Any => true,
-            Self::Suffix(suffix) => request.uri().path().ends_with(suffix),
+            Self::Suffix(suffix) => observed_path.ends_with(suffix),
             Self::Exact(key) => {
                 request.method() == key.method
-                    && request.uri().path() == key.object_path
+                    && observed_path == key.object_path
                     && request
                         .headers()
                         .get(header::RANGE)
@@ -582,6 +583,23 @@ impl DelayedS3Proxy {
             downstream.path() == "/" && downstream.query().is_none(),
             "delayed S3 downstream must have no path or query"
         );
+        Self::bind(downstream, None, config.delay)
+    }
+
+    /// Use the same virtual-host origin and signed path checks as the write proxy.
+    pub fn start_oss(bucket: &str, region: &str, delay: Duration) -> Result<Self> {
+        Self::bind(
+            crate::s3_write_fault::oss_origin(bucket, region)?,
+            Some(bucket.to_owned()),
+            delay,
+        )
+    }
+
+    fn bind(
+        downstream: reqwest::Url,
+        virtual_bucket: Option<String>,
+        delay: Duration,
+    ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("bind delayed S3 proxy listener")?;
         listener
@@ -594,9 +612,11 @@ impl DelayedS3Proxy {
         let state = Arc::new(ProxyState {
             started_at: Instant::now(),
             downstream,
-            delay: config.delay,
+            virtual_bucket,
+            delay,
             client: reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .connector_layer(UpstreamConnectCounterLayer {
                     attempts: Arc::clone(&upstream_connect_attempts),
@@ -1074,6 +1094,16 @@ async fn forward_read(
     ConnectInfo(connection): ConnectInfo<ObservedConnection>,
     request: Request,
 ) -> Response {
+    // Match both addressing modes using /bucket/key. Forward only the
+    // original signed path and query, including any percent encoding.
+    let Ok(path) = crate::s3_write_fault::observed_path(
+        &state.downstream,
+        state.virtual_bucket.as_deref(),
+        request.uri(),
+        request.headers(),
+    ) else {
+        return error_response(StatusCode::BAD_REQUEST);
+    };
     let method = request.method().clone();
     if method == Method::GET {
         state.gets.fetch_add(1, Ordering::AcqRel);
@@ -1087,7 +1117,7 @@ async fn forward_read(
         let mut next = state.next_hold.lock().expect("S3 next hold lock");
         if next
             .as_ref()
-            .is_some_and(|hold| hold.matcher.matches(&request))
+            .is_some_and(|hold| hold.matcher.matches(&request, &path))
         {
             next.take()
         } else {
@@ -1108,17 +1138,13 @@ async fn forward_read(
             .object_labels
             .lock()
             .expect("S3 object labels lock")
-            .get(request.uri().path())
+            .get(&path)
             .cloned(),
         read_class: state
             .read_classes
             .lock()
             .expect("S3 read classes lock")
-            .get(&(
-                method.as_str().to_string(),
-                request.uri().path().to_string(),
-                range.clone(),
-            ))
+            .get(&(method.as_str().to_string(), path.clone(), range.clone()))
             .copied(),
         range,
         bytes: 0,
@@ -1131,7 +1157,7 @@ async fn forward_read(
             .object_gates
             .lock()
             .expect("S3 gates lock")
-            .get(request.uri().path())
+            .get(&path)
             .map(watch::Sender::subscribe)
     } else {
         None

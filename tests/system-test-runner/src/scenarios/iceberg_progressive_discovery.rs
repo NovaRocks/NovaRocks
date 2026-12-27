@@ -23,8 +23,9 @@ mod cold_projection;
 pub(super) use cold_projection::IcebergColdProjection;
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
-use super::iceberg_delete_applicability::{CATALOG, delete_launch_config, with_cleanup};
+use super::iceberg_delete_applicability::{CATALOG, set_page_cache, with_cleanup};
 use super::iceberg_manifest_pruning::{SPLIT_OPEN_TRIGGER, await_split_open, event_rows};
+use super::mv_uea7::ManagedMvRestFixture;
 use super::paimon::scan_statement_actor::ScanActor;
 use super::sql_execution_controls::{
     ManifestSplitOpenTarget, SelectedStatement, SqlIntentOwner, StatementSpec,
@@ -38,11 +39,11 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::LaunchProfile;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::delayed_s3::{
-    DelayedS3Config, DelayedS3Event, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy,
-    DelayedS3ReadHold, DelayedS3ReadMatch,
+    DelayedS3Event, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy, DelayedS3ReadHold,
+    DelayedS3ReadMatch,
 };
-use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::Method;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -184,7 +185,7 @@ const CASES: &[Case] = &[
 ];
 
 struct Fixture {
-    rest: IsolatedIcebergRestFixture,
+    rest: ManagedMvRestFixture,
     proxy: Option<DelayedS3Proxy>,
     targets: Vec<ManifestSplitOpenTarget>,
 }
@@ -204,14 +205,19 @@ impl Scenario for IcebergProgressiveDiscovery {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(super::declarations::DOCKER_ENVIRONMENT)
             .with_heavy(super::declarations::PRIVATE_REST)
             .with_observation(ScenarioObservation::DuringExecution(
                 "worker reads of data files while one manifest of the same statement is held",
-            ))
+            ));
+        declaration.owned_inputs.push(OwnedInput {
+            path: "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs".into(),
+            kind: InputKind::Container,
+        });
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -230,14 +236,11 @@ impl Scenario for IcebergProgressiveDiscovery {
         let mut slot = self.lock()?;
         ensure!(slot.is_none(), "progressive fixture launched twice");
         let fixture = slot.insert(Fixture {
-            rest: IsolatedIcebergRestFixture::start_until(root, deadline)?,
+            rest: ManagedMvRestFixture::start_with_selected_storage(root, deadline)?,
             proxy: None,
             targets: Vec::new(),
         });
-        let proxy = fixture.proxy.insert(DelayedS3Proxy::start(DelayedS3Config {
-            downstream: fixture.rest.endpoints().minio_endpoint.clone(),
-            delay: Duration::ZERO,
-        })?);
+        let proxy = fixture.proxy.insert(fixture.rest.delayed_object_proxy()?);
         fixture.targets = CASES
             .iter()
             .map(|case| {
@@ -251,7 +254,14 @@ impl Scenario for IcebergProgressiveDiscovery {
                 })
             })
             .collect::<Result<_>>()?;
-        delete_launch_config(root, &fixture.rest, false, proxy.endpoint())
+        let mut launch = fixture.rest.static_launch_with_s3(
+            &root.join("reader-catalog"),
+            CATALOG,
+            fixture.rest.rest_uri(),
+            proxy.endpoint(),
+        )?;
+        set_page_cache(&mut launch.config_overlay, false);
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -605,10 +615,7 @@ impl Run<'_> {
                 Ok(())
             }
             Check::LateFailure { .. } => {
-                self.fixture
-                    .rest
-                    .object_store()
-                    .delete(&self.objects[held])?;
+                self.fixture.rest.delete_object(&self.objects[held])?;
                 hold.release();
                 let terminal = receive(context, actor)?;
                 fs::write(self.root.join("terminal.txt"), format!("{terminal:?}"))?;

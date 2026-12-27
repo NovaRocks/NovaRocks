@@ -176,6 +176,24 @@ impl OssWarehouse {
         Ok(Some(fs::read(file)?))
     }
 
+    /// Remove one committed object of this fixture for a late read failure.
+    pub fn delete(&self, location: &str) -> Result<()> {
+        self.check_location(location)?;
+        let mut stat = self.command()?;
+        stat.args(["stat", "--uri", location]);
+        let result = run_managed_command_until(stat, self.deadline)?;
+        ensure!(
+            result.status.success()
+                && serde_json::from_slice::<serde_json::Value>(&result.stdout)?["exists"] == true,
+            "fixture object to delete does not exist"
+        );
+        let mut delete = self.command()?;
+        delete.args(["delete", "--uri", location]);
+        let result = run_managed_command_until(delete, self.deadline)?;
+        ensure!(result.status.success(), "fixture object deletion failed");
+        Ok(())
+    }
+
     pub fn cleanup(&self) -> Result<()> {
         let (parent, _) = self
             .warehouse

@@ -59,7 +59,7 @@ impl Scenario for AggregateResetColdRecovery {
         root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_aggregate(root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), root, "l3-cold-a")?;
         let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(

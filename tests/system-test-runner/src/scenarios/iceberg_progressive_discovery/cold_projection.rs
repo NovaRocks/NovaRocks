@@ -23,12 +23,9 @@ mod tests;
 
 use super::*;
 use crate::actors::trino_protocol::TrinoClient;
-use crate::scenarios::{
-    connector::ACCEPTANCE_WORKERS, declarations, iceberg_delete_applicability::native_launch_config,
-};
+use crate::scenarios::{connector::ACCEPTANCE_WORKERS, declarations};
 use novarocks_cluster_harness::QueryLifecycleStatementObservation;
 use novarocks_observation_markers::ObservationAction;
-use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde_json::Value;
 
 pub(in crate::scenarios) struct IcebergColdProjection {
@@ -37,7 +34,7 @@ pub(in crate::scenarios) struct IcebergColdProjection {
 }
 
 struct ColdFixture {
-    rest: IsolatedIcebergRestFixture,
+    rest: ManagedMvRestFixture,
     proxy: Option<DelayedS3Proxy>,
 }
 
@@ -136,7 +133,7 @@ impl Scenario for IcebergColdProjection {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::member(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(declarations::DOCKER_ENVIRONMENT)
             .with_heavy(declarations::PRIVATE_REST)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -147,7 +144,6 @@ impl Scenario for IcebergColdProjection {
             ));
         for path in [
             "tests/system-test-runner/src/scenarios/iceberg_progressive_discovery.rs",
-            "tests/system-test-runner/src/scenarios/iceberg_progressive_discovery/cold_projection/evidence.rs",
             "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs",
         ] {
             declaration.owned_inputs.push(OwnedInput {
@@ -155,6 +151,10 @@ impl Scenario for IcebergColdProjection {
                 kind: InputKind::Container,
             });
         }
+        declaration.owned_inputs.push(OwnedInput {
+            path: "tests/system-test-runner/src/scenarios/iceberg_progressive_discovery/cold_projection/evidence.rs".into(),
+            kind: InputKind::Member,
+        });
         declaration
     }
 
@@ -162,14 +162,16 @@ impl Scenario for IcebergColdProjection {
         let mut slot = self.lock()?;
         ensure!(slot.is_none(), "cold projection fixture launched twice");
         let fixture = slot.insert(ColdFixture {
-            rest: IsolatedIcebergRestFixture::start_until(root, deadline)?,
+            rest: ManagedMvRestFixture::start_with_selected_storage(root, deadline)?,
             proxy: None,
         });
-        let proxy = fixture.proxy.insert(DelayedS3Proxy::start(DelayedS3Config {
-            downstream: fixture.rest.endpoints().minio_endpoint.clone(),
-            delay: Duration::ZERO,
-        })?);
-        native_launch_config(root, &fixture.rest, proxy.endpoint(), Default::default())
+        let proxy = fixture.proxy.insert(fixture.rest.delayed_object_proxy()?);
+        fixture.rest.static_launch_with_s3(
+            &root.join("reader-catalog"),
+            CATALOG,
+            fixture.rest.rest_uri(),
+            proxy.endpoint(),
+        )
     }
 
     fn test_session_plan(
@@ -258,16 +260,10 @@ fn save(path: &Path, value: Value) -> Result<()> {
 
 fn prepare(
     context: &ScenarioContext,
-    rest: &IsolatedIcebergRestFixture,
+    rest: &ManagedMvRestFixture,
 ) -> Result<BTreeMap<String, String>> {
     let root = context.scenario_root().join("writer-catalog");
-    fs::create_dir(&root)?;
-    let config = native_launch_config(
-        &root,
-        rest,
-        &rest.endpoints().minio_endpoint,
-        Default::default(),
-    )?;
+    let config = rest.static_launch_at(&root, CATALOG, rest.rest_uri())?;
     let mut peer = context.launch_peer_cluster("writer", config)?;
     let result = (|| {
         let mut session = SqlSession::new(
