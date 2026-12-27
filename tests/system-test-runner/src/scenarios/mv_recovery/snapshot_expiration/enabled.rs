@@ -45,6 +45,12 @@ impl Fault {
 pub(super) fn run(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> Result<()> {
     a.execute("SET SESSION novarocks_enable_materialized_view_rewrite=false")?;
     full(a, true)?;
+    manual_batch(c, a, lake)?;
+    missing_carrier(c, a, lake, "fail_case", "FAIL")?;
+    missing_carrier(c, a, lake, "inline_case", "INLINE")?;
+    log_policy(c, a, lake)?;
+    rotation(c, a, lake, "retained_metadata", false)?;
+    rotation(c, a, lake, "rotated_metadata", true)?;
     lake.with_peer(
         c,
         PEER,
@@ -52,13 +58,7 @@ pub(super) fn run(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) 
         |_, _| Ok(()),
         |c, b, _, _| histories(c, a, b, lake),
     )?;
-    manual_batch(c, a, lake)?;
-    authorization(c, a, lake)?;
-    missing_carrier(c, a, lake, "fail_case", "FAIL")?;
-    missing_carrier(c, a, lake, "inline_case", "INLINE")?;
-    log_policy(c, a, lake)?;
-    rotation(c, a, lake, "retained_metadata", false)?;
-    rotation(c, a, lake, "rotated_metadata", true)
+    authorization(c, a, lake)
 }
 
 fn histories(
@@ -68,6 +68,8 @@ fn histories(
     lake: &Lake<'_>,
 ) -> Result<()> {
     full(b, true)?;
+    progress(c, a, b, lake)?;
+    full(a, true)?;
     history(b, "backlog", "", 4)?;
     let [s, t] = lake.pair(c, "backlog_mv")?;
     for name in [&s, &t] {
@@ -161,9 +163,7 @@ fn histories(
     ] {
         round(c, a, lake, "repeated", fault, [true, true])?;
     }
-    history(b, "delegated", "", 2)?;
-    progress(c, a, b, lake)?;
-    Ok(())
+    history(b, "delegated", "", 2)
 }
 
 fn history(conn: &mut SqlSession, name: &str, properties: &str, rounds: usize) -> Result<()> {
@@ -731,6 +731,9 @@ fn progress(
     ensure!(state == lake.load(c, &t)?);
 
     b.execute("CREATE TABLE projection_source(k VARCHAR,v BIGINT) WITH (format_version=3)")?;
+    // As in iceberg_ivm_empty_delta_metadata_only, leave an unchanged
+    // file large enough to make incremental evaluation preferable.
+    b.execute("INSERT INTO projection_source SELECT to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))), -id FROM TABLE(sequence(1, 196608)) AS cold(id)")?;
     b.execute("INSERT INTO projection_source VALUES ('east',10),('quiet',-1)")?;
     b.execute(
         "CREATE MATERIALIZED VIEW projection_mv AS SELECT k,v FROM projection_source WHERE v>0",
@@ -740,6 +743,12 @@ fn progress(
     let old = History::capture(c, lake, &table)?;
     a.execute("INSERT INTO projection_source VALUES ('ignored',-1)")?;
     a.execute("DELETE FROM projection_source WHERE k='quiet'")?;
+    let plan = mv_text_lines(&a.execute("EXPLAIN REFRESH MATERIALIZED VIEW projection_mv")?)?;
+    ensure!(
+        plan.iter()
+            .any(|(line,)| line.contains("MV refresh: ContentLocate")),
+        "unexpected filtered projection strategy {plan:?}"
+    );
     let endpoint = window_snapshot(&lake.load(c, "projection_source")?)?;
     let start = lake.relays.offset()?;
     let result = a.execute(refresh_sql("projection"))?;
