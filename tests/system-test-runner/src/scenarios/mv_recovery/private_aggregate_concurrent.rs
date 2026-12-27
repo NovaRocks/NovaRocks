@@ -2253,7 +2253,7 @@ fn verify_retained_objects(
 ) -> Result<()> {
     for path in staged {
         ensure!(
-            object_exists(&format!("s3://{}", path.trim_start_matches('/')))?,
+            object_exists(&S3WriteEvent::object_location(path)?)?,
             "the independent object reader could not locate original staged file {path}"
         );
     }

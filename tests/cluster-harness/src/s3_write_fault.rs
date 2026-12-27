@@ -138,6 +138,14 @@ pub struct S3WriteEvent {
 }
 
 impl S3WriteEvent {
+    /// Convert the observed HTTP path to a warehouse location. The storage
+    /// client will encode the literal object key again when signing a request.
+    pub fn object_location(path: &str) -> Result<String> {
+        let raw = path.strip_prefix('/').context("missing bucket path")?;
+        let key = percent_encoding::percent_decode_str(raw).decode_utf8()?;
+        Ok(format!("s3://{key}"))
+    }
+
     /// Matches the request's exact path-style S3 object, before considering its outcome.
     pub fn requested_get_for(&self, location: &str) -> bool {
         let Some(object) = location.strip_prefix("s3://") else {
@@ -934,6 +942,10 @@ mod tests {
         };
         assert!(event.requested_get_for(location));
         assert!(!event.completed_get_for(location));
+        assert_eq!(
+            S3WriteEvent::object_location(&event.object_path).unwrap(),
+            location
+        );
 
         event.status = Some(206);
         event.xml_code = None;
@@ -945,7 +957,12 @@ mod tests {
         assert!(!event.requested_get_for("s3://bucket/path/region=east/object.parquet"));
         event.object_path = "/bucket/path/region%253Dwest/object.parquet".into();
         assert!(!event.requested_get_for(location));
-        assert!(event.requested_get_for("s3://bucket/path/region%3Dwest/object.parquet"));
+        let literal = "s3://bucket/path/region%3Dwest/object.parquet";
+        assert!(event.requested_get_for(literal));
+        assert_eq!(
+            S3WriteEvent::object_location(&event.object_path).unwrap(),
+            literal
+        );
     }
 
     #[test]
