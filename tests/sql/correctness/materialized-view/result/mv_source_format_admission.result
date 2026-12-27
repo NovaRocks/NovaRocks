@@ -1,0 +1,4 @@
+-- query 8
+-- types	integer	bigint
+order_id	amount
+1	10

@@ -478,3 +478,12 @@ imv_aggregate_nested_join_logical = ["smoke", "targeted"]
 imv_join_aggregate_logical_cutover = ["smoke", "targeted"]
 imv_projection_filter_logical_cutover = ["smoke", "targeted"]
 incremental_refresh_plan_shape = ["smoke", "targeted"]
+
+[case_conditions.mv_aggregate_state_pause]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+auto_case_db = true
+sequential_reason = { kind = "cluster", detail = "Replaces both source objects while retaining the private aggregate state table." }
+
+[case_functions.mv_aggregate_state_pause]
+primary = "mv.aggregate"

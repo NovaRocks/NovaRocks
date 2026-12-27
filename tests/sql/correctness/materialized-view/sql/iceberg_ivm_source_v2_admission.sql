@@ -42,14 +42,46 @@ REFRESH MATERIALIZED VIEW order_labels;
 SELECT label FROM order_labels ORDER BY label;
 
 -- query 5
--- @expect_sql_code=query.execution.invalid_data
--- @expect_error=Iceberg format-version=3
-CREATE MATERIALIZED VIEW orders_by_label AS SELECT label, count(*) AS n FROM orders GROUP BY label;
+-- @skip_result_check=true
+CREATE TABLE measures (id BIGINT, amount BIGINT) WITH (format_version = 2);
+INSERT INTO measures VALUES (1,100),(2,200);
+CREATE MATERIALIZED VIEW totals AS SELECT sum(amount) AS total, count(*) AS n FROM measures;
+REFRESH MATERIALIZED VIEW totals;
 
 -- query 6
+SELECT total, n FROM totals;
+
+-- query 7
+-- @skip_result_check=true
+DELETE FROM measures WHERE id = 1;
+INSERT INTO measures VALUES (3,50);
+REFRESH MATERIALIZED VIEW totals;
+
+-- query 8
+SELECT total, n FROM totals;
+
+-- query 9
+-- @skip_result_check=true
+INSERT INTO measures VALUES (3,50);
+REFRESH MATERIALIZED VIEW totals;
+
+-- query 10
+SELECT total, n FROM totals;
+
+-- query 11
+-- @skip_result_check=true
+SET SESSION ice_rest.incremental_refresh_enabled = false;
+REFRESH MATERIALIZED VIEW totals;
+
+-- query 12
+SELECT total, n FROM totals;
+
+-- query 13
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS orders_by_label;
+RESET SESSION ice_rest.incremental_refresh_enabled;
+DROP MATERIALIZED VIEW IF EXISTS totals;
+DROP TABLE IF EXISTS measures;
 DROP MATERIALIZED VIEW IF EXISTS order_labels;
 DROP TABLE IF EXISTS orders;
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

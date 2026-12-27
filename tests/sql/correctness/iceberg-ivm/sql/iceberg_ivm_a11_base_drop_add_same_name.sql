@@ -71,7 +71,7 @@ INSERT INTO orders VALUES (1, 'east', 10), (2, 'east', 20);
 
 -- query 10
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW daily WHEN STALE FAIL AS SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY region;
+CREATE MATERIALIZED VIEW daily GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY region;
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 11

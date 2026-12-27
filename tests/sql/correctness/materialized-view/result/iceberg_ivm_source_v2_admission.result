@@ -10,3 +10,23 @@ label
 keep
 new
 old
+
+-- query 6
+-- types	bigint	bigint
+total	n
+300	2
+
+-- query 8
+-- types	bigint	bigint
+total	n
+250	2
+
+-- query 10
+-- types	bigint	bigint
+total	n
+300	3
+
+-- query 12
+-- types	bigint	bigint
+total	n
+300	3

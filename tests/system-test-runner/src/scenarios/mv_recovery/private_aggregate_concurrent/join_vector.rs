@@ -416,8 +416,11 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
             .as_str()
             .context("missing durable B")?,
     )?;
-    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 6);
-    let bound = proto_fields(&version.bytes()?)?
+    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 7);
+    let body = version.bytes()?;
+    let anchor = crate::scenarios::mv_uea7_documents::wire::binding_view_anchor(&body)?;
+    ensure!(anchor.active_layout, "join B has no active T layout");
+    let bound = proto_fields(&body)?
         .into_iter()
         .filter(|(tag, _)| *tag == 3)
         .map(|(_, occurrence)| {
@@ -433,7 +436,7 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
     let [l, r] = bound.try_into().map_err(|_: Vec<BoundOccurrence>| {
         anyhow::anyhow!("B does not have exactly two source occurrences")
     })?;
-    let compact = compact_publication(&p.payload, true)?;
+    let compact = compact_publication(&p.payload, anchor.active_layout)?;
     let standard =
         RefreshState::from_summary(summary)?.context("S has no standard refresh-state")?;
     let endpoint = |source: &BoundOccurrence| -> Result<i64> {

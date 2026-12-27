@@ -697,7 +697,7 @@ impl Graph {
                 && b.name == "binding"
                 && b.format.owner == "novarocks.mv"
                 && b.format.name == "binding"
-                && b.format.version == 6,
+                && b.format.version == 7,
             "invalid B format"
         );
         let bytes = b.bytes()?;
@@ -712,10 +712,9 @@ impl Graph {
             ],
             anchor.reset_operation_id,
         )?;
-        let t = b_fields.iter().find(|(tag, _)| *tag == 7);
         ensure!(
-            b.refs.len() == 2 + usize::from(t.is_some()),
-            "B6 has an invalid relationship set"
+            b.refs.len() == 2 + usize::from(anchor.active_layout),
+            "B7 has an invalid relationship set"
         );
         let find = |name: &str| -> Result<String> {
             Ok(b.refs
@@ -725,7 +724,8 @@ impl Graph {
                 .id
                 .clone())
         };
-        if let Some((_, state)) = t {
+        if anchor.active_layout {
+            let state = required_proto(&b_fields, 7)?;
             let layout = find("aggregate-layout")?;
             let exact = self
                 .versions
@@ -871,12 +871,11 @@ impl Graph {
         let b = p.binding.as_ref().context("MV publication missing B")?;
         self.closure(b)?;
         let bytes = self.versions[b].bytes()?;
-        let has_state = proto_fields(&bytes)?.iter().any(|(tag, _)| *tag == 7);
-        ensure!(
-            binding_view_anchor(&bytes)?.view_uuid.is_some(),
-            "P is missing its B6's V UUID"
-        );
-        Ok(Some(compact_publication(&p.payload, has_state)?.rows))
+        let anchor = binding_view_anchor(&bytes)?;
+        ensure!(anchor.view_uuid.is_some(), "P is missing its B7's V UUID");
+        Ok(Some(
+            compact_publication(&p.payload, anchor.active_layout)?.rows,
+        ))
     }
 }
 /// Parse just protobuf wire fields, retaining scalar's canonical varint bytes.
@@ -973,6 +972,7 @@ fn required_proto(fields: &[(u64, Vec<u8>)], tag: u64) -> Result<&[u8]> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::scenarios) struct ViewBindingAnchor {
+    pub active_layout: bool,
     pub policy_applied: bool,
     pub view_uuid: Option<[u8; 16]>,
     pub reset_operation_id: Option<[u8; 16]>,
@@ -981,7 +981,7 @@ pub(in crate::scenarios) struct ViewBindingAnchor {
 pub(in crate::scenarios) fn binding_view_anchor(bytes: &[u8]) -> Result<ViewBindingAnchor> {
     let fields = proto_fields(bytes)?;
     ensure!(
-        required_proto(&fields, 1)? == [6],
+        required_proto(&fields, 1)? == [7],
         "B has an incompatible format"
     );
     let view = required_proto(&fields, 8)?;
@@ -993,10 +993,39 @@ pub(in crate::scenarios) fn binding_view_anchor(bytes: &[u8]) -> Result<ViewBind
             (4, 2, true),
             (5, 2, true),
             (6, 0, false),
+            (7, 2, true),
         ],
-        &[4, 5, 6],
+        &[6],
     )?;
     let facts = proto_fields(view)?;
+    let mut previous = None;
+    for (_, source) in facts.iter().filter(|(tag, _)| *tag == 7) {
+        idl_shape(source, &[(1, 0, false), (2, 0, false)], &[1, 2])?;
+        let source = proto_fields(source)?;
+        let id = u32::try_from(scalar(required_proto(&source, 1)?))?;
+        ensure!(
+            previous.is_none_or(|prior| prior < id)
+                && (1..=5).contains(&scalar(required_proto(&source, 2)?)),
+            "invalid B7 unknown source"
+        );
+        previous = Some(id);
+    }
+    let active_layout = if let Some((_, state)) = fields.iter().find(|(tag, _)| *tag == 7) {
+        idl_shape(
+            state,
+            &[(1, 2, false), (2, 2, false), (3, 2, false), (4, 2, false)],
+            &[1, 2, 3],
+        )?;
+        let state = proto_fields(state)?;
+        let active = state.iter().any(|(tag, _)| *tag == 4);
+        ensure!(
+            !active || (previous.is_none() && fields.iter().any(|(tag, _)| *tag == 3)),
+            "active B7 requires comparable inputs"
+        );
+        active
+    } else {
+        false
+    };
     let fixed = |tag| -> Result<Option<[u8; 16]>> {
         facts
             .iter()
@@ -1005,17 +1034,18 @@ pub(in crate::scenarios) fn binding_view_anchor(bytes: &[u8]) -> Result<ViewBind
             .transpose()
     };
     let anchor = ViewBindingAnchor {
+        active_layout,
         policy_applied: match required_proto(&facts, 6)? {
             [0] => false,
             [1] => true,
-            _ => bail!("invalid B6 policy marker"),
+            _ => bail!("invalid B7 policy marker"),
         },
         view_uuid: fixed(2)?,
         reset_operation_id: fixed(3)?,
     };
     ensure!(
         anchor.reset_operation_id.is_none() || anchor.view_uuid.is_some(),
-        "B6 reset record lacks V identity"
+        "B7 reset record lacks V identity"
     );
     Ok(anchor)
 }
@@ -1032,7 +1062,7 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
             (7, 2, false),
             (8, 2, false),
         ],
-        &[1, 3, 4, 6],
+        &[1, 4, 6],
     )?;
     let fields = proto_fields(bytes)?;
     binding_view_anchor(bytes)?;
@@ -1074,7 +1104,7 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
             let visible = proto_fields(visibility)?;
             ensure!(
                 matches!(visible.as_slice(), [(3, present)] if present == &[1]),
-                "B6 visibility is missing its static publication-endpoint marker"
+                "B7 visibility is missing its static publication-endpoint marker"
             );
             let mut fields = occurrence_fields.into_iter();
             ensure!(
@@ -1429,7 +1459,7 @@ mod tests {
     }
 
     fn binding_fixture(qualifiers: &[&[u8]]) -> Vec<u8> {
-        let mut b = vec![8, 6];
+        let mut b = vec![8, 7];
         for (index, qualifier) in qualifiers.iter().enumerate() {
             let mut occurrence = vec![8, u8::try_from(index).unwrap()];
             for (tag, value) in [
@@ -1489,7 +1519,7 @@ mod tests {
             damaged[offset + 3..offset + 5].copy_from_slice(&invalid);
             assert!(
                 binding_bounds(&damaged).is_err(),
-                "accepted B6 visibility {invalid:?}"
+                "accepted B7 visibility {invalid:?}"
             );
         }
         let mut wrong_kind = vec![10, 1, 1];
@@ -1571,7 +1601,7 @@ mod tests {
         let b = Version::new(
             "novarocks.mv",
             "binding",
-            format("binding", 6),
+            format("binding", 7),
             vec![
                 Reference {
                     rel: "interpretation".into(),
@@ -1595,7 +1625,7 @@ mod tests {
             digest: String::new(),
         };
         c.replace_content(&[8, 1, 16, 1, 24, 0]).unwrap();
-        let p = bytes("051111111111111111111111111111111100000000000000071001");
+        let p = bytes("071111111111111111111111111111111100000000000000071800");
         let refresh = r#"{"view-version-id":1,"refresh-start-timestamp-ms":42,"source-states":[]}"#;
         serde_json::json!({"properties":{(l.key()):l.encoded().unwrap(),(m.key()):m.encoded().unwrap(),(b.key()):b.encoded().unwrap(),(ROOT):b.id,(CONFIG):c.encoded().unwrap()},"current-snapshot-id":1,"snapshots":[{"snapshot-id":1,"summary":{"operation":"append","total-data-files":"1","total-delete-files":"0",(RECORD):record_frame(&b.id,&p),(REFRESH_STATE):refresh}}]})
     }

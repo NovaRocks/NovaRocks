@@ -1090,12 +1090,15 @@ Materialized view definition eligibility and explicit capability rejection
 
 - `sql-case:materialized-view/b8a_mv_definition_effects`
 - `sql-case:materialized-view/iceberg_backed_mv_pk_invalid`
-- `sql-case:materialized-view/iceberg_ivm_join_reject_unsupported`
-- `sql-case:materialized-view/iceberg_ivm_rejects_non_v3_base`
 - `sql-case:materialized-view/iceberg_ivm_source_v2_admission`
-- `sql-case:materialized-view/iceberg_ivm_union_shape_rejects_unsupported`
 - `sql-case:materialized-view/iceberg_rest_mv_ddl_errors`
 - `sql-case:materialized-view/iceberg_rest_mv_storage_capability_required`
+- `sql-case:materialized-view/mv_dbt_trino_shapes`
+- `sql-case:materialized-view/mv_full_join_shapes`
+- `sql-case:materialized-view/mv_full_union_shapes`
+- `sql-case:materialized-view/mv_general_full_query`
+- `sql-case:materialized-view/mv_source_format_admission`
+- `sql-case:materialized-view/mv_view_persistence_admission`
 - `sql-case:materialized-view/trino_mv_aggregate_admission`
 - `sql-case:mv-storage/mv_manual_maintenance`
 
@@ -1260,8 +1263,8 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_bool_or`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_count_distinct_scope`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_count_only_delete_boundary`
-- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_cross_join`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_cross_join_bag_delta`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_cross_join`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_filter_join`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_bool`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_date`
@@ -1279,16 +1282,16 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/iceberg_ivm_content_apply_bag`
 - `sql-case:iceberg-ivm/iceberg_ivm_cost_explain`
 - `sql-case:iceberg-ivm/iceberg_ivm_delete_applicability`
-- `sql-case:iceberg-ivm/iceberg_ivm_fan_in_aggregate_union`
 - `sql-case:iceberg-ivm/iceberg_ivm_fan_in_aggregate_union_calibrated`
+- `sql-case:iceberg-ivm/iceberg_ivm_fan_in_aggregate_union`
 - `sql-case:iceberg-ivm/iceberg_ivm_full_after_repartition`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_a11_base_drop_referenced`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_a11_base_type_change_referenced`
-- `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_a11_base_rename_group_key`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_a11_base_rename_join_key`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_base_partition_evolution`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_min_max`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_content_apply`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_full_refresh_runtime_filter`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_key_update_multiplicity`
@@ -1316,6 +1319,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/imv_projection_filter_cutover_basic`
 - `sql-case:iceberg-ivm/imv_projection_filter_logical_cutover`
 - `sql-case:iceberg-ivm/incremental_refresh_plan_shape`
+- `sql-case:iceberg-ivm/mv_aggregate_state_pause`
 - `sql-case:iceberg-ivm/mv_external_view_definition_reset`
 - `sql-case:iceberg-ivm/mv_refresh_policy_rest`
 - `sql-case:iceberg-ivm/rwm18_ivm_refresh_after_metadata_delete`

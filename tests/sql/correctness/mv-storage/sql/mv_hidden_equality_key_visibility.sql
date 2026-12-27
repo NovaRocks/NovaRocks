@@ -46,7 +46,7 @@ SELECT count(*) AS entries FROM ice_rest.${case_db}.mapping_source;
 
 -- query 8
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW ice_rest.${case_db}.mapping_rows WHEN STALE FAIL AS
+CREATE MATERIALIZED VIEW ice_rest.${case_db}.mapping_rows GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS
 SELECT id FROM ice_rest.${case_db}.mapping_source;
 REFRESH MATERIALIZED VIEW ice_rest.${case_db}.mapping_rows;
 
@@ -190,9 +190,9 @@ bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mappin
 -- query 34
 -- @skip_result_check=true
 USE ice_rest.${case_db};
-CREATE MATERIALIZED VIEW historical_count WHEN STALE FAIL AS SELECT count(*) AS entries FROM history_only;
-CREATE MATERIALIZED VIEW evolving_rows WHEN STALE FAIL AS SELECT id FROM evolving;
-CREATE MATERIALIZED VIEW evolving_count WHEN STALE FAIL AS SELECT count(*) AS entries FROM evolving;
+CREATE MATERIALIZED VIEW historical_count GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT count(*) AS entries FROM history_only;
+CREATE MATERIALIZED VIEW evolving_rows GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id FROM evolving;
+CREATE MATERIALIZED VIEW evolving_count GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT count(*) AS entries FROM evolving;
 
 -- query 35
 -- @skip_result_check=true

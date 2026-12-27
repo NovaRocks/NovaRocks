@@ -443,12 +443,11 @@ fn verify_exact_source(
     );
     let source_snapshot = source["current-snapshot-id"]
         .as_i64()
-        .filter(|id| *id != -1)
-        .context("source REST table has no Current snapshot")?;
+        .filter(|id| *id != -1);
     let refresh = RefreshState::from_summary(&snapshot["summary"])?
         .context("Current lacks standard refresh-state")?;
     ensure!(
-        refresh.table_snapshot(occurrence.catalog, uuid, Some("main"))? == Some(source_snapshot)
+        refresh.table_snapshot(occurrence.catalog, uuid, Some("main"))? == source_snapshot
             && refresh.source_states.iter().any(|item| matches!(item,
                 SourceState::Table { catalog, namespace: source_namespace, name: source_name, uuid: source_uuid, .. }
                     if catalog == occurrence.catalog && source_namespace == &[namespace]
@@ -500,9 +499,12 @@ fn binding_facts<'a>(
     let decoded = wire::binding(&candidate.content)?;
     let binding = mv_document(properties, id, "binding", decoded.format_version())?;
     let is_view = decoded.view.is_some();
+    let active = decoded
+        .aggregate_state
+        .as_ref()
+        .and_then(|state| state.layout.as_ref());
     ensure!(
-        binding.refs.len()
-            == if is_view { 2 } else { 3 } + usize::from(decoded.aggregate_state.is_some()),
+        binding.refs.len() == if is_view { 2 } else { 3 } + usize::from(active.is_some()),
         "B does not have exactly the relationships required by its format"
     );
     if let Some(state) = &decoded.aggregate_state {
@@ -510,6 +512,8 @@ fn binding_facts<'a>(
             storage_uuid == Some(state.storage_uuid.as_str()),
             "B3 names a different REST storage object"
         );
+    }
+    if let Some(state) = active {
         let revision = binding
             .refs
             .get("aggregate-layout")
@@ -632,10 +636,10 @@ fn verify_graph_bound_to_view(
             .decoded
             .view
             .as_ref()
-            .context("V points at S without a B6 root")?;
+            .context("V points at S without a B7 root")?;
         ensure!(
             facts.view_uuid == Some(view.uuid),
-            "S's current B6 disagrees with the public V UUID"
+            "S's current B7 disagrees with the public V UUID"
         );
         eprintln!("{}", current_binding.decoded.view_sources()?);
     }
@@ -795,7 +799,7 @@ fn verify_graph_bound_to_view(
             let reset = facts
                 .decoded
                 .view
-                .context("storage reset does not identify B6")?;
+                .context("storage reset does not identify B7")?;
             ensure!(
                 reset.view_uuid == Some(view.uuid),
                 "storage reset names another V UUID"
@@ -821,7 +825,7 @@ fn verify_graph_bound_to_view(
             let facts = binding_facts(&properties, &binding, storage_uuid)?;
             let p = facts.decoded.publication(&record.payload)?;
             if let Some(view) = view {
-                let historical = facts.decoded.view.as_ref().context("P lacks its B6")?;
+                let historical = facts.decoded.view.as_ref().context("P lacks its B7")?;
                 let standard = standard
                     .as_ref()
                     .context("P lacks its standard refresh-state")?;

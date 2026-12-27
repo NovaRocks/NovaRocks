@@ -46,13 +46,15 @@ REFRESH MATERIALIZED VIEW ice_rest.${case_db}.policy_mv;
 
 -- query 7
 -- @skip_result_check=true
--- @result_contains=MV refresh: NoChange
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Reason: IncrementalRefreshDisabled
+-- @result_contains=Published policy applied: false
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.${case_db}.policy_mv;
 
 -- query 8
 -- @skip_result_check=true
--- @expect_update_count=0
--- @mv_rest_document_graph=${case_db}.policy_mv,publications=2,view=true,table-commits=4,full-refreshes=2,source=policy_source,logical-rows=2
+-- @expect_update_count=2
+-- @mv_rest_document_graph=${case_db}.policy_mv,publications=3,view=true,table-commits=5,full-refreshes=3,source=policy_source,logical-rows=2
 REFRESH MATERIALIZED VIEW ice_rest.${case_db}.policy_mv;
 
 -- query 9

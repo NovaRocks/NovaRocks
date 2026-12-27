@@ -147,7 +147,7 @@ DESCRIBE OUTPUT (SELECT id + 1 AS next_id FROM lifecycle_report);
 
 -- query 27
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW lifecycle_strict WHEN STALE FAIL AS SELECT id FROM lifecycle_source;
+CREATE MATERIALIZED VIEW lifecycle_strict GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id FROM lifecycle_source;
 REFRESH MATERIALIZED VIEW lifecycle_strict;
 CREATE VIEW lifecycle_strict_view AS SELECT id FROM lifecycle_strict;
 

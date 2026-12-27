@@ -41,7 +41,7 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.iceberg_ivm_join_reject_unsupported]
+[case_conditions.mv_full_join_shapes]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -51,7 +51,7 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.iceberg_ivm_rejects_non_v3_base]
+[case_conditions.mv_source_format_admission]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -61,7 +61,7 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.iceberg_ivm_union_shape_rejects_unsupported]
+[case_conditions.mv_full_union_shapes]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -161,16 +161,16 @@ secondary = ["scalar-function.temporal"]
 [case_functions.iceberg_backed_mv_pk_invalid]
 primary = "mv.admission"
 
-[case_functions.iceberg_ivm_join_reject_unsupported]
+[case_functions.mv_full_join_shapes]
 primary = "mv.admission"
 
-[case_functions.iceberg_ivm_rejects_non_v3_base]
+[case_functions.mv_source_format_admission]
 primary = "mv.admission"
 
 [case_functions.iceberg_ivm_source_v2_admission]
 primary = "mv.admission"
 
-[case_functions.iceberg_ivm_union_shape_rejects_unsupported]
+[case_functions.mv_full_union_shapes]
 primary = "mv.admission"
 
 [case_functions.iceberg_rest_mv_ddl_errors]
@@ -197,3 +197,30 @@ primary = "mv.admission"
 [case_selection_groups]
 iceberg_rest_mv_ddl_errors = ["targeted", "cross-process-core"]
 iceberg_rest_mv_storage_capability_required = ["targeted", "cross-process-core"]
+
+[case_conditions.mv_general_full_query]
+auto_case_db = true
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes private Iceberg tables in the MV catalog." }
+
+[case_functions.mv_general_full_query]
+primary = "mv.admission"
+
+[case_conditions.mv_view_persistence_admission]
+auto_case_db = true
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes private Iceberg tables in the MV catalog." }
+
+[case_functions.mv_view_persistence_admission]
+primary = "mv.admission"
+
+[case_conditions.mv_dbt_trino_shapes]
+auto_case_db = true
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes private Iceberg tables in the MV catalog." }
+
+[case_functions.mv_dbt_trino_shapes]
+primary = "mv.admission"

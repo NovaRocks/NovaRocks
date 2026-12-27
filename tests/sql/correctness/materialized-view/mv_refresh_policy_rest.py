@@ -93,9 +93,9 @@ def verify_refresh(rest, namespace, evidence, stage, expected_rows):
     prefix, binding, content = storage["publication_record"].split(".")
     assert prefix == "2" and len(binding) == 64
     payload = base64.urlsafe_b64decode(content + "=" * (-len(content) % 4))
-    assert len(payload) == 27 and payload[0] == 5
+    assert len(payload) == 27 and payload[0] == 7
     assert int.from_bytes(payload[17:25], "big") == expected_rows
-    assert payload[25:] == b"\x10\x01"
+    assert payload[25:] == b"\x18\x00"
     assert int(storage["file_totals"]["total-records"]) == expected_rows
     print("MV_POLICY_INVALID_REFRESH_COMMITTED")
 

@@ -1605,8 +1605,11 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .context("S binding version is absent")?,
     )?;
     let body = version.bytes()?;
-    ensure!(version.id == root && version.identity()? == root && version.format.version == 6);
-    binding_view_anchor(&body)?;
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 7);
+    ensure!(
+        binding_view_anchor(&body)?.active_layout,
+        "B lacks an active T layout"
+    );
     let nested = proto_fields(&body)?
         .into_iter()
         .find(|(tag, _)| *tag == 7)

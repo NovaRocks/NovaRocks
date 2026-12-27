@@ -14,6 +14,7 @@ table_name
 trc_l7_approx_distinct
 trc_l7_approx_distinct_explicit
 trc_l7_count_control
+trc_l7_count_filtered
 
 -- query 16
 -- types	varchar	bigint
@@ -21,3 +22,9 @@ name	last_refresh_rows
 trc_l7_approx_distinct	1
 trc_l7_approx_distinct_explicit	1
 trc_l7_count_control	NULL
+trc_l7_count_filtered	1
+
+-- query 18
+-- types	integer	bigint
+k	n
+1	2

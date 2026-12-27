@@ -520,7 +520,7 @@ fn private_binding_and_publication_discriminate_the_exact_format_pair() {
     assert_eq!(binding.publication_layout(), AggregateState);
     let state = binding.aggregate_state.unwrap();
     assert_eq!(state.storage_uuid, STORAGE_UUID);
-    assert_eq!(state.layout_revision, "44".repeat(32));
+    assert_eq!(state.layout.unwrap().layout_revision, "44".repeat(32));
     let publication = state_publication(701);
     let p = wire::publication(&publication, &binding.formats, AggregateState).unwrap();
     assert_eq!(p.state_snapshot, Some(701));
@@ -704,8 +704,8 @@ fn graph_links_private_binding_to_the_exact_layout_and_its_own_publication() {
     );
 }
 
-const B6_HEX: &str = concat!(
-    "08061ad101080712086963655f726573741a07746573745f6e732206736f757263652a05696e707574320e6963",
+const B7_HEX: &str = concat!(
+    "08071ad101080712086963655f726573741a07746573745f6e732206736f757263652a05696e707574320e6963",
     "65626572673a736f75726365380142240a07696365626572671215636f6e6e6563746f722d736e617073686f74",
     "2d6964180120094a0e696365626572673a736f757263655201615a06626967696e746204726561646a350a110a",
     "01611000180122087175616e746974791206626967696e741800221670726f76696465722d726561643a636f6c",
@@ -718,11 +718,11 @@ const B6_HEX: &str = concat!(
 );
 
 #[test]
-fn manual_b6_preserves_ordered_uses_and_rejects_damaged_source_facts() {
-    let raw = bytes(B6_HEX);
+fn manual_b7_preserves_ordered_uses_and_rejects_damaged_source_facts() {
+    let raw = bytes(B7_HEX);
     let b = wire::binding(&raw).unwrap();
     let v = b.view.as_ref().unwrap();
-    assert_eq!(b.format_version(), 6);
+    assert_eq!(b.format_version(), 7);
     assert!(!v.policy_applied);
     let mut marked = raw.clone();
     *marked.last_mut().unwrap() = 1;
@@ -746,7 +746,7 @@ fn manual_b6_preserves_ordered_uses_and_rejects_damaged_source_facts() {
         damaged[offset + 3..offset + 5].copy_from_slice(&invalid);
         assert!(
             wire::binding(&damaged).is_err(),
-            "accepted B6 visibility {invalid:?}"
+            "accepted B7 visibility {invalid:?}"
         );
     }
     assert!(source.contains("Arguments([1, 1]), UnionAll([0, 2])"));
@@ -832,7 +832,7 @@ fn view_definition_identifies_the_current_version_and_public_storage() {
 }
 
 #[test]
-fn retained_publications_use_their_own_b6_and_l5_after_view_replacement() {
+fn retained_publications_use_their_own_b7_and_l5_after_view_replacement() {
     let mut lake = response(vec![
         snapshot(1, None, "append", None),
         snapshot(2, Some(1), "append", None),
@@ -868,7 +868,7 @@ fn retained_publications_use_their_own_b6_and_l5_after_view_replacement() {
         &m,
     );
     let mut ids = Vec::new();
-    let raw = bytes(B6_HEX);
+    let raw = bytes(B7_HEX);
     let generation_offset = raw
         .windows(16)
         .position(|slice| slice == [b'r'; 16])
@@ -891,7 +891,7 @@ fn retained_publications_use_their_own_b6_and_l5_after_view_replacement() {
             &mut properties,
             "novarocks.mv",
             "binding",
-            6,
+            7,
             &BTreeMap::from([
                 ("interpretation", l.as_str()),
                 ("mapping", mapping.as_str()),
@@ -902,10 +902,10 @@ fn retained_publications_use_their_own_b6_and_l5_after_view_replacement() {
     properties["novarocks.doc.v2.root.novarocks.mv"] = json!(&ids[1]);
     lake["metadata"]["properties"] = properties;
     for (index, b) in ids.iter().enumerate() {
-        let mut payload = vec![5];
+        let mut payload = vec![7];
         payload.extend([index as u8 + 1; 16]);
         payload.extend(7_u64.to_be_bytes());
-        payload.extend([0x10, 1]);
+        payload.extend([0x18, 0]);
         let summary = &mut lake["metadata"]["snapshots"][index]["summary"];
         summary[wire::PUBLICATION_KEY] = json!(format!("2.{b}.{}", wire::base64url(&payload)));
         summary[REFRESH_STATE] = json!(
@@ -943,17 +943,17 @@ fn retained_publications_use_their_own_b6_and_l5_after_view_replacement() {
 }
 
 #[test]
-fn independent_reader_decodes_the_b6_source_tree_vector() {
+fn independent_reader_decodes_the_b7_source_tree_vector() {
     // The resolution digest covers uses and nodes, independent of policy provenance.
     let raw = bytes(
-        &include_str!("binding-v6-source-tree.hex")
+        &include_str!("binding-v7-source-tree.hex")
             .lines()
             .collect::<String>(),
     );
-    assert_eq!(raw.len(), 1211);
+    assert_eq!(raw.len(), 1351);
     assert_eq!(
         crate::results_record::digest(&raw),
-        "a0d4e1a9019b5f1a65c27ff269551e21fbe6942837d35e628fedd4c2d278b443"
+        "55583424faece0e1dbb69b6ca896d99d160b7628fe849346105be60b843c68f6"
     );
     let b = wire::binding(&raw).unwrap();
     let view = b.view.as_ref().unwrap();
@@ -966,7 +966,60 @@ fn independent_reader_decodes_the_b6_source_tree_vector() {
     assert!(sources.contains("UnionAll([0, 1])"));
 }
 
-/// Repeat the independently authored B6 vector with distinct occurrence IDs.
+#[test]
+fn b7_empty_and_unknown_inputs_with_suspended_state() {
+    use sha2::{Digest, Sha256};
+    let mut previous = None;
+    for unknown in [vec![], vec![0x3a, 4, 8, 0, 16, 3]] {
+        let mut hash = Sha256::new();
+        let label = b"novarocks.mv.binding-resolution";
+        hash.update((label.len() as u64).to_be_bytes());
+        hash.update(label);
+        hash.update(2u32.to_be_bytes());
+        hash.update(0u64.to_be_bytes());
+        hash.update((unknown.len() as u64).to_be_bytes());
+        hash.update(&unknown);
+
+        let mut raw = vec![8, 7];
+        proto_bytes(&mut raw, 4, &[8, 0, 18, 1, b'x', 26, 1, b't']);
+        let mut digests = Vec::new();
+        proto_bytes(&mut digests, 1, &hash.finalize());
+        proto_bytes(&mut digests, 2, &[0x22; 32]);
+        proto_bytes(&mut digests, 3, &[0x33; 32]);
+        proto_bytes(&mut raw, 6, &digests);
+        let mut state = Vec::new();
+        proto_bytes(
+            &mut state,
+            1,
+            b"__novarocks_mv_state_010203040506770809000a0b0c0d0e0f",
+        );
+        proto_bytes(&mut state, 2, &[0x22; 16]);
+        proto_bytes(&mut state, 3, &[0x33; 16]);
+        proto_bytes(&mut raw, 7, &state);
+        let mut view = vec![0x30, 0];
+        view.extend_from_slice(&unknown);
+        proto_bytes(&mut raw, 8, &view);
+        let b = wire::binding(&raw).unwrap();
+        assert!(b.occurrences.is_empty());
+        assert_eq!(
+            b.view.as_ref().unwrap().unknown_sources.is_empty(),
+            unknown.is_empty()
+        );
+        assert_ne!(b.definition_revision, previous);
+        previous = b.definition_revision;
+        assert_eq!(
+            b.aggregate_state.as_ref().unwrap().storage_uuid,
+            STORAGE_UUID
+        );
+        assert_eq!(b.publication_layout(), Ordinary);
+        let mut p = bytes("071111111111111111111111111111111100000000000000011800");
+        assert_eq!(b.publication(&p).unwrap().rows, Some(1));
+        p[0] = 8;
+        assert!(b.publication(&p).is_err());
+    }
+}
+
+/// Repeat the independently authored B7 vector with distinct occurrence IDs.
 /// Keep the source tree referencing occurrence 7 and recompute its resolution digest.
 #[test]
 fn view_binding_occurrence_count_is_independent_of_historical_publications() {
@@ -975,7 +1028,7 @@ fn view_binding_occurrence_count_is_independent_of_historical_publications() {
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
     }
-    let raw = bytes(B6_HEX);
+    let raw = bytes(B7_HEX);
     let occurrence = &raw[5..214];
     assert_eq!(&occurrence[..2], &[8, 7]);
     let source_wire = &raw[raw.len() - 87 + 36..raw.len() - 2];
@@ -984,7 +1037,7 @@ fn view_binding_occurrence_count_is_independent_of_historical_publications() {
         bytes_fact(&mut hash, b"novarocks.mv.binding-resolution");
         hash.update(2u32.to_be_bytes());
         hash.update((count as u64).to_be_bytes());
-        let mut data = vec![8, 6];
+        let mut data = vec![8, 7];
         for id in 1..=count {
             let mut entry = vec![8];
             proto_varint(&mut entry, id);

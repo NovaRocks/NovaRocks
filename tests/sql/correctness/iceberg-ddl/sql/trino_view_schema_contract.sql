@@ -374,7 +374,7 @@ CREATE SCHEMA ice_rest_mv.views_${uuid0};
 USE ice_rest_mv.views_${uuid0};
 
 -- query 99
--- @expect_error=materialized view SELECT does not support WITH
+-- @skip_result_check=true
 CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte AS
 WITH RECURSIVE numbers(n) AS (
     SELECT v - 10 FROM ice_rest.saved_${uuid0}.context_source
@@ -383,9 +383,11 @@ WITH RECURSIVE numbers(n) AS (
 )
 SELECT n FROM numbers;
 
+CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view AS SELECT n FROM ice_rest.views_${uuid0}.nested_recursive_numbers;
+
 -- query 100
--- @expect_sql_code=sql.analyze.unsupported_query_shape
--- @expect_error=WITH RECURSIVE is not supported in a materialized view definition
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=Materialized view definition cannot reference session view
 CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_view AS
 SELECT n FROM default_catalog.default.trc_local_nested_recursive_${uuid0};
 
@@ -401,111 +403,163 @@ rest, namespace = sys.argv[1:]
 for kind in ("views", "tables"):
     with urlopen(f"{rest}/v1/namespaces/{namespace}/{kind}", timeout=20) as response:
         identifiers = json.load(response)["identifiers"]
-    if identifiers:
-        raise SystemExit(f"Rejected recursive materialized views published {kind}: {identifiers}")
+    actual = {item["name"] for item in identifiers}
+    if kind == "views":
+        assert actual == {"mv_with_recursive_cte", "mv_saved_recursive_view"}, actual
+    else:
+        assert len(actual) == 2 and all(n.startswith("__novarocks_mv_storage_") for n in actual), actual
 PY
 
 -- query 102
 -- @skip_result_check=true
-USE ice_rest.views_${uuid0};
-CREATE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' AS SELECT 1 AS marker;
+SET SESSION max_recursion_depth = 2;
 
 -- query 103
--- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
--- @result_contains=SELECT 1 AS marker
--- @result_not_contains=NewOwner
-SHOW CREATE VIEW security_contract;
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
 
 -- query 104
-CREATE VIEW IF NOT EXISTS ice_rest.views_${uuid0}.security_contract SECURITY INVOKER AS SELECT * FROM ice_rest.views_${uuid0}.missing_source;
+-- @skip_result_check=true
+SET SESSION max_recursion_depth = 3;
+REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
+REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view;
 
 -- query 105
--- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
--- @result_contains=SELECT 1 AS marker
--- @result_not_contains=NewOwner
-SHOW CREATE VIEW security_contract;
+SELECT n FROM ice_rest_mv.views_${uuid0}.mv_with_recursive_cte ORDER BY n;
 
 -- query 106
-CREATE OR REPLACE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' SECURITY INVOKER AS SELECT 2 AS marker;
+SELECT n FROM ice_rest_mv.views_${uuid0}.mv_saved_recursive_view ORDER BY n;
 
 -- query 107
--- @result_contains=COMMENT 'saved' SECURITY INVOKER AS
--- @result_contains=SELECT 2 AS marker
--- @result_not_contains=NewOwner
-SHOW CREATE VIEW security_contract;
+-- @skip_result_check=true
+SET SESSION max_recursion_depth = 2;
+SET SESSION ice_rest_mv.incremental_refresh_enabled = false;
 
 -- query 108
-CREATE OR REPLACE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' SECURITY DEFINER AS SELECT 3 AS marker;
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view;
 
 -- query 109
--- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
--- @result_contains=SELECT 3 AS marker
--- @result_not_contains=NewOwner
-SHOW CREATE VIEW security_contract;
+SELECT n FROM ice_rest_mv.views_${uuid0}.mv_saved_recursive_view ORDER BY n;
 
 -- query 110
 -- @skip_result_check=true
-ALTER VIEW security_contract SET AUTHORIZATION USER NewOwner;
+SET SESSION max_recursion_depth = 3;
+INSERT INTO ice_rest.saved_${uuid0}.context_source VALUES 14;
+REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
+REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view;
 
 -- query 111
--- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
--- @result_contains=SELECT 3 AS marker
--- @result_not_contains=NewOwner
-SHOW CREATE VIEW security_contract;
+SELECT n FROM ice_rest_mv.views_${uuid0}.mv_with_recursive_cte ORDER BY n;
 
 -- query 112
-SELECT marker FROM ice_rest.views_${uuid0}.security_contract;
+SELECT n FROM ice_rest_mv.views_${uuid0}.mv_saved_recursive_view ORDER BY n;
 
 -- query 113
-CREATE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' AS SELECT 1 AS marker;
+-- @skip_result_check=true
+RESET SESSION max_recursion_depth;
+RESET SESSION ice_rest_mv.incremental_refresh_enabled;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.views_${uuid0}.mv_saved_recursive_view;
+USE ice_rest.views_${uuid0};
+CREATE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' AS SELECT 1 AS marker;
 
 -- query 114
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 1 AS marker
 -- @result_not_contains=NewOwner
-SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+SHOW CREATE VIEW security_contract;
 
 -- query 115
-CREATE VIEW IF NOT EXISTS default_catalog.default.trc_local_security_${uuid0} SECURITY INVOKER AS SELECT * FROM ice_rest.views_${uuid0}.missing_source;
+CREATE VIEW IF NOT EXISTS ice_rest.views_${uuid0}.security_contract SECURITY INVOKER AS SELECT * FROM ice_rest.views_${uuid0}.missing_source;
 
 -- query 116
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 1 AS marker
 -- @result_not_contains=NewOwner
-SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+SHOW CREATE VIEW security_contract;
 
 -- query 117
-CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY INVOKER AS SELECT 2 AS marker;
+CREATE OR REPLACE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' SECURITY INVOKER AS SELECT 2 AS marker;
 
 -- query 118
 -- @result_contains=COMMENT 'saved' SECURITY INVOKER AS
 -- @result_contains=SELECT 2 AS marker
 -- @result_not_contains=NewOwner
-SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+SHOW CREATE VIEW security_contract;
 
 -- query 119
-CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY DEFINER AS SELECT 3 AS marker;
+CREATE OR REPLACE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' SECURITY DEFINER AS SELECT 3 AS marker;
 
 -- query 120
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 3 AS marker
 -- @result_not_contains=NewOwner
-SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+SHOW CREATE VIEW security_contract;
 
 -- query 121
 -- @skip_result_check=true
-ALTER VIEW default_catalog.default.trc_local_security_${uuid0} SET AUTHORIZATION USER NewOwner;
+ALTER VIEW security_contract SET AUTHORIZATION USER NewOwner;
 
 -- query 122
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 3 AS marker
 -- @result_not_contains=NewOwner
-SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+SHOW CREATE VIEW security_contract;
 
 -- query 123
-SELECT marker FROM default_catalog.default.trc_local_security_${uuid0};
+SELECT marker FROM ice_rest.views_${uuid0}.security_contract;
 
 -- query 124
+CREATE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' AS SELECT 1 AS marker;
+
+-- query 125
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 1 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 126
+CREATE VIEW IF NOT EXISTS default_catalog.default.trc_local_security_${uuid0} SECURITY INVOKER AS SELECT * FROM ice_rest.views_${uuid0}.missing_source;
+
+-- query 127
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 1 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 128
+CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY INVOKER AS SELECT 2 AS marker;
+
+-- query 129
+-- @result_contains=COMMENT 'saved' SECURITY INVOKER AS
+-- @result_contains=SELECT 2 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 130
+CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY DEFINER AS SELECT 3 AS marker;
+
+-- query 131
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 3 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 132
+-- @skip_result_check=true
+ALTER VIEW default_catalog.default.trc_local_security_${uuid0} SET AUTHORIZATION USER NewOwner;
+
+-- query 133
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 3 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 134
+SELECT marker FROM default_catalog.default.trc_local_security_${uuid0};
+
+-- query 135
 -- @cleanup=true
 -- @skip_result_check=true
 DROP VIEW IF EXISTS ice_rest.views_${uuid0}.security_contract;
@@ -547,7 +601,7 @@ DROP TABLE IF EXISTS ice_rest.caller_${uuid0}.context_source;
 DROP SCHEMA IF EXISTS ice_rest.saved_${uuid0};
 DROP SCHEMA IF EXISTS ice_rest.caller_${uuid0};
 
--- query 125
+-- query 136
 -- @cleanup=true
 -- @skip_result_check=true
 

@@ -1,0 +1,73 @@
+-- query 2
+-- types	bigint
+id
+1
+2
+
+-- query 3
+-- types	varchar	varchar
+table_name	relation_kind
+m	MV
+ordinary_view	VIEW
+t	TABLE
+
+-- query 5
+-- types	bigint
+id
+1
+2
+3
+
+-- query 7
+-- types	varchar	varchar
+table_name	relation_kind
+m	MV
+m_tmp	MV
+ordinary_view	VIEW
+t	TABLE
+
+-- query 9
+-- types	varchar	varchar
+table_name	relation_kind
+m_backup	MV
+m_tmp	MV
+ordinary_view	VIEW
+t	TABLE
+
+-- query 11
+-- types	varchar	varchar
+table_name	relation_kind
+m	MV
+m_backup	MV
+ordinary_view	VIEW
+t	TABLE
+
+-- query 12
+-- types	bigint
+id
+2
+3
+
+-- query 13
+-- types	bigint
+id
+1
+2
+3
+
+-- query 16
+-- types	varchar	varchar
+table_name	relation_kind
+m	MV
+ordinary_view	VIEW
+t	TABLE
+
+-- query 19
+-- types	bigint
+id
+1
+
+-- query 22
+-- types	bigint
+id
+3
