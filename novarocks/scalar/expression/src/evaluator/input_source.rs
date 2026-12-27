@@ -24,6 +24,10 @@ use crate::{EvaluationInput, InputColumnProjection, InputSourceStorage, InputSto
 #[derive(Clone, Copy)]
 pub(super) struct FrameInput<'a> {
     input: EvaluationInput<'a>,
+    pub(super) project: Option<(
+        &'a super::ProjectBatch<'a>,
+        &'a std::sync::Arc<InputColumnProjection>,
+    )>,
     /// The current predicate's original input ordinals. The source remains intact.
     pub(super) filter_columns: Option<&'a std::sync::Arc<InputColumnProjection>>,
     shared: Option<&'a super::input::EvaluationBatch<'a>>,
@@ -36,6 +40,7 @@ impl<'a> FrameInput<'a> {
         Self {
             input,
             shared: None,
+            project: None,
             filter_columns: None,
             #[cfg(test)]
             observer: None,
@@ -46,9 +51,20 @@ impl<'a> FrameInput<'a> {
         Self {
             input: batch.input,
             shared: Some(batch),
+            project: None,
             filter_columns: None,
             #[cfg(test)]
             observer: None,
+        }
+    }
+
+    pub(super) fn project(
+        batch: &'a super::ProjectBatch<'a>,
+        columns: &'a std::sync::Arc<InputColumnProjection>,
+    ) -> Self {
+        Self {
+            project: Some((batch, columns)),
+            ..Self::shared(&batch.shared)
         }
     }
 
@@ -71,6 +87,7 @@ impl<'a> FrameInput<'a> {
         FrameInput {
             input: self.input,
             shared: self.shared,
+            project: self.project,
             filter_columns: self.filter_columns,
             observer: Some(observer),
         }

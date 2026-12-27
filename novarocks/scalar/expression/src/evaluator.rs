@@ -394,6 +394,83 @@ fn materialized_source_values<'a>(
     SelectedValues::try_new_observed(selection, &actual, array, errors, || work.step())
 }
 
+/// Per-driver state and original column coordinates of one Project root.
+pub struct ProjectRoot {
+    instance: CompiledExpressionInstance,
+    columns: Arc<InputColumnProjection>,
+}
+
+impl ProjectRoot {
+    pub fn try_new(
+        program: Arc<CompiledExprSet>,
+        root: RootOrdinal,
+        control: &dyn KernelEvaluationControl,
+        allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    ) -> Result<Self, KernelFailure> {
+        let observed = ObservedControl {
+            original: control,
+            refused: AtomicBool::new(false),
+            operation_aborted: AtomicBool::new(false),
+        };
+        observed.checkpoint(0)?;
+        let mut work: Work<'_, '_> = Work {
+            control: &observed,
+            pending: 0,
+            scalar_host: None,
+        };
+        let result = (|| {
+            let mut referenced = BTreeSet::new();
+            let mut instance = CompiledExpressionInstance::prepare(
+                program,
+                root,
+                Some(&mut referenced),
+                &mut work,
+            )?;
+            instance.allocator = allocator;
+            let mut ordinals = Vec::with_capacity(referenced.len());
+            for ordinal in referenced {
+                work.step()?;
+                ordinals.push(ordinal);
+            }
+            let columns = Arc::new(InputColumnProjection::from_owned(
+                ordinals,
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            ));
+            Ok(Self { instance, columns })
+        })();
+        work.finish(result)
+    }
+
+    pub fn instance_mut(&mut self) -> &mut CompiledExpressionInstance {
+        &mut self.instance
+    }
+
+    pub fn evaluate<R>(
+        &mut self,
+        batch: &ProjectBatch<'_>,
+        allow_dictionary: bool,
+        control: &dyn KernelEvaluationControl,
+        host: &mut dyn ScalarCallHost<Refusal = R>,
+    ) -> Result<EvaluatedProjection<'static>, ExprEvaluationFailure<R>> {
+        use novarocks_functions::ScalarInvocationActivation;
+        let rows = Selection::all(batch.shared.input.batch().num_rows());
+        let activation = if rows.is_empty() {
+            ScalarInvocationActivation::ValidateOnly
+        } else {
+            ScalarInvocationActivation::Activated
+        };
+        self.instance.evaluate_input_controlled(
+            FrameInput::project(batch, &self.columns),
+            rows,
+            rows,
+            activation,
+            control,
+            host,
+            allow_dictionary,
+        )
+    }
+}
+
 impl CompiledExpressionInstance {
     /// Validate the complete actual root before creating any mutable kernel
     /// instance. Static signatures are not reselected or guessed here.
@@ -844,7 +921,14 @@ impl CompiledExpressionInstance {
             );
         }
         check_structure(input, layout, work)?;
-        if let Some(columns) = input.filter_columns {
+        if let Some((_, columns)) = input.project {
+            for &ordinal in columns.ordinals() {
+                work.step()?;
+                if !input.has_materialized_column(ordinal) {
+                    return Err(invalid("slot source ordinal is absent").into());
+                }
+            }
+        } else if let Some(columns) = input.filter_columns {
             check_columns(input, columns.ordinals().iter().copied(), work)?;
             for &ordinal in columns.ordinals() {
                 let array = input
@@ -1056,6 +1140,28 @@ fn check_structure(
             return Err(invalid(
                 "actual input fields differ from the frozen root port",
             ));
+        }
+        // LocalProgram already bound each root to the same direct child.
+        // Compare its actual bindings once, including duplicate positions.
+        if let Some((batch, _)) = input.project
+            && !batch.bindings_checked.get()
+        {
+            for (ordinal, ty) in layout.ordinal_types().iter().enumerate() {
+                work.step()?;
+                let actual = batch.source.binding(ordinal);
+                let expected = ty.typed_binding();
+                if !(actual.value_type().shares_storage(expected.value_type())
+                    && actual.layout().shares_storage(expected.layout()))
+                    && !actual
+                        .borrowed()
+                        .exactly_equals_observed(expected.borrowed(), || work.step())?
+                {
+                    return Err(invalid(
+                        "actual Project binding differs from its frozen input port",
+                    ));
+                }
+            }
+            batch.bindings_checked.set(true);
         }
         for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
             if !self::input::match_input_field_observed(expected, actual, || work.step())? {
@@ -1530,7 +1636,7 @@ pub use host::{
 };
 pub use input::{
     EvaluationBatch, EvaluationInput, InputColumnProjection, InputSourceStorage,
-    InputStorageFailure,
+    InputStorageFailure, ProjectBatch, ProjectSource,
 };
 
 mod boolean_region;

@@ -181,6 +181,31 @@ fn only_reached_predicates_validate_required_input_values() {
             panic!("expected required slot failure")
         };
         assert!(matches!(cause, KernelFailure::InvalidProgram(_)));
+        // A shared batch and dictionary permission cannot grant Project's
+        // construction guarantee to an independent caller.
+        let shared = novarocks_expression::EvaluationBatch::new(input);
+        let mut independent =
+            CompiledExpressionInstance::try_new(roots[0].0.clone(), roots[0].1, &Control).unwrap();
+        let original = independent.evaluate_projection_on_batch(
+            &shared,
+            ScalarInvocationScope::new(selected, selected),
+            ScalarInvocationActivation::Activated,
+            &Control,
+            &mut PassThroughCallHost,
+        );
+        assert!(
+            matches!(original, Err(ExprEvaluationFailure::Kernel(ref actual)) if *actual == cause)
+        );
+        assert!(matches!(
+            independent.evaluate_on_batch(
+                &shared,
+                ScalarInvocationScope::new(selected, selected),
+                ScalarInvocationActivation::Activated,
+                &Control,
+                &mut PassThroughCallHost,
+            ),
+            Err(ExprEvaluationFailure::Kernel(KernelFailure::InstanceFailed))
+        ));
         if date.is_some() {
             assert!(
                 matches!(run(2,selected),Err(ExprEvaluationFailure::Kernel(actual)) if actual==cause)
