@@ -84,6 +84,20 @@ impl OssConfig {
         Ok((config, config_path, python))
     }
 
+    /// Read-only probe for the SQL runner's configured warehouse. The SDK
+    /// enforces the task prefix in addition to the per-warehouse check.
+    pub fn has_files(warehouse: &str, prefix: &str) -> Result<bool> {
+        let (config, config_path, python) = Self::load()?;
+        let storage = OssWarehouse {
+            config,
+            warehouse: warehouse.trim_end_matches('/').to_owned(),
+            config_path,
+            python,
+            deadline: Instant::now() + FIXTURE_DOCKER_TIMEOUT,
+        };
+        Ok(!storage.table_files(prefix)?.is_empty())
+    }
+
     pub fn check_inputs() -> Result<()> {
         Self::load().map(drop)
     }

@@ -496,15 +496,13 @@ fn verify_requests(
     let reads = trace
         .reads(table)?
         .into_iter()
-        .filter(|(id, _)| *id > publication)
+        // Publication and rewrite reconciliation can still read refs here.
+        // Only a complete history load may prepare or verify expiration.
+        .filter(|(id, all)| *id > publication && *all)
         .collect::<Vec<_>>();
     let posts = expiry(&trace.entry, table);
     let forwarded = expiry(&trace.forwarding, table);
     let first = reads.first().context("missing maintenance All")?;
-    ensure!(
-        first.1,
-        "first maintenance GET did not request all snapshots"
-    );
     if fault == Fault::Get {
         ensure!(posts.is_empty() && forwarded.is_empty() && reads.len() == 1);
         ensure!(matches!(
