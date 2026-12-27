@@ -17,60 +17,14 @@
 
 //! Current borrows the selected metadata CPU author and one original capture.
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorTableObjectBinding,
-    ConnectorTableObjectCaptureRequest,
+    ConnectorControlPlanningPin, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
 };
 use novarocks_connector_types::ConnectorError;
-use novarocks_query::cancellation::deadlines::StatementContext;
-use novarocks_query::internal_result_cpu::InternalResultCpu;
+use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_query::statement_error::StatementError;
-use novarocks_query::wake::StatusIntakeWake;
-use novarocks_query::{api::StatementBackendHealthFailure, cancellation::QueryCancellationView};
-use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
-pub struct CurrentBindingMetadataCpu {
-    cpu: InternalResultCpu,
-    root: StatementContext,
-    window: ResultWindowAlias,
-    cancel: QueryCancellationView,
-    runtime: tokio::runtime::Handle,
-    wake: Arc<dyn StatusIntakeWake>,
-}
-impl CurrentBindingMetadataCpu {
-    pub fn business(
-        cpu: InternalResultCpu,
-        root: StatementContext,
-        window: ResultWindowAlias,
-        cancel: QueryCancellationView,
-        runtime: tokio::runtime::Handle,
-        wake: Arc<dyn StatusIntakeWake>,
-    ) -> Self {
-        Self {
-            cpu,
-            root,
-            window,
-            cancel,
-            runtime,
-            wake,
-        }
-    }
-    pub fn port_for(
-        &self,
-        lease: &ConnectorControlPlanningPin,
-    ) -> Result<Arc<dyn ConnectorMetadataCpuPort>, StatementError> {
-        let window = self.window.clone();
-        self.cpu.planning_metadata_cpu_port(
-            &self.root,
-            window,
-            lease,
-            self.cancel.clone(),
-            self.runtime.clone(),
-            Arc::clone(&self.wake),
-        )
-    }
-}
-
+pub use novarocks_query::metadata_cpu::CurrentBindingMetadataCpu;
 #[derive(Debug)]
 pub(crate) enum CaptureFailure {
     Admission(StatementError),

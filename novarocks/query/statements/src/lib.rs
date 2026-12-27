@@ -165,3 +165,5 @@ pub mod completion_custody;
 pub mod show;
 
 pub mod statement_launcher;
+
+pub mod metadata_cpu;

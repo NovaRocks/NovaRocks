@@ -215,7 +215,12 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
             need.required_columns().to_vec(),
             need.key_constraint().clone(),
             self.source.scope.access.connector_context(),
-            self.source.planning().unwrap().batch_target_rows,
+            self.source
+                .scope
+                .planning
+                .as_ref()
+                .unwrap()
+                .batch_target_rows,
         )
         .unwrap();
         let snapshot = connector.snapshot(&request).await.map_err(sql_error)?;
@@ -281,7 +286,7 @@ async fn original_fe_completion_rejects_a_connector_carrier_type_mismatch_as_int
                 &[&crate::fixtures::functions::Identity],
                 "SELECT table_name FROM system.information_schema.tables",
                 SqlCompileIntent::Query,
-                source.planning().unwrap().control.clone(),
+                source.scope.planning.as_ref().unwrap().control.clone(),
             ),
             source.scope.access.capacity().scope(),
             &taken,

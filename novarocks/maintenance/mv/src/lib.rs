@@ -78,3 +78,5 @@ mod test_events;
 mod test_functions;
 
 pub mod storage;
+
+pub mod catalog_views;

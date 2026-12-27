@@ -42,9 +42,9 @@ use novarocks_query::preparation::bindings::{
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::compiler::{TableChangesFact, TableChangesNeed, TableChangesSelectors};
 
-pub(super) struct CoordinatorTableChangesFacts {
-    pub(super) owners: CompletionFactOwners,
-    pub(super) scope: StatementFactScope,
+pub(super) struct CoordinatorTableChangesFacts<V: CatalogViews> {
+    pub(super) owners: CompletionFactOwners<V>,
+    pub(super) scope: StatementFactScope<V>,
     pub(super) session: ConnectorSession,
 }
 
@@ -53,7 +53,7 @@ fn connector_failure(error: ConnectorError) -> SqlCompileError {
 }
 
 #[async_trait]
-impl TableChangesFactPort for CoordinatorTableChangesFacts {
+impl<V: CatalogViews> TableChangesFactPort for CoordinatorTableChangesFacts<V> {
     async fn resolve_table_changes(
         &self,
         needs: &[TableChangesNeed],
@@ -122,7 +122,7 @@ async fn authorize_description<T>(
     Ok(fact)
 }
 
-impl CoordinatorTableChangesFacts {
+impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
     async fn describe_call(
         &self,
         cpu: &CoordinatorPlanningCpuSource,
@@ -237,7 +237,7 @@ impl CoordinatorTableChangesFacts {
             .connector_control
             .read_for_planning_pin(&pin)
             .map_err(connector_failure)?;
-        let read = super::super::connector_read_facts::request_control_for(&read, context)
+        let read = novarocks_query::connector_read_facts::request_control_for(&read, context)
             .map_err(|error| {
                 error.into_original_cause().map_or_else(
                     |error| SqlCompileError::Compilation(error.to_string()),

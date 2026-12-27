@@ -20,7 +20,7 @@ pub use novarocks_catalog::query_catalog::relation::*;
 use novarocks_connector_api::connector::*;
 #[cfg(test)]
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity};
-pub(crate) use novarocks_mv::storage::{NamedViewStorage, observe_public_view_storage};
+pub(crate) use novarocks_mv::storage::observe_public_view_storage;
 #[cfg(test)]
 use {
     novarocks_connector_types::{CatalogName, ConnectorReadSelector},

@@ -74,3 +74,9 @@ pub use runtime_access::*;
 pub mod testing;
 
 pub mod access_checks;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SystemTableSourcePolicy {
+    Query,
+    Mutation,
+}

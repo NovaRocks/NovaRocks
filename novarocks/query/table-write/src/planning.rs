@@ -36,12 +36,7 @@ use novarocks_sql::compiler::{
 };
 use std::sync::Arc;
 pub type WriteBindings = BindingScope<StatementCatalog, ()>;
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SystemTableSourcePolicy {
-    Query,
-    Mutation,
-}
-
+pub use novarocks_query::preparation::SystemTableSourcePolicy;
 pub struct WriteScope {
     pub access: CompilationAccess<WriteBindings>,
     pub policy: SystemTableSourcePolicy,

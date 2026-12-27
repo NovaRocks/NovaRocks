@@ -15,20 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Role composition and tests covering both the statement and its product inventory.
-pub(crate) use novarocks_mv::system_tables::{
-    MaterializedViewFacts, MaterializedViewInventory, MaterializedViewStateFacts,
-    MvStorageOrphanFacts, MvStorageOrphanInventory,
-};
+#[cfg(test)]
+pub(crate) use novarocks_mv::system_tables::{MaterializedViewFacts, MaterializedViewInventory};
 pub(crate) use novarocks_query::system_tables::{
-    CoordinatorRuntimeMetadata, CoordinatorSystemTableProvider, DiscoveryStorage, ListingAccess,
-    MetadataNames, PinnedCatalogListing, RowStage, RuntimeMetadataObservation,
-    StatementSystemTableSource, SystemValueRef, control_error,
-    materialized_view_states_registration,
+    CoordinatorRuntimeMetadata, materialized_view_states_registration,
 };
 #[cfg(test)]
-use novarocks_query::system_tables::{
-    MaterializedSystemTableBatch, SystemTableRow, build_system_table_batch,
+pub(crate) use novarocks_query::system_tables::{
+    CoordinatorSystemTableProvider, ListingAccess, MaterializedSystemTableBatch, MetadataNames,
+    PinnedCatalogListing, RowStage, RuntimeMetadataObservation, StatementSystemTableSource,
+    SystemTableRow, SystemValueRef, build_system_table_batch,
 };
 #[cfg(test)]
 mod tests;

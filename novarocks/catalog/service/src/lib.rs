@@ -80,3 +80,5 @@ pub mod test_support;
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
 pub mod table_exists_source;
+
+pub mod completion_facts;

@@ -58,8 +58,11 @@ impl Fixture {
         registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
         compile_duration: Duration,
     ) -> Self {
-        let pin = crate::connector::metadata_binding_typed(connector.registry.as_ref(), "catalog")
-            .unwrap();
+        let pin = novarocks_catalog::connector::metadata_binding_typed(
+            connector.registry.as_ref(),
+            "catalog",
+        )
+        .unwrap();
         Self::new_with_pin(pin, class, registry, compile_duration).await
     }
     async fn new_with_pin(
@@ -144,7 +147,7 @@ impl Fixture {
         let source =
             super::source_in_registry(physical.dispatcher(), blocking, scope, registry).await;
         let pin = Arc::new(PinnedCatalogListing::new(pin, context).unwrap());
-        source.io.lock().unwrap().pins.insert(catalog, pin);
+        source.test_state().pins.insert(catalog, pin);
         Self {
             source: Some(source),
             cpu,
@@ -196,7 +199,11 @@ impl Fixture {
         drop(self.control);
     }
 }
-fn assert_original_error(response: Response, kind: ConnectorErrorKind, connector: &ListingFixture) {
+fn assert_original_error(
+    response: Response<InventoryRow>,
+    kind: ConnectorErrorKind,
+    connector: &ListingFixture,
+) {
     let Response::MetadataNames(Err(SystemTableError::Connector(error))) = response else {
         panic!("same original listing error")
     };
@@ -264,12 +271,12 @@ async fn cancelled_listing_borrow_and_close_retain_the_original_raw_outcome() {
             "Root stop cannot manufacture connector exit"
         );
         drop(close);
-        assert!(source.io.lock().unwrap().future.is_some());
-        assert!(!source.io.lock().unwrap().joined);
+        assert!(source.test_state().future.is_some());
+        assert!(!source.test_state().joined);
         assert!(source.local_health_failure().is_none());
         gate.notify_one();
         assert_original_error(
-            source.receive().await,
+            source.test_receive().await,
             ConnectorErrorKind::Cancelled,
             &connector,
         );
@@ -293,7 +300,7 @@ async fn same_poll_root_stop_does_not_reclassify_the_raw_listing_error() {
     drop(borrowed);
     gate.notify_one();
     assert_original_error(
-        source.receive().await,
+        source.test_receive().await,
         ConnectorErrorKind::CorruptData,
         &connector,
     );
@@ -352,8 +359,8 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
         "returned Connector error does not prove actual CPU exit"
     );
     drop(close);
-    assert!(!source.io.lock().unwrap().ports.is_empty());
-    assert!(!source.io.lock().unwrap().pins.is_empty());
+    assert!(!source.test_state().ports.is_empty());
+    assert!(!source.test_state().pins.is_empty());
     assert_eq!(
         fixture
             .control
@@ -379,8 +386,8 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
         .await
         .unwrap()
         .unwrap();
-    assert!(source.io.lock().unwrap().ports.is_empty());
-    assert!(source.io.lock().unwrap().pins.is_empty());
+    assert!(source.test_state().ports.is_empty());
+    assert!(source.test_state().pins.is_empty());
     drop(source);
     fixture.finish().await;
 }
@@ -400,8 +407,11 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
             ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::DeadlineExceeded);
         let gate = Arc::new(tokio::sync::Notify::new());
         connector.hold_views(gate.clone());
-        let pin = crate::connector::metadata_binding_typed(connector.registry.as_ref(), "catalog")
-            .unwrap();
+        let pin = novarocks_catalog::connector::metadata_binding_typed(
+            connector.registry.as_ref(),
+            "catalog",
+        )
+        .unwrap();
         let fixture = Fixture::with_root_deadline(
             pin,
             class,
@@ -431,11 +441,11 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
         let mut close = Box::pin(source.close());
         assert!(futures::poll!(close.as_mut()).is_pending());
         drop(close);
-        assert!(!source.io.lock().unwrap().joined);
+        assert!(!source.test_state().joined);
         assert!(source.local_health_failure().is_none());
         gate.notify_one();
         assert_original_error(
-            source.receive().await,
+            source.test_receive().await,
             ConnectorErrorKind::DeadlineExceeded,
             &connector,
         );
@@ -464,15 +474,15 @@ async fn stabilized_listing_errors_keep_their_original_cause_after_a_late_root_s
             assert!(futures::poll!(borrowed.as_mut()).is_pending());
             drop(borrowed);
             gate.notify_one();
-            std::future::poll_fn(|cx| source.poll_progress(cx)).await;
-            assert!(source.io.lock().unwrap().response.is_some());
+            std::future::poll_fn(|cx| source.test_progress(cx)).await;
+            assert!(source.test_state().response.is_some());
             if late_root {
                 fixture
                     .root
                     .statement
                     .cancel(CancellationReason::DeadlineExceeded);
             }
-            assert_original_error(source.receive().await, kind, &connector);
+            assert_original_error(source.test_receive().await, kind, &connector);
             assert!(source.local_health_failure().is_none());
             assert_eq!(connector.calls(), ["views-start", "views"]);
             drop(source);

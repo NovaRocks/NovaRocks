@@ -21,9 +21,8 @@ pub(crate) use novarocks_table_write::target_facts::observe_delete_target_on_ref
 use integration::*;
 #[cfg(test)]
 use novarocks_query::connector_read_facts::ConnectorReadError;
-pub(crate) use novarocks_query::connector_read_facts::{
-    CoordinatorConnectorReadFacts, request_control_for,
-};
+#[cfg(test)]
+use novarocks_query::connector_read_facts::CoordinatorConnectorReadFacts;
 #[cfg(test)]
 mod integration {
     pub(super) use novarocks_catalog::ConnectorControlHost;

@@ -50,13 +50,8 @@ pub struct StorageReader<'a> {
     pub statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
 }
 
-#[derive(Clone)]
-pub struct ViewReadFunctions {
-    pub catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
-    pub policy: novarocks_functions::ConstantValidation,
-}
-
 use crate::rewrite_index::RewriteHit;
+pub use novarocks_catalog::completion_facts::ViewReadFunctions;
 
 enum ViewStorageUse<'a> {
     NamedRead,

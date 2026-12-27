@@ -16,4 +16,5 @@
 // under the License.
 
 pub use novarocks_catalog::query_catalog::*;
+#[cfg(test)]
 pub mod relation;

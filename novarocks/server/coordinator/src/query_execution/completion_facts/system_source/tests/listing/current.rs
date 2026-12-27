@@ -39,12 +39,12 @@ async fn borrow_current(
         selector: ConnectorTableObjectSelector::Current,
         context: source.scope.access.connector_context().clone(),
     };
-    source.install(Box::pin(async move {
+    source.test_install(Box::pin(async move {
         let capture = crate::mv::domain::staged_create::new_current_metadata_capture();
         let result = capture.capture_with_port(pin.pin(), port, request).await;
         Response::Exists(result.map(|_| true).map_err(Into::into))
     }))?;
-    let Response::Exists(result) = source.receive().await else {
+    let Response::Exists(result) = source.test_receive().await else {
         panic!("original Current response");
     };
     result
@@ -59,6 +59,7 @@ async fn fixture(connector: &CurrentCaptureFixture, class: ResultWindowClass) ->
     )
     .await
 }
+use novarocks_mv::catalog_views::inventory::inventory_row;
 #[tokio::test]
 async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
     for class in [ResultWindowClass::Client, ResultWindowClass::Local] {
@@ -85,11 +86,11 @@ async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
             assert!(futures::poll!(close.as_mut()).is_pending());
             drop(close);
         }
-        assert!(source.io.lock().unwrap().future.is_some());
-        assert!(!source.io.lock().unwrap().joined);
+        assert!(source.test_state().future.is_some());
+        assert!(!source.test_state().joined);
         assert!(source.local_health_failure().is_none());
         release.send(()).unwrap();
-        let Response::Exists(Err(SystemTableError::Connector(error))) = source.receive().await
+        let Response::Exists(Err(SystemTableError::Connector(error))) = source.test_receive().await
         else {
             panic!("original Current error response");
         };
@@ -128,8 +129,8 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
             drop(close);
         }
         assert_eq!(tail.source_drops(), 0);
-        assert!(!source.io.lock().unwrap().pins.is_empty());
-        assert!(!source.io.lock().unwrap().joined);
+        assert!(!source.test_state().pins.is_empty());
+        assert!(!source.test_state().joined);
         assert!(source.local_health_failure().is_none());
         assert_eq!(
             fixture
@@ -148,8 +149,8 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
             .unwrap();
         assert_eq!(tail.calls(), 1);
         assert_eq!(tail.source_drops(), 1);
-        assert!(source.io.lock().unwrap().pins.is_empty());
-        assert!(source.io.lock().unwrap().joined);
+        assert!(source.test_state().pins.is_empty());
+        assert!(source.test_state().joined);
         assert!(source.local_health_failure().is_none());
         drop(source);
         fixture.finish().await;
@@ -162,7 +163,7 @@ use novarocks_mv::freshness::MvIneligibleReason;
 
 async fn inventory_fixture(connector: &Arc<SourceFixture>) -> Fixture {
     let host = connector.control_host();
-    let pin = crate::connector::metadata_binding_typed(host.as_ref(), "ice").unwrap();
+    let pin = novarocks_catalog::connector::metadata_binding_typed(host.as_ref(), "ice").unwrap();
     let mut fixture = Fixture::new_with_pin(
         pin,
         ResultWindowClass::Client,
@@ -186,46 +187,6 @@ async fn inventory_fixture(connector: &Arc<SourceFixture>) -> Fixture {
         Some(CoordinatorSystemTableFacts::new(owners, original.scope.clone()).unwrap());
     original.close().await.unwrap();
     fixture
-}
-
-// Supply the configured catalog name without needing a second catalog registry.
-// All subsequent work, including the public name lookup, runs on the original cursor.
-async fn inventory_row(
-    source: &Arc<CoordinatorSystemTableFacts>,
-    name: &str,
-    freshness: bool,
-    states: bool,
-) -> Result<MaterializedViewFacts, SystemTableError> {
-    let mut keys = SystemTableKeyConstraint::default();
-    for (column, key) in [(0, "ice"), (1, "sales"), (2, name)] {
-        keys.set_values(
-            column,
-            SystemTableKeyValues::Values([key.to_owned()].into_iter().collect()),
-        );
-    }
-    let window = source.scope.access.capacity().try_window_alias().unwrap();
-    let catalogs = MetadataNames::copy(&window, source.scope.access.connector_context(), || {
-        std::iter::once("ice")
-    })?;
-    let inventory = LakeMvInventory {
-        source: Arc::downgrade(source),
-        keys,
-        catalogs,
-        catalog_index: 0,
-        scopes: None,
-        kind: InventoryKind::Public {
-            freshness,
-            definition: false,
-            states,
-        },
-    };
-    source.io.lock().unwrap().inventory = Some(Box::new(inventory));
-    let mut rows = InventoryBorrow {
-        source: source.clone(),
-    };
-    Ok(MaterializedViewInventory::next(&mut rows)
-        .await?
-        .expect("visible MV row"))
 }
 
 #[tokio::test]

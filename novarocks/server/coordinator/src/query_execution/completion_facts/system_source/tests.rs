@@ -30,7 +30,7 @@ impl Drop for Cursor {
     }
 }
 #[async_trait]
-impl OwnedMvInventory for Cursor {
+impl InventoryCursor<InventoryRow> for Cursor {
     async fn next(&mut self) -> Result<Option<InventoryRow>, SystemTableError> {
         self.gate.notified().await;
         Err(self.error.clone().into())
@@ -109,7 +109,7 @@ async fn cancelled_inventory_borrow_and_cancelled_close_keep_the_same_cursor_unt
     let source = source(executors.dispatcher(), supervisor.clone(), capacity).await;
     let gate = Arc::new(tokio::sync::Notify::new());
     let dropped = Arc::new(AtomicBool::new(false));
-    source.io.lock().unwrap().inventory = Some(Box::new(Cursor {
+    source.test_state().inventory = Some(Box::new(Cursor {
         gate: gate.clone(),
         dropped: dropped.clone(),
         error: ConnectorError::new(
@@ -125,10 +125,10 @@ async fn cancelled_inventory_borrow_and_cancelled_close_keep_the_same_cursor_unt
     assert!(futures::poll!(close.as_mut()).is_pending());
     drop(close);
     assert!(!dropped.load(Ordering::Acquire));
-    assert!(!source.io.lock().unwrap().joined);
+    assert!(!source.test_state().joined);
     gate.notify_one();
     source.close().await.unwrap();
-    assert!(source.io.lock().unwrap().joined);
+    assert!(source.test_state().joined);
     assert!(dropped.load(Ordering::Acquire));
     drop(source);
     drop(supervisor);
@@ -148,7 +148,7 @@ async fn raw_connector_failure_and_cursor_remain_when_independent_health_is_unpr
         ConnectorErrorKind::Unavailable,
         "original raw inventory source",
     );
-    source.io.lock().unwrap().inventory = Some(Box::new(Cursor {
+    source.test_state().inventory = Some(Box::new(Cursor {
         gate: gate.clone(),
         dropped: dropped.clone(),
         error: original.clone(),
@@ -160,15 +160,15 @@ async fn raw_connector_failure_and_cursor_remain_when_independent_health_is_unpr
         "independent original health",
         Arc::new(std::io::Error::other("held health cause")),
     );
-    source.io.lock().unwrap().health = Some(health.clone());
+    source.test_state().health = Some(health.clone());
     assert!(std::ptr::addr_eq(
         source.local_health_failure().unwrap().cause(),
         health.cause()
     ));
     let mut close = Box::pin(source.close());
     assert!(futures::poll!(close.as_mut()).is_pending());
-    assert!(source.io.lock().unwrap().future.is_some());
-    assert!(!source.io.lock().unwrap().joined);
+    assert!(source.test_state().future.is_some());
+    assert!(!source.test_state().joined);
     assert!(std::ptr::addr_eq(
         source.local_health_failure().unwrap().cause(),
         health.cause()
@@ -177,7 +177,7 @@ async fn raw_connector_failure_and_cursor_remain_when_independent_health_is_unpr
     let received = close.await.unwrap_err();
     assert!(std::ptr::addr_eq(received.cause(), health.cause()));
     {
-        let state = source.io.lock().unwrap();
+        let state = source.test_state();
         assert!(!state.joined);
         assert!(state.exited);
         assert!(

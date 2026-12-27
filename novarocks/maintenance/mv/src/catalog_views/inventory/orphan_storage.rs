@@ -19,13 +19,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{MvStorageOrphanFacts, observe_public_view, work_error};
-use crate::mv::domain::iceberg_guard::inventory::{
+use crate::domain::iceberg_guard::inventory::{
     PublicMvViewCursor, RawMvTableCursor, StorageRole, current_binding_references_state,
     qualified_private_role,
 };
-use crate::system_tables::{ListingAccess, PinnedCatalogListing};
 use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::system_tables::SystemTableError;
+use novarocks_query::system_tables::{ListingAccess, PinnedCatalogListing};
 use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 
 use novarocks_connector_api::connector::{
@@ -282,12 +282,12 @@ pub(super) async fn namespace_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::DocumentIdentity;
-    use novarocks_connector_types::CatalogName;
-    use novarocks_mv::persistence::{
+    use crate::persistence::{
         aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference},
         identity::DocumentRevision,
     };
+    use novarocks_connector_api::connector::DocumentIdentity;
+    use novarocks_connector_types::CatalogName;
     use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
