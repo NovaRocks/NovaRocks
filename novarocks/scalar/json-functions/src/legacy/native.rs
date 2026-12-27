@@ -120,6 +120,17 @@ pub(super) fn extract(
     }
 }
 
+pub(super) fn extract_value(
+    bytes: &[u8],
+    path: Path<'_>,
+    work: &mut impl JsonWork,
+) -> Read<Vec<u8>> {
+    let Some(node) = select(bytes, path, work)? else {
+        return Ok(None);
+    };
+    json_value::encode_extracted(node, work).map(Some)
+}
+
 pub(super) fn get(bytes: &[u8], index: i64, work: &mut impl JsonWork) -> Read<Vec<u8>> {
     let Kind::Array(items) = kind(Node::from_root(bytes)?, work)? else {
         return Ok(None);

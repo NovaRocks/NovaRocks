@@ -234,6 +234,22 @@ SELECT json_object('id': 1, 'v': NULL ABSENT ON NULL),
 
 返回顶层数组的元素个数。`json_array_length('[1,[2,3]]')` 得到 2。
 
+### `json_extract`
+
+<!-- doc:function -->
+
+从 VARCHAR 文档或 JSON 值中提取一个完整的 JSON 值，路径使用传统 JsonPath 语法。对象中同名字段取第一次出现的值。找不到路径、输入为 SQL NULL 或读取目标所需的内容损坏时返回 SQL NULL。命中 JSON null 时，`json_format` 返回文本 `null`。路径本身不合法时，转换会报错。
+
+```sql
+SELECT json_format(json_extract('{"items":["A",null]}', '$.items')),
+       json_format(json_extract('{"items":["A",null]}', '$.items[0]')),
+       json_extract('{"coupon":null}', '$.coupon') IS NULL;
+```
+
+结果依次为 `["A",null]`、`"A"` 和 false。若需要不带引号的文本 A，使用 `json_extract_scalar`。
+
+直接从文本提取小数按 DOUBLE 输出，已解析的 JSON 值保留节点表示。例如 `10.0100` 直接提取得 `10.01`，先 `json_parse` 再提取得 `10.0100`。超过 1000 位的整数可能按 NUMBER 精度舍入。上游函数已丢失数字来源时，显示的小数位数可能与 Trino 484 不同。
+
 ### `json_extract_scalar`
 
 <!-- doc:function -->

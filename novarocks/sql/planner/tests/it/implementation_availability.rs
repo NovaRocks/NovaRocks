@@ -701,7 +701,7 @@ fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
         ("format('%s',7)", UnavailableImplementation, 7, 21),
         ("cosh()", UnsupportedExpression, 7, 13),
         ("version()", UnsupportedExpression, 7, 16),
-        ("json_extract(1)", UnsupportedExpression, 7, 22),
+        ("json_extract(1)", UnknownFunction, 7, 22),
     ] {
         let sql = format!("SELECT {expr}");
         let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =

@@ -56,7 +56,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 先核实 [IN 的单列投影和空值](results.md#量词与空值)。相关子查询另验 |
 | 窗口聚合 FILTER | 返回 NOT_SUPPORTED | 条件求和用 [CASE](../functions/window.md) |
 | 单独的 UNNEST、WITH ORDINALITY、直接展开 MAP | 当前有输入关系、参数和序号限制 | 将数组放在左侧关系，映射先转 `map_entries`。依赖位置时先显式提供序号，见[集合示例](../functions/collections.md) |
-| `json_extract_scalar` | 当前返回 FUNCTION_NOT_FOUND | 先查 [JSON 的五类输入](results.md#json-路径与空值)，再决定是否采用 JSON_VALUE |
+| `json_extract`、`json_extract_scalar` | 分别返回 JSON 与 VARCHAR | 先查 [JSON 的五类输入](results.md#json-路径与空值)，再决定是否采用 JSON_VALUE |
 | `EXPLAIN (TYPE IO)`、`TYPE VALIDATE`、`FORMAT JSON` | 对 SELECT 的这些选项返回 NOT_SUPPORTED | 先看文本计划和实际扫描指标，依赖 JSON 结构的工具需要单独适配 |
 | 用 CREATE OR REPLACE TABLE 替换表 | 返回 NOT_SUPPORTED，CTAS 也一样 | 建新表，校验内容与依赖后再安排切换。分步操作不提供原子替换。 |
 | 在 HMS 连接中写数据 | HMS 仅提供只读兼容访问 | 使用可写的 REST Catalog，按节点部署凭据。 |

@@ -31,7 +31,7 @@ under the License.
 | `ORDER BY ASC`、`LIMIT` | 默认结果不同 | 显式声明 [NULL 顺序](results.md#先确定哪几行会入选)。并列行还要约定取舍 |
 | `FETCH FIRST ... WITH TIES`、`INTERSECT ALL`、`EXCEPT ALL` | 不支持 | 分别评估 [rank](../functions/window.md#rank) 与重复次数。去掉 ALL 可能改变收入或计费 |
 | `= ANY`、窗口 `FILTER`、`WITH ORDINALITY` | 不支持原写法 | [按输入限制改写](results.md)。只有能保持空值、行数与位置的场景才能切换 |
-| [json_extract_scalar](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/json.md) | 原名未安装 | 比较 [JSON_VALUE](../functions/json.md#存在性标量与子文档) 的路径、返回类型和出错行为。其他函数查[实际签名](../functions/index.md) |
+| [json_extract_scalar](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/json.md) | 支持同名函数及 [json_extract](../functions/json.md#json_extract) | 比较 [JSON_VALUE](../functions/json.md#存在性标量与子文档) 的路径、返回类型和出错行为。其他函数查[实际签名](../functions/index.md) |
 | [TIMESTAMP(p)](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/language/types.md)、DECIMAL | 受表达式、传输和表类型约束 | 核对[小数秒](results.md#时间精度)和[金额舍入](../sql-language/conversion.md)，区分列精度和显示精度 |
 | [CREATE TABLE LIKE](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/create-table.md) | 受限 | [复制一张表](cutover.md)，核实属性、格式版本和初始行数 |
 | [Iceberg](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md) 的 HMS 写入、修改表数据 | HMS 只读，REST 的行级写另有版本条件 | 按 [Catalog 要求](../connectors/iceberg/catalog.md)选择部署，查 [UPDATE](../sql-statements/update.md)、[MERGE](../sql-statements/merge-into.md) 的目标条件 |
