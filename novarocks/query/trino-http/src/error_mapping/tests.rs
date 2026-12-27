@@ -262,6 +262,8 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.invalid_argument" | "query.execution.invalid_arguments" => "INVALID_ARGUMENTS",
         "sql.analyze.invalid_type_argument" => "INVALID_FUNCTION_ARGUMENT",
         "sql.analyze.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
+        "sql.analyze.invalid_copartitioning" => "INVALID_COPARTITIONING",
+        "sql.analyze.missing_schema_name" => "MISSING_SCHEMA_NAME",
         "sql.analyze.missing_argument" => "MISSING_ARGUMENT",
         "sql.analyze.expression_not_constant" => "EXPRESSION_NOT_CONSTANT",
         "sql.analyze.invalid_analyze_property" => "INVALID_ANALYZE_PROPERTY",

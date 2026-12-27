@@ -1,0 +1,406 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Relation-valued functions expanded by the SQL analyzer. An entry is an
+//! implementation, not a declaration that might require a worker installation.
+use crate::analyze_error::AnalyzeError;
+use ast::TableFunctionArgumentValue as Value;
+use novarocks_sql_parser::{Span, ast};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Expansion {
+    ExcludeColumns,
+}
+
+const EXPANSIONS: &[Expansion] = &[Expansion::ExcludeColumns];
+
+impl Expansion {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ExcludeColumns => "exclude_columns",
+        }
+    }
+
+    pub(crate) fn lookup(name: &ast::ObjectName) -> Result<Option<Self>, AnalyzeError> {
+        let Some((function, prefix)) = name.parts.split_last() else {
+            return Ok(None);
+        };
+        let Some(entry) = EXPANSIONS
+            .iter()
+            .find(|entry| function.value.eq_ignore_ascii_case(entry.name()))
+        else {
+            return Ok(None);
+        };
+        if prefix.is_empty()
+            || matches!(prefix, [catalog, schema] if catalog.value.eq_ignore_ascii_case("system") && schema.value.eq_ignore_ascii_case("builtin"))
+        {
+            Ok(Some(*entry))
+        } else {
+            Err(crate::compiler::table_changes::function_not_found(name))
+        }
+    }
+
+    fn parameters(self) -> [Parameter; 2] {
+        match self {
+            Self::ExcludeColumns => [Parameter::Input, Parameter::Columns],
+        }
+    }
+
+    /// Preserve source order and original argument spans. A descriptor is a
+    /// declaration, never an expression to resolve against the input scope.
+    pub(crate) fn bind(
+        self,
+        call: &ast::TableFunctionInvocation,
+    ) -> Result<Arguments<'_>, AnalyzeError> {
+        let parameters = self.parameters();
+        let args = &call.arguments;
+        let span = args.first().map_or(call.span, |arg| arg.span);
+        if args.len() > parameters.len() {
+            return Err(AnalyzeError::invalid_argument(
+                format!(
+                    "Too many arguments. Expected at most {} arguments, got {} arguments",
+                    parameters.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        if args.iter().any(|arg| arg.name.is_some()) && args.iter().any(|arg| arg.name.is_none()) {
+            return Err(AnalyzeError::invalid_argument(
+                "All arguments must be passed by name or all must be passed positionally",
+                span,
+            ));
+        }
+        let mut input = None;
+        let mut columns = None;
+        for (index, arg) in args.iter().enumerate() {
+            let parameter = if let Some(ident) = &arg.name {
+                let name = canonical(ident);
+                parameters
+                    .into_iter()
+                    .find(|param| param.name() == name)
+                    .ok_or_else(|| invalid(format!("Unexpected argument name: {name}"), arg.span))?
+            } else {
+                parameters[index]
+            };
+            if match parameter {
+                Parameter::Input => input.is_some(),
+                Parameter::Columns => columns.is_some(),
+            } {
+                return Err(invalid(
+                    format!("Duplicate argument name: {}", parameter.name()),
+                    arg.span,
+                ));
+            }
+            match (parameter, &arg.value) {
+                (Parameter::Input, Value::Table(table)) => input = Some((table, arg.span)),
+                (Parameter::Columns, Value::Descriptor(descriptor)) => columns = Some(descriptor),
+                (Parameter::Input, Value::Expression(ast::Expr::FunctionCall(_))) => {
+                    return Err(AnalyzeError::unsupported_expression(
+                        "Invalid table argument INPUT. Table functions are not allowed as table function arguments",
+                        arg.span,
+                    ));
+                }
+                (Parameter::Columns, Value::Expression(ast::Expr::FunctionCall(call))) if matches!(call.name.parts.as_slice(), [name] if name.value.eq_ignore_ascii_case("descriptor")) =>
+                {
+                    return Err(invalid(
+                        "Invalid descriptor argument COLUMNS. Descriptors should be formatted as 'DESCRIPTOR(name [type], ...)'",
+                        arg.span,
+                    ));
+                }
+                (_, value) => {
+                    let actual = match value {
+                        Value::Table(_) => "table",
+                        Value::Descriptor(_) => "descriptor",
+                        Value::Expression(_) => "expression",
+                    };
+                    let expected = match parameter {
+                        Parameter::Input => "table",
+                        Parameter::Columns => "descriptor",
+                    };
+                    return Err(invalid(
+                        format!(
+                            "Invalid argument {}. Expected {expected}, got {actual}",
+                            parameter.name()
+                        ),
+                        arg.span,
+                    ));
+                }
+            }
+        }
+        let (input, span_input) =
+            input.ok_or_else(|| AnalyzeError::missing_argument("Missing argument: INPUT", span))?;
+        let columns = columns
+            .ok_or_else(|| AnalyzeError::missing_argument("Missing argument: COLUMNS", span))?;
+        Ok(Arguments {
+            input,
+            span_input,
+            columns,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Parameter {
+    Input,
+    Columns,
+}
+impl Parameter {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Input => "INPUT",
+            Self::Columns => "COLUMNS",
+        }
+    }
+}
+
+pub(crate) struct Arguments<'a> {
+    pub input: &'a ast::TableFunctionTableArgument,
+    pub span_input: Span,
+    pub columns: &'a ast::TableFunctionDescriptorArgument,
+}
+
+pub(super) fn canonical(ident: &ast::Ident) -> String {
+    if ident.quoted {
+        ident.value.clone()
+    } else {
+        ident.value.to_uppercase()
+    }
+}
+
+pub(super) fn invalid(message: impl Into<String>, span: Span) -> AnalyzeError {
+    AnalyzeError::invalid_function_argument(message, span)
+}
+
+use super::{AnalyzerContext, resolve_from::RelationAlias, scope::AnalyzerScope};
+use crate::analysis::{AnalyzedOutputField, Relation, ResolvedQuery};
+use crate::analyze_error::AnalyzeErrorKind;
+use std::collections::BTreeSet;
+
+impl AnalyzerContext<'_> {
+    pub(super) fn expand_table_function(
+        &self,
+        entry: Expansion,
+        call: &ast::TableFunctionInvocation,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        let args = entry.bind(call)?;
+        let input = &*args.input.table;
+        // An unaliased subquery is valid specifically in a TABLE argument.
+        let (relation, input_scope) = if let ast::Relation::TableSubquery(node) = input {
+            self.expansion_projection(self.analyze_query(&node.query)?, None, node.span)?
+        } else {
+            self.analyze_from_with_outer(input, None)?
+        };
+        if args.input.partition_by.is_some() {
+            return Err(invalid(
+                "Invalid argument INPUT. Partitioning specified for table argument with row semantics",
+                args.span_input,
+            ));
+        }
+        if args.input.order_by.is_some() {
+            return Err(invalid(
+                "Invalid argument INPUT. Ordering specified for table argument with row semantics",
+                args.span_input,
+            ));
+        }
+        if let Some(treatment) = &args.input.empty_table_treatment {
+            return Err(invalid(
+                "Invalid argument INPUT. Empty behavior specified for table argument with row semantics",
+                treatment.span,
+            ));
+        }
+
+        let retained = match entry {
+            Expansion::ExcludeColumns => self.exclude_columns(&input_scope, args.columns)?,
+        };
+        if let Some(group) = call.copartitioning.first() {
+            return Err(self.invalid_copartition(input, group, call.span));
+        }
+        // Record required input columns before any outer pruning (including COUNT(*)).
+        for field in &retained {
+            self.check_control()?;
+            self.factory
+                .borrow_mut()
+                .access
+                .reference(field.column_id, args.span_input);
+        }
+        self.expansion_projection(super::project_query(relation, retained), alias, call.span)
+    }
+
+    fn exclude_columns(
+        &self,
+        scope: &AnalyzerScope,
+        columns: &ast::TableFunctionDescriptorArgument,
+    ) -> Result<Vec<AnalyzedOutputField>, AnalyzeError> {
+        let descriptor = columns
+            .descriptor
+            .as_ref()
+            .ok_or_else(|| invalid("COLUMNS descriptor is null", columns.span))?;
+        let mut excluded = BTreeSet::new();
+        let mut typed = false;
+        for field in &descriptor.fields {
+            self.check_control()?;
+            if let Some(data_type) = &field.data_type {
+                super::helpers::sql_type_to_value_type(data_type, true, self.control)?;
+                typed = true;
+            }
+            excluded.insert(canonical(&field.name).to_lowercase());
+        }
+        if typed {
+            return Err(invalid("COLUMNS descriptor contains types", columns.span));
+        }
+        let mut missing = excluded.clone();
+        let mut retained = Vec::new();
+        for (_, label, id, value_type, field_name) in scope.iter_columns() {
+            self.check_control()?;
+            if let Some(name) = field_name {
+                let key = name.to_lowercase();
+                if excluded.contains(&key) {
+                    missing.remove(&key);
+                    continue;
+                }
+            }
+            retained.push(AnalyzedOutputField {
+                column_id: *id,
+                name: label.clone(),
+                field_name: field_name.clone(),
+                aliased: false,
+                value_type: value_type.clone(),
+                is_internal: false,
+            });
+        }
+        if !missing.is_empty() {
+            return Err(invalid(
+                format!(
+                    "Excluded columns: [{}] not present in the table",
+                    missing.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+                columns.span,
+            ));
+        }
+        if retained.is_empty() {
+            return Err(invalid("All columns are excluded", columns.span));
+        }
+        Ok(retained)
+    }
+
+    fn expansion_projection(
+        &self,
+        query: ResolvedQuery,
+        alias: Option<RelationAlias<'_>>,
+        span: Span,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        let mut output_columns = query.output_columns.clone();
+        let qualifier = alias.map(|a| a.name.value.as_str());
+        let mut scope = self.new_scope();
+        if let Some(alias) = alias {
+            crate::analysis::schema::apply_column_aliases(
+                &mut output_columns,
+                alias.columns,
+                alias.span,
+            )?;
+            let mut names = BTreeSet::new();
+            for field in &output_columns {
+                self.check_control()?;
+                if let Some(name) = &field.field_name
+                    && !names.insert(name.to_lowercase())
+                {
+                    return Err(AnalyzeError::duplicate_column_name(
+                        format!(
+                            "Duplicate name of table function proper column: {}",
+                            name.to_lowercase()
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+        for field in &output_columns {
+            self.check_control()?;
+            if !field.is_internal {
+                scope.add_field(qualifier, field);
+            }
+        }
+        scope.mark_table_function_name_collisions();
+        Ok((
+            Relation::Subquery {
+                query: ast::AstBox::new(query),
+                output_columns,
+                alias: qualifier.unwrap_or_default().to_owned(),
+            },
+            scope,
+        ))
+    }
+
+    // A group names at least two arguments. The sole row input can only
+    // be referenced twice or be accompanied by an unknown argument.
+    fn invalid_copartition(
+        &self,
+        input: &ast::Relation,
+        group: &[ast::ObjectName],
+        span: Span,
+    ) -> AnalyzeError {
+        let input_name = match input {
+            ast::Relation::Aliased(a) => std::slice::from_ref(&a.alias),
+            ast::Relation::Table(table) => table.name.parts.as_slice(),
+            _ => &[],
+        };
+        let mut seen = false;
+        for reference in group {
+            let parts = &reference.parts;
+            let name = parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            if parts.len() > input_name.len()
+                || !parts
+                    .iter()
+                    .rev()
+                    .zip(input_name.iter().rev())
+                    .all(|(a, b)| a.value.eq_ignore_ascii_case(&b.value))
+            {
+                if parts.len() == 1 && self.current_database.is_empty() {
+                    return AnalyzeError::at(
+                        AnalyzeErrorKind::MissingSchemaName,
+                        "Schema must be specified when session schema is not set",
+                        reference.span,
+                    );
+                }
+                return AnalyzeError::at(
+                    AnalyzeErrorKind::InvalidCopartitioning,
+                    format!("No table argument found for name: {name}"),
+                    reference.span,
+                );
+            }
+            if seen {
+                return AnalyzeError::at(
+                    AnalyzeErrorKind::InvalidCopartitioning,
+                    format!("Multiple references to table argument: {name} in COPARTITION clause"),
+                    reference.span,
+                );
+            }
+            seen = true;
+        }
+        AnalyzeError::at(
+            AnalyzeErrorKind::InvalidCopartitioning,
+            "COPARTITION requires multiple table arguments",
+            span,
+        )
+    }
+}

@@ -968,6 +968,12 @@ impl<'a> CatalogNeedCollector<'a> {
                     // catalog resolves the function. They have no row sources.
                     return Ok(());
                 }
+                if let Some(entry) =
+                    crate::analyzer::table_expansion::Expansion::lookup(&invocation.name)?
+                {
+                    let args = entry.bind(invocation)?;
+                    return self.collect_relation(&args.input.table, scope);
+                }
                 self.collect_typed_internal_table_function_need(invocation)?;
                 for argument in &invocation.arguments {
                     match &argument.value {
@@ -2456,6 +2462,34 @@ mod tests {
         ]);
         assert_eq!(keys(&state), expected);
         assert_eq!(state.next_need_ordinal(), 13);
+    }
+
+    #[test]
+    fn exclude_columns_collects_only_the_input_relation() {
+        assert!(
+            keys(&state(
+                "SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 a, 2 b), DESCRIPTOR(a)))"
+            ))
+            .is_empty()
+        );
+        for sql in [
+            "WITH src AS (SELECT a,b FROM source_catalog.raw.orders) SELECT * FROM TABLE(exclude_columns(TABLE(src), DESCRIPTOR(a)))",
+            "SELECT * FROM TABLE(system.builtin.exclude_columns(columns => DESCRIPTOR(a), input => TABLE(source_catalog.raw.orders)))",
+            "SELECT * FROM TABLE(exclude_columns(TABLE(SELECT a,b FROM source_catalog.raw.orders), DESCRIPTOR(a)))",
+        ] {
+            assert_eq!(
+                keys(&state(sql)),
+                HashSet::from([key(
+                    "source_catalog",
+                    "raw",
+                    "orders",
+                    CatalogLookupTarget::Table {
+                        mode: TableLookupMode::SchemaOnly
+                    }
+                )]),
+                "{sql}"
+            );
+        }
     }
 
     #[test]

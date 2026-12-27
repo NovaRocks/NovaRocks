@@ -64,6 +64,8 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.invalid_grace_period",
             "sql.analyze.invalid_literal",
             "sql.analyze.numeric_out_of_range",
+            "sql.analyze.invalid_copartitioning",
+            "sql.analyze.missing_schema_name",
             "sql.analyze.invalid_argument",
             "sql.analyze.missing_argument",
             "sql.analyze.invalid_function_argument",

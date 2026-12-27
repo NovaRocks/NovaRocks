@@ -789,7 +789,7 @@ impl<'a> super::AnalyzerContext<'a> {
         if parts.len() >= 2 {
             let qualifier = &parts[0].value;
             let col_name = &parts[1].value;
-            scope.check_table_changes_name_collision(Some(qualifier), col_name, parts[1].span)?;
+            scope.check_table_function_name_collision(Some(qualifier), col_name, parts[1].span)?;
             if let Ok((column_id, value_type)) = scope.resolve_value_type(Some(qualifier), col_name)
             {
                 self.factory
@@ -815,7 +815,7 @@ impl<'a> super::AnalyzerContext<'a> {
         if parts.len() >= 3 {
             let qualifier = &parts[1].value;
             let col_name = &parts[2].value;
-            scope.check_table_changes_name_collision(Some(qualifier), col_name, parts[2].span)?;
+            scope.check_table_function_name_collision(Some(qualifier), col_name, parts[2].span)?;
             if let Ok((column_id, value_type)) = scope.resolve_value_type(Some(qualifier), col_name)
             {
                 self.factory
@@ -842,7 +842,7 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut current = if let Some(parameter) = scope.lambda_parameter(base_name) {
             parameter
         } else {
-            scope.check_table_changes_name_collision(None, base_name, parts[0].span)?;
+            scope.check_table_function_name_collision(None, base_name, parts[0].span)?;
             let (column_id, value_type) = scope
                 .resolve_value_type(None, base_name)
                 .map_err(|message| AnalyzeError::unknown_column(message, parts[0].span))?;

@@ -244,3 +244,31 @@ fn each_deferred_mask_resumes_its_own_relation_path_after_filtering() {
         }), "{table}.{column}");
     }
 }
+
+#[test]
+fn exclude_columns_records_required_input_before_outer_pruning() {
+    let (_, reads) = inspect(
+        "SELECT count(*) FROM TABLE(exclude_columns(TABLE(t1) t(x,y,z), DESCRIPTOR(y,z)))",
+        &["k2 > 1"],
+        &[("k1", "NULL")],
+    )
+    .unwrap();
+    assert_eq!(
+        reads[0].relation().unwrap().columns,
+        Names::from(["k1".into()])
+    );
+    assert_eq!(
+        reads[1].relation().unwrap().columns,
+        Names::from(["k2".into()])
+    );
+    let (_, reads) = inspect(
+        "SELECT count(*) FROM TABLE(exclude_columns(TABLE(SELECT k1,k2 FROM t1), DESCRIPTOR(k2)))",
+        &["true"],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        reads[0].relation().unwrap().columns,
+        Names::from(["k1".into(), "k2".into()])
+    );
+}

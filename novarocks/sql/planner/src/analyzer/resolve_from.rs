@@ -1208,7 +1208,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.control,
             )?;
             scope.apply_column_aliases(&column_aliases, alias_span)?;
-            scope.mark_table_changes_name_collisions();
+            scope.mark_table_function_name_collisions();
             self.factory.borrow_mut().access.bind_ordinary_table();
             return Ok((
                 Relation::Scan(ScanRelation {
@@ -1221,6 +1221,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 }),
                 scope,
             ));
+        }
+        if let Some(entry) = super::table_expansion::Expansion::lookup(&invocation.name)? {
+            return self.expand_table_function(entry, invocation, alias);
         }
         if !invocation.copartitioning.is_empty() {
             return Err(AnalyzeError::unsupported_expression(
