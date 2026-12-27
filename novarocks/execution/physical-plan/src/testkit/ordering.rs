@@ -88,6 +88,7 @@ pub fn append_exchange_source(
         .unwrap();
     let distribution = distribution(distribution_kind, key);
     let properties = PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         row_multiplicity: if distribution == Distribution::Broadcast {
             RowMultiplicity::Replicated
         } else {

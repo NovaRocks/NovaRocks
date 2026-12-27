@@ -148,6 +148,7 @@ fn ty(dt: DataType, nullable: bool) -> FunctionValueType {
 }
 fn properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

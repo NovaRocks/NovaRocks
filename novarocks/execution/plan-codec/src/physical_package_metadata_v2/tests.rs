@@ -97,6 +97,7 @@ fn package() -> p::FragmentPackage {
                     inputs: Box::default(),
                     required_inputs: Box::default(),
                     output_properties: p::PhysicalProperties {
+                        local: novarocks_physical_plan::LocalLayout::Unknown,
                         distribution: p::Distribution::Singleton,
                         row_multiplicity: p::RowMultiplicity::SingleCopy,
                         ordering: Box::default(),

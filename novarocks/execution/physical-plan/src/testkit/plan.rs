@@ -44,6 +44,7 @@ pub fn ty(data_type: DataType, nullable: bool) -> ValueType {
 
 pub fn unconstrained() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Unconstrained,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -52,6 +53,7 @@ pub fn unconstrained() -> PhysicalProperties {
 
 pub fn singleton() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -60,6 +62,7 @@ pub fn singleton() -> PhysicalProperties {
 
 pub fn hash_properties(value: ValueId) -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Hash {
             keys: Box::from([value]),
             scheme: hash_scheme(41),

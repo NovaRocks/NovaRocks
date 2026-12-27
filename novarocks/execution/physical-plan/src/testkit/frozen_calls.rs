@@ -49,6 +49,7 @@ impl PureCompileControl for Control {
 }
 pub fn properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

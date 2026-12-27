@@ -1354,6 +1354,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .collect::<Result<Vec<_>, ContractLoweringError>>()?
             .into_boxed_slice();
         Ok(PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering,
@@ -2519,6 +2520,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             output: data.into_boxed_slice(),
             columns,
             properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Unconstrained,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -3636,6 +3638,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             node,
             Box::from([projected.node]),
             RequiredInputs::Exact(Box::new([PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: required_distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -5828,11 +5831,13 @@ impl<'a> ContractLoweringVisitor<'a> {
                 NestLoopJoinDistribution::BroadcastRight,
                 Box::from([
                     PhysicalProperties {
+                        local: novarocks_physical_plan::LocalLayout::Unknown,
                         distribution: left.properties.distribution.clone(),
                         row_multiplicity: RowMultiplicity::SingleCopy,
                         ordering: Box::default(),
                     },
                     PhysicalProperties {
+                        local: novarocks_physical_plan::LocalLayout::Unknown,
                         distribution: Distribution::Broadcast,
                         row_multiplicity: RowMultiplicity::Replicated,
                         ordering: Box::default(),
@@ -6242,6 +6247,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     }
                     scheme = Some(input_scheme.clone());
                     required.push(PhysicalProperties {
+                        local: novarocks_physical_plan::LocalLayout::Unknown,
                         distribution: input.properties.distribution.clone(),
                         row_multiplicity: RowMultiplicity::SingleCopy,
                         ordering: Box::default(),
@@ -7094,6 +7100,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             Distribution::Unconstrained
         };
         let required = PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: required_distribution,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),
@@ -8161,7 +8168,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             .into_boxed_slice();
         let mode = match (partitioned, sort.partition_limit) {
             (false, _) => SortMode::Global,
-            (true, None) => SortMode::Analytic { partition_by },
+            (true, None) => SortMode::Analytic {
+                partition_by,
+                known_prefix: 0,
+            },
             (true, Some(limit)) => SortMode::PartitionTopN {
                 partition_by,
                 limit: u64::try_from(limit)
@@ -11080,6 +11090,7 @@ fn result_label_error(error: crate::compiler::SqlCompileError) -> ContractLoweri
 
 fn singleton_properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -11216,6 +11227,7 @@ fn hash_join_required_inputs(
             })
     };
     let requirement = |input: &LoweredNode, multiplicity| PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: input.properties.distribution.clone(),
         row_multiplicity: multiplicity,
         ordering: Box::default(),
@@ -11707,6 +11719,7 @@ fn passthrough_requirement(input: &PhysicalProperties) -> PhysicalProperties {
 
 fn singleton_requirement() -> PhysicalProperties {
     PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

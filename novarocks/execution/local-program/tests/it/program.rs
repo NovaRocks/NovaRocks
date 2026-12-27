@@ -117,6 +117,7 @@ fn partition_only_sort_requires_a_valid_partition_expression() {
                             }
                         } else {
                             LocalSortMode::Partitioned {
+                                known_prefix: 0,
                                 partition_by: partition_exprs,
                             }
                         },

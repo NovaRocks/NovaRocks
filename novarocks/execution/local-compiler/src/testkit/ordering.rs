@@ -73,7 +73,7 @@ pub fn sort_package(
         )
         .unwrap();
     match &mut mode {
-        SortMode::Analytic { partition_by } | SortMode::PartitionTopN { partition_by, .. } => {
+        SortMode::Analytic { partition_by, .. } | SortMode::PartitionTopN { partition_by, .. } => {
             *partition_by = Box::from([SortExpr {
                 expr: builder.root_definition(
                     sort,

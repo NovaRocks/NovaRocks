@@ -580,6 +580,7 @@ fn replica_property_derivation_relinquishes_only_unsafe_broadcast_without_mutati
             assert_eq!(
                 derived,
                 PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: Distribution::Unconstrained,
                     row_multiplicity: RowMultiplicity::Replicated,
                     ordering: Box::default()
@@ -617,6 +618,7 @@ fn replica_property_derivation_immutable_table_lifecycle_and_maskable_errors_pre
             .unwrap()
             .0,
             PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Broadcast,
                 row_multiplicity: RowMultiplicity::Replicated,
                 ordering: Box::default()

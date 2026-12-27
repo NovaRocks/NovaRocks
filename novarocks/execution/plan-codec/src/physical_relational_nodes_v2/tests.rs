@@ -481,6 +481,7 @@ impl Fixture {
 }
 fn property() -> p::PhysicalProperties {
     p::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: p::Distribution::Singleton,
         row_multiplicity: p::RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -578,6 +579,7 @@ fn source(at: usize) -> p::PhysicalNode {
         3 => p::NodeKind::Sort {
             order_by: order(),
             mode: p::SortMode::Analytic {
+                known_prefix: 1,
                 partition_by: Box::from([sort(
                     2,
                     p::SortDirection::Descending,
@@ -684,6 +686,7 @@ fn wire_order() -> Vec<wire::SortExpression> {
 }
 fn expected_property(unconstrained: bool) -> wire::PhysicalProperties {
     wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution {
             kind: Some(if unconstrained {
                 wire::distribution::Kind::Unconstrained(Empty {})
@@ -745,6 +748,7 @@ fn expected(at: usize) -> wire::PhysicalNode {
             order_by: wire_order(),
             mode: Some(wire::SortMode {
                 kind: Some(wire::sort_mode::Kind::Analytic(wire::AnalyticSort {
+                    known_prefix: Some(1),
                     partition_by: vec![ws(
                         2,
                         wire::SortDirection::Descending,
@@ -1476,6 +1480,17 @@ fn relational_unknown_enums_missing_required_payload_and_refs_fail() {
         &c,
         |values, expressions, read, functions, aggregates| {
             let mut cases = Vec::new();
+            let mut node = expected(3);
+            let Some(wire::physical_node::Kind::Sort(sort)) = node.kind.as_mut() else {
+                unreachable!()
+            };
+            let Some(wire::sort_mode::Kind::Analytic(analytic)) =
+                sort.mode.as_mut().unwrap().kind.as_mut()
+            else {
+                unreachable!()
+            };
+            analytic.known_prefix = None;
+            cases.push(node);
             for bad in [0, i32::MAX] {
                 for field in 0..3 {
                     let mut node = expected(0);
@@ -1886,7 +1901,7 @@ fn relational_empty_payloads_and_optional_predicates_remain_representation_only(
                         *order_by = Box::default();
                         match mode {
                             p::SortMode::Global => (),
-                            p::SortMode::Analytic { partition_by }
+                            p::SortMode::Analytic { partition_by, .. }
                             | p::SortMode::PartitionTopN { partition_by, .. } => {
                                 *partition_by = Box::default()
                             }

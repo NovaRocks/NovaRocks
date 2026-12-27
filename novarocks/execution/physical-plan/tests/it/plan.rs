@@ -610,6 +610,7 @@ fn broadcast_edge_plan(
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Broadcast,
                 row_multiplicity: RowMultiplicity::Replicated,
                 ordering: Box::default(),
@@ -709,6 +710,7 @@ fn broadcast_properties_cannot_claim_single_copy_rows() {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Broadcast,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -798,6 +800,7 @@ fn non_empty_values_require_an_exact_singleton_or_replicated_broadcast_placement
     finish(
         67,
         PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: Distribution::Broadcast,
             row_multiplicity: RowMultiplicity::Replicated,
             ordering: Box::default(),
@@ -817,6 +820,7 @@ fn metadata_relation_retains_its_closed_source_contract() {
         unreachable!();
     };
     metadata.provided_properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -840,6 +844,7 @@ fn metadata_relation_retains_its_closed_source_contract() {
                 inputs: Box::default(),
                 required_inputs: Box::default(),
                 output_properties: PhysicalProperties {
+                    local: novarocks_physical_plan::LocalLayout::Unknown,
                     distribution: Distribution::Singleton,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),
@@ -1307,6 +1312,7 @@ fn output_properties_cannot_name_a_value_absent_from_the_output_port() {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Hash {
                     keys: Box::from([hidden]),
                     scheme: hash_scheme(42),
@@ -1635,6 +1641,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1660,6 +1667,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
         RootScope::Port(0),
     );
     let sorted = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::from([OrderingKey {
@@ -1674,6 +1682,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
             id: sort,
             inputs: Box::from([source]),
             required_inputs: Box::from([PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1710,6 +1719,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
             inputs: Box::from([sort]),
             required_inputs: Box::from([unconstrained()]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1987,4 +1997,52 @@ fn annotations_preserve_order_and_require_a_known_subject_and_nonempty_key() {
             .to_string()
             .contains("subject this plan does not have")
     );
+}
+
+#[test]
+fn freeze_pipeline_width_preserves_the_requested_class_and_fragment_constraints() {
+    let domain = PipelineDopDomain {
+        min: 1,
+        max: 6,
+        requires_power_of_two: true,
+    };
+    let (width, single) = domain.freeze_width(1).unwrap();
+    assert_eq!(width, PipelineWidth::One);
+    assert_eq!(single.select(4).unwrap(), 1);
+    let (width, many) = domain.freeze_width(4).unwrap();
+    assert_eq!(width, PipelineWidth::Many);
+    assert!(many.select(1).is_err());
+    assert_eq!(many.select(3).unwrap(), 2);
+    assert_eq!(many.select(8).unwrap(), 4);
+    assert_eq!(domain.select(1).unwrap(), 1);
+    let writer = PipelineDopDomain { max: 1, ..domain };
+    assert_eq!(
+        writer.freeze_width(4).unwrap(),
+        (PipelineWidth::One, writer)
+    );
+    let limited = PipelineDopDomain { min: 3, ..domain };
+    assert_eq!(limited.freeze_width(6).unwrap().1, limited);
+    assert!(limited.freeze_width(3).is_err());
+    assert!(domain.freeze_width(0).is_err());
+}
+
+#[test]
+fn remap_keeps_lane_order_even_when_the_hash_loses_an_argument() {
+    let [a, b, c] = [1, 2, 3].map(ValueId::new);
+    let mut input = singleton();
+    input.local = LocalLayout::Hash(Box::new([b, a]));
+    input.ordering = Box::new([a, b].map(|value| OrderingKey {
+        value,
+        direction: SortDirection::Ascending,
+        null_ordering: NullOrdering::First,
+    }));
+    let remapped = remap_properties_through_values(&input, &[(a, c), (b, b)].into());
+    assert_eq!(remapped.local.keys(), &[b, c]);
+    let prefix = derive_project_output_properties(&remapped, &[c], true);
+    assert_eq!(prefix.local, LocalLayout::Unknown);
+    assert_eq!(prefix.order_scope(), Some(OrderScope::PartitionLanes));
+    assert_eq!(prefix.ordering.len(), 1);
+    assert_eq!(prefix.ordering[0].value, c);
+    input.local = LocalLayout::Single;
+    assert_eq!(input.order_scope(), Some(OrderScope::InstanceStream));
 }

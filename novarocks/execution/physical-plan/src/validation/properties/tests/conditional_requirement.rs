@@ -20,6 +20,7 @@
 use super::super::*;
 fn requirement(applies: u32) -> crate::PhysicalProperties {
     crate::PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::ConditionalKey {
             applies: ValueId::new(applies),
             keys: Box::new([ValueId::new(10)]),

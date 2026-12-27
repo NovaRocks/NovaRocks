@@ -465,6 +465,7 @@ pub(super) fn package_typed(
             SortMode::Global
         } else {
             SortMode::Analytic {
+                known_prefix: 0,
                 partition_by: shape
                     .partition
                     .iter()

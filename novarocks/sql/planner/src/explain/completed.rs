@@ -2848,7 +2848,7 @@ condition,
                     "{pad}  mode=global, order-by=[{}]",
                     format_sort_exprs(plan, fragment_id, fragment, node.id, order_by)
                 )),
-                novarocks_physical_plan::SortMode::Analytic { partition_by } => lines.push(format_args!(
+                novarocks_physical_plan::SortMode::Analytic { partition_by, .. } => lines.push(format_args!(
                     "{pad}  mode=analytic partition-by=[{}], order-by=[{}]",
                     format_sort_exprs(plan, fragment_id, fragment, node.id, partition_by),
                     format_sort_exprs(plan, fragment_id, fragment, node.id, order_by)

@@ -51,6 +51,7 @@ fn append_exchange_input(
         .unwrap();
     let distribution = distribution(value);
     let properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         row_multiplicity: if distribution == Distribution::Broadcast {
             RowMultiplicity::Replicated
         } else {
@@ -252,6 +253,7 @@ fn finish_plan_with_partition_distributions(
             unreachable!();
         };
         metadata.provided_properties = PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),

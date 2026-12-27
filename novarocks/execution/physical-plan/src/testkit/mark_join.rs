@@ -45,6 +45,7 @@ pub fn mark_fragment(
     }
     let mark = builder.add_value(mark_ty, ValueOrigin::JoinMark { node: owner })?;
     let properties = PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

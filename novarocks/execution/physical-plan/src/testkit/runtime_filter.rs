@@ -86,6 +86,7 @@ pub fn append_literal_with_distribution(
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity,
                 ordering: Box::default(),
@@ -333,6 +334,7 @@ pub fn scan_filter(
                 required_inputs: Box::from([
                     unconstrained(),
                     PhysicalProperties {
+                        local: crate::LocalLayout::Unknown,
                         distribution: Distribution::Broadcast,
                         row_multiplicity: RowMultiplicity::Replicated,
                         ordering: Box::default(),
@@ -404,6 +406,7 @@ pub fn scan_filter(
             required_inputs: Box::from([
                 unconstrained(),
                 PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: Distribution::Broadcast,
                     row_multiplicity: RowMultiplicity::Replicated,
                     ordering: Box::default(),
@@ -662,6 +665,7 @@ fn append_topn(builder: &mut FragmentBuilder, input: NodeId, scan_value: ValueId
             inputs: Box::from([input]),
             required_inputs: Box::from([singleton()]),
             output_properties: PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::from([OrderingKey {

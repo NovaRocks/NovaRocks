@@ -52,7 +52,7 @@ fn lower_core(
     };
     let partition_by = match mode {
         SortMode::Global => &[][..],
-        SortMode::Analytic { partition_by } | SortMode::PartitionTopN { partition_by, .. } => {
+        SortMode::Analytic { partition_by, .. } | SortMode::PartitionTopN { partition_by, .. } => {
             partition_by
         }
     };
@@ -70,7 +70,8 @@ fn lower_core(
     let order_by = lower_sort_keys(order_by, expressions, work)?;
     let mode = match mode {
         SortMode::Global => LocalSortMode::Full,
-        SortMode::Analytic { .. } => LocalSortMode::Partitioned {
+        SortMode::Analytic { known_prefix, .. } => LocalSortMode::Partitioned {
+            known_prefix: *known_prefix as usize,
             partition_by: lower_sort_keys(partition_by, expressions, work)?,
         },
         SortMode::PartitionTopN { limit, kind, .. } => {

@@ -915,6 +915,7 @@ fn wide_values_and_deep_join_chains_remain_budgeted_and_iterative() {
         )
         .expect("values output");
     let properties = novarocks_physical_plan::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: novarocks_physical_plan::Distribution::Singleton,
         row_multiplicity: novarocks_physical_plan::RowMultiplicity::SingleCopy,
         ordering: Box::default(),

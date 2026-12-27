@@ -87,3 +87,24 @@ fn large_private_payloads_keep_their_original_envelope_checks() {
         assert_eq!(errors.into_vec().len(), 1);
     }
 }
+
+#[test]
+fn an_instance_sort_cannot_use_an_ordered_lane_as_its_input_stream() {
+    use crate::{LimitPhase, LocalLayout, NullOrdering, OrderingKey, SortDirection, ValueId};
+    let value = ValueId::new(1);
+    let mut lanes = crate::testkit::plan::singleton();
+    lanes.local = LocalLayout::Hash(Box::new([value]));
+    lanes.ordering = Box::new([OrderingKey {
+        value,
+        direction: SortDirection::Descending,
+        null_ordering: NullOrdering::Last,
+    }]);
+    let mut single = lanes.clone();
+    single.local = LocalLayout::Single;
+    assert!(!properties::properties_satisfy(&lanes, &single));
+    assert!(properties::properties_satisfy(&single, &single));
+    assert_eq!(LimitPhase::Single.output_properties(&single), single);
+    let gathered = LimitPhase::Single.output_properties(&lanes);
+    assert_eq!(gathered.local, LocalLayout::Single);
+    assert!(gathered.ordering.is_empty());
+}

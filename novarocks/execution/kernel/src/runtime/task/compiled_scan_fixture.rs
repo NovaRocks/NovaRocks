@@ -273,6 +273,7 @@ pub(crate) fn add_connector_scan_with_residual(
         .collect::<Vec<_>>();
     let residuals = residual(builder, &values);
     let properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -386,6 +387,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
             })
             .collect(),
         provided_properties: PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: Distribution::Unconstrained,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),

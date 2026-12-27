@@ -344,6 +344,7 @@ impl FragmentBuilder {
             output_properties.ordering = Box::default();
         }
         let required = crate::PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: output_properties.distribution.clone(),
             row_multiplicity: crate::RowMultiplicity::SingleCopy,
             ordering: Box::default(),
@@ -380,7 +381,7 @@ impl FragmentBuilder {
     ) -> Result<(), BuildError> {
         let partition_by: &[crate::SortExpr] = match &mode {
             crate::SortMode::Global => &[],
-            crate::SortMode::Analytic { partition_by }
+            crate::SortMode::Analytic { partition_by, .. }
             | crate::SortMode::PartitionTopN { partition_by, .. } => partition_by,
         };
         // A sort orders by its partition keys and then within them, so it has
@@ -433,6 +434,7 @@ impl FragmentBuilder {
             crate::SortMode::Global
         } else {
             crate::SortMode::Analytic {
+                known_prefix: 0,
                 partition_by: Box::default(),
             }
         };
@@ -553,6 +555,7 @@ impl FragmentBuilder {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity,
                 ordering: Box::default(),
@@ -748,6 +751,7 @@ impl FragmentBuilder {
             inputs: Box::from(sides),
             required_inputs,
             output_properties: crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity: crate::RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -827,6 +831,7 @@ impl FragmentBuilder {
                 }
             };
             derived.push(crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity: crate::RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -849,6 +854,7 @@ impl FragmentBuilder {
             inputs,
             required_inputs: required.into_boxed_slice(),
             output_properties: crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: output_distribution,
                 row_multiplicity: crate::RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -916,6 +922,7 @@ impl FragmentBuilder {
                 crate::remap_properties_through_values(&input_properties, passthrough)
             }
             None => crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: crate::Distribution::Unconstrained,
                 row_multiplicity: input_properties.row_multiplicity,
                 ordering: Box::default(),
@@ -961,6 +968,7 @@ impl FragmentBuilder {
             inputs: Box::from([input]),
             required_inputs: Box::from([crate::passthrough_requirement(&input_properties)]),
             output_properties: crate::PhysicalProperties {
+                local: input_properties.local.clone(),
                 distribution,
                 row_multiplicity: input_properties.row_multiplicity,
                 ordering: input_properties.ordering.clone(),
@@ -986,6 +994,7 @@ impl FragmentBuilder {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: crate::Distribution::Singleton,
                 row_multiplicity: crate::RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1118,27 +1127,42 @@ impl FragmentBuilder {
             }
             return Ok((
                 crate::PhysicalProperties {
+                    local: crate::LocalLayout::Single,
                     distribution: crate::Distribution::Singleton,
                     row_multiplicity: crate::RowMultiplicity::SingleCopy,
                     ordering,
                 },
                 crate::PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: crate::Distribution::Singleton,
                     row_multiplicity: crate::RowMultiplicity::SingleCopy,
                     ordering: Box::default(),
                 },
             ));
         }
+        let prefix = match mode {
+            crate::SortMode::Analytic { known_prefix, .. } => *known_prefix as usize,
+            _ => 0,
+        };
+        let Some(ordered) = ordering.get(..prefix) else {
+            return Err(BuildError::InvalidOrderingPrefix(node));
+        };
+        if !input_properties.ordering.starts_with(ordered) {
+            return Err(BuildError::InvalidOrderingPrefix(node));
+        }
+        let required_order = Box::from(ordered);
         Ok((
             crate::PhysicalProperties {
+                local: input_properties.local.clone(),
                 distribution: input_properties.distribution.clone(),
                 row_multiplicity: input_properties.row_multiplicity,
                 ordering,
             },
             crate::PhysicalProperties {
+                local: input_properties.local.clone(),
                 distribution: input_properties.distribution.clone(),
                 row_multiplicity: input_properties.row_multiplicity,
-                ordering: Box::default(),
+                ordering: required_order,
             },
         ))
     }
@@ -1471,6 +1495,7 @@ pub enum BuildError {
     /// them counts execution copies rather than logical rows.
     AssertionOverReplicatedRows(NodeId),
     OrderingWithoutKeys(NodeId),
+    InvalidOrderingPrefix(NodeId),
     /// A sort key reads a computation rather than a value, so no downstream
     /// operator could rely on the ordering it claims.
     OrderingRequiresInput(NodeId, RootOrdinal),
@@ -1589,6 +1614,13 @@ impl fmt::Display for BuildError {
                 "assertion node {} cannot count replicated rows",
                 id.get()
             ),
+            Self::InvalidOrderingPrefix(id) => {
+                write!(
+                    formatter,
+                    "sort {} lacks its declared input prefix",
+                    id.get()
+                )
+            }
             Self::OrderingWithoutKeys(id) => {
                 write!(formatter, "ordering node {} has no sort key", id.get())
             }

@@ -181,6 +181,7 @@ fn with_namespaces<R>(
 }
 fn property() -> p::PhysicalProperties {
     p::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: p::Distribution::Singleton,
         row_multiplicity: p::RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -216,6 +217,7 @@ fn source() -> p::PhysicalNode {
 }
 fn expected_property() -> wire::PhysicalProperties {
     wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution {
             kind: Some(wire::distribution::Kind::Singleton(Empty {})),
         }),
@@ -225,6 +227,7 @@ fn expected_property() -> wire::PhysicalProperties {
 }
 fn expected_required_property() -> wire::PhysicalProperties {
     wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution {
             kind: Some(wire::distribution::Kind::Unconstrained(Empty {})),
         }),

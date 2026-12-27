@@ -409,6 +409,7 @@ pub(crate) fn add_aggregate(
             inputs: Box::from([input]),
             required_inputs: Box::from([input_properties]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

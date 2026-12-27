@@ -136,6 +136,7 @@ fn fixture() -> (
             ty: ValueType::new(DataType::Int32, true),
         }]),
         provided_properties: PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: Distribution::Unconstrained,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),

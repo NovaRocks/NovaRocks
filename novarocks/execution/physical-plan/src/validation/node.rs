@@ -1210,7 +1210,7 @@ pub(crate) fn validate_node_semantics(
             // grouped.
             let partition_keys = match mode {
                 crate::SortMode::Global => 0,
-                crate::SortMode::Analytic { partition_by }
+                crate::SortMode::Analytic { partition_by, .. }
                 | crate::SortMode::PartitionTopN { partition_by, .. } => partition_by.len(),
             };
             if order_by.is_empty() && partition_keys == 0 {
@@ -1218,7 +1218,16 @@ pub(crate) fn validate_node_semantics(
             }
             match mode {
                 crate::SortMode::Global => {}
-                crate::SortMode::Analytic { partition_by } => {
+                crate::SortMode::Analytic {
+                    partition_by,
+                    known_prefix,
+                } => {
+                    if *known_prefix as usize >= partition_keys + order_by.len() {
+                        errors.push(ValidationError::new(
+                            path,
+                            "analytic sort needs an unsorted suffix",
+                        ));
+                    }
                     validate_partition_ordering(
                         fragment,
                         node,

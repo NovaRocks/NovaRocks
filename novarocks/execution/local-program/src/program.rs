@@ -516,11 +516,28 @@ pub enum PartitionRank {
     DenseRank,
 }
 
+#[derive(Clone, Debug)]
+pub enum LocalExchangeAction {
+    Gather,
+    HashToLanes(Vec<SlotId>),
+}
+
+/// The original bound window function and SQL partition expressions survive
+/// specialization. The optional bound applies independently to each full key.
+#[derive(Clone, Debug)]
+pub struct LocalRowNumber {
+    pub partition_exprs: Vec<SortExpression>,
+    pub function: StaticWindowFunction,
+    pub output_columns: Vec<AnalyticOutputColumn>,
+    pub limit: Option<std::num::NonZeroU64>,
+}
+
 /// Closed local ordering operations. Only row-count TopN carries an offset.
 #[derive(Clone, Debug)]
 pub enum LocalSortMode {
     Full,
     Partitioned {
+        known_prefix: usize,
         partition_by: Vec<SortExpression>,
     },
     RowsTopN {
@@ -537,7 +554,7 @@ pub enum LocalSortMode {
 impl LocalSortMode {
     pub fn partition_by(&self) -> &[SortExpression] {
         match self {
-            Self::Partitioned { partition_by } | Self::PartitionTopN { partition_by, .. } => {
+            Self::Partitioned { partition_by, .. } | Self::PartitionTopN { partition_by, .. } => {
                 partition_by
             }
             Self::Full | Self::RowsTopN { .. } => &[],
@@ -2380,8 +2397,13 @@ fn validate_shape(
                 LocalSortMode::RowsTopN { limit, offset } => {
                     order_by.is_empty() || offset.checked_add(*limit).is_none()
                 }
-                LocalSortMode::Partitioned { partition_by }
-                | LocalSortMode::PartitionTopN { partition_by, .. } => partition_by.is_empty(),
+                LocalSortMode::Partitioned {
+                    partition_by,
+                    known_prefix,
+                } => {
+                    partition_by.is_empty() || *known_prefix >= partition_by.len() + order_by.len()
+                }
+                LocalSortMode::PartitionTopN { partition_by, .. } => partition_by.is_empty(),
             } =>
         {
             return Err(LocalProgramError::InvalidNodeShape.into());

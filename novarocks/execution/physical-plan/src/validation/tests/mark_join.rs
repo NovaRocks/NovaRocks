@@ -34,6 +34,7 @@ fn left_mark_broadcast_requires_complete_build_and_single_copy_probe() {
     .into_parts();
     let join = NodeId::new(3);
     let replicated = PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Broadcast,
         row_multiplicity: RowMultiplicity::Replicated,
         ordering: Box::default(),

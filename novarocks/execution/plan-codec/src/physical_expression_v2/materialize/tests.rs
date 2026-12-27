@@ -1015,6 +1015,7 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
     let node = p::NodeId::new(u32::MAX);
     let value = p::ValueId::new(u32::MAX);
     let properties = p::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: p::Distribution::Singleton,
         row_multiplicity: p::RowMultiplicity::SingleCopy,
         ordering: Box::new([]),

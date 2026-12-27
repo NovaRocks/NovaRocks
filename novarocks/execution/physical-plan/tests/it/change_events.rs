@@ -135,6 +135,7 @@ fn repeated_output() -> PackageResult {
             inputs: Box::from([INITIAL]),
             required_inputs: Box::from([passthrough_requirement(&properties)]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Unconstrained,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

@@ -696,6 +696,7 @@ fn sender_id_count_and_duplicate_root_sources_are_refused_with_ordinary_control_
 
 fn property(distribution: p::Distribution) -> p::PhysicalProperties {
     p::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution,
         row_multiplicity: p::RowMultiplicity::SingleCopy,
         ordering: Box::default(),

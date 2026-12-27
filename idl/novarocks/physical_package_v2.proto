@@ -504,6 +504,11 @@ enum WindowFrameExclusion {
   WINDOW_FRAME_EXCLUSION_TIES = 4;
 }
 message PhysicalProperties {
+  oneof local {
+    novarocks.physical_control_v2.Empty unknown = 4;
+    novarocks.physical_control_v2.Empty single = 5;
+    ValueIds hash = 6;
+  }
   Distribution distribution = 1;
   RowMultiplicity row_multiplicity = 2;
   repeated OrderingKey ordering = 3;
@@ -804,6 +809,15 @@ enum NestLoopJoinDistribution {
   NEST_LOOP_JOIN_DISTRIBUTION_SINGLETON = 1;
   NEST_LOOP_JOIN_DISTRIBUTION_BROADCAST_RIGHT = 2;
 }
+message LocalExchangeNode {
+  oneof action {
+    novarocks.physical_control_v2.Empty gather = 1;
+    ValueIds hash_to_lanes = 2;
+  }
+}
+message RowNumberNode {
+  optional uint64 limit = 1;
+}
 message SortNode {
   repeated SortExpression order_by = 1;
   SortMode mode = 2;
@@ -815,7 +829,10 @@ message SortMode {
     PartitionTopN partition_top_n = 3;
   }
 }
-message AnalyticSort { repeated SortExpression partition_by = 1; }
+message AnalyticSort {
+  repeated SortExpression partition_by = 1;
+  optional uint32 known_prefix = 2;
+}
 message PartitionTopN {
   repeated SortExpression partition_by = 1;
   uint64 limit = 2;

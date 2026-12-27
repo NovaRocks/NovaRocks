@@ -103,6 +103,7 @@ fn every_window_call_lowers_to_a_prepared_call_with_its_own_explicit_frame() {
     let ProgramNodeKind::Sort {
         mode:
             novarocks_local_program::LocalSortMode::Partitioned {
+                known_prefix: 0,
                 partition_by: sort_partition,
             },
         order_by: sort_order,

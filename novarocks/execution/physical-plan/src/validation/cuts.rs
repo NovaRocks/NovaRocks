@@ -24,6 +24,7 @@ pub(crate) fn inbound_cut_output_properties(
     cut: &crate::InboundFragmentCut,
 ) -> crate::PhysicalProperties {
     crate::PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: cut.partitioning.destination_output_distribution(),
         row_multiplicity: cut.partitioning.destination_multiplicity,
         ordering: Box::default(),

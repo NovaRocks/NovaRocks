@@ -188,6 +188,7 @@ fn el() -> ExpressionProjectionLimits {
 }
 fn properties() -> p::PhysicalProperties {
     p::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: p::Distribution::Singleton,
         row_multiplicity: p::RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -195,6 +196,7 @@ fn properties() -> p::PhysicalProperties {
 }
 fn wp(unconstrained: bool) -> wire::PhysicalProperties {
     wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution {
             kind: Some(if unconstrained {
                 wire::distribution::Kind::Unconstrained(Empty {})

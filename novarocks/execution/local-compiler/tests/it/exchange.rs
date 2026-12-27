@@ -1060,6 +1060,7 @@ fn full_outer_exchange_input_packages(
             )
             .unwrap();
         input_properties.push(PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: destination.clone(),
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),

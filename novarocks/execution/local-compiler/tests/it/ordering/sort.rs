@@ -193,6 +193,7 @@ fn analytic_sort_leads_with_its_partition_keys_and_binds_their_roots() {
         1,
         false,
         SortMode::Analytic {
+            known_prefix: 0,
             partition_by: Box::default(),
         },
         false,
@@ -201,9 +202,11 @@ fn analytic_sort_leads_with_its_partition_keys_and_binds_their_roots() {
     let sort = ProgramNodeId::new(1);
     let ProgramNodeKind::Sort {
         order_by,
-        mode: LocalSortMode::Partitioned {
-            partition_by: partition_exprs,
-        },
+        mode:
+            LocalSortMode::Partitioned {
+                known_prefix: 0,
+                partition_by: partition_exprs,
+            },
         ..
     } = program.graph().nodes()[sort.index()].kind()
     else {

@@ -63,7 +63,10 @@ fn finish_sort(
             );
             let partition_by = Box::from([sort_expr(partition_expression, NullOrdering::First)]);
             match fixture_mode {
-                SortFixtureMode::Analytic => SortMode::Analytic { partition_by },
+                SortFixtureMode::Analytic => SortMode::Analytic {
+                    partition_by,
+                    known_prefix: 0,
+                },
                 SortFixtureMode::PartitionTopN(limit) => SortMode::PartitionTopN {
                     partition_by,
                     limit,
@@ -87,6 +90,7 @@ fn finish_sort(
             inputs: Box::from([source]),
             required_inputs: Box::from([input_properties.clone()]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: input_properties.distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: output_ordering,
@@ -130,6 +134,7 @@ fn finish_topn(
             inputs: Box::from([source]),
             required_inputs: Box::from([input_properties.clone()]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: input_properties.distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::from([ordering(order, NullOrdering::Last)]),
@@ -196,6 +201,7 @@ fn finish_topn_reduction(
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: partial_distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -230,11 +236,13 @@ fn finish_topn_reduction(
             id: partial_topn,
             inputs: Box::from([partial_source]),
             required_inputs: Box::from([PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: partial_distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
             }]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: partial_distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::from([ordering(partial_value, NullOrdering::Last)]),
@@ -279,6 +287,7 @@ fn finish_topn_reduction(
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -313,11 +322,13 @@ fn finish_topn_reduction(
             id: final_topn,
             inputs: Box::from([final_source]),
             required_inputs: Box::from([PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
             }]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::from([ordering(final_value, NullOrdering::Last)]),

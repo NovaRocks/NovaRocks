@@ -165,6 +165,7 @@ fn finish_window(
         Box::from([sort_expr(order_expression.unwrap(), NullOrdering::Last)])
     };
     let input_properties = PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: distribution(distribution_kind, key),
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: if child_is_ordered {
@@ -177,6 +178,7 @@ fn finish_window(
         },
     };
     let required_properties = PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: input_properties.distribution.clone(),
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: if matches!(layout, WindowFixtureLayout::StrongerOrdering) {
@@ -534,6 +536,7 @@ fn table_function_preserves_ordering_prefix_and_drops_volatile_broadcast() {
     assert_eq!(
         fragment.nodes()[&fragment.root()].output_properties,
         PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: Distribution::Unconstrained,
             row_multiplicity: RowMultiplicity::Replicated,
             ordering: Box::default(),
@@ -606,11 +609,13 @@ fn finish_table_function_with_sink(
     };
     let output_properties = match distribution_kind {
         SourceDistribution::Hash(_) => PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: properties.distribution.clone(),
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::from([ordering(key, NullOrdering::First)]),
         },
         SourceDistribution::Broadcast if volatile => PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: Distribution::Unconstrained,
             row_multiplicity: RowMultiplicity::Replicated,
             ordering: Box::default(),

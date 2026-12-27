@@ -121,6 +121,7 @@ fn prefixes(input: &FragmentPackageInput, succeeds: bool, all: bool) {
 }
 fn broadcast() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Broadcast,
         row_multiplicity: RowMultiplicity::Replicated,
         ordering: Box::default(),
@@ -128,6 +129,7 @@ fn broadcast() -> PhysicalProperties {
 }
 fn unconstrained(multiplicity: RowMultiplicity) -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Unconstrained,
         row_multiplicity: multiplicity,
         ordering: Box::default(),
@@ -258,6 +260,7 @@ fn owned_finalization_exchange_cut_anchors_new_snapshot_and_remains_unchanged() 
     assert_eq!(
         package.fragment().nodes()[&NodeId::new(u32::MAX)].output_properties,
         PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: Distribution::RoundRobin,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default()

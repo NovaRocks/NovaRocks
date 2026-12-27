@@ -306,6 +306,7 @@ fn ordinary_writer_does_not_require_the_hash_layout_of_a_grouped_source() {
     assert_eq!(
         writer.required_inputs.as_ref(),
         &[PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: Distribution::Unconstrained,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),

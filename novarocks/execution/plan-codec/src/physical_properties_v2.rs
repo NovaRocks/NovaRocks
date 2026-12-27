@@ -360,6 +360,10 @@ fn properties_encode_numerical_facts_core(
     source: usize,
     arithmetic: Arithmetic,
 ) -> Result<PhysicalPropertyProjectionFacts, Error> {
+    let local_len = input.local.keys().len();
+    if matches!(&input.local, physical::LocalLayout::Hash(_)) && local_len == 0 {
+        return Err(invalid("local hash is empty"));
+    }
     let keys = match &input.distribution {
         physical::Distribution::Hash { keys, .. }
         | physical::Distribution::ConditionalKey { keys, .. }
@@ -377,7 +381,7 @@ fn properties_encode_numerical_facts_core(
     );
     let references = arithmetic.add(
         arithmetic.add(
-            keys.len(),
+            arithmetic.add(keys.len(), local_len)?,
             conditional_physical_reference(&input.distribution),
         )?,
         input.ordering.len(),
@@ -387,20 +391,20 @@ fn properties_encode_numerical_facts_core(
         arithmetic.add(
             size_of::<physical::PhysicalProperties>(),
             arithmetic.add(
-                arithmetic.bytes::<physical::ValueId>(keys.len())?,
+                arithmetic.bytes::<physical::ValueId>(arithmetic.add(keys.len(), local_len)?)?,
                 arithmetic.bytes::<physical::OrderingKey>(input.ordering.len())?,
             )?,
         )?,
     )?;
     let requested = arithmetic.add(
         arithmetic.add(
-            arithmetic.bytes::<u32>(keys.len())?,
+            arithmetic.bytes::<u32>(arithmetic.add(keys.len(), local_len)?)?,
             arithmetic.bytes::<wire::OrderingKey>(input.ordering.len())?,
         )?,
         if keyed { 64 } else { 0 },
     )?;
     let requests = arithmetic.add(
-        usize::from(!keys.is_empty()),
+        usize::from(!keys.is_empty()) + usize::from(local_len != 0),
         arithmetic.add(
             usize::from(!input.ordering.is_empty()),
             if keyed { 2 } else { 0 },
@@ -499,6 +503,19 @@ pub(crate) fn encode_observed(
 ) -> Result<(wire::PhysicalProperties, PhysicalPropertyProjectionFacts), Error> {
     let facts = preflight_encode_observed(input, source, limits, work)?;
     let distribution = emit_distribution_observed(&input.distribution, work)?;
+    use wire::physical_properties::Local;
+    let local = Some(match &input.local {
+        physical::LocalLayout::Unknown => Local::Unknown(Empty {}),
+        physical::LocalLayout::Single => Local::Single(Empty {}),
+        physical::LocalLayout::Hash(keys) => {
+            let mut value_ids = reserve(keys.len(), work)?;
+            for key in keys {
+                value_ids.push(key.get());
+                work.step()?;
+            }
+            Local::Hash(wire::ValueIds { value_ids })
+        }
+    });
     let mut ordering = reserve(input.ordering.len(), work)?;
     for key in &input.ordering {
         ordering.push(wire::OrderingKey {
@@ -510,6 +527,7 @@ pub(crate) fn encode_observed(
     }
     Ok((
         wire::PhysicalProperties {
+            local,
             distribution: Some(distribution),
             row_multiplicity: encode_multiplicity(input.row_multiplicity),
             ordering,
@@ -763,13 +781,30 @@ fn properties_decode_numerical_facts_core(
     source: usize,
     arithmetic: Arithmetic,
 ) -> Result<PhysicalPropertyProjectionFacts, Error> {
+    let local = match input.local.as_ref() {
+        Some(wire::physical_properties::Local::Hash(hash)) if !hash.value_ids.is_empty() => {
+            Some(&hash.value_ids)
+        }
+        Some(wire::physical_properties::Local::Hash(_)) => {
+            return Err(invalid("local hash is empty"));
+        }
+        Some(
+            wire::physical_properties::Local::Unknown(_)
+            | wire::physical_properties::Local::Single(_),
+        ) => None,
+        None => return Err(invalid("physical property local layout is absent")),
+    };
+    let local_len = local.map_or(0, Vec::len);
     let (keys, extra_source) = decode_source_core(input, arithmetic)?;
     floor(
         source,
         arithmetic.add(
             size_of::<wire::PhysicalProperties>(),
             arithmetic.add(
-                extra_source,
+                arithmetic.add(
+                    extra_source,
+                    arithmetic.bytes::<u32>(local.map_or(0, Vec::capacity))?,
+                )?,
                 arithmetic.bytes::<wire::OrderingKey>(input.ordering.capacity())?,
             )?,
         )?,
@@ -778,14 +813,14 @@ fn properties_decode_numerical_facts_core(
     // and their coexistence even when the library actually reuses backing.
     let requested = arithmetic.mul(
         arithmetic.add(
-            arithmetic.bytes::<physical::ValueId>(keys.len())?,
+            arithmetic.bytes::<physical::ValueId>(arithmetic.add(keys.len(), local_len)?)?,
             arithmetic.bytes::<physical::OrderingKey>(input.ordering.len())?,
         )?,
         2,
     )?;
     let requests = arithmetic.mul(
         arithmetic.add(
-            usize::from(!keys.is_empty()),
+            usize::from(!keys.is_empty()) + usize::from(local_len != 0),
             usize::from(!input.ordering.is_empty()),
         )?,
         2,
@@ -793,7 +828,7 @@ fn properties_decode_numerical_facts_core(
     numerical_facts_core(
         arithmetic.add(
             arithmetic.add(
-                keys.len(),
+                arithmetic.add(keys.len(), local_len)?,
                 conditional_wire_reference(
                     input
                         .distribution
@@ -895,6 +930,23 @@ pub(crate) fn decode_observed(
     let facts = preflight_decode_observed(input, source, limits, work)?;
     let (keys, header, row_multiplicity) = decode_property_header_observed(input, work)?;
     let distribution = materialize_distribution_observed(keys, header, work)?;
+    use wire::physical_properties::Local;
+    let local = match input
+        .local
+        .as_ref()
+        .ok_or_else(|| invalid("local layout is absent"))?
+    {
+        Local::Unknown(_) => physical::LocalLayout::Unknown,
+        Local::Single(_) => physical::LocalLayout::Single,
+        Local::Hash(hash) => {
+            let mut keys = reserve(hash.value_ids.len(), work)?;
+            for key in &hash.value_ids {
+                keys.push(physical::ValueId::new(*key));
+                work.step()?;
+            }
+            physical::LocalLayout::Hash(boxed(keys, work)?)
+        }
+    };
     let mut ordering = reserve(input.ordering.len(), work)?;
     for key in &input.ordering {
         ordering.push(physical::OrderingKey {
@@ -910,6 +962,7 @@ pub(crate) fn decode_observed(
     let ordering = boxed(ordering, work)?;
     Ok((
         physical::PhysicalProperties {
+            local,
             distribution,
             row_multiplicity,
             ordering,

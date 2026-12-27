@@ -43,6 +43,7 @@ fn ty() -> ValueType {
 }
 fn properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -351,6 +352,7 @@ fn sort_order_and_both_partition_modes_keep_original_port_and_field_order() {
     );
     for mode in [
         SortMode::Analytic {
+            known_prefix: 0,
             partition_by: Box::new([key(2), key(7)]),
         },
         SortMode::PartitionTopN {

@@ -41,21 +41,7 @@ pub(crate) fn select_fragment_pipeline_dop(
         .ok_or_else(|| {
             "query pipeline DOP must be positive before fragment submission".to_owned()
         })?;
-    if domain.min == 0 || domain.max < domain.min {
-        return Err("fragment pipeline DOP domain is invalid".to_owned());
-    }
-    let capped = requested.min(domain.max);
-    let selected = if domain.requires_power_of_two {
-        1_u32 << capped.ilog2()
-    } else {
-        capped
-    };
-    if selected < domain.min {
-        return Err(format!(
-            "fragment pipeline DOP domain {}..={} cannot satisfy requested DOP {requested}",
-            domain.min, domain.max
-        ));
-    }
+    let selected = domain.select(requested)?;
     i32::try_from(selected)
         .map_err(|_| "selected fragment pipeline DOP exceeds wire width".to_owned())
 }

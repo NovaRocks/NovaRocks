@@ -315,6 +315,7 @@ impl ContractLoweringVisitor<'_> {
             });
         }
         let properties = PhysicalProperties {
+            local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: child.properties.distribution.clone(),
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: ordering.into_boxed_slice(),
@@ -323,6 +324,7 @@ impl ContractLoweringVisitor<'_> {
             id: node,
             inputs: Box::from([child.node]),
             required_inputs: Box::from([PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: child.properties.distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

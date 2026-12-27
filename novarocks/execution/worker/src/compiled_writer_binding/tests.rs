@@ -301,6 +301,7 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
     const EDGE: EdgeId = EdgeId::new(3);
     let int64 = || ValueType::new(DataType::Int64, false);
     let property = |distribution| PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

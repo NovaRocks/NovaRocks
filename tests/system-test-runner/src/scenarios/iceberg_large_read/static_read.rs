@@ -391,6 +391,7 @@ fn package(read: FrozenConnectorRead) -> Result<bytes::Bytes> {
                     })
                     .collect(),
                 provided_properties: PhysicalProperties {
+                    local: novarocks_physical_plan::LocalLayout::Unknown,
                     distribution: Distribution::Unconstrained,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),

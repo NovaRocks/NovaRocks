@@ -350,6 +350,7 @@ fn add_table_function(
             inputs: Box::from([input]),
             required_inputs: Box::from([passthrough_requirement(&input_properties)]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity: input_properties.row_multiplicity,
                 ordering: ordering.into_boxed_slice(),

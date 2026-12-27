@@ -54,6 +54,7 @@ fn limits() -> PhysicalPropertyProjectionLimits {
 }
 fn properties(distribution: physical::Distribution) -> physical::PhysicalProperties {
     physical::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution,
         row_multiplicity: physical::RowMultiplicity::Replicated,
         ordering: vec![
@@ -119,6 +120,7 @@ fn bucket() -> physical::PhysicalProperties {
 fn expected(kind: wire::distribution::Kind) -> wire::PhysicalProperties {
     // Independent published wire values, including repeated output keys.
     wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution { kind: Some(kind) }),
         row_multiplicity: 2,
         ordering: vec![
@@ -207,11 +209,13 @@ fn complete_properties_all_distributions_have_independent_expected_wire_and_exac
         assert_eq!(decoded, source);
     }
     let source = physical::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: physical::Distribution::Singleton,
         row_multiplicity: physical::RowMultiplicity::SingleCopy,
         ordering: Box::new([]),
     };
     let expected = wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution {
             kind: Some(wire::distribution::Kind::Singleton(Empty {})),
         }),
@@ -976,4 +980,37 @@ fn ordering_repeated_value_keeps_every_direction_and_null_position() {
     let (decoded, _) =
         decode_physical_properties(&expected, SOURCE, limits(), &Control::default()).unwrap();
     assert_eq!(decoded, source);
+}
+
+#[test]
+fn local_layout_is_required_and_preserves_the_hash_argument_sequence() {
+    use wire::physical_properties::Local;
+    let mut source = hash();
+    source.local = physical::LocalLayout::Hash(Box::new([
+        physical::ValueId::new(7),
+        physical::ValueId::new(3),
+    ]));
+    let (mut packet, _) =
+        encode_physical_properties(&source, SOURCE, limits(), &Control::default()).unwrap();
+    assert_eq!(
+        packet.local,
+        Some(Local::Hash(wire::ValueIds {
+            value_ids: vec![7, 3]
+        }))
+    );
+    assert_eq!(
+        decode_physical_properties(&packet, SOURCE, limits(), &Control::default())
+            .unwrap()
+            .0,
+        source
+    );
+    for bad in [
+        None,
+        Some(Local::Hash(wire::ValueIds { value_ids: vec![] })),
+    ] {
+        packet.local = bad;
+        assert!(
+            decode_physical_properties(&packet, SOURCE, limits(), &Control::default()).is_err()
+        );
+    }
 }

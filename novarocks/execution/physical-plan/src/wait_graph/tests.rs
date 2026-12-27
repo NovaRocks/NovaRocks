@@ -60,6 +60,7 @@ fn content_apply_target_input_waits_for_weighted_input_completion() {
 
 fn properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

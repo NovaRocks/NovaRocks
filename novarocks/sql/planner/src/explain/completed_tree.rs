@@ -1402,7 +1402,7 @@ impl TreeContext<'_> {
             NodeKind::Sort { order_by, mode } => {
                 let partitions = match mode {
                     novarocks_physical_plan::SortMode::Global => &[][..],
-                    novarocks_physical_plan::SortMode::Analytic { partition_by }
+                    novarocks_physical_plan::SortMode::Analytic { partition_by, .. }
                     | novarocks_physical_plan::SortMode::PartitionTopN { partition_by, .. } => {
                         partition_by.as_ref()
                     }

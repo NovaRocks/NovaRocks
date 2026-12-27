@@ -91,3 +91,31 @@ fn fragment_pipeline_dop_obeys_the_frozen_domain_without_changing_query_options(
     );
     assert!(instance::select_fragment_pipeline_dop(single_reader, 0).is_err());
 }
+
+#[test]
+fn fragment_submission_stays_in_the_planned_width_class() {
+    use novarocks_physical_plan::{PipelineDopDomain, PipelineWidth};
+
+    let allowed = PipelineDopDomain {
+        min: 1,
+        max: 4,
+        requires_power_of_two: true,
+    };
+    let (one, serial) = allowed.freeze_width(1).unwrap();
+    let (many, parallel) = allowed.freeze_width(4).unwrap();
+    assert_eq!(one, PipelineWidth::One);
+    assert_eq!(many, PipelineWidth::Many);
+    assert_eq!(
+        instance::select_fragment_pipeline_dop(serial, 4).unwrap(),
+        1
+    );
+    assert_eq!(
+        instance::select_fragment_pipeline_dop(parallel, 4).unwrap(),
+        4
+    );
+    assert_eq!(
+        instance::select_fragment_pipeline_dop(parallel, 3).unwrap(),
+        2
+    );
+    assert!(instance::select_fragment_pipeline_dop(parallel, 1).is_err());
+}

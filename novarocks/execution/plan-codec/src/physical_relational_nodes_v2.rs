@@ -233,14 +233,18 @@ fn decode_set_kind(
 fn physical_partitions(mode: &p::SortMode) -> &[p::SortExpr] {
     match mode {
         p::SortMode::Global => &[],
-        p::SortMode::Analytic { partition_by }
+        p::SortMode::Analytic { partition_by, .. }
         | p::SortMode::PartitionTopN { partition_by, .. } => partition_by,
     }
 }
 fn wire_partitions(mode: &wire::SortMode) -> Result<&[wire::SortExpression], Error> {
     match mode.kind.as_ref() {
         Some(wire::sort_mode::Kind::Global(_)) => Ok(&[]),
-        Some(wire::sort_mode::Kind::Analytic(v)) => Ok(&v.partition_by),
+        Some(wire::sort_mode::Kind::Analytic(v)) => {
+            v.known_prefix
+                .ok_or_else(|| invalid("analytic prefix is absent"))?;
+            Ok(&v.partition_by)
+        }
         Some(wire::sort_mode::Kind::PartitionTopN(v)) => Ok(&v.partition_by),
         None => Err(invalid("relational sort mode kind is absent")),
     }
@@ -1259,11 +1263,13 @@ fn encode_sort_mode(
 ) -> Result<wire::SortMode, Error> {
     let kind = match mode {
         p::SortMode::Global => wire::sort_mode::Kind::Global(Empty {}),
-        p::SortMode::Analytic { partition_by } => {
-            wire::sort_mode::Kind::Analytic(wire::AnalyticSort {
-                partition_by: encode_sorts(partition_by, w)?,
-            })
-        }
+        p::SortMode::Analytic {
+            partition_by,
+            known_prefix,
+        } => wire::sort_mode::Kind::Analytic(wire::AnalyticSort {
+            known_prefix: Some(*known_prefix),
+            partition_by: encode_sorts(partition_by, w)?,
+        }),
         p::SortMode::PartitionTopN {
             partition_by,
             limit,
@@ -1284,6 +1290,9 @@ fn decode_sort_mode(
     let output = match mode.kind.as_ref() {
         Some(wire::sort_mode::Kind::Global(_)) => p::SortMode::Global,
         Some(wire::sort_mode::Kind::Analytic(v)) => p::SortMode::Analytic {
+            known_prefix: v
+                .known_prefix
+                .ok_or_else(|| invalid("analytic prefix is absent"))?,
             partition_by: decode_sorts(&v.partition_by, w)?,
         },
         Some(wire::sort_mode::Kind::PartitionTopN(v)) => p::SortMode::PartitionTopN {
