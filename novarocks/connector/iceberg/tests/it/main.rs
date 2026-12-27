@@ -40,6 +40,7 @@ use novarocks_iceberg::typed_read::{
 use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
 
 mod absorption;
+mod catalog_config;
 mod deployment_config_redaction;
 mod table_changes;
 mod temporal_projection;

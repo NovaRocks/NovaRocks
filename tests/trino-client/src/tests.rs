@@ -938,6 +938,30 @@ fn unsupported_signatures_are_rejected_even_for_null_cells() {
     }
 }
 #[test]
+fn color_preserves_system_names_and_rgb_text_for_values_and_map_keys() {
+    let color = sig(r#"{"rawType":"color"}"#);
+    for text in ["black", "white", "red", "#000000", "#ff0000"] {
+        assert_eq!(
+            cell(&color, &serde_json::to_string(text).unwrap()),
+            TrinoValue::Text(text.into())
+        );
+    }
+    for invalid in [r#""RED""#, r##""#abc""##, r##""#FF0000""##, "-2"] {
+        assert!(decode_value(&color, &RawValue::from_string(invalid.into()).unwrap()).is_err());
+    }
+    let map = sig(
+        r#"{"rawType":"map","arguments":[{"kind":"TYPE","value":{"rawType":"color"}},{"kind":"TYPE","value":{"rawType":"bigint"}}]}"#,
+    );
+    assert_eq!(
+        cell(&map, r##"{"red":2,"#ff0000":1}"##),
+        TrinoValue::Map(vec![
+            (TrinoValue::Text("red".into()), TrinoValue::Integer(2)),
+            (TrinoValue::Text("#ff0000".into()), TrinoValue::Integer(1)),
+        ])
+    );
+}
+
+#[test]
 fn uuid_wire_values_require_the_exact_signature_and_canonical_text() {
     let uuid = sig(r#"{"rawType":"uuid"}"#);
     let canonical = "f24f9b64-81fa-49d1-b74e-8c09a6e31c56";

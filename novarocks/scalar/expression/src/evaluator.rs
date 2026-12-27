@@ -36,7 +36,7 @@ use arrow::{
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_functions::{
     EvaluatedArgument, FunctionArgumentType, KernelDiagnostic, KernelEvaluationControl,
-    KernelFailure, PreparedPureKernel, RowDataError, ScalarInvocationScope,
+    KernelFailure, PreparedPureKernel, RegexpPhase, RowDataError, ScalarInvocationScope,
     ScopedExpressionEffects, SelectedValues, Selection, validate_evaluated_argument_observed,
     validate_required_input_rows_observed, visit_selected_nulls,
 };
@@ -135,22 +135,22 @@ impl KernelEvaluationControl for ObservedControl<'_> {
         result
     }
     #[cfg(novarocks_dev_controls)]
-    fn before_regexp_search_flush(&self, offset: usize) -> bool {
-        self.original.before_regexp_search_flush(offset)
+    fn before_regexp_flush(&self, phase: RegexpPhase, offset: usize) -> bool {
+        self.original.before_regexp_flush(phase, offset)
     }
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
-        self.original.regexp_search_flush_refused(offset, pending);
+    fn regexp_flush_refused(&self, phase: RegexpPhase, offset: usize, pending: u32) {
+        self.original.regexp_flush_refused(phase, offset, pending);
     }
-    fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
-        let result = self.original.regexp_search_progress(offset);
+    fn regexp_progress(&self, phase: RegexpPhase, offset: usize) -> Result<(), KernelFailure> {
+        let result = self.original.regexp_progress(phase, offset);
         if result.is_err() {
             self.refused.store(true, Ordering::Relaxed);
         }
         result
     }
-    fn regexp_search_stopped(&self, offset: usize) {
-        self.original.regexp_search_stopped(offset);
+    fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
+        self.original.regexp_stopped(phase, offset);
     }
 }
 struct Work<'a, 'scope, R = std::convert::Infallible> {

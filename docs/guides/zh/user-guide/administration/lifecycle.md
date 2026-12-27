@@ -98,12 +98,70 @@ worker 收到请求后依次做以下几件事。
 | worker 日志中的 `graceful shutdown` 各行 | 当前处于哪个阶段，以及开始等待时的活动执行数 |
 | 进程退出码为 0 | 停机流程正常完成，仍需检查有无 `NOVAROCKS_ROLE_FINAL_TIMEOUT` |
 
+## 在加密部署中替换节点
+
+以下操作会让一台 BE 退出。先在[四台主机](../deployment/linux-cluster.md#启动并逐台检查)逐台核对指标，`monitor` 读取应为 200，只有写权限的 `ops` 读取为 403。确认剩余两台仍合格、能访问所需 catalog 且满足查询所需节点数。需要观察在途工作时，先让目标实际承接一条长查询，记下查询 ID、当前进程 UUID 和直接管理地址。
+
+在受保护的管理终端分别使用读、写账号。用当前 CA 和真实节点 DNS，先核对 `orders-be3` 对应的进程，再确认下线。`curl` 会提示输入对应用户的密码。
+
+```bash
+set -euo pipefail
+CA="$PWD/ca.pem"
+FE=https://orders-fe.example.org:8443
+BE=https://orders-be3.example.org:8443
+node_members() {
+  curl --noproxy '*' -fsS --cacert "$CA" -u monitor "$FE/novarocks/v1/workers" |
+    jq '.workers[] | {node_id,process_id,endpoint,control_endpoint,eligible}'
+}
+node_members
+curl --noproxy '*' -fsS --cacert "$CA" "$BE/v1/info/state"
+read -rp 'Verified target and process UUID. Type orders-be3 to stop: ' target
+test "$target" = orders-be3
+code=$(curl --noproxy '*' -sS --cacert "$CA" -u ops -o /dev/null -w '%{http_code}' \
+  -X PUT -H 'Content-Type: application/json' --data '"SHUTTING_DOWN"' "$BE/v1/info/state")
+printf 'PUT %s\n' "$code"
+test "$code" = 200
+curl --noproxy '*' -fsS --cacert "$CA" "$BE/v1/info/state"
+curl --noproxy '*' -fsS --cacert "$CA" "$BE/v1/info" | jq .
+node_members
+```
+
+**请求没有预期 UUID 参数。** 地址一旦被复用，请求会作用于收到它的新进程。操作前核实成员映射，操作后核对节点操作日志中的用户和进程 UUID。超时或连接中断时先复查进程和状态，切勿对已换进程的地址盲目重试。
+
+| 观察 | 处理 |
+|---|---|
+| 401 或 403 | 核对该节点认证和 `system_information` 写授权。`monitor` 只读，默认策略也拒绝写。核对拒绝后状态未变 |
+| 503 或 500 | 获授权但节点未就绪返回 503，先查启动。向 FE 请求下线返回 500，维护 FE 请按上文使用 SIGTERM |
+| 200 | 两个公开 GET 应体现同一下线状态。重复下线也返回 200，不重置计时。下线后尝试 `ACTIVE` 或 `DRAINING` 返回 400 |
+| FE 已观察到下线 | 目标 `eligible=false`，另有系统表权限的管理员可在 `system.runtime.nodes` 核对 `shutting_down`。新放置应只到另外两台。跟踪原查询到终页、核对完整结果，并单独验证剩余节点仍能读表 |
+
+`shutdown.grace-period` 在 FE 不生效。等待上文的两段宽限及中间的实际工作完成，不要在等待中发 SIGTERM。使用 Trino chart 风格的停机脚本也要提供获授权的请求身份，采用上面的 Content-Type 和 JSON 字符串，检查 HTTP 状态后继续等待原进程退出。脚本在调度平台上需要独立配置凭据、CA、客户端工具和足够的终止时间。若必须提前终止，SIGTERM 会立即转入常规停机，在途工作可能失败。
+
+在目标主机的原终端等待退出。`status` 返回 3 表示已经没有活动实例，其他非零值需要排查。避免在此期间由编排器自动拉起替代进程。
+
+```bash
+while true; do
+  rc=0
+  "$L" status --etc-dir "$ETC" || rc=$?
+  case "$rc" in
+    0) sleep 2 ;;
+    3) break ;;
+    *) exit "$rc" ;;
+  esac
+done
+tail -n 30 "$NR_DATA_DIR/var/log/launcher.log"
+```
+
+从进程监督者确认原进程实际退出、退出码为 0 且日志无 `NOVAROCKS_ROLE_FINAL_TIMEOUT`，再复用地址。按原角色配置重新预览、启动，确认新 UUID、公开状态 `ACTIVE`、三台节点均已核实且可放置，再读一次真实表。整组升级还须先核对[旧集群查询已结束](disposable-frontend.md#用-gateway-23-核对蓝绿切换)。
+
+限制能直达管理端口的来源。`management.user` 优先用于 HTTP，另设 `management.user.https-enabled=true` 才用于 HTTPS。显式请求其他用户名仍须获准冒充，否则返回 403。给固定身份授予写权限或允许 HTTP 自报特权账号，可能让任意可达者无需密码就能下线节点。受保护部署不授予固定身份写权限。
+
 ## 升级集群
 
 以下是依据进程排空和版本准入规则整理的操作顺序。单机启停演练只覆盖同版本进程。切流、强杀恢复与整组跨版本升级需在目标网络、网关及存储环境独立验证。先保存旧程序和各角色的目录，准备可回切的旧入口。新集群验证失败时保留旧路由。发生写入时，先核对[原操作的实际结果](queries.md#单次执行与重提)。
 
 - 整组重启。先停用当前部署的新查询入口并等待已有查询完成，再停止 coordinator 和 worker。用同一新版本启动所有角色，等待 coordinator 的 `/cluster-readyz` 返回 200，并核对预期 worker 都已可调度，然后恢复客户端路由。
-- 外部蓝绿。新旧部署各用独立发现端点和部署共享秘密。先等待新集群 `/cluster-readyz` 返回 200 并核对预期 worker，再在负载均衡器或 Trino Gateway 激活新集群，确认已健康且可路由。随后停用旧集群的新查询路由，让已提交查询的后续请求按 query id 回到原 coordinator。确认原部署排队与运行查询归零后关停。详见[蓝绿排空](disposable-frontend.md#probes-与蓝绿-drain)。
+- 外部蓝绿。新旧部署各用独立发现端点和部署共享秘密。先等待新集群 `/cluster-readyz` 返回 200 并核对预期 worker，再在负载均衡器或 Trino Gateway 激活新集群，确认已健康且可路由。随后停用旧集群的新查询路由，让已提交查询的后续请求按 query id 回到原 coordinator。核对新一轮有效监控和原查询完成后关停。详见[蓝绿排空](disposable-frontend.md#probes-与蓝绿-drain)。
 
 ## 退出码是 0，还需要看什么
 

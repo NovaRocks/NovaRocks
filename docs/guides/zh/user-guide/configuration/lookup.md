@@ -36,6 +36,7 @@ under the License.
 | Iceberg 增量刷新 | `catalog/lake.properties` 中 `iceberg.incremental-refresh-enabled` | `lake.incremental_refresh_enabled` |
 | 每个写入器可处理的分区数 | `iceberg.max-partitions-per-writer` | `lake.max_partitions_per_writer` |
 | Parquet 读取批次行数、大小和页索引 | `parquet.max-read-block-row-count`、`parquet.max-read-block-size`、`parquet.use-column-index` | `lake.parquet_max_read_block_row_count`、`lake.parquet_max_read_block_size`、`lake.parquet_use_column_index` |
+| Iceberg 物化视图刷新后过期 | `iceberg.materialized-views.refresh-snapshot-retention-period`、`iceberg.materialized-views.refresh-max-snapshots-to-expire` | 无 |
 | 维护最小保留期 | `iceberg.expire-snapshots.min-retention`、`iceberg.remove-orphan-files.min-retention` | `lake.expire_snapshots_min_retention`、`lake.remove_orphan_files_min_retention` |
 
 表中的 lake 换成实际 Catalog 名。会话值只对携带它的请求生效。调整维护保留期前要检查正在写入的文件、其他引擎和历史查询，详见[维护](../connectors/iceberg/maintenance.md)。

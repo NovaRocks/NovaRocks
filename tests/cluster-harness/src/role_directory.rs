@@ -229,7 +229,9 @@ impl RoleDirectoryInput<'_> {
             Some(&http.to_string()),
         )?;
 
-        if let crate::PrimaryFixture::BearerHttps { dual, .. } = profile {
+        if let crate::PrimaryFixture::BearerHttps { dual, .. }
+        | crate::PrimaryFixture::PasswordHttps { dual, .. } = profile
+        {
             set(
                 &root,
                 &RoleFile::Config,
@@ -820,6 +822,43 @@ mod tests {
                     .unwrap_err();
                 assert!(error.to_string().contains("reserved"));
             }
+        }
+    }
+
+    #[test]
+    fn protected_dual_listener_reloads_monitor_password() {
+        use crate::{PrimaryFixture, primary::management_request};
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("monitor");
+        let fixture =
+            RpcTrustFixture::automatic_encoded_ip().with_primary(PrimaryFixture::PasswordHttps {
+                user: "monitor".into(),
+                password_file: path.clone(),
+                dual: true,
+            });
+        let trust = PreparedRpcTrustFixture::prepare(fixture, work.path()).unwrap();
+        for value in ["first", "second"] {
+            fs::write(&path, value).unwrap();
+            let probe = management_request(
+                Some(&trust),
+                "127.0.0.1",
+                8001,
+                "/metrics",
+                std::time::Duration::from_secs(1),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+            let expected = reqwest::blocking::Client::new()
+                .get("https://localhost")
+                .basic_auth("monitor", Some(value))
+                .build()
+                .unwrap();
+            assert_eq!(probe.url().scheme(), "https");
+            assert_eq!(
+                probe.headers()["authorization"],
+                expected.headers()["authorization"]
+            );
         }
     }
 

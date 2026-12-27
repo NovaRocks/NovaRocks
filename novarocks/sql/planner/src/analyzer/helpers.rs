@@ -57,6 +57,7 @@ pub(crate) fn sql_logical_projection(
         V::QDigestDouble => Some(S::QDigestDouble),
         V::TDigest => Some(S::TDigest),
         V::SetDigest => Some(S::SetDigest),
+        V::Color => Some(S::Color),
         V::Physical => None,
     }
 }

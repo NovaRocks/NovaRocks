@@ -1,0 +1,50 @@
+-- query 1
+-- types	color	color	color	color	boolean	array(color)
+named	expanded	mixed	upper_name	same	palette
+red	#ff0000	#ff0000	white	false	["black","#000000",null]
+
+-- query 2
+-- types	color	color	color	color
+middle	degenerate	clamped	descending
+#00ff00	#000000	#112233	#00ff00
+
+-- query 3
+-- types	varchar	varchar	varchar	varchar	varchar
+text_type	integer_type	float_type	bool_type	wide_type
+varchar(16)	varchar(35)	varchar(41)	varchar(16)	varchar
+
+-- query 4
+-- types	varchar	varchar	varchar	varchar	varchar	varchar
+unicode_text	negative	exponent	negative_zero	yes_mark	no_mark
+1B5B33383B353B3139366DE4BDA01B5B306D	1B5B33383B353B376D2D381B5B306D	1B5B33383B353B316D312E3045371B5B306D	1B5B33383B353B316D2D302E301B5B306D	1B5B33383B353B326DE29C931B5B306D	1B5B33383B353B316DE29C971B5B306D
+
+-- query 5
+-- types	color	color	color	varchar(16)	color
+invalid_color	invalid_channel	invalid_endpoint	missing	unknown_text
+NULL	NULL	NULL	NULL	NULL
+
+-- query 6
+-- types	bigint	boolean
+colors	same_color
+2	true
+
+-- query 7
+-- types	bigint	bigint	map(color, bigint)	varchar
+colors	palettes	frequencies	signed_checksum
+2	2	{"#ff0000":1,"red":2}	FECC76B20073D1BF
+
+-- query 18
+-- types	color	varchar	bigint
+shade	ansi	n
+#ff0000	1B5B33383B353B3139366D781B5B306D	4100
+red	1B5B33383B353B316D781B5B306D	8200
+
+-- query 19
+-- types	bigint	bigint	map(color, bigint)
+colors	palettes	frequencies
+2	2	{"#ff0000":4100,"red":8200}
+
+-- query 20
+-- types	bigint	map(bigint, smallint)	boolean
+n	hits	matches_bigint
+2	{"5130709641254664428":1,"8713132775609512186":2}	true

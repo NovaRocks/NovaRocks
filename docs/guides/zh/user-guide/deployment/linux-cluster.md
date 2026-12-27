@@ -23,6 +23,8 @@ under the License.
 
 适用于四台独立的 Ubuntu 24.04 x86_64 主机。用同一份程序启动 1 个 coordinator（FE）和 3 个 worker（BE）。无需准备试用目录。先建隔离的验证网络，再接入已有 REST Catalog 和 S3 兼容存储。下文的明文端口和客户端自报用户仅限受信实验网，不能暴露到公共网络。
 
+构建和安装后选一条路径。接入业务端使用[四台主机启用密码与加密](#四台主机启用密码与加密)，需要已有的湖与证书。只打算在隔离网络先做无湖实验，跳到[分别生成四份角色目录](#分别生成四份角色目录)。两条路径不要在同一目录叠加。
+
 ## 主机和通信方向
 
 用实际值替换整页地址，包括发现地址。例中的主机名供运维辨认，内部通信直接用可路由的 IP。需要 DNS 时，在所有节点双向验证名称解析、路由和证书中的主机名。
@@ -72,15 +74,16 @@ BIN="$PWD/target/release/novarocks"
 "$BIN" --build-info
 OUT=$(mktemp -d)
 tools/package-server.sh --binary "$BIN" --output "$OUT/server.tar.gz"
-(cd "$OUT" && sha256sum server.tar.gz >server.sha256)
+tar -C docs/guides/zh/user-guide/security -czf "$OUT/security-example.tar.gz" security-example
+(cd "$OUT" && sha256sum server.tar.gz security-example.tar.gz >server.sha256)
 ```
 
-保存构建提交、校验值与 `node_version`。分发账户须已获四台机器的 SSH 和安装权限。用已核实的 SSH 目标，遇到主机密钥变化先停止。以下向每台机器家目录中的全新子目录传包，已有同名目录则先换名。
+程序包只提供程序，第二个包单独取自同一提交的 `docs/guides/zh/user-guide/security/security-example/`。保存构建提交、校验值与 `node_version`。分发账户须已获四台机器的 SSH 和安装权限。用已核实的 SSH 目标，遇到主机密钥变化先停止。以下向每台机器家目录中的全新子目录传包，已有同名目录则先换名。
 
 ```bash
 for h in 10.0.0.10 10.0.0.11 10.0.0.12 10.0.0.13; do
   ssh "$h" 'umask 077; mkdir nr-install'
-  scp "$OUT/server.tar.gz" "$OUT/server.sha256" "$h:nr-install/"
+  scp "$OUT/server.tar.gz" "$OUT/security-example.tar.gz" "$OUT/server.sha256" "$h:nr-install/"
 done
 ```
 
@@ -98,8 +101,211 @@ sudo mkdir /opt/novarocks
 sudo tar -xzf server.tar.gz --no-same-owner -C /opt/novarocks
 sudo install -d -m 0700 -o novarocks -g novarocks /etc/novarocks /var/lib/novarocks
 sudo -u novarocks /opt/novarocks/bin/launcher --build-info
+sudo -u novarocks tar -xzf - --no-same-owner -C /etc/novarocks <security-example.tar.gz
 sudo -iu novarocks
 ```
+
+## 四台主机启用密码与加密
+
+四台都用 HTTPS 8443 代替上表的 HTTP，关闭明文入口，Data 和 Control 端口不变，启用[内部自动 TLS](../security/internal-communication.md#worker-公告入口和-https-信任)。为四个公开名称 `orders-fe.example.org`、`orders-be1.example.org`、`orders-be2.example.org`、`orders-be3.example.org` 分别配置 DNS，指向表中的实际地址。每台机器装一份含对应 DNS SAN 的[证书链和私钥](../security/cluster-tls.md#准备公开证书)。SQL 客户端只需访问 FE，管理网还需直达每台 BE。限制 8443 的来源，包括公开的状态探针。
+
+### 交付凭据和角色目录
+
+在装有 Python 3 和 OpenSSL 的可信管理机的交互终端一次性生成部署秘密和登录文件。准备七个独立的强密码，按提示输入。用秘密管理服务把密码分别交给对应用户。不要记录输入、打开 shell 跟踪或把凭据提交到仓库。
+
+```bash
+set -euo pipefail
+umask 077
+D=$(mktemp -d)
+cd "$D"
+openssl rand -hex 32 >shared
+cat >groups <<'GROUPS'
+analysts:alice
+auditors:bob
+loaders:etl
+jobs:scheduler
+observers:monitor
+operators:ops
+routing:gateway_monitor
+GROUPS
+python3 - <<'PY'
+import getpass, hashlib, secrets
+from pathlib import Path
+with open("passwords", "x") as out:
+    for line in Path("groups").read_text().splitlines():
+        user = line.split(":")[1]
+        password = getpass.getpass(user + ": ")
+        if not password or password != getpass.getpass("Repeat: "):
+            raise SystemExit("Missing password or mismatch")
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac("sha1", password.encode(), salt, 10000)
+        print(f"{user}:10000:{salt.hex()}:{digest.hex()}", file=out)
+PY
+```
+
+将 `shared`、`groups`、`passwords` 这三份相同的文件和各自的 `public.pem`、`s3-key`、`s3-secret` 通过受保护的文件分发服务交付到每台主机的 `/var/lib/novarocks/credentials/`。目录权限 0700，文件 0600，属主 novarocks。S3 的两份文件分别只含该角色的访问键和秘密键，每份一行。为四个角色分别授予所需的元数据、数据文件和写入权限。示例使用已有的 HTTPS REST 服务，限受信网络中的节点访问，服务端允许这些节点直接请求。若要求 OAuth，先按 [REST 认证](../configuration/connector-keys.md#rest-认证路由与发布)在各角色配置，不把令牌写进 URI。
+
+每台以 novarocks 在 Bash 中运行一次。按表输入角色。全新目录下 FE 从 `fe/` 复制一份，三个 BE 各自从 `be/` 复制一份。保留各自的 `catalog/` 和 `novarocks/catalog-extensions/`。
+
+```bash
+set -euo pipefail
+umask 077
+read -rp 'Role (fe/be1/be2/be3): ' ROLE
+case "$ROLE" in
+  fe)  TEMPLATE=fe; NR_BIND_IP=10.0.0.10 ;;
+  be1) TEMPLATE=be; NR_BIND_IP=10.0.0.11 ;;
+  be2) TEMPLATE=be; NR_BIND_IP=10.0.0.12 ;;
+  be3) TEMPLATE=be; NR_BIND_IP=10.0.0.13 ;;
+  *) exit 1 ;;
+esac
+ETC=/etc/novarocks/$ROLE
+mkdir "$ETC"
+cp -R "/etc/novarocks/security-example/$TEMPLATE/." "$ETC/"
+```
+
+保留终端，按实际地址、REST 基址、仓库标识和 S3 端点调整下段。`NR_WAREHOUSE` 取该 REST 服务识别的名字或位置。四份目录指向同一湖，模板使用 `us-east-1` 和路径式 S3 寻址，若需改动则同步修改四份 `catalog/lake.properties`。不要将两个服务的凭据放在地址中。
+
+```bash
+set -euo pipefail
+set +x
+umask 077
+L=/opt/novarocks/bin/launcher
+C=/var/lib/novarocks/credentials
+export NR_BIND_IP
+export NR_NODE_ADDRESS="${NR_BIND_IP//./-}.ip"
+export NR_NODE_ID="orders-$ROLE"
+export NR_DATA_DIR="/var/lib/novarocks/$ROLE"
+export NR_DISCOVERY_URI=https://10.0.0.10:8443
+export NR_PUBLIC_PEM="$C/public.pem" NR_PASSWORDS="$C/passwords" NR_GROUPS="$C/groups"
+export NR_SYSTEM_RULES="$ETC/system.json" NR_LAKE_RULES="$ETC/lake.json"
+export NR_REST_URI=https://rest.example.org
+export NR_WAREHOUSE=orders
+export NR_S3_ENDPOINT=https://s3.example.org
+mkdir -p "$NR_DATA_DIR"
+for f in shared groups passwords public.pem s3-key s3-secret; do
+  test -s "$C/$f"
+done
+NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET=$(<"$C/shared")
+NR_S3_KEY=$(<"$C/s3-key")
+NR_S3_SECRET=$(<"$C/s3-secret")
+export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET NR_S3_KEY NR_S3_SECRET
+"$L" run --etc-dir "$ETC" --print-config --format json |
+  jq -e '.schema_version == 2 and .outcome == "prepared"'
+```
+
+`node.environment` 在四份目录中都是 `analytics`。`novarocks.properties` 显式批准从上述环境变量公开节点 ID、公布地址和绑定 IP，三项不得含秘密。FE 的公布名为 `10-0-0-10.ip`。BE 的发现地址使用 FE 原始 IP。系统规则 `system.json` 每台加载，实例规则 `lake.json` 只交给 FE。BE 仍须设置 `NR_LAKE_RULES` 供展开同名目录配置，无需该文件。
+
+### 启动并逐台检查
+
+四次预览都成功后，先在 FE 运行，等本次进程出现 `NOVAROCKS_READY`，再依次启动 be1、be2、be3。每次都保留原环境。用服务管理器时也要在启动前注入上述值，前台命令为 `"$L" run --etc-dir "$ETC"`。同一台只选一种启动方式。
+
+```bash
+"$L" start --etc-dir "$ETC"
+"$L" status --etc-dir "$ETC"
+tail -n 20 "$NR_DATA_DIR/var/log/launcher.log"
+```
+
+在独立管理终端准备签发这四份证书的 CA 文件，以下示例放在当前目录。`curl` 会提示输入 `monitor` 的密码。每加入一台 BE 都检查一次成员，最终应有三个不同的节点和进程，身份核实与可放置均为 true。再等一轮公告复查，确认清单保持有效，并逐台读取指标。
+
+```bash
+set -euo pipefail
+CA="$PWD/ca.pem"
+FE=https://orders-fe.example.org:8443
+curl --noproxy '*' --cacert "$CA" -fsS "$FE/v1/info" | jq '.starting'
+curl --noproxy '*' --cacert "$CA" -fsS -u monitor "$FE/novarocks/v1/workers" |
+  jq '.workers[] | {node_id,process_id,endpoint,control_endpoint,identity_verified,eligible}'
+for role in fe be1 be2 be3; do
+  curl --noproxy '*' --cacert "$CA" -fsS -u monitor -o /dev/null \
+    -w "$role metrics %{http_code}\n" "https://orders-$role.example.org:8443/metrics"
+done
+```
+
+每个指标请求应返回 200。改用 `ops` 读取应为 403。预览不会验证远端连接，`starting=false` 也不能证明湖可用。若清单不全，先检查每台的 `server.log`、证书名称、公告、时间同步、RPC 和目录一致性，再查[启动与请求故障](../security/README.md#启动与请求故障)。
+
+### 用外部客户端读取订单
+
+在独立的客户端主机准备官方 Trino CLI 484（命令名 `trino`）、JDBC 484（当前目录 `trino-jdbc-484.jar`）、JDK 25 和 `ca.pem`。替换公开域名。先让 `etl` 在空仓库初始化数据。每次调用均在终端输入对应密码，切勿把它写进命令、URL 或日志。
+
+```bash
+set -euo pipefail
+unset TRINO_PASSWORD
+CA="$PWD/ca.pem"
+FE=https://orders-fe.example.org:8443
+orders_sql() {
+  trino --server "$FE" --truststore-path "$CA" --user "$1" --password --execute "$2"
+}
+orders_sql etl 'CREATE SCHEMA lake.sales'
+orders_sql etl 'CREATE TABLE lake.sales.orders (id BIGINT, region VARCHAR, amount BIGINT, phone VARCHAR)'
+orders_sql etl "INSERT INTO lake.sales.orders VALUES (1,'east',10,'1234'),(2,'west',20,'5678'),(3,NULL,30,'9999')"
+orders_sql etl 'CREATE SCHEMA lake.demo'
+orders_sql etl 'CREATE TABLE lake.demo.pages (id BIGINT)'
+rows=$(printf '(%d),' {1..64})
+orders_sql etl "INSERT INTO lake.demo.pages VALUES ${rows%,}"
+```
+
+用 JDBC 验证连接、读取身份和订单，再取完多页数据。命令在有控制终端的目录运行，保留 CA 和驱动在当前目录。
+
+```bash
+cat >ReadOrders.java <<'JAVA'
+import java.sql.*;
+import java.util.Properties;
+class ReadOrders {
+    public static void main(String[] args) throws Exception {
+        var p = new Properties();
+        p.setProperty("user", "alice");
+        p.setProperty("password", new String(System.console().readPassword("alice: ")));
+        p.setProperty("SSL", "true");
+        p.setProperty("SSLTrustStorePath", args[0]);
+        p.setProperty("validateConnection", "true");
+        try (var c = DriverManager.getConnection("jdbc:trino://orders-fe.example.org:8443", p);
+             var s = c.createStatement()) {
+            try (var r = s.executeQuery("SELECT current_user, current_groups(), id, region, amount, phone FROM lake.sales.orders")) {
+                while (r.next()) {
+                    for (int i = 1; i <= 6; i++) System.out.println(r.getString(i));
+                }
+            }
+            try (var r = s.executeQuery("SELECT id, rpad('', 65536, 'x') FROM lake.demo.pages ORDER BY id")) {
+                int n = 0;
+                while (r.next()) {
+                    if (r.getLong(1) != ++n || !r.getString(2).equals("x".repeat(65536)))
+                        throw new AssertionError("Unexpected row");
+                }
+                if (n != 64) throw new AssertionError("Incomplete result");
+                System.out.println(n);
+            }
+        }
+    }
+}
+JAVA
+java --class-path trino-jdbc-484.jar ReadOrders.java "$CA"
+```
+
+用 CLI 复查。`alice` 应属于 `analysts`，只读到 `(1,east,10,****)`，`bob` 能读到三条原始记录。最后一条应按序输出 64 行，用 Python 3 逐行核对内容。若缺行、缺页或中断，按原查询 ID 查 FE 终态。
+
+```bash
+orders_sql alice 'SELECT current_user, current_groups()'
+orders_sql alice 'SELECT * FROM lake.sales.orders ORDER BY id'
+orders_sql bob 'SELECT * FROM lake.sales.orders ORDER BY id'
+(
+  set +x
+  read -rsp 'alice: ' TRINO_PASSWORD
+  printf '\n' >&2
+  export TRINO_PASSWORD
+  trino --server "$FE" --truststore-path "$CA" --user alice --password --output-format CSV \
+    --execute "SELECT id, rpad('',65536,'x') FROM lake.demo.pages ORDER BY id"
+) | python3 -c '
+import csv, sys
+n = 0
+for n, row in enumerate(csv.reader(sys.stdin), 1):
+    if row != [str(n), "x" * 65536]:
+        raise SystemExit("Unexpected row")
+if n != 64:
+    raise SystemExit("Incomplete result")
+print(n)
+'
+```
+
+继续核对[订单披露与刷新](../security/access.md#从订单到区域汇总)、[授权下线与恢复](../administration/lifecycle.md#在加密部署中替换节点)或[网关切换](../administration/disposable-frontend.md#用-gateway-23-核对蓝绿切换)。仅在专用空仓库演练后，由 `etl` 先删除本次创建的物化视图，再删除 `lake.demo.pages`、`lake.sales.orders` 及两个空 schema。按[停机顺序](../administration/lifecycle.md#启停顺序)在各角色原终端执行 `"$L" stop --etc-dir "$ETC"`，确认进程和监听退出，撤销临时凭据并清理受保护文件。重启已有部署时恢复 `ROLE`、`NR_BIND_IP`、`ETC`，重新注入环境并预览，不再执行创建目录或初始化数据的步骤。加密部署到此结束。
 
 ## 分别生成四份角色目录
 

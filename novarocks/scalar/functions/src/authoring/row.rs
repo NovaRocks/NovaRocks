@@ -346,16 +346,16 @@ mod runtime;
 pub use runtime::boolean_rows;
 mod values;
 
-pub use fixed::{LargeInt, ScalarPrimitive, Uuid};
+pub use fixed::{Color, LargeInt, ScalarPrimitive, Uuid};
 pub use values::{
     Value, ValueRef, ValueWriter, Variadic, VariadicBytes, VariadicText, VariadicValues,
 };
 
 pub use bytes::{
     ByteRegion, ByteValue, ByteWriter, HyperLogLog, HyperLogLogWriter, JsonPathWriter, JsonWriter,
-    QDigestBigint, QDigestBigintWriter, QDigestDouble, QDigestDoubleWriter, QDigestReal,
-    QDigestRealWriter, SetDigest, SetDigestWriter, TDigest, TDigestWriter, TextRegion, TextValue,
-    TextWriter, Variant, VariantWriter,
+    NestedTextBuffer, QDigestBigint, QDigestBigintWriter, QDigestDouble, QDigestDoubleWriter,
+    QDigestReal, QDigestRealWriter, SetDigest, SetDigestWriter, TDigest, TDigestWriter, TextRegion,
+    TextValue, TextWriter, Variant, VariantWriter,
 };
 
 /// Text and binary results can check a row or measure a complete offset batch.

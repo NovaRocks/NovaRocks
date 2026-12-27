@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::PatternPrograms;
 use super::program::Program;
 use super::rows::RegexpValueFailure;
 use super::search::RegexpSearch;
+use super::{PatternPrograms, PatternRejection};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::testkit::invocation::Host;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK};
@@ -169,7 +169,7 @@ fn regexp_f10_controls_observe_inside_a_single_search() {
     let host = Host::with_limit(1 << 20);
     let control = Control::default();
     let mut prepare_work = EvaluationCheckpoints::new(&control);
-    let program = Program::compile("a+z", host.clone(), &mut prepare_work)
+    let program = Program::compile("a+z", None, host.clone(), &mut prepare_work)
         .unwrap()
         .unwrap();
     let mut search = RegexpSearch::try_new(&program, host.clone(), &mut prepare_work).unwrap();
@@ -196,7 +196,7 @@ fn regexp_f10_search_scratch_refusal_releases_previously_admitted_backing() {
     let host = Host::with_limit(1 << 20);
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);
-    let program = Program::compile("(a+)z", host.clone(), &mut work)
+    let program = Program::compile("(a+)z", None, host.clone(), &mut work)
         .unwrap()
         .unwrap();
     host.arm_allocation(3, KernelFailure::DeadlineExceeded);
@@ -216,4 +216,59 @@ fn regexp_f10_default_progress_callback_preserves_real_search_results() {
         source.push('z');
         assert_eq!(search.count(&source, work).unwrap(), 1);
     });
+}
+
+#[test]
+fn regexp_split_keeps_unconsumed_bytes_after_zero_width_matches() {
+    for (pattern, source, expected) in [
+        ("", "😀é", &["", "😀", "é", ""][..]),
+        ("", "", &["", ""]),
+        ("x", "", &[""]),
+        ("a*", "aa", &["", "", ""]),
+        ("a?", "ab", &["", "", "b", ""]),
+        ("(,)", ",a,,", &["", "a", "", ""]),
+        ("a|ab", "ab", &["", "b"]),
+        ("^", "xy", &["", "xy"]),
+        (r"\z", "xy", &["xy", ""]),
+        ("z", "xy", &["xy"]),
+    ] {
+        with_search(pattern, |search, work| {
+            let mut fields = Vec::new();
+            search
+                .split(source, work, |span, _| {
+                    fields.push(&source[span]);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(fields, expected, "{pattern:?} on {source:?}");
+        });
+    }
+}
+
+#[test]
+fn regexp_char_padding_is_part_of_the_pattern_before_parsing() {
+    let host = Host::with_limit(1 << 20);
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let mut programs = PatternPrograms::with_width(host.clone(), Some(2)).unwrap();
+    for (pattern, source) in [("😀", "😀 "), ("a", "a "), ("", "  ")] {
+        let program = programs.get(pattern, &mut work).unwrap().unwrap();
+        let mut search = RegexpSearch::try_new(program, host.clone(), &mut work).unwrap();
+        assert_eq!(search.count(source, &mut work).unwrap(), 1);
+        assert_eq!(search.count(source.trim_end(), &mut work).unwrap(), 0);
+    }
+    // A trailing backslash consumes the virtual space. F10 defers this
+    // escape, whereas a genuinely dangling backslash is a syntax error.
+    let mut varchar = PatternPrograms::try_new(host.clone()).unwrap();
+    let padded = programs.get("\\", &mut work).unwrap().err();
+    assert!(matches!(padded, Some(PatternRejection::Capability(_))));
+    assert_eq!(padded, varchar.get("\\ ", &mut work).unwrap().err());
+    assert!(matches!(
+        varchar.get("\\", &mut work).unwrap(),
+        Err(PatternRejection::Data(_))
+    ));
+    drop(varchar);
+    drop(programs);
+    work.finish().unwrap();
+    host.released();
 }

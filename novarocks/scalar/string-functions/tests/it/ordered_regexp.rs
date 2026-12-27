@@ -80,7 +80,9 @@ fn ordered_regexp_prepares_only_the_original_operation_and_selected_types() {
     let control = binding_test_control();
     let parameters = SemanticParameters::default();
     for (name, late) in [
-        ("regexp_count", &[][..]),
+        ("regexp_like", &[][..]),
+        ("regexp_split", &[]),
+        ("regexp_count", &[]),
         ("regexp_position", &[]),
         ("regexp_position", &[DataType::Int32]),
         ("regexp_position", &[DataType::Int32, DataType::Int32]),
@@ -157,7 +159,7 @@ fn ordered_regexp_prepares_only_the_original_operation_and_selected_types() {
         );
         let mut wrong_type = selected.as_ref().clone();
         wrong_type.result_type =
-            FunctionResultType::Scalar(FunctionValueType::new(DataType::Boolean, true));
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Float64, true));
         let wrong_type = Arc::new(wrong_type);
         assert!(
             catalog
@@ -168,6 +170,41 @@ fn ordered_regexp_prepares_only_the_original_operation_and_selected_types() {
                     control
                 )
                 .is_err()
+        );
+    }
+}
+
+#[test]
+fn ordered_regexp_public_forms_leave_the_existing_overloads_intact() {
+    let catalog = testkit::installed_bundles(&[&novarocks_string_functions::StringFunctions]);
+    for (name, result) in [
+        ("regexp_like", "boolean"),
+        ("regexp_split", "array(varchar(x))"),
+    ] {
+        let mut rows = catalog
+            .public_function_overloads()
+            .filter(|r| r.name == name);
+        let row = rows.next().unwrap();
+        assert_eq!(row.kind, FunctionKind::Scalar);
+        assert_eq!(row.return_type, result);
+        assert_eq!(row.argument_types, "varchar(x), joniregexp");
+        assert!(row.deterministic);
+        assert!(rows.next().is_none());
+    }
+    for (name, count) in [
+        ("regexp_count", 1),
+        ("regexp_position", 3),
+        ("regexp_extract", 2),
+        ("regexp_extract_all", 2),
+        ("regexp_replace", 2),
+    ] {
+        let rows = catalog
+            .public_function_overloads()
+            .filter(|r| r.name == name);
+        assert_eq!(
+            rows.inspect(|row| assert!(!row.argument_types.contains("joniregexp")))
+                .count(),
+            count
         );
     }
 }

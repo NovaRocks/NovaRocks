@@ -177,6 +177,37 @@ const SEVEN: &[u8] = &[
 ];
 
 #[test]
+fn setdigest_color_hashes_signed_palette_keys_and_rgb_like_bigint() {
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let kernel = group("make_set_digest", &[color], false);
+    let bigint = group(
+        "make_set_digest",
+        &[FunctionValueType::new(DataType::Int64, true)],
+        false,
+    );
+    let colors: ArrayRef = Arc::new(arrow_array::Int32Array::from(vec![-2, 0xff0000, -2]));
+    let longs: ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![-2, 0xff0000, -2]));
+    let expected = run(&bigint, &[vec![longs]]).unwrap().unwrap();
+    assert_eq!(
+        run(&kernel, &[vec![colors.clone()]]).unwrap().unwrap(),
+        expected
+    );
+
+    let stages = kernel.local_stages().unwrap();
+    let mut partials = Vec::new();
+    for part in [colors.slice(0, 2), colors.slice(2, 1)] {
+        let bytes = run(stages.partial(), &[vec![part]]).unwrap().unwrap();
+        partials.push(vec![binary(&bytes)]);
+    }
+    assert_eq!(
+        run(stages.final_stage(), &partials).unwrap().unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn only_builder_states_reach_the_final_stage() {
     let kernel = group(
         "make_set_digest",

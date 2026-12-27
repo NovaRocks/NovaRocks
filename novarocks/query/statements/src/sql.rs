@@ -253,7 +253,7 @@ fn lower_sql_type(
     check_named_schema_rows(type_name, source, control)?;
     // Table columns (including nested fields) require a storable connector type.
     // Keep this check out of the shared SQL type resolver used by explicit casts.
-    fn sketch_name(
+    fn unstorable_type_name(
         value: &novarocks_scalar_types::ValueTypeRef,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Option<&'static str>, QueryServiceError> {
@@ -267,7 +267,8 @@ fn lower_sql_type(
             | V::QDigestReal
             | V::QDigestDouble
             | V::TDigest
-            | V::SetDigest),
+            | V::SetDigest
+            | V::Color),
         ) = value.domain()
         {
             return Ok(if domain == V::HyperLogLog {
@@ -278,18 +279,22 @@ fn lower_sql_type(
         }
         for index in 0..value.child_count() {
             if let Some(child) = value.child_type_at(index)
-                && let Some(name) = sketch_name(child, control)?
+                && let Some(name) = unstorable_type_name(child, control)?
             {
                 return Ok(Some(name));
             }
         }
         Ok(None)
     }
-    if let Some(name) = sketch_name(value.value_type(), control)? {
+    if let Some(name) = unstorable_type_name(value.value_type(), control)? {
         return Err(trino_admission::unsupported_statement_detail(
             source,
             type_name.span,
-            format!("{name} cannot be stored directly in a table column. Use VARBINARY."),
+            if name == "color" {
+                "color cannot be stored directly in a table column.".to_string()
+            } else {
+                format!("{name} cannot be stored directly in a table column. Use VARBINARY.")
+            },
         ));
     }
     novarocks_sql::execution_value_type::sql_type_from_execution_value(value.typed_binding())

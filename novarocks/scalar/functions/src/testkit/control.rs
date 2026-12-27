@@ -26,7 +26,7 @@ use novarocks_scalar_types::{
 
 use crate::{
     FunctionBindingError, FunctionSpecializationFailure, KernelDiagnostic, KernelEvaluationControl,
-    KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
+    KernelFailure, MAX_UNOBSERVED_KERNEL_WORK, RegexpPhase,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,8 +34,8 @@ pub enum ControlEvent {
     Compile { phase: CompilePhase, units: u32 },
     Checkpoint { units: u32 },
     Wait { duration: Duration },
-    RegexpProgress { offset: usize },
-    RegexpStopped { offset: usize },
+    RegexpProgress { phase: RegexpPhase, offset: usize },
+    RegexpStopped { phase: RegexpPhase, offset: usize },
 }
 
 impl ControlEvent {
@@ -101,20 +101,23 @@ impl<C> ControlTrace<C> {
 }
 
 impl ControlTrace<KernelFailure> {
-    /// A regexp search may report where its original control refusal stopped
-    /// the search. The notice cannot add a new fallible callback.
+    /// A regexp operation may report where its original control refusal stopped
+    /// the work. The notice cannot add a new fallible callback.
     pub fn matches_prefix(&self, expected: &[ControlEvent]) -> bool {
         match self.events.strip_prefix(expected) {
             Some([]) => true,
-            Some([ControlEvent::RegexpStopped { offset }]) => {
+            Some([ControlEvent::RegexpStopped { phase, offset }]) => {
                 let stopped_for_control = self.refusal.as_ref().is_some_and(|refusal| {
                     refusal.cause.failure_fact().class() == FailureClass::Control
                 });
                 stopped_for_control
                     && match expected.last() {
                         // A progress refusal stops at the reported boundary.
-                        Some(ControlEvent::RegexpProgress { offset: at }) => offset == at,
-                        // The active search boundary is private to a work checkpoint.
+                        Some(ControlEvent::RegexpProgress {
+                            phase: active,
+                            offset: at,
+                        }) => phase == active && offset == at,
+                        // The active regexp boundary is private to a work checkpoint.
                         Some(ControlEvent::Checkpoint { .. }) => true,
                         _ => false,
                     }
@@ -288,12 +291,15 @@ impl KernelEvaluationControl for EvaluationRecorder {
         self.0.observe(ControlEvent::Wait { duration })
     }
 
-    fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
-        self.0.observe(ControlEvent::RegexpProgress { offset })
+    fn regexp_progress(&self, phase: RegexpPhase, offset: usize) -> Result<(), KernelFailure> {
+        self.0
+            .observe(ControlEvent::RegexpProgress { phase, offset })
     }
 
-    fn regexp_search_stopped(&self, offset: usize) {
-        let _ = self.0.observe(ControlEvent::RegexpStopped { offset });
+    fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
+        let _ = self
+            .0
+            .observe(ControlEvent::RegexpStopped { phase, offset });
     }
 }
 

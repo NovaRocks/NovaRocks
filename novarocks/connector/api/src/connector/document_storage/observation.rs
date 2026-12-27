@@ -484,6 +484,21 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         &self,
         request: super::KeyedDocumentObservationRequest,
     ) -> Result<super::FullKeyedDocumentView, super::KeyedDocumentReadError>;
+    /// Project the original full-history table observation without loading it again.
+    fn project_aggregate_state(
+        &self,
+        _request: &super::KeyedDocumentObservationRequest,
+        _table: &crate::connector::ConnectorTableMetadata,
+        _storage: &crate::connector::ConnectorTableObjectId,
+        _published: Option<i64>,
+    ) -> Result<super::ConnectorAggregateStateObservation, super::KeyedDocumentReadError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability has no aggregate state projection",
+        )
+        .into())
+    }
+
     fn observe_aggregate_state<'a>(
         &'a self,
         _request: &'a super::KeyedDocumentObservationRequest,

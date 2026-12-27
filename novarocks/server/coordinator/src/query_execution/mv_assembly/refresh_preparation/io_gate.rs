@@ -94,12 +94,6 @@ enum Request {
         selection: ConnectorMvTargetPartitionSelection,
         context: ConnectorRequestContext,
     },
-    ObserveAggregateState {
-        documents: ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
-        storage: novarocks_connector_types::ConnectorTableObjectId,
-        published: Option<i64>,
-    },
     #[cfg(novarocks_dev_controls)]
     AggregateStateObservedBarrier,
     ResetStorage {
@@ -178,14 +172,6 @@ enum Response {
     CompleteViewOwners(Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError>),
     CheckAccess(Result<(), SqlCompileError>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
-    ObserveAggregateState(
-        Box<
-            Result<
-                novarocks_connector_api::connector::ConnectorAggregateStateObservation,
-                novarocks_connector_api::connector::KeyedDocumentReadError,
-            >,
-        >,
-    ),
     #[cfg(novarocks_dev_controls)]
     AggregateStateObservedBarrier(Result<(), MvApplicationError>),
     ResetStorage(Result<(), MvApplicationError>),
@@ -680,16 +666,6 @@ impl MvRefreshPreparationIo {
                         .await;
                         Response::PreparePartitionRemoval(result)
                     }
-                    Request::ObserveAggregateState {
-                        documents,
-                        request,
-                        storage,
-                        published,
-                    } => Response::ObserveAggregateState(Box::new(
-                        documents
-                            .observe_aggregate_state(request, &storage, published)
-                            .await,
-                    )),
                     #[cfg(novarocks_dev_controls)]
                     Request::AggregateStateObservedBarrier => {
                         // The original driver polls the test barrier after the
@@ -1208,29 +1184,6 @@ impl MvRefreshPreparationIo {
         result
     }
 
-    pub(crate) async fn observe_aggregate_state(
-        &self,
-        documents: &ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
-        storage: novarocks_connector_types::ConnectorTableObjectId,
-        published: Option<i64>,
-    ) -> Result<
-        novarocks_connector_api::connector::ConnectorAggregateStateObservation,
-        novarocks_connector_api::connector::KeyedDocumentReadError,
-    > {
-        let Response::ObserveAggregateState(result) = self
-            .exchange(Request::ObserveAggregateState {
-                documents: documents.clone(),
-                request,
-                storage,
-                published,
-            })
-            .await
-        else {
-            panic!("MV aggregate state observation response changed kind")
-        };
-        *result
-    }
     pub(crate) async fn admit(
         &self,
         planning_pin: &ConnectorControlPlanningPin,

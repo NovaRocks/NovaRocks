@@ -43,6 +43,41 @@ fn ints(column: &ArrayRef) -> Vec<Option<i64>> {
 }
 
 #[test]
+fn histogram_merges_named_and_rgb_red_as_distinct_color_keys() {
+    use arrow_array::Int32Array;
+    use novarocks_scalar_types::ValueLogicalType;
+
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let kernel = grouped("histogram", &[color], false);
+    let stages = kernel.local_stages().unwrap();
+    for stage in [stages.partial(), stages.final_stage()] {
+        let key = stage.contract().final_type().child_at(0).unwrap();
+        assert_eq!(key.logical_type(), ValueLogicalType::Color);
+    }
+    let left = run_columns(
+        stages.partial(),
+        &[Arc::new(Int32Array::from(vec![-2, 0xff0000]))],
+    );
+    let right = run_columns(
+        stages.partial(),
+        &[Arc::new(Int32Array::from(vec![Some(-2), None]))],
+    );
+    let parts = arrow_select::concat::concat(&[left.as_ref(), right.as_ref()]).unwrap();
+    let output = run_columns(stages.final_stage(), &[parts]);
+    let keys = map(&output)
+        .keys()
+        .as_any()
+        .downcast_ref::<Int32Array>()
+        .unwrap();
+    let entries: Vec<_> = keys.iter().zip(ints(map(&output).values())).collect();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.contains(&(Some(-2), Some(2))));
+    assert!(entries.contains(&(Some(0xff0000), Some(1))));
+}
+
+#[test]
 fn map_aggregates_share_checked_identities_and_merge_real_partial_maps() {
     let keys: ArrayRef = Arc::new(arrow_array::Float64Array::from(vec![
         Some(-0.0),

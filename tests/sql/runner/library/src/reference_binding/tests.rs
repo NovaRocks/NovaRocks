@@ -22,7 +22,6 @@ use novarocks_cluster_harness::reference_inputs::{
 
 fn reference() -> ResolvedReference {
     ResolvedReference {
-        trino_helm_directories: None,
         trino_image: Some(TrinoImageRef {
             alias: "reference-alias".into(),
             image_id: Some("image-id".into()),
@@ -39,6 +38,7 @@ fn reference() -> ResolvedReference {
             platform: "linux/amd64".into(),
             abi: "test-abi".into(),
         }),
+        ..Default::default()
     }
 }
 
