@@ -192,12 +192,16 @@ fn projected_arguments_probe(step: usize, later_root_error: bool) {
     let mut output = Vec::new();
     let mut earlier = None;
     for start in (0..4).step_by(step) {
-        processor
-            .input_without_output(
-                Chunk::try_new_with_chunk_schema(batch.slice(start, 0), chunk_schema.clone())
-                    .unwrap(),
-            )
-            .unwrap();
+        let empty =
+            Chunk::try_new_with_chunk_schema(batch.slice(start, 0), chunk_schema.clone()).unwrap();
+        if later_root_error {
+            // Project validates the empty selection and forwards its schema
+            // without evaluating the overflowing argument on any row.
+            let forwarded = processor.input_and_collect(empty).unwrap();
+            assert_eq!(forwarded.iter().map(Chunk::len).collect::<Vec<_>>(), [0]);
+        } else {
+            processor.input_without_output(empty).unwrap();
+        }
         let input = Chunk::try_new_with_chunk_schema(
             batch.slice(start, step.min(4 - start)),
             chunk_schema.clone(),
@@ -206,6 +210,7 @@ fn projected_arguments_probe(step: usize, later_root_error: bool) {
         match processor.input_and_collect(input) {
             Ok(rows) => output.extend(rows),
             Err(cause) => {
+                assert_eq!(start, 0);
                 earlier = Some(cause);
                 break;
             }
@@ -215,6 +220,7 @@ fn projected_arguments_probe(step: usize, later_root_error: bool) {
         assert!(earlier.is_none());
         processor.signal_eos().unwrap();
         output.extend(processor.collect_until_finished().unwrap());
+        assert_eq!(output.iter().map(Chunk::len).collect::<Vec<_>>(), [4]);
         let mut winners = Vec::new();
         for chunk in &output {
             let values = chunk
@@ -233,10 +239,8 @@ fn projected_arguments_probe(step: usize, later_root_error: bool) {
         assert_eq!(tracker.current(), 0);
         return;
     }
-    let first = earlier.unwrap_or_else(|| {
-        processor.signal_eos().unwrap();
-        processor.collect_until_finished().unwrap_err()
-    });
+    assert!(output.is_empty());
+    let first = earlier.expect("the argument Project fails on its first nonempty input");
     match first.cause() {
         ExecutionFailureCause::RequiredRow(row) => {
             assert_eq!(row.batch_row(), 0);

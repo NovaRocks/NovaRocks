@@ -20,13 +20,8 @@ use super::*;
 use crate::runtime::layout_probe::LayoutProbe;
 
 #[test]
-fn by_window_output_keeps_the_original_arrival_boundaries() {
-    use crate::exec::pipeline::{
-        driver_step::{DriverStep, DriverTurn},
-        input::RawInput,
-        step::{InputResult, NextStep},
-    };
-    use std::num::NonZeroU64;
+fn by_window_output_splits_arrivals_at_the_task_row_limit() {
+    use crate::exec::pipeline::{input::RawInput, step::InputResult};
     let (program, batch) = source(
         &[
             vec![Some(1), Some(1), Some(4)],
@@ -37,79 +32,56 @@ fn by_window_output_keeps_the_original_arrival_boundaries() {
     );
     let tracker = LayoutProbe::new("window output continuation");
     tracker.reject_above(64 * 1024 * 1024);
-    let mut operator = operator(&program, Some(tracker.clone()));
-    operator.prepare().unwrap();
     let state = RuntimeState::default();
-    let error = state.error_state();
-    let mut turn = DriverTurn::new(NonZeroU64::new(1).unwrap());
-    let step = operator.as_mut();
-    {
-        let mut value_conversions =
-            novarocks_value_arrays::decode::ValueConversionContext::default();
-        let mut context = DriverStep::new(&error, &mut turn, &mut value_conversions);
-        for (offset, rows) in [(0, 1), (1, 2)] {
-            assert!(matches!(
-                step.try_push(
-                    &mut context,
-                    RawInput::for_test(chunk(&program, batch.slice(offset, rows)))
-                ),
-                InputResult::Accepted(Ok(_))
-            ));
-            let applied = step.drive(&mut context).unwrap();
-            assert!(applied.output.is_none());
-            assert!(matches!(applied.next, NextStep::NeedInput));
-        }
-        step.finish(&mut context).unwrap();
-        let finalized = step.drive(&mut context).unwrap();
-        assert!(finalized.output.is_none());
-        assert!(matches!(finalized.next, NextStep::Runnable));
+    let limit = NonZeroU32::MIN;
+    let mut operator = unprepared_window_operator(&program, limit, tracker.clone(), &state);
+    operator.prepare().unwrap();
+    let mut driver = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages(limit));
+    for (offset, rows) in [(0, 1), (1, 2)] {
+        driver
+            .input_without_output(chunk(&program, batch.slice(offset, rows)))
+            .unwrap();
     }
-    let first = {
-        let mut value_conversions =
-            novarocks_value_arrays::decode::ValueConversionContext::default();
-        let mut context = DriverStep::new(&error, &mut turn, &mut value_conversions);
-        let first = step.drive(&mut context).unwrap();
-        assert!(matches!(first.next, NextStep::Runnable));
-        let first = first.output.unwrap();
-        assert_eq!(first.len(), 1);
-        first
+    driver.signal_eos().unwrap();
+    // Either BY call can suspend while scanning the closed partition.
+    // Sending the final page completes the operator in the same step.
+    let mut pages = Vec::new();
+    for order in 1..=3 {
+        let step = driver.advance_to_boundary().unwrap();
+        if order == 3 {
+            assert!(matches!(step.next, NextStep::Finished));
+        } else {
+            assert!(matches!(step.next, NextStep::Runnable));
+        }
+        let page = step.output.unwrap();
+        assert_eq!(page.len(), 1);
+        for (column, expected) in [(O, order), (3, 7), (4, 4)] {
+            let values = page.columns()[column]
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            assert_eq!(values.iter().next(), Some(Some(expected)));
+        }
+        pages.push(page);
+    }
+    let allocated = tracker.allocated();
+    let ended = driver.drive().unwrap();
+    assert!(ended.output.is_none());
+    assert!(matches!(ended.next, NextStep::Finished));
+    assert_eq!(tracker.allocated(), allocated);
+    let raw = chunk(&program, batch.slice(0, 1));
+    let original = raw.columns()[0].clone();
+    let InputResult::Rejected { input, .. } = driver.try_push(RawInput::for_test(raw)) else {
+        panic!("finished window rejects a new delivery");
     };
-    let last = {
-        let mut value_conversions =
-            novarocks_value_arrays::decode::ValueConversionContext::default();
-        let mut context = DriverStep::new(&error, &mut turn, &mut value_conversions);
-        let last = step.drive(&mut context).unwrap();
-        assert!(matches!(last.next, NextStep::Finished));
-        let last = last.output.unwrap();
-        assert_eq!(last.len(), 2);
-        let values = [
-            first.record_batch().column(3),
-            last.record_batch().column(3),
-        ]
-        .into_iter()
-        .flat_map(|array| array.as_any().downcast_ref::<Int64Array>().unwrap().iter())
-        .collect::<Vec<_>>();
-        assert_eq!(values, vec![Some(7), Some(7), Some(7)]);
-        let allocated = tracker.allocated();
-        let ended = step.drive(&mut context).unwrap();
-        assert!(ended.output.is_none());
-        assert!(matches!(ended.next, NextStep::Finished));
-        assert_eq!(tracker.allocated(), allocated);
-        let raw = chunk(&program, batch.slice(0, 1));
-        let original = raw.columns()[0].clone();
-        let InputResult::Rejected { input, .. } =
-            step.try_push(&mut context, RawInput::for_test(raw))
-        else {
-            panic!("finished window rejects a new delivery");
-        };
-        assert!(Arc::ptr_eq(
-            input.original_for_test().columns().first().unwrap(),
-            &original
-        ));
-        last
-    };
+    assert!(Arc::ptr_eq(
+        input.original_for_test().columns().first().unwrap(),
+        &original
+    ));
+    drop(driver);
     drop(operator);
-    drop(first);
+    let last = pages.pop().unwrap();
+    drop(pages);
     assert!(
         tracker.current() > 0,
         "remaining output owns its finite result custody"
