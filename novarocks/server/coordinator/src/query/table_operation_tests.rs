@@ -15,7 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use crate::catalog_application::command::IcebergTableMutation;
+use novarocks_catalog::table_procedure::{project_property_unsets, project_schema_change};
+use novarocks_connector_types::{ConnectorMaintenanceDuration, ConnectorPropertyChange};
+use novarocks_query::{
+    session_error::QueryServiceError,
+    sql::{
+        property_evaluation::DdlPropertyConstantPort,
+        table_operation::{TableOperation, route},
+        trino_table_command::bind_trino_table_execute,
+    },
+};
+use novarocks_sql_parser::Span;
+use novarocks_table_maintenance::execution::command::table_execute::{
+    BoundMaintenanceProcedure, project_maintenance,
+};
+use std::time::SystemTime;
+
 use novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute;
 use novarocks_connector_types::ConnectorMaintenanceRetention;
 use novarocks_query::sql::{
@@ -105,7 +121,7 @@ impl DdlPropertyConstantPort for LiteralValues {
 fn project_at(
     source: &str,
     statement_started_at: SystemTime,
-) -> Result<Procedure, QueryServiceError> {
+) -> Result<Projection, QueryServiceError> {
     let TrinoStatement::TableExecute(statement) = parse_statement(source).unwrap() else {
         panic!("expected a table procedure");
     };
@@ -118,18 +134,37 @@ fn project_at(
         "lake",
         &control,
     )?;
-    project_bound(
-        source,
-        statement.span,
-        route(bound),
-        statement_started_at,
-        &control,
-        |_| Ok(None),
-        novarocks_iceberg::table_properties::extra_property_unsets,
-    )
+    match route(bound) {
+        TableOperation::Maintenance(bound) => project_maintenance(
+            source,
+            statement.span,
+            bound,
+            statement_started_at,
+            &control,
+            |_| Ok(None),
+        )
+        .map(Projection::Maintenance),
+        TableOperation::Schema(bound) => project_schema_change(source, statement.span, bound)
+            .map(IcebergTableMutation::Schema)
+            .map(Projection::CatalogMutation),
+        TableOperation::UnsetProperties(bound) => project_property_unsets(
+            source,
+            statement.span,
+            bound,
+            &control,
+            novarocks_iceberg::table_properties::extra_property_unsets,
+        )
+        .map(IcebergTableMutation::UnsetProperties)
+        .map(Projection::CatalogMutation),
+        _ => panic!("expected a schema or maintenance projection"),
+    }
 }
-
-fn project(source: &str) -> Result<Procedure, QueryServiceError> {
+#[derive(Debug, PartialEq)]
+enum Projection {
+    Maintenance(BoundMaintenanceProcedure),
+    CatalogMutation(IcebergTableMutation),
+}
+fn project(source: &str) -> Result<Projection, QueryServiceError> {
     project_at(
         source,
         SystemTime::UNIX_EPOCH + Duration::from_millis(800_000_123),
@@ -175,7 +210,7 @@ fn schema_procedures_preserve_nested_paths_and_reference_leaf() {
     let path = ConnectorColumnPath {
         segments: vec![Arc::from("address"), Arc::from("zip")],
     };
-    let schema = |change| Procedure::CatalogMutation(IcebergTableMutation::Schema(change));
+    let schema = |change| Projection::CatalogMutation(IcebergTableMutation::Schema(change));
     assert_eq!(
         project("ALTER TABLE lake.ns.t EXECUTE move_column(column => 'Address.Zip', position => 'BEFORE', reference => 'Address.Street')").unwrap(),
         schema(ConnectorSchemaChange::ReorderColumn {
@@ -236,7 +271,7 @@ fn unset_property_procedure_keeps_connector_key_rules_and_default() {
     ] {
         assert_eq!(
             project(sql).unwrap(),
-            Procedure::CatalogMutation(IcebergTableMutation::UnsetProperties(vec![
+            Projection::CatalogMutation(IcebergTableMutation::UnsetProperties(vec![
                 ConnectorPropertyChange::Unset {
                     key: Arc::from("custom.key"),
                     if_exists
@@ -277,7 +312,7 @@ fn unset_property_procedure_keeps_connector_key_rules_and_default() {
 fn relative_procedures_use_one_supplied_statement_start() {
     assert_eq!(
         project("ALTER TABLE lake.ns.t EXECUTE optimize_manifests").unwrap(),
-        Procedure::Maintenance(BoundMaintenanceProcedure::RewriteManifests),
+        Projection::Maintenance(BoundMaintenanceProcedure::RewriteManifests),
     );
     for (sql, cutoff, count, duration, clean) in [
         ("expire_snapshots", 195_200_123, None, "7d", false),
@@ -306,7 +341,7 @@ fn relative_procedures_use_one_supplied_statement_start() {
         let source = format!("ALTER TABLE lake.ns.t EXECUTE {sql}");
         assert_eq!(
             project(&source).unwrap(),
-            Procedure::Maintenance(BoundMaintenanceProcedure::ExpireSnapshots {
+            Projection::Maintenance(BoundMaintenanceProcedure::ExpireSnapshots {
                 older_than_ms: cutoff,
                 retain_last: count,
                 inputs: ConnectorExpireSnapshotsExecute {
@@ -330,7 +365,7 @@ fn relative_procedures_use_one_supplied_statement_start() {
         let source = format!("ALTER TABLE lake.ns.t EXECUTE {sql}");
         assert_eq!(
             project(&source).unwrap(),
-            Procedure::Maintenance(BoundMaintenanceProcedure::RemoveOrphanFiles {
+            Projection::Maintenance(BoundMaintenanceProcedure::RemoveOrphanFiles {
                 older_than_ms: cutoff,
                 retention: ConnectorMaintenanceRetention {
                     requested: ConnectorMaintenanceDuration::parse(duration).unwrap(),
@@ -368,7 +403,7 @@ fn relative_procedures_keep_typed_argument_errors_and_original_cutoff_limits() {
             start
         )
         .unwrap(),
-        Procedure::Maintenance(BoundMaintenanceProcedure::ExpireSnapshots {
+        Projection::Maintenance(BoundMaintenanceProcedure::ExpireSnapshots {
             older_than_ms: 0,
             retain_last: None,
             inputs: ConnectorExpireSnapshotsExecute {
@@ -436,7 +471,7 @@ fn optimize_preparation_passes_the_bound_threshold_without_replacing_zero() {
     ] {
         assert_eq!(
             project(source).unwrap(),
-            Procedure::Maintenance(BoundMaintenanceProcedure::Optimize {
+            Projection::Maintenance(BoundMaintenanceProcedure::Optimize {
                 file_size_threshold_bytes: expected
             }),
             "{source}",

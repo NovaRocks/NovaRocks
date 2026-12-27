@@ -547,7 +547,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             host.required_constant_interpreter().sealed_functions(),
         ))
         .with_execution_services(products.mv_execution_services.clone());
-    let maintenance_command_executor =
+    let (maintenance_command_executor, procedure_catalog) =
         core_capabilities::maintenance_command_executor(maintenance_ports);
     let product_command_router = crate::query::product_command_router(
         catalog_command_executor,
@@ -593,6 +593,16 @@ fn build_coordinator_query_session_factory_from_role_products(
         alter_mv_guard,
         statistics_command_executor,
         iceberg_ref_command_executor,
+        novarocks_query::service::table_operation::TableProcedures {
+            maintenance: Arc::new(maintenance_command_executor.clone()),
+            catalog: Arc::new(procedure_catalog),
+            writes: Arc::new(novarocks_table_write::table_procedure::TableWrites {
+                dml: products.dml_service.clone(),
+                add_files: dml_engines.add_files,
+                #[cfg(novarocks_dev_controls)]
+                delete: dml_engines.delete.clone(),
+            }),
+        },
         maintenance_command_executor,
         view_command_executor,
         mv_command_executor,
@@ -605,7 +615,6 @@ fn build_coordinator_query_session_factory_from_role_products(
         dml_engines.insert,
         dml_engines.delete,
         dml_engines.mutation,
-        dml_engines.add_files,
         dml_engines.ctas,
         dml_engines.truncate,
         host.dispatch_executor(),

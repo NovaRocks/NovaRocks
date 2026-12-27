@@ -710,3 +710,5 @@ pub fn maintenance_command_error(error: crate::runtime::TerminalError) -> Comman
         .with_compile_control(control)
         .with_external_effect_disposition(disposition.map(external_effect_from_lake))
 }
+
+mod procedure;

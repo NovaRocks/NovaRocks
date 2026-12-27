@@ -30,7 +30,7 @@ use crate::dml::DmlService;
 use crate::mv::command::MvCommandExecutor;
 use crate::query::compiler::{CoordinatorQueryCompiler, CoordinatorQueryPurpose};
 use crate::query_execution::completion::PreparedQueryOperation;
-use crate::query_execution::dml::add_files::AddFilesEngine;
+
 use crate::query_execution::dml::ctas::CtasEngine;
 use crate::query_execution::dml::delete::DeleteEngine;
 use crate::query_execution::dml::insert::InsertEngine;
@@ -106,7 +106,14 @@ pub(crate) use explain_action::prepare_delete_explain;
 pub(crate) use query_session_action::QueryActionEnvironment;
 mod command_task;
 
-pub(crate) mod table_operation;
+use novarocks_query::service::{
+    command_worker::{
+        TypedCommandWorker, execute_prepared_dml_statement, execute_synchronous_stage,
+    },
+    table_operation,
+};
+#[cfg(test)]
+mod table_operation_tests;
 
 pub(crate) use novarocks_mv::actions::mv_action;
 #[cfg(all(test, novarocks_dev_controls))]
@@ -136,10 +143,6 @@ const DEFAULT_CATALOG: &str = "default_catalog";
 
 fn command_error(kind: CommandErrorKind, error: impl Into<String>) -> CommandError {
     CommandError::new(kind, error.into())
-}
-
-fn dispatch_submission_error(error: ElasticPublishRefusal) -> CommandError {
-    CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
 
 enum SynchronousCommandFailure {
@@ -584,171 +587,6 @@ impl TypedCommandRoute {
 use novarocks_query::command_result::routed_distributed_query_failure;
 use novarocks_query::command_result::selected_execution_or_worker_fallback;
 use novarocks_table_write::actions::dml_result;
-/// Execute one synchronous command stage with the original statement owner.
-async fn execute_synchronous_stage<T, F>(
-    executor: DispatchExecutor,
-    cancellation: QueryCancellationView,
-    execution_owner: StatementContext,
-    result_window: Option<ResultWindowAlias>,
-    control_timing: Option<ClientQueryTiming>,
-    call: F,
-) -> Result<
-    (
-        Result<T, RoutedExecutionError>,
-        StatementContext,
-        Option<ResultWindowAlias>,
-    ),
-    QueryServiceError,
->
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, RoutedExecutionError> + Send + 'static,
-{
-    let cancelled = |reason| RoutedExecutionError::Application(cancellation_error(reason));
-    if let Some(reason) = cancellation.reason() {
-        return Ok((Err(cancelled(reason)), execution_owner, result_window));
-    }
-
-    let submitter = executor.submitter();
-    let mut claim = match submitter.claim_worker() {
-        Ok(claim) => claim,
-        Err(error) => {
-            let error = product_command_error(dispatch_submission_error(
-                ElasticPublishRefusal::Claim(error),
-            ));
-            return Ok((Err(error), execution_owner, result_window));
-        }
-    };
-    if let Some(reason) = cancellation.reason() {
-        return Ok((Err(cancelled(reason)), execution_owner, result_window));
-    }
-
-    // Until publication, this receiving slot still belongs to the submitter.
-    // The one assigned worker takes its contents after the publication wins.
-    let input = Arc::new(Mutex::new(Some((execution_owner, result_window))));
-    let decision = cancellation.decision().cloned();
-    let worker_input = input.clone();
-    let mut receipt = None;
-    let work = move || {
-        let result = if let Some(reason) = cancellation.reason() {
-            Err(cancelled(reason))
-        } else {
-            if let Some(timing) = control_timing {
-                timing.start_control();
-            }
-            call()
-        };
-        let (owner, window) = worker_input
-            .lock()
-            .unwrap()
-            .take()
-            .expect("one original command input");
-        (result, owner, window)
-    };
-    let mut prepared = Some(
-        submitter
-            .prepare_cpu_preserving_in(work, &input, &mut receipt)
-            .expect("command stage installs its first result receipt"),
-    );
-    match submitter.publish_claimed_in(&mut claim, &mut prepared) {
-        Ok(publication) => publication.notify(),
-        Err(error) => {
-            drop(prepared);
-            let (owner, window) = input
-                .lock()
-                .unwrap()
-                .take()
-                .expect("unpublished command input");
-            return Ok((
-                Err(product_command_error(dispatch_submission_error(error))),
-                owner,
-                window,
-            ));
-        }
-    }
-    let mut receipt = receipt.expect("published command retains its result receipt");
-    if let Some(decision) = &decision {
-        decision.observe_command_job(&receipt);
-    }
-    std::future::poll_fn(|cx| receipt.poll_result(cx))
-        .await
-        .map_err(|error| {
-            let error = QueryServiceError::from_failure_cause(
-                novarocks_failure_types::SharedFailureCause::new(error),
-            );
-            if let Some(decision) = decision {
-                decision.fail(error.clone());
-            }
-            let input = input.lock().unwrap().take();
-            if let Some((owner, _window)) = input {
-                drop(owner);
-            }
-            error
-        })
-}
-
-type TypedCommandWorker = Pin<
-    Box<
-        dyn Future<
-                Output = Result<
-                    (
-                        Result<StatementResult, RoutedExecutionError>,
-                        StatementContext,
-                    ),
-                    QueryServiceError,
-                >,
-            > + Send,
-    >,
->;
-
-/// Runs a DML plan and its publication as distinct governed
-/// blocking edges. Planning does not start publication, so the
-/// second edge independently checks cancellation before it can cross the
-/// publication boundary.
-async fn execute_prepared_dml_statement<P, Prepare, Execute>(
-    executor: DispatchExecutor,
-    cancellation: QueryCancellationView,
-    execution_owner: StatementContext,
-    result_window: Option<ResultWindowAlias>,
-    control_timing: Option<ClientQueryTiming>,
-    prepare: Prepare,
-    execute: Execute,
-) -> Result<
-    (
-        Result<StatementResult, RoutedExecutionError>,
-        StatementContext,
-    ),
-    QueryServiceError,
->
-where
-    P: Send + 'static,
-    Prepare: FnOnce() -> Result<P, RoutedExecutionError> + Send + 'static,
-    Execute: FnOnce(P) -> Result<StatementResult, RoutedExecutionError> + Send + 'static,
-{
-    let (prepared, execution_owner, result_window) = execute_synchronous_stage(
-        executor.clone(),
-        cancellation.clone(),
-        execution_owner,
-        result_window,
-        control_timing,
-        prepare,
-    )
-    .await?;
-    match prepared {
-        Ok(prepared) => execute_synchronous_stage(
-            executor,
-            cancellation,
-            execution_owner,
-            result_window,
-            None,
-            move || execute(prepared),
-        )
-        .await
-        .map(|(result, owner, _window)| (result, owner)),
-        Err(error) => Ok((Err(error), execution_owner)),
-    }
-}
-
 async fn execute_product_statement(
     router: ProductCommandRouter,
     command: ProductSqlCommand,
@@ -795,6 +633,7 @@ pub struct CoordinatorQueryService {
     statistics_command: crate::statistics::command::StatisticsCommandExecutor,
     iceberg_ref_command: IcebergRefCommandExecutor,
     maintenance_command: table_operation::TableProcedures,
+    mv_maintenance: novarocks_table_maintenance::execution::command::MaintenanceCommandExecutor,
     query_control: QueryControlService,
     logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
     statement_service: StatementService,
@@ -804,7 +643,7 @@ pub struct CoordinatorQueryService {
     insert_engine: Arc<dyn InsertEngine>,
     delete_engine: Arc<dyn DeleteEngine>,
     mutation_engine: Arc<dyn MutationEngine>,
-    add_files_engine: Arc<dyn AddFilesEngine>,
+
     ctas_engine: Arc<dyn CtasEngine>,
     truncate_engine: Arc<dyn TruncateEngine>,
     dispatch_executor: DispatchExecutor,
@@ -851,6 +690,7 @@ impl CoordinatorQueryService {
         statistics_command: crate::statistics::command::StatisticsCommandExecutor,
         iceberg_ref_command: IcebergRefCommandExecutor,
         maintenance_command: table_operation::TableProcedures,
+        mv_maintenance: novarocks_table_maintenance::execution::command::MaintenanceCommandExecutor,
         view_command_executor: ViewCommandExecutor,
         mv_command_executor: MvCommandExecutor,
         query_control: QueryControlService,
@@ -862,7 +702,7 @@ impl CoordinatorQueryService {
         insert_engine: Arc<dyn InsertEngine>,
         delete_engine: Arc<dyn DeleteEngine>,
         mutation_engine: Arc<dyn MutationEngine>,
-        add_files_engine: Arc<dyn AddFilesEngine>,
+
         ctas_engine: Arc<dyn CtasEngine>,
         truncate_engine: Arc<dyn TruncateEngine>,
         dispatch_executor: DispatchExecutor,
@@ -890,6 +730,7 @@ impl CoordinatorQueryService {
             statistics_command,
             iceberg_ref_command,
             maintenance_command,
+            mv_maintenance,
             query_control,
             logical_execution_launcher,
             statement_service,
@@ -899,7 +740,7 @@ impl CoordinatorQueryService {
             insert_engine,
             delete_engine,
             mutation_engine,
-            add_files_engine,
+
             ctas_engine,
             truncate_engine,
             dispatch_executor,

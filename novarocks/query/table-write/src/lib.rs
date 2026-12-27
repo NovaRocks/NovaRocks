@@ -42,3 +42,5 @@ pub mod write_target;
 mod test_functions;
 
 pub mod rewrite;
+
+pub mod table_procedure;

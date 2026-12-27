@@ -95,3 +95,6 @@ pub fn routed_compiler_failure(
 
 #[cfg(novarocks_dev_controls)]
 pub mod rewrite;
+
+pub mod command_worker;
+pub mod table_operation;

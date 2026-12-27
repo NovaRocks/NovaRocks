@@ -92,14 +92,7 @@ pub fn require_external_target(
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedTableTarget {
-    pub connector_name: ConnectorName,
-    pub catalog: String,
-    pub namespace: String,
-    pub table: String,
-}
-
+pub use novarocks_query::service::table_operation::ResolvedTableTarget;
 const DEFAULT_CATALOG_NAME: &str = "default_catalog";
 
 fn is_default_catalog(value: &str) -> bool {

@@ -196,3 +196,6 @@ pub fn project_property_unsets(
         }
     })
 }
+
+mod dispatch;
+pub use dispatch::CatalogProcedures;

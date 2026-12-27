@@ -429,15 +429,19 @@ impl MaintenanceCommandPorts {
 
 pub fn maintenance_command_executor(
     ports: MaintenanceCommandPorts,
-) -> crate::query::table_operation::TableProcedures {
-    crate::query::table_operation::TableProcedures {
-        maintenance: maintenance_command::MaintenanceCommandExecutor::new(ports.kernel()),
-        catalog: ports.catalog_application,
-        controls: ports.connector_control,
-        protection: Arc::new(crate::mv::domain::iceberg_guard::PrivateTableProtection),
-    }
+) -> (
+    maintenance_command::MaintenanceCommandExecutor,
+    novarocks_catalog::table_procedure::CatalogProcedures,
+) {
+    (
+        maintenance_command::MaintenanceCommandExecutor::new(ports.kernel()),
+        novarocks_catalog::table_procedure::CatalogProcedures {
+            catalog: ports.catalog_application,
+            controls: ports.connector_control,
+            protection: Arc::new(crate::mv::domain::iceberg_guard::PrivateTableProtection),
+        },
+    )
 }
-
 /// Leaf ports for MV metadata and refresh execution.
 #[derive(Clone)]
 pub struct MvCommandPorts {

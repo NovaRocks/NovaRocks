@@ -1856,7 +1856,7 @@ impl CoordinatorQuerySession {
             input.command.scope().clone(),
             window.clone(),
         );
-        let maintenance = self.service.maintenance_command.maintenance.clone();
+        let maintenance = self.service.mv_maintenance.clone();
         let request = input.request.clone();
         let command = input.command.clone();
         let statement_started_at = input.statement_started_at;
@@ -1890,7 +1890,8 @@ impl CoordinatorQuerySession {
         node: ast::TrinoTableExecute,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use super::table_operation::{PreparedTrinoTableExecute, prepare_trino_table_execute};
+        use super::table_operation::{ProcedureStart, prepare_trino_table_execute};
+        use novarocks_query::service::command_worker::{CommandWork, WorkerInput};
 
         let CommandEntry {
             mut statement,
@@ -1921,8 +1922,7 @@ impl CoordinatorQuerySession {
         let command = input.command.clone();
         let statement_started_at = input.statement_started_at;
         let node = Arc::new(node);
-        #[cfg(novarocks_dev_controls)]
-        let equality_source = source.clone();
+
         #[cfg(novarocks_dev_controls)]
         let observation = input.observation.clone();
         let (result, window) = self
@@ -1941,165 +1941,44 @@ impl CoordinatorQuerySession {
                 .map_err(product_command_error)
             })
             .await?;
-        let resolved = match result {
-            Ok(PreparedTrinoTableExecute::Action(action)) => {
-                return self
-                    .execute_observed_statement_action(statement, action)
-                    .await;
-            }
-            Ok(PreparedTrinoTableExecute::Mutation(prepared)) => {
-                let execution_owner = statement
-                    .take_execution_owner()
-                    .expect("same original table procedure owner");
-                let executor = self.service.dispatch_executor.clone();
-                let cancellation = input.cancellation.clone();
-                let connector = input.command.connector_context().clone();
-                let timing = statement.take_control_timing();
-                let worker = Box::pin(async move {
-                    execute_synchronous_stage(
-                        executor,
-                        cancellation,
-                        execution_owner,
-                        window,
-                        timing,
-                        move || prepared.execute(&connector).map_err(product_command_error),
-                    )
-                    .await
-                    .map(|(result, owner, _window)| (result, owner))
-                }) as TypedCommandWorker;
-                return self
-                    .finish_command_worker(statement, input.cancellation, worker)
-                    .await;
-            }
-            Ok(PreparedTrinoTableExecute::AddFiles(resolved)) => resolved,
-            #[cfg(novarocks_dev_controls)]
-            Ok(PreparedTrinoTableExecute::EqualityDelete(prepared)) => {
-                use crate::query_execution::dml::delete::DeleteStatementInput;
-                let action = self
-                    .service
-                    .delete_engine
-                    .prepare_statement_action(DeleteStatementInput {
-                        statement: prepared,
-                        sql: equality_source.to_string(),
-                        context: input.request,
-                        query_options: input.options,
-                        launcher: self.statement_logical_execution_launcher(),
-                        observation: input.observation,
-                    })
-                    .map_err(|error| error.into_service());
-                return self.run_trino_action(statement, action).await;
-            }
+
+        let prepared = match result {
+            Ok(prepared) => prepared,
             Err(error) => {
                 return Ok(
                     self.governed_typed_error(routed_execution_service_error(error), statement)
                 );
             }
         };
-
-        let dml = Arc::clone(&self.service.dml);
-        let engine = Arc::clone(&self.service.add_files_engine);
-        let planner = Arc::clone(&dml);
-        let prepare_engine = Arc::clone(&engine);
-        let Some(window) = window else {
-            return Ok(self.governed_typed_error(
-                internal_error("ADD FILES has no original result window"),
-                statement,
-            ));
-        };
-        let byte_author = crate::dml::add_files::registration_byte_author(window.clone());
-        use novarocks_table_write::execution::add_files::AddFilesReport;
-        let result_producer = match local_command_producer(&input.request) {
-            Ok(producer) => producer,
-            Err(error) => return Ok(self.governed_typed_error(error, statement)),
-        };
-        let planning_cancellation = input.cancellation.clone();
-        let dispatch_cancellation = input.cancellation.clone();
-        let worker = Box::pin(execute_prepared_dml_statement(
-            self.service.dispatch_executor.clone(),
-            input.cancellation.clone(),
-            statement
-                .take_execution_owner()
-                .expect("same original ADD FILES owner"),
-            Some(window),
-            statement.take_control_timing(),
-            move || {
-                add_files_dml_result(
-                    planner.prepare_resolved_add_files(
-                        prepare_engine.as_ref(),
-                        resolved,
-                        &input.request,
-                        Some(&input.options),
-                    ),
-                    &planning_cancellation,
-                )
-            },
-            move |prepared| {
-                let report = AddFilesReport::prepare(result_producer)
-                    .map_err(RoutedExecutionError::Application)?;
-                let count = add_files_dml_result(
-                    dml.execute_prepared_add_files(engine.as_ref(), prepared, byte_author),
-                    &dispatch_cancellation,
-                )?;
-                let effect =
-                    novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted;
-                report
-                    .finish(count)
-                    .map(|result| StatementResult::Local(result, Some(effect)))
-                    .map_err(|error| {
-                        RoutedExecutionError::Application(
-                            error.attach_external_effect_disposition(effect),
-                        )
-                    })
-            },
-        )) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, worker)
-            .await
-    }
-}
-
-fn add_files_dml_result<T>(
-    result: Result<T, crate::dml::DmlError>,
-    cancellation: &QueryCancellationView,
-) -> Result<T, RoutedExecutionError> {
-    dml_result(result).map_err(|error| match error {
-        RoutedExecutionError::Application(error) => {
-            RoutedExecutionError::Application(error.reconcile_local_stop_observation(cancellation))
+        let work = prepared(ProcedureStart {
+            request: input.request,
+            options: input.options,
+            window: &window,
+            #[cfg(novarocks_dev_controls)]
+            launcher: self.statement_logical_execution_launcher(),
+        });
+        match work {
+            Err(error) => Ok(self.governed_typed_error(error, statement)),
+            Ok(CommandWork::Action(action)) => {
+                self.execute_observed_statement_action(statement, action)
+                    .await
+            }
+            Ok(CommandWork::Worker(start)) => {
+                let worker = start(WorkerInput {
+                    executor: self.service.dispatch_executor.clone(),
+                    cancellation: input.cancellation.clone(),
+                    owner: statement
+                        .take_execution_owner()
+                        .expect("same original table procedure owner"),
+                    timing: statement.take_control_timing(),
+                    window,
+                });
+                self.finish_command_worker(statement, input.cancellation, worker)
+                    .await
+            }
         }
-        other => other,
-    })
-}
-
-#[cfg(test)]
-mod add_files_control_tests {
-    use super::*;
-    use novarocks_failure_types::SharedFailureCause;
-    use novarocks_query::cancellation::QueryCancellationSource;
-    use novarocks_query::statement_error::StatementError;
-    use novarocks_query_admission::CancellationReason;
-
-    #[test]
-    fn add_files_stop_uses_the_original_accepted_deadline_and_retains_the_cause() {
-        let cancellation = QueryCancellationSource::new();
-        let cause =
-            SharedFailureCause::new(StatementError::Cancelled(CancellationReason::Requested));
-        let dml_error = || {
-            crate::dml::DmlError::from_application(QueryServiceError::from_failure_cause(
-                cause.clone(),
-            ))
-        };
-        let observed = routed_execution_service_error(
-            add_files_dml_result::<()>(Err(dml_error()), &cancellation.view()).unwrap_err(),
-        );
-        assert_ne!(observed.kind(), QueryServiceErrorKind::Timeout);
-        let _ = cancellation.request(QueryCancellationReason::DeadlineExceeded { timeout_ms: 51 });
-        let accepted = routed_execution_service_error(
-            add_files_dml_result::<()>(Err(dml_error()), &cancellation.view()).unwrap_err(),
-        );
-        assert_eq!(accepted.kind(), QueryServiceErrorKind::Timeout);
-        assert_eq!(accepted.failure_cause(), Some(&cause));
     }
 }
-
 #[cfg(test)]
 mod explain_delete_tests {
     use super::*;
