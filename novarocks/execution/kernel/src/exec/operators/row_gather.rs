@@ -231,7 +231,15 @@ pub(super) fn align(
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<Chunk> {
     control.checkpoint(0)?;
-    if Arc::ptr_eq(&source.chunk_schema_ref(), output) {
+    // An Exchange may preserve the complete declaration while widening
+    // the Arrow child fields. Check the actual carriers even for one schema.
+    if source.chunk_schema() == output.as_ref()
+        && source
+            .columns()
+            .iter()
+            .zip(output.slots())
+            .all(|(array, slot)| array.data_type() == slot.data_type())
+    {
         return Ok(source);
     }
     if source.columns().len() != output.slots().len() {

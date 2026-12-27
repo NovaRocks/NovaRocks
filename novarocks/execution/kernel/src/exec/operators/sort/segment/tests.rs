@@ -198,3 +198,82 @@ fn resumed_tuple_writes_each_field_once_across_a_segment_boundary() {
     drop(first);
     assert_eq!(Arc::strong_count(&source), 1);
 }
+
+#[test]
+fn shared_sort_window_encoding_preserves_float_bits_and_null_peers() {
+    use crate::exec::operators::{
+        compiled_expression::RuntimeKernelControl,
+        family_fixture::{compile, constant_sources as cv, package, run, values},
+        sort::keys::OrderKey,
+    };
+    use crate::runtime::runtime_state::RuntimeErrorState;
+    use arrow::datatypes::DataType;
+    use novarocks_physical_plan::{ConstantPools, FragmentId, NodeId};
+    use novarocks_scalar_types::FunctionValueType;
+    use novarocks_value_arrays::ordered::Order;
+    let error = Arc::new(RuntimeErrorState::default());
+    let ty = FunctionValueType::new(DataType::Float64, true);
+    let sources = cv::Sources::new();
+    let mut builder = cv::FragmentBuilder::new(FragmentId::new(31), &sources);
+    let node = NodeId::new(0);
+    let nan = f64::from_bits(0x7ff8_0000_0000_0001);
+    let other_nan = f64::from_bits(0x7ff8_0000_0000_0002);
+    let rows = [
+        Some(-0.0),
+        Some(0.0),
+        Some(nan),
+        Some(nan),
+        Some(other_nan),
+        None,
+        None,
+    ]
+    .map(|v| vec![v.map_or_else(cv::null, |v| cv::f64_bits(v.to_bits()))]);
+    values(&mut builder, node, std::slice::from_ref(&ty), &rows);
+    let chunks = run(&compile(
+        package(builder, node, ConstantPools::empty(), 1),
+        1,
+    ));
+    let source = &chunks[0];
+    let key = OrderKey::new(
+        0,
+        &ty,
+        Order {
+            descending: false,
+            nulls_first: true,
+        },
+        &error,
+    )
+    .unwrap();
+    let control = RuntimeKernelControl::new(error);
+    let mut checks = EvaluationCheckpoints::new(&control);
+    let bound = [key.bind(source.columns(), &mut checks).unwrap()];
+    let mut encoded = Vec::new();
+    let mut encoder = Encoder::default();
+    for row in 0..source.len() {
+        assert!(
+            encoder
+                .encode(&bound, 0, &mut checks, &mut StepWork::default(), 1)
+                .unwrap()
+        );
+        encoded.push(encoder.key.order.clone());
+        if row > 0 {
+            assert_eq!(
+                bound[0].compare(row - 1, row, &mut checks).unwrap(),
+                encoded[row - 1].cmp(&encoded[row])
+            );
+        }
+        encoder.advance();
+    }
+    checks.finish().unwrap();
+    let actual = source.columns()[0]
+        .as_any()
+        .downcast_ref::<arrow::array::Float64Array>()
+        .unwrap();
+    assert_eq!(actual.value(0).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(actual.value(4).to_bits(), other_nan.to_bits());
+    assert_eq!(encoded[0], encoded[1]);
+    assert_eq!(encoded[2], encoded[3]);
+    assert_eq!(encoded[2], encoded[4]);
+    assert_eq!(encoded[5], encoded[6]);
+    assert_ne!(encoded[4], encoded[5]);
+}
