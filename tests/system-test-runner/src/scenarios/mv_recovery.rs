@@ -1080,7 +1080,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             // Match the retained source volume in the SQL fixed-main append regression.
             "INSERT INTO system_mv_concurrent.ns.orders SELECT -n, -n, sha512(to_utf8(CAST(n AS VARCHAR))), sha512(to_utf8('second-' || CAST(n AS VARCHAR))) FROM TABLE(sequence(1, 196608)) AS cold(n)",
             "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (1, 10), (2, NULL)",
-            "CREATE MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv AS SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0",
+            "CREATE MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0",
             REFRESH,
         ] {
             execute(
