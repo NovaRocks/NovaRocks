@@ -94,6 +94,8 @@ impl Fixture {
                     plan_node_id: 17,
                     binding_id: 7,
                     data_type: arrow::datatypes::DataType::Int64,
+                    connector_type: novarocks_connector_types::ConnectorValueType::BigInt,
+                    null_safe: false,
                 }],
                 content_demand: false,
                 required_scope_scans: Default::default(),

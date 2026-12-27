@@ -591,7 +591,7 @@ pub(super) struct Producer {
 
 impl execution::RuntimeFilterProducer for Producer {
     fn max_contribution_bytes(&self) -> usize {
-        1 << 20
+        64 * 1024
     }
 
     fn submit(

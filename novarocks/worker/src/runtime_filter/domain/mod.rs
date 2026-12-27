@@ -48,8 +48,8 @@ pub use identity::{
 pub use install::{BackendInstallPolicy, BackendInstallPolicyError};
 pub use participant_install::{
     BackendChannelInstall, BackendConsumerInstall, BackendMaterializationOwner,
-    BackendOutboundMaterializationGroup, BackendParticipantInstall, BackendProducerInstall,
-    WorkerCoordinatorFeedbackPublication,
+    BackendMembershipCollection, BackendOutboundMaterializationGroup, BackendParticipantInstall,
+    BackendProducerInstall, WorkerCoordinatorFeedbackPublication,
 };
 pub use reducer::ReducerError;
 pub use reduction_state::{

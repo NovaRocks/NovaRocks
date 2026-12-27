@@ -32,6 +32,7 @@ pub mod contribution;
 pub mod evaluator;
 mod failure;
 pub mod feedback_domain;
+pub mod membership;
 mod order_contract;
 mod owned;
 pub use order_contract::RuntimeOrderContractRef;

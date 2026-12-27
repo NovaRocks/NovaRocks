@@ -18,4 +18,7 @@
 pub(crate) mod build;
 pub(crate) mod write;
 
+// A canonical task result can carry every representable feedback domain.
+// The BE materializes its own, independently bounded representation.
+pub(crate) const RUNTIME_FILTER_TASK_RESULT_BYTES: u64 = 64 * 1024;
 pub(crate) const RUNTIME_FILTER_ARTIFACT_BYTES: u64 = 4096;

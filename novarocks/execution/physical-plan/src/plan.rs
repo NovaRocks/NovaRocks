@@ -1808,11 +1808,11 @@ impl RuntimeFilterConsumer {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterPolicy {
-    /// Maximum accepted bytes from one producer contribution.
+    /// Maximum encoded size of one producer handoff. A JoinBuildKey contributes
+    /// one complete task result. Other sources contribute individual batches.
     pub max_contribution_bytes: u64,
-    /// Maximum materialized artifact bytes. Exceeding either byte limit or
-    /// losing a producer closes an optional filter without an artifact. A RequiredScopeScan instead
-    /// projects unavailability through its original attempt failure port.
+    /// Maximum materialized BE artifact bytes, independent of logical feedback.
+    /// A RequiredScopeScan projects unavailability through its original failure port.
     pub max_artifact_bytes: u64,
 }
 

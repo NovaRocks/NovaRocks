@@ -98,11 +98,26 @@ message RuntimeFilterQueryLifecycleOptions {
   uint64 transport_deadline_ms = 5;
 }
 
+// A join source seals one result per task. Other sources submit a stream
+// of contributions with their own completion protocol.
+enum RuntimeFilterCollection {
+  RUNTIME_FILTER_COLLECTION_UNSPECIFIED = 0;
+  RUNTIME_FILTER_COLLECTION_CONTRIBUTIONS = 1;
+  RUNTIME_FILTER_COLLECTION_LOCAL_MEMBERSHIP = 2;
+  RUNTIME_FILTER_COLLECTION_REMOTE_MEMBERSHIP = 3;
+  RUNTIME_FILTER_COLLECTION_BROADCAST_MEMBERSHIP = 4;
+}
+
 message RuntimeFilterPolicyRequirement {
+  // For ordinary membership this limits a serialized task result.
   uint64 max_contribution_bytes = 1;
   uint64 max_artifact_bytes = 2;
   reserved 3, 4;
   reserved "deadline_ms", "max_retries";
+  RuntimeFilterCollection collection = 5;
+  // Collection capability, never permission to publish. Zero if unused.
+  uint64 max_feedback_bytes = 6;
+  bool feedback_bounds = 7;
 }
 
 enum RuntimeFilterArtifactKind {

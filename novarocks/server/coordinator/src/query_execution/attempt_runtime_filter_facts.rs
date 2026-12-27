@@ -106,6 +106,7 @@ pub(crate) struct AttemptRuntimeFilterChannelFacts {
     pub channel_id: u32,
     pub logical_domain: AttemptRuntimeFilterLogicalDomainFacts,
     pub producer_wait: RuntimeFilterProducerWait,
+    pub join_membership: bool,
     pub required_consumer_capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
     pub policy: AttemptRuntimeFilterPolicyFacts,
 }
@@ -350,6 +351,10 @@ fn completed_channel(
         channel_id: filter.id.get(),
         logical_domain,
         producer_wait: producer_wait(plan, filter)?,
+        join_membership: matches!(
+            filter.producer.target,
+            PhysicalProducerTarget::JoinBuildKey { .. }
+        ),
         required_consumer_capabilities: completed_consumer_capabilities(filter),
         policy: AttemptRuntimeFilterPolicyFacts {
             max_contribution_bytes: filter.policy.max_contribution_bytes,
@@ -550,7 +555,7 @@ fn seal_split_feedback_waits_observed(
             work.step()?;
             if matches!(&binding.role, AttemptRuntimeFilterBindingRoleFacts::Consumer {
                 feedback_scan_type: Some(ty), ..
-            } if !feedback_value_type_supported(ty.data_type()))
+            } if feedback_connector_type(ty).is_none())
             {
                 supported = false;
                 break;
@@ -604,25 +609,46 @@ fn wait_graph_error(error: WaitGraphError) -> PhysicalEncodeError {
     }
 }
 
-pub(crate) fn feedback_value_type_supported(value: &arrow::datatypes::DataType) -> bool {
+/// Use the scan's authored type for empty as well as nonempty domains.
+/// Only include identities the feedback value conversion can preserve.
+pub(crate) fn feedback_connector_type(
+    ty: &novarocks_physical_plan::ValueType,
+) -> Option<novarocks_connector_types::ConnectorValueType> {
     use arrow::datatypes::DataType;
+    use novarocks_scalar_types::{LARGEINT_BYTE_WIDTH, ValueLogicalType};
 
-    matches!(
-        value,
+    if !matches!(
+        ty.logical_type(),
+        ValueLogicalType::Physical | ValueLogicalType::LargeInt
+    ) || ty.value_type().temporal().is_some()
+    {
+        return None;
+    }
+    match ty.data_type() {
         DataType::Boolean
-            | DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Utf8
-            | DataType::Utf8View
-            | DataType::Date32
-            | DataType::Decimal128(_, _)
-            | DataType::FixedSizeBinary(_)
-            | DataType::Timestamp(_, _)
-    )
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Utf8
+        | DataType::Utf8View
+        | DataType::Date32
+        | DataType::Decimal128(_, _)
+        | DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH)
+        | DataType::Timestamp(_, None) => {}
+        DataType::Timestamp(_, Some(zone)) if zone.eq_ignore_ascii_case("UTC") => {}
+        _ => return None,
+    }
+    novarocks_connector_types::connector_type_for_value_type(ty)
+}
+
+/// A signed largeint key preserves equality through its big-endian bytes,
+/// but the connector orders Fixed lexicographically. Floats have no RF bounds.
+pub(crate) fn feedback_supports_bounds(ty: novarocks_connector_types::ConnectorValueType) -> bool {
+    use novarocks_connector_types::ConnectorValueType::{Double, Fixed, Real};
+    ty.is_orderable() && !matches!(ty, Real | Double | Fixed { .. })
 }
 
 #[cfg(test)]
@@ -634,6 +660,34 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn feedback_equality_uses_the_authored_fixed_width_identity() {
+        use novarocks_connector_types::ConnectorValueType;
+        use novarocks_scalar_types::{LARGEINT_BYTE_WIDTH, ValueLogicalType};
+        let typed = |logical| {
+            novarocks_physical_plan::ValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH),
+                true,
+                logical,
+            )
+            .unwrap()
+        };
+        let large = feedback_connector_type(&typed(ValueLogicalType::LargeInt)).unwrap();
+        assert_eq!(
+            large,
+            ConnectorValueType::Fixed {
+                length: LARGEINT_BYTE_WIDTH as u32
+            }
+        );
+        assert!(!feedback_supports_bounds(large));
+        assert_eq!(
+            feedback_connector_type(&typed(ValueLogicalType::Uuid)),
+            None
+        );
+        assert!(!feedback_supports_bounds(ConnectorValueType::Boolean));
+        assert!(feedback_supports_bounds(ConnectorValueType::Integer));
+    }
 
     /// A probe-side consumer applies to one named join input. Applying it
     /// anywhere else would filter rows the join never compares.
