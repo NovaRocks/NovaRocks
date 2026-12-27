@@ -62,7 +62,7 @@ impl Scenario for RoleStartupSigterm {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
+        ScenarioDeclaration::container(file!())
             .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Freeze a role startup observation before each owned role process launches",

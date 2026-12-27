@@ -19,7 +19,7 @@
 use super::{clients::roster, deployment::Deployment, fixtures::Resources};
 use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result};
-use novarocks_cluster_harness::{RoleFile, RoleTarget, TestClusterOwner};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::fs;
 
 pub(super) fn configure(d: &Deployment, cfg: &mut ScenarioLaunchConfig) -> Result<()> {

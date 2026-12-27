@@ -426,7 +426,11 @@ impl Scenario for AuthorizationScenario {
                 "{SRC}/auth_g2/{}.py",
                 self.case().replace("policy-", "g4_").replace('-', "_")
             ),
-            kind: InputKind::Member,
+            kind: if self.case() == "query-visibility" {
+                InputKind::Container
+            } else {
+                InputKind::Member
+            },
         });
         if self.name.starts_with("auth-g4/") {
             d.owned_inputs.push(shared("auth_g2/g4_common.py"));
