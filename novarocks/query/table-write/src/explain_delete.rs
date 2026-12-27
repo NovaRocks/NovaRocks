@@ -151,97 +151,6 @@ pub fn explain_lines_result(
     novarocks_query::api::build_string_query_result("Explain String", lines).map_err(internal_error)
 }
 
-#[cfg(test)]
-mod delete_explain_tests {
-    use super::*;
-    use novarocks_catalog::resolver::ResolvedTableTarget;
-    use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
-    use novarocks_connector_types::ConnectorName;
-
-    fn target() -> ResolvedTableTarget {
-        ResolvedTableTarget {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog: "lake".into(),
-            namespace: "schema.with.dot".into(),
-            table: "source_table".into(),
-        }
-    }
-
-    #[test]
-    fn explain_delete_displays_the_original_metadata_target_and_layout() {
-        let target = target();
-        let lines = render_delete_plan(DeleteExplainPlan::Metadata {
-            target: &target,
-            snapshot_id: Some(57),
-            constrained_columns: &["p".into(), "Part Id".into()],
-        })
-        .unwrap();
-        assert_eq!(
-            lines,
-            [
-                r#"TableDelete[target = lake:"schema.with.dot".source_table@57 constraint on [p, "Part Id"]]"#,
-                "    Layout: [rows:bigint]",
-            ]
-        );
-        let all_rows = render_delete_plan(DeleteExplainPlan::Metadata {
-            target: &target,
-            snapshot_id: None,
-            constrained_columns: &[],
-        })
-        .unwrap();
-        assert_eq!(
-            all_rows[0],
-            r#"TableDelete[target = lake:"schema.with.dot".source_table]"#
-        );
-        let result = explain_lines_result(lines).unwrap();
-        assert_eq!(result.row_count(), 2);
-        assert_eq!(result.columns[0].name(), "Explain String");
-    }
-
-    #[test]
-    fn explain_delete_zero_path_displays_the_completed_zero_value() {
-        assert_eq!(
-            render_delete_plan(DeleteExplainPlan::Empty).unwrap(),
-            [
-                "Values (0 rows)",
-                "    Layout: [rows:bigint]",
-                "    (bigint '0')",
-            ]
-        );
-    }
-
-    #[test]
-    fn explain_delete_preserves_the_read_plan_and_connector_format() {
-        let target = target();
-        let read = vec!["SCAN t".to_owned(), "  Filter: data > 5".to_owned()];
-        for (strategy, label) in [
-            (
-                ConnectorRowMutationStrategy::DeletionVector,
-                "DeletionVector",
-            ),
-            (
-                ConnectorRowMutationStrategy::PositionDelete,
-                "PositionDelete",
-            ),
-        ] {
-            let lines = render_delete_plan(DeleteExplainPlan::RowLevel {
-                target: &target,
-                snapshot_id: Some(57),
-                strategy,
-                matching_read: read.clone(),
-            })
-            .unwrap();
-            assert_eq!(
-                lines[0],
-                format!(
-                    r#"RowLevelDelete[target = lake:"schema.with.dot".source_table@57, format = {label}]"#
-                )
-            );
-            assert_eq!(lines[2..], read);
-        }
-    }
-}
-
 struct DeleteExplainPreparation {
     kernel: DmlExecutionKernel,
     target: novarocks_catalog::resolver::ResolvedTableTarget,
@@ -467,4 +376,95 @@ async fn make_delete_explain_preparation(
     Ok(rendered.map(|lines| PreparedExplain {
         value: PreparedAsyncExplain::Lines(lines),
     }))
+}
+
+#[cfg(test)]
+mod delete_explain_tests {
+    use super::*;
+    use novarocks_catalog::resolver::ResolvedTableTarget;
+    use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
+    use novarocks_connector_types::ConnectorName;
+
+    fn target() -> ResolvedTableTarget {
+        ResolvedTableTarget {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog: "lake".into(),
+            namespace: "schema.with.dot".into(),
+            table: "source_table".into(),
+        }
+    }
+
+    #[test]
+    fn explain_delete_displays_the_original_metadata_target_and_layout() {
+        let target = target();
+        let lines = render_delete_plan(DeleteExplainPlan::Metadata {
+            target: &target,
+            snapshot_id: Some(57),
+            constrained_columns: &["p".into(), "Part Id".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            lines,
+            [
+                r#"TableDelete[target = lake:"schema.with.dot".source_table@57 constraint on [p, "Part Id"]]"#,
+                "    Layout: [rows:bigint]",
+            ]
+        );
+        let all_rows = render_delete_plan(DeleteExplainPlan::Metadata {
+            target: &target,
+            snapshot_id: None,
+            constrained_columns: &[],
+        })
+        .unwrap();
+        assert_eq!(
+            all_rows[0],
+            r#"TableDelete[target = lake:"schema.with.dot".source_table]"#
+        );
+        let result = explain_lines_result(lines).unwrap();
+        assert_eq!(result.row_count(), 2);
+        assert_eq!(result.columns[0].name(), "Explain String");
+    }
+
+    #[test]
+    fn explain_delete_zero_path_displays_the_completed_zero_value() {
+        assert_eq!(
+            render_delete_plan(DeleteExplainPlan::Empty).unwrap(),
+            [
+                "Values (0 rows)",
+                "    Layout: [rows:bigint]",
+                "    (bigint '0')",
+            ]
+        );
+    }
+
+    #[test]
+    fn explain_delete_preserves_the_read_plan_and_connector_format() {
+        let target = target();
+        let read = vec!["SCAN t".to_owned(), "  Filter: data > 5".to_owned()];
+        for (strategy, label) in [
+            (
+                ConnectorRowMutationStrategy::DeletionVector,
+                "DeletionVector",
+            ),
+            (
+                ConnectorRowMutationStrategy::PositionDelete,
+                "PositionDelete",
+            ),
+        ] {
+            let lines = render_delete_plan(DeleteExplainPlan::RowLevel {
+                target: &target,
+                snapshot_id: Some(57),
+                strategy,
+                matching_read: read.clone(),
+            })
+            .unwrap();
+            assert_eq!(
+                lines[0],
+                format!(
+                    r#"RowLevelDelete[target = lake:"schema.with.dot".source_table@57, format = {label}]"#
+                )
+            );
+            assert_eq!(lines[2..], read);
+        }
+    }
 }

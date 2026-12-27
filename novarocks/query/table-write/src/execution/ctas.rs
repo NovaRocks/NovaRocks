@@ -1808,302 +1808,6 @@ impl PreparedGovernedCtasWrite {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use novarocks_query::api::ExecutionFailurePresentation;
-    use std::sync::atomic::AtomicUsize;
-
-    #[test]
-    fn runtime_refusal_marks_write_unknown_and_keeps_uncommitted_publication_fact() {
-        use novarocks_failure_types::FailureProjection;
-        for original in [
-            novarocks_plan_codec::PhysicalEncodeError::Invalid("unsupported diagnostic".into()),
-            novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
-                "unsupported diagnostic".into(),
-            ),
-        ] {
-            let expected = original.failure_fact();
-            let target = RecordingTarget::default();
-            let outcome = staged_write_failed_with_failure(
-                &target,
-                CtasFailure::from_compile(
-                    novarocks_sql::compiler::SqlCompileError::CompilationSource(
-                        novarocks_failure_types::SharedFailureCause::new(original),
-                    ),
-                ),
-            );
-            let StandardCtasWriteOutcome::KnownUncommitted { failure } = outcome else {
-                panic!("publication remains uncommitted")
-            };
-            let failure = *failure;
-            assert_eq!(target.unknown.load(Ordering::SeqCst), 1);
-            assert!(target.bound().is_empty());
-            assert_eq!(failure.execution_failure().unwrap().fact(), expected);
-            assert_eq!(failure.kind, CtasFailureKind::Unavailable);
-        }
-    }
-
-    #[test]
-    fn compiled_capability_retains_its_typed_ctas_cause() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        let original = novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
-            "change-stream router".into(),
-        );
-        let expected = original.failure_fact();
-        let failure =
-            CtasFailure::from_compile(novarocks_sql::compiler::SqlCompileError::CompilationSource(
-                novarocks_failure_types::SharedFailureCause::new(original),
-            ));
-        assert_eq!(failure.execution_failure().unwrap().fact(), expected);
-        assert_eq!(expected.class(), FailureClass::Unsupported);
-        let Some(CtasUserError::Compilation(source)) = failure.user_error.as_ref() else {
-            panic!("original compilation author must survive")
-        };
-        assert!(
-            matches!(source.downcast_ref::<novarocks_plan_codec::PhysicalEncodeError>(), Some(novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(detail)) if detail == "change-stream router")
-        );
-        assert!(failure.user_error(None).is_none());
-    }
-
-    use novarocks_connector_types::ConnectorError;
-
-    use super::*;
-
-    /// A staged target that only records what the write terminal asked of it.
-    #[derive(Default)]
-    struct RecordingTarget {
-        bound: Mutex<Vec<ConnectorStagedWriteProof>>,
-        unknown: AtomicUsize,
-    }
-
-    impl CtasWriteTarget for RecordingTarget {
-        fn bind_write(
-            &self,
-            write: ConnectorStagedWriteProof,
-            _terminal_context: novarocks_connector_api::connector::ConnectorRequestContext,
-        ) -> Result<(), ConnectorError> {
-            self.bound
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(write);
-            Ok(())
-        }
-
-        fn mark_write_unknown(&self) -> Result<(), ConnectorError> {
-            self.unknown.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
-    impl RecordingTarget {
-        fn bound(&self) -> Vec<ConnectorStagedWriteProof> {
-            self.bound
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        }
-    }
-
-    #[test]
-    fn a_runtime_failed_ctas_write_keeps_the_input_and_latches_its_original_target() {
-        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-        let input = ExecutionFailureInput::new(
-            novarocks_functions::KernelFailure::ResourceExhausted.failure_fact(),
-            SafeDetail::truncating("the original CTAS execution exhausted its resources"),
-            ExecutionFailureSite::Coordinator,
-        );
-        let target = RecordingTarget::default();
-        let original = novarocks_query::session_error::QueryServiceError::from_execution_failure(
-            input.clone(),
-        );
-        let failure = CtasFailure {
-            kind: CtasFailureKind::Internal,
-            message: original.message().to_owned(),
-            user_error: Some(CtasUserError::Application(original)),
-        };
-        let outcome = staged_write_failed_with_failure(&target, failure);
-        let StandardCtasWriteOutcome::KnownUncommitted { failure } = outcome else {
-            panic!("a failed runtime write cannot publish a table");
-        };
-        let failure = *failure;
-        assert_eq!(failure.execution_failure(), Some(input.clone()));
-        let error = failure.into_governed_dml_error("CREATE TABLE dst AS SELECT 1");
-        assert_eq!(error.execution_failure(), Some(&input));
-        assert_eq!(
-            (input.descriptor().errno, input.descriptor().sqlstate),
-            (1041, "HY000")
-        );
-        assert_eq!(target.unknown.load(Ordering::SeqCst), 1);
-        assert!(target.bound().is_empty());
-    }
-}
-
-#[cfg(test)]
-mod typed_compile_source_tests {
-    use super::*;
-    use novarocks_execution_types::failure::{FailureClass, FailureProjection, SharedFailureCause};
-    use novarocks_query::api::ExecutionFailurePresentation;
-    use std::error::Error;
-    #[test]
-    fn compiled_ctas_refusal_preserves_capability_identity_before_publication_wrapping() {
-        use crate::execution::ctas::CtasUserError;
-        use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-        let original = novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
-            "change-stream router".into(),
-        );
-        let expected = original.failure_fact();
-        let source = SharedFailureCause::new(original);
-        let failure = CtasFailure {
-            kind: CtasFailureKind::Internal,
-            message: source.detail().to_owned(),
-            user_error: Some(CtasUserError::Compilation(source.clone())),
-        };
-        let error = failure.into_governed_dml_error("CREATE TABLE AS SELECT ...");
-        assert_eq!(error.execution_failure().unwrap().fact(), expected);
-        assert_eq!(expected.class(), FailureClass::Unsupported);
-        assert_eq!(
-            error.compile_control_error(),
-            Some(novarocks_scalar_types::CompileControlError::Source(source))
-        );
-        let failure = internal_failure("unsupported text does not imply capability");
-        assert_eq!(
-            failure.into_governed_dml_error("").engine_error_code(),
-            Some(novarocks_query::engine_error::EngineErrorCode::CommitKnownUncommitted)
-        );
-    }
-
-    #[test]
-    fn a_compilation_source_preserves_its_fact_at_the_ctas_statement_boundary() {
-        use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
-        let source = SharedFailureCause::new(novarocks_functions::ConstantError::Limit(
-            "finite constant policy",
-        ));
-        let cause = CtasFailure {
-            kind: CtasFailureKind::Internal,
-            message: "local compilation diagnostics".to_owned(),
-            user_error: Some(crate::execution::ctas::CtasUserError::Compilation(
-                source.clone(),
-            )),
-        };
-        let failure = cause.into_governed_dml_error("CREATE TABLE dst AS SELECT 1");
-        let input = failure
-            .execution_failure()
-            .expect("the CTAS boundary must retain the domain fact");
-        assert_eq!(input.fact(), source.failure_fact());
-        assert_eq!(
-            input.detail().as_str(),
-            "pure SQL compilation failed in its source domain"
-        );
-        assert_eq!(
-            (input.descriptor().errno, input.descriptor().sqlstate),
-            (1041, "HY000")
-        );
-    }
-
-    #[test]
-    fn typed_compile_source_stays_available_without_minting_a_control_intent() {
-        let source = SharedFailureCause::new(novarocks_functions::ConstantError::Limit(
-            "finite constant policy",
-        ));
-        let failure = CtasFailure::from_compile(
-            novarocks_sql::compiler::SqlCompileError::CompilationSource(source.clone()),
-        );
-        let carried = failure
-            .source()
-            .unwrap()
-            .downcast_ref::<SharedFailureCause>()
-            .unwrap();
-        assert_eq!(carried, &source);
-        assert_eq!(carried.failure_fact().class(), FailureClass::Resource);
-        assert!(
-            carried
-                .downcast_ref::<novarocks_functions::ConstantError>()
-                .is_some()
-        );
-        let control = failure
-            .compile_control_error()
-            .expect("the rich source sidecar must survive");
-        assert_eq!(
-            control,
-            novarocks_scalar_types::CompileControlError::Source(source.clone())
-        );
-        assert_eq!(control.failure_fact(), source.failure_fact());
-        let input = failure.execution_failure().unwrap();
-        assert_eq!(input.fact(), source.failure_fact());
-        assert_eq!(input.fact().class(), FailureClass::Resource);
-        assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
-        assert_eq!(
-            input.attempt_class(),
-            novarocks_coordination_types::AttemptFailureClass::ResourceGovernance
-        );
-        let service =
-            novarocks_query::session_error::QueryServiceError::from_compile_control(control);
-        assert_eq!(
-            service.execution_failure().unwrap().fact(),
-            source.failure_fact()
-        );
-        assert_eq!(
-            service.compile_control_error(),
-            Some(novarocks_scalar_types::CompileControlError::Source(source))
-        );
-        assert_ne!(
-            service.kind(),
-            novarocks_query::session_error::QueryServiceErrorKind::Interrupted
-        );
-        assert_ne!(
-            service.kind(),
-            novarocks_query::session_error::QueryServiceErrorKind::Timeout
-        );
-        assert_eq!(failure.user_error(None), None);
-    }
-
-    #[test]
-    fn a_failed_ctas_source_gate_forwards_one_input_and_never_reexecutes() {
-        use novarocks_execution_types::SafeDetail;
-        use novarocks_query::cancellation::QueryCancellationSource;
-        use std::sync::atomic::AtomicUsize;
-        let cancellation = QueryCancellationSource::new();
-        let execution = QueryExecutionContext::new(
-            novarocks_cluster_types::ClusterRole::Coordinator,
-            novarocks_query::statement_workers::testkit::statement_workers(0),
-            None,
-            cancellation.view(),
-            novarocks_sql::compiler::SessionOptimizerSettings::default(),
-            novarocks_query::preparation::request::test_statement_settings(),
-        );
-        let gate = CtasSourceExecutionGate::new([7; 32], Arc::new(()), execution);
-        let input = ExecutionFailureInput::new(
-            novarocks_functions::KernelFailure::ResourceExhausted.failure_fact(),
-            SafeDetail::truncating("the original runtime failed"),
-            ExecutionFailureSite::Coordinator,
-        );
-        let calls = AtomicUsize::new(0);
-        let failure = gate
-            .execute_once::<()>([7; 32], |_, _| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                let original =
-                    novarocks_query::session_error::QueryServiceError::from_execution_failure(
-                        input.clone(),
-                    );
-                Err(CtasFailure {
-                    kind: CtasFailureKind::Internal,
-                    message: original.message().to_owned(),
-                    user_error: Some(CtasUserError::Application(original)),
-                })
-            })
-            .unwrap_err();
-        assert_eq!(failure.execution_failure(), Some(input));
-        assert!(
-            gate.execute_once::<()>([7; 32], |_, _| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
-            .is_err()
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-}
-
 pub struct GovernedCtasControlReceiving {
     pub publication_original:
         novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving,
@@ -2843,5 +2547,301 @@ mod governed_original_projection_tests {
             FailureClass::Unsupported,
             "the original domain fact remains authoritative despite a broad Unavailable wrapper"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use novarocks_query::api::ExecutionFailurePresentation;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn runtime_refusal_marks_write_unknown_and_keeps_uncommitted_publication_fact() {
+        use novarocks_failure_types::FailureProjection;
+        for original in [
+            novarocks_plan_codec::PhysicalEncodeError::Invalid("unsupported diagnostic".into()),
+            novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
+                "unsupported diagnostic".into(),
+            ),
+        ] {
+            let expected = original.failure_fact();
+            let target = RecordingTarget::default();
+            let outcome = staged_write_failed_with_failure(
+                &target,
+                CtasFailure::from_compile(
+                    novarocks_sql::compiler::SqlCompileError::CompilationSource(
+                        novarocks_failure_types::SharedFailureCause::new(original),
+                    ),
+                ),
+            );
+            let StandardCtasWriteOutcome::KnownUncommitted { failure } = outcome else {
+                panic!("publication remains uncommitted")
+            };
+            let failure = *failure;
+            assert_eq!(target.unknown.load(Ordering::SeqCst), 1);
+            assert!(target.bound().is_empty());
+            assert_eq!(failure.execution_failure().unwrap().fact(), expected);
+            assert_eq!(failure.kind, CtasFailureKind::Unavailable);
+        }
+    }
+
+    #[test]
+    fn compiled_capability_retains_its_typed_ctas_cause() {
+        use novarocks_failure_types::{FailureClass, FailureProjection};
+        let original = novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
+            "change-stream router".into(),
+        );
+        let expected = original.failure_fact();
+        let failure =
+            CtasFailure::from_compile(novarocks_sql::compiler::SqlCompileError::CompilationSource(
+                novarocks_failure_types::SharedFailureCause::new(original),
+            ));
+        assert_eq!(failure.execution_failure().unwrap().fact(), expected);
+        assert_eq!(expected.class(), FailureClass::Unsupported);
+        let Some(CtasUserError::Compilation(source)) = failure.user_error.as_ref() else {
+            panic!("original compilation author must survive")
+        };
+        assert!(
+            matches!(source.downcast_ref::<novarocks_plan_codec::PhysicalEncodeError>(), Some(novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(detail)) if detail == "change-stream router")
+        );
+        assert!(failure.user_error(None).is_none());
+    }
+
+    use novarocks_connector_types::ConnectorError;
+
+    use super::*;
+
+    /// A staged target that only records what the write terminal asked of it.
+    #[derive(Default)]
+    struct RecordingTarget {
+        bound: Mutex<Vec<ConnectorStagedWriteProof>>,
+        unknown: AtomicUsize,
+    }
+
+    impl CtasWriteTarget for RecordingTarget {
+        fn bind_write(
+            &self,
+            write: ConnectorStagedWriteProof,
+            _terminal_context: novarocks_connector_api::connector::ConnectorRequestContext,
+        ) -> Result<(), ConnectorError> {
+            self.bound
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(write);
+            Ok(())
+        }
+
+        fn mark_write_unknown(&self) -> Result<(), ConnectorError> {
+            self.unknown.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    impl RecordingTarget {
+        fn bound(&self) -> Vec<ConnectorStagedWriteProof> {
+            self.bound
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    #[test]
+    fn a_runtime_failed_ctas_write_keeps_the_input_and_latches_its_original_target() {
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
+        let input = ExecutionFailureInput::new(
+            novarocks_functions::KernelFailure::ResourceExhausted.failure_fact(),
+            SafeDetail::truncating("the original CTAS execution exhausted its resources"),
+            ExecutionFailureSite::Coordinator,
+        );
+        let target = RecordingTarget::default();
+        let original = novarocks_query::session_error::QueryServiceError::from_execution_failure(
+            input.clone(),
+        );
+        let failure = CtasFailure {
+            kind: CtasFailureKind::Internal,
+            message: original.message().to_owned(),
+            user_error: Some(CtasUserError::Application(original)),
+        };
+        let outcome = staged_write_failed_with_failure(&target, failure);
+        let StandardCtasWriteOutcome::KnownUncommitted { failure } = outcome else {
+            panic!("a failed runtime write cannot publish a table");
+        };
+        let failure = *failure;
+        assert_eq!(failure.execution_failure(), Some(input.clone()));
+        let error = failure.into_governed_dml_error("CREATE TABLE dst AS SELECT 1");
+        assert_eq!(error.execution_failure(), Some(&input));
+        assert_eq!(
+            (input.descriptor().errno, input.descriptor().sqlstate),
+            (1041, "HY000")
+        );
+        assert_eq!(target.unknown.load(Ordering::SeqCst), 1);
+        assert!(target.bound().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod typed_compile_source_tests {
+    use super::*;
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection, SharedFailureCause};
+    use novarocks_query::api::ExecutionFailurePresentation;
+    use std::error::Error;
+    #[test]
+    fn compiled_ctas_refusal_preserves_capability_identity_before_publication_wrapping() {
+        use crate::execution::ctas::CtasUserError;
+        use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
+        let original = novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
+            "change-stream router".into(),
+        );
+        let expected = original.failure_fact();
+        let source = SharedFailureCause::new(original);
+        let failure = CtasFailure {
+            kind: CtasFailureKind::Internal,
+            message: source.detail().to_owned(),
+            user_error: Some(CtasUserError::Compilation(source.clone())),
+        };
+        let error = failure.into_governed_dml_error("CREATE TABLE AS SELECT ...");
+        assert_eq!(error.execution_failure().unwrap().fact(), expected);
+        assert_eq!(expected.class(), FailureClass::Unsupported);
+        assert_eq!(
+            error.compile_control_error(),
+            Some(novarocks_scalar_types::CompileControlError::Source(source))
+        );
+        let failure = internal_failure("unsupported text does not imply capability");
+        assert_eq!(
+            failure.into_governed_dml_error("").engine_error_code(),
+            Some(novarocks_query::engine_error::EngineErrorCode::CommitKnownUncommitted)
+        );
+    }
+
+    #[test]
+    fn a_compilation_source_preserves_its_fact_at_the_ctas_statement_boundary() {
+        use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
+        let source = SharedFailureCause::new(novarocks_functions::ConstantError::Limit(
+            "finite constant policy",
+        ));
+        let cause = CtasFailure {
+            kind: CtasFailureKind::Internal,
+            message: "local compilation diagnostics".to_owned(),
+            user_error: Some(crate::execution::ctas::CtasUserError::Compilation(
+                source.clone(),
+            )),
+        };
+        let failure = cause.into_governed_dml_error("CREATE TABLE dst AS SELECT 1");
+        let input = failure
+            .execution_failure()
+            .expect("the CTAS boundary must retain the domain fact");
+        assert_eq!(input.fact(), source.failure_fact());
+        assert_eq!(
+            input.detail().as_str(),
+            "pure SQL compilation failed in its source domain"
+        );
+        assert_eq!(
+            (input.descriptor().errno, input.descriptor().sqlstate),
+            (1041, "HY000")
+        );
+    }
+
+    #[test]
+    fn typed_compile_source_stays_available_without_minting_a_control_intent() {
+        let source = SharedFailureCause::new(novarocks_functions::ConstantError::Limit(
+            "finite constant policy",
+        ));
+        let failure = CtasFailure::from_compile(
+            novarocks_sql::compiler::SqlCompileError::CompilationSource(source.clone()),
+        );
+        let carried = failure
+            .source()
+            .unwrap()
+            .downcast_ref::<SharedFailureCause>()
+            .unwrap();
+        assert_eq!(carried, &source);
+        assert_eq!(carried.failure_fact().class(), FailureClass::Resource);
+        assert!(
+            carried
+                .downcast_ref::<novarocks_functions::ConstantError>()
+                .is_some()
+        );
+        let control = failure
+            .compile_control_error()
+            .expect("the rich source sidecar must survive");
+        assert_eq!(
+            control,
+            novarocks_scalar_types::CompileControlError::Source(source.clone())
+        );
+        assert_eq!(control.failure_fact(), source.failure_fact());
+        let input = failure.execution_failure().unwrap();
+        assert_eq!(input.fact(), source.failure_fact());
+        assert_eq!(input.fact().class(), FailureClass::Resource);
+        assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
+        assert_eq!(
+            input.attempt_class(),
+            novarocks_coordination_types::AttemptFailureClass::ResourceGovernance
+        );
+        let service =
+            novarocks_query::session_error::QueryServiceError::from_compile_control(control);
+        assert_eq!(
+            service.execution_failure().unwrap().fact(),
+            source.failure_fact()
+        );
+        assert_eq!(
+            service.compile_control_error(),
+            Some(novarocks_scalar_types::CompileControlError::Source(source))
+        );
+        assert_ne!(
+            service.kind(),
+            novarocks_query::session_error::QueryServiceErrorKind::Interrupted
+        );
+        assert_ne!(
+            service.kind(),
+            novarocks_query::session_error::QueryServiceErrorKind::Timeout
+        );
+        assert_eq!(failure.user_error(None), None);
+    }
+
+    #[test]
+    fn a_failed_ctas_source_gate_forwards_one_input_and_never_reexecutes() {
+        use novarocks_execution_types::SafeDetail;
+        use novarocks_query::cancellation::QueryCancellationSource;
+        use std::sync::atomic::AtomicUsize;
+        let cancellation = QueryCancellationSource::new();
+        let execution = QueryExecutionContext::new(
+            novarocks_cluster_types::ClusterRole::Coordinator,
+            novarocks_query::statement_workers::testkit::statement_workers(0),
+            None,
+            cancellation.view(),
+            novarocks_sql::compiler::SessionOptimizerSettings::default(),
+            novarocks_query::preparation::request::test_statement_settings(),
+        );
+        let gate = CtasSourceExecutionGate::new([7; 32], Arc::new(()), execution);
+        let input = ExecutionFailureInput::new(
+            novarocks_functions::KernelFailure::ResourceExhausted.failure_fact(),
+            SafeDetail::truncating("the original runtime failed"),
+            ExecutionFailureSite::Coordinator,
+        );
+        let calls = AtomicUsize::new(0);
+        let failure = gate
+            .execute_once::<()>([7; 32], |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let original =
+                    novarocks_query::session_error::QueryServiceError::from_execution_failure(
+                        input.clone(),
+                    );
+                Err(CtasFailure {
+                    kind: CtasFailureKind::Internal,
+                    message: original.message().to_owned(),
+                    user_error: Some(CtasUserError::Application(original)),
+                })
+            })
+            .unwrap_err();
+        assert_eq!(failure.execution_failure(), Some(input));
+        assert!(
+            gate.execute_once::<()>([7; 32], |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

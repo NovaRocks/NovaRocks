@@ -168,7 +168,7 @@ impl WriteStatements for WriteEngines {
                         query_options: input.options,
                         detail: input.explain_detail,
                         timing: Some(timing),
-                        environment: environment,
+                        environment,
                         family,
                         #[cfg(novarocks_dev_controls)]
                         observation: input.observation,

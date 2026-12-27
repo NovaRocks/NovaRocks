@@ -496,7 +496,7 @@ impl InternalComputationConsumer for WriteComputationConsumer {
                         &cancellation,
                         Completion {
                             holder: &holder,
-                            tracker: tracker,
+                            tracker,
                             protocol,
                             binding,
                             credentials,

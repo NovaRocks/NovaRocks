@@ -291,7 +291,7 @@ async fn build_coordinator_role_products(
     let role = host.execution_role();
     let view_service: Arc<dyn novarocks_query::view::ViewService> =
         Arc::new(novarocks_query::view::QueryViewService::new());
-    let dml_service = Arc::new(novarocks_table_write::dml::DmlService::new());
+    let dml_service = Arc::new(novarocks_table_write::dml::DmlService);
     let maintenance_service =
         novarocks_table_maintenance::statement::CoordinatorTableMaintenanceService::default();
     #[cfg(novarocks_dev_controls)]

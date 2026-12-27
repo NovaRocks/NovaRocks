@@ -581,31 +581,6 @@ fn connector(error: ConnectorError) -> QueryServiceError {
     product_command_service_error(command_error_from_connector(error))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{StatementSaveMode, ctas_needs_source};
-    use novarocks_sql_parser::SYNTHETIC;
-
-    #[test]
-    fn prepared_statement_ctas_checks_original_target_before_source() {
-        let source = "CREATE TABLE iceberg.db.t AS SELECT * FROM missing_target";
-        let target = || "iceberg.db.t".to_owned();
-        assert!(
-            !ctas_needs_source(true, StatementSaveMode::Ignore, source, SYNTHETIC, target).unwrap()
-        );
-        assert!(
-            ctas_needs_source(false, StatementSaveMode::Ignore, source, SYNTHETIC, target).unwrap()
-        );
-        let error = ctas_needs_source(true, StatementSaveMode::Fail, source, SYNTHETIC, target)
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Destination table 'iceberg.db.t' already exists")
-        );
-    }
-}
-
 use novarocks_query::preparation::planning::sql_cancellation_observation;
 
 use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;
@@ -652,5 +627,30 @@ impl CtasPlanning for novarocks_query::service::compiler::CoordinatorQueryCompil
             scope,
             window,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StatementSaveMode, ctas_needs_source};
+    use novarocks_sql_parser::SYNTHETIC;
+
+    #[test]
+    fn prepared_statement_ctas_checks_original_target_before_source() {
+        let source = "CREATE TABLE iceberg.db.t AS SELECT * FROM missing_target";
+        let target = || "iceberg.db.t".to_owned();
+        assert!(
+            !ctas_needs_source(true, StatementSaveMode::Ignore, source, SYNTHETIC, target).unwrap()
+        );
+        assert!(
+            ctas_needs_source(false, StatementSaveMode::Ignore, source, SYNTHETIC, target).unwrap()
+        );
+        let error = ctas_needs_source(true, StatementSaveMode::Fail, source, SYNTHETIC, target)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Destination table 'iceberg.db.t' already exists")
+        );
     }
 }

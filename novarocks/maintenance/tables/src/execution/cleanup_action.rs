@@ -578,7 +578,7 @@ async fn reject_mv(
 ) -> Result<(), TerminalError> {
     let mut body = original.lock().await;
     if let Some(step) = &body.engine.mv_step {
-        if &step.table != &RequestScopedMaintenanceEngine::target_identity(target)? {
+        if step.table != RequestScopedMaintenanceEngine::target_identity(target)? {
             return Err(TerminalError::pre_effect_failed(
                 "MV cleanup target changed",
             ));

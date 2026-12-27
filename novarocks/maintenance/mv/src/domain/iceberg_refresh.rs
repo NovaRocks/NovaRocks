@@ -733,365 +733,7 @@ fn observed_base<'a>(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::refresh::apply_key::ApplyKeyValueType;
-    use crate::domain::refresh::capabilities::PartitionPruningPolicy;
-
-    #[test]
-    fn configuration_dispatch_contract_failure_keeps_unknown_barrier() {
-        let failure =
-            novarocks_catalog::connector::mutation::ResolvedCatalogMutation::ContractFailure {
-                error: ConnectorError::new(
-                    ConnectorErrorKind::Unavailable,
-                    "transport outcome unavailable",
-                ),
-                send_state: novarocks_catalog::connector::mutation::MutationSendState::PossiblySent,
-            };
-        assert_eq!(
-            configuration_effect_disposition(&failure),
-            crate::management::EffectDisposition::CommitUnknown
-        );
-    }
-
-    #[test]
-    fn aggregate_incremental_inserts_use_row_delta() {
-        assert!(matches!(
-            non_join_incremental_write_mode(true, false),
-            MvIncrementalWriteMode::RowDelta
-        ));
-        assert!(matches!(
-            non_join_incremental_write_mode(false, false),
-            MvIncrementalWriteMode::FastAppend
-        ));
-        assert!(matches!(
-            non_join_incremental_write_mode(false, true),
-            MvIncrementalWriteMode::RowDelta
-        ));
-    }
-    #[test]
-    fn imv_change_stream_effect_set_can_include_zero_row_route() {
-        let effects = [
-            novarocks_connector_types::ConnectorRowMutationEffect::Delete,
-            novarocks_connector_types::ConnectorRowMutationEffect::Replace,
-        ];
-        assert!(effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Delete));
-        assert!(effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Replace));
-    }
-
-    /// D's own effective SQL, not the order the caller happens to pass base
-    /// refs in, decides which relation is the join's left side. The retired
-    /// persisted join lineage is gone; the two-relation gate now comes from D's
-    /// occurrence inventory.
-    #[test]
-    fn join_base_refs_for_definition_uses_the_definition_join_order() {
-        let left = TableIdentity {
-            catalog: "ice".to_string(),
-            namespace: "sales".to_string(),
-            table: "fact".to_string(),
-        };
-        let right = TableIdentity {
-            catalog: "ice".to_string(),
-            namespace: "sales".to_string(),
-            table: "dim".to_string(),
-        };
-        // D records `fact` at occurrence 0 under `l` and `dim` at occurrence 1
-        // under `r`; the base list is in that same order.
-        let base_refs = vec![
-            RefreshBaseRelationOccurrence {
-                occurrence_id: SqlMvRelationOccurrenceId::new(0),
-                table: left.clone(),
-            },
-            RefreshBaseRelationOccurrence {
-                occurrence_id: SqlMvRelationOccurrenceId::new(1),
-                table: right.clone(),
-            },
-        ];
-        let projection = test_two_relation_projection(&left, &right);
-        let query = parse_select_query(
-            "SELECT l.order_id FROM ice.sales.dim r JOIN ice.sales.fact l ON l.order_id = r.order_id",
-        );
-
-        let (actual_left, actual_right) =
-            join_base_refs_for_definition(&projection, &query, &base_refs)
-                .expect("definition join base refs");
-
-        // The definition puts `r` on the left, so the resolved left side is
-        // `dim` even though the base list starts with `fact`.
-        assert_eq!(actual_left.table.fqn(), right.fqn());
-        assert_eq!(actual_right.table.fqn(), left.fqn());
-    }
-
-    /// A self-join has two D occurrences of one relation, and the qualifier is
-    /// the only thing that tells them apart. Resolving by table would have to
-    /// pick one; resolving by qualifier does not have to choose.
-    #[test]
-    fn join_base_refs_for_definition_resolves_a_self_join_by_qualifier() {
-        let table = TableIdentity {
-            catalog: "ice".to_string(),
-            namespace: "sales".to_string(),
-            table: "fact".to_string(),
-        };
-        let base_refs = vec![
-            RefreshBaseRelationOccurrence {
-                occurrence_id: SqlMvRelationOccurrenceId::new(0),
-                table: table.clone(),
-            },
-            RefreshBaseRelationOccurrence {
-                occurrence_id: SqlMvRelationOccurrenceId::new(1),
-                table: table.clone(),
-            },
-        ];
-        let projection = test_two_relation_projection(&table, &table);
-        let query = parse_select_query(
-            "SELECT l.order_id FROM ice.sales.fact l JOIN ice.sales.fact r ON l.order_id = r.order_id",
-        );
-
-        let (left, right) = join_base_refs_for_definition(&projection, &query, &base_refs)
-            .expect("a self join's sides are two occurrences of one table");
-
-        assert_eq!(left.occurrence_id, SqlMvRelationOccurrenceId::new(0));
-        assert_eq!(right.occurrence_id, SqlMvRelationOccurrenceId::new(1));
-        assert_eq!(left.table.fqn(), right.table.fqn());
-    }
-
-    /// Two sides bound under one qualifier is the definition being ambiguous
-    /// about itself, which no amount of resolving can fix.
-    #[test]
-    fn join_base_refs_for_definition_refuses_one_qualifier_for_both_sides() {
-        let table = TableIdentity {
-            catalog: "ice".to_string(),
-            namespace: "sales".to_string(),
-            table: "fact".to_string(),
-        };
-        let base_refs = vec![
-            RefreshBaseRelationOccurrence {
-                occurrence_id: SqlMvRelationOccurrenceId::new(0),
-                table: table.clone(),
-            },
-            RefreshBaseRelationOccurrence {
-                occurrence_id: SqlMvRelationOccurrenceId::new(1),
-                table: table.clone(),
-            },
-        ];
-        let projection =
-            test_two_relation_projection_with_qualifiers(&table, &table, "fact", "fact");
-        let query = parse_select_query(
-            "SELECT fact.order_id FROM ice.sales.fact JOIN ice.sales.fact ON true",
-        );
-
-        let error = join_base_refs_for_definition(&projection, &query, &base_refs)
-            .expect_err("one qualifier cannot name two sides");
-
-        assert!(error.contains("qualifier"), "{error}");
-    }
-
-    /// Two canonical D occurrences bound to the given locators. Every other
-    /// fact (outputs, interpretation, target binding) stays at the shared
-    /// fixture so only the relation shape under test varies.
-    fn test_two_relation_projection(
-        left: &TableIdentity,
-        right: &TableIdentity,
-    ) -> MvKeyedDocumentProjection {
-        test_two_relation_projection_with_qualifiers(left, right, "l", "r")
-    }
-
-    fn test_two_relation_projection_with_qualifiers(
-        left: &TableIdentity,
-        right: &TableIdentity,
-        left_qualifier: &str,
-        right_qualifier: &str,
-    ) -> MvKeyedDocumentProjection {
-        let mut fixture = crate::domain::test_admission::KeyedProjectionFixture::repeated(
-            crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
-            None,
-        );
-        for (occurrence, (table, qualifier)) in fixture
-            .binding
-            .occurrences
-            .iter_mut()
-            .zip([(left, left_qualifier), (right, right_qualifier)])
-        {
-            occurrence.catalog_at_binding.clone_from(&table.catalog);
-            occurrence.namespace_at_binding.clone_from(&table.namespace);
-            occurrence.relation_at_binding.clone_from(&table.table);
-            occurrence.qualifier_at_binding = qualifier.to_string();
-        }
-        fixture.build().expect("two-relation fixture projection")
-    }
-
-    fn parse_select_query(sql: &str) -> ast::Query {
-        novarocks_sql_parser::parser::parse_query(sql).expect("parse")
-    }
-
-    #[test]
-    fn iceberg_join_mv_uses_join_apply_key_column() {
-        let column = crate::domain::refresh::target_apply::join_apply_key_table_column();
-        assert_eq!(column.name, JOIN_APPLY_KEY_COLUMN_NAME);
-    }
-
-    #[test]
-    fn create_apply_key_metadata_comes_from_refresh_contract() {
-        use crate::domain::refresh::apply_key::ApplyKeyContract;
-
-        assert_eq!(
-            create_apply_key_source_property(&ApplyKeyContract::projection_filter()),
-            SqlMvApplyKeySourceFacts::BaseRowId.table_property_value()
-        );
-        assert_eq!(
-            create_apply_key_source_property(&ApplyKeyContract::join_projection_filter()),
-            SqlMvApplyKeySourceFacts::JoinRowKey.table_property_value()
-        );
-        assert_eq!(
-            create_apply_key_source_property(&ApplyKeyContract::aggregate_group_row()),
-            SqlMvApplyKeySourceFacts::GroupRowId.table_property_value()
-        );
-        assert_eq!(
-            create_apply_key_source_property(&ApplyKeyContract::join_aggregate_group_row()),
-            SqlMvApplyKeySourceFacts::GroupRowId.table_property_value()
-        );
-    }
-
-    #[test]
-    fn repartition_support_accepts_projection_filter_and_aggregate() {
-        let projection = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::SingleBase,
-            has_agg_state: false,
-            identity: RefreshIdentity::BaseRowId,
-            apply_key_column: Some(HIDDEN_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::Int64),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-        assert_eq!(
-            select_repartition_shape(&projection).expect("projection/filter support"),
-            RepartitionShape::ProjectionFilterSingleBase
-        );
-
-        let aggregate = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::SingleBase,
-            has_agg_state: true,
-            identity: RefreshIdentity::GroupRowId,
-            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-        assert_eq!(
-            select_repartition_shape(&aggregate).expect("aggregate support"),
-            RepartitionShape::AggregateSingleBase
-        );
-    }
-
-    #[test]
-    fn repartition_support_accepts_join_projection_filter() {
-        let join = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::JoinPairPartialInitialSkip,
-            has_agg_state: false,
-            identity: RefreshIdentity::JoinRowKey,
-            apply_key_column: Some(JOIN_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-        assert_eq!(
-            select_repartition_shape(&join).expect("join projection/filter support"),
-            RepartitionShape::JoinProjectionFilter
-        );
-    }
-
-    #[test]
-    fn repartition_support_accepts_multi_base_shapes() {
-        let join_aggregate = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::JoinPairPartialInitialSkip,
-            has_agg_state: true,
-            identity: RefreshIdentity::GroupRowId,
-            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-        assert_eq!(
-            select_repartition_shape(&join_aggregate).expect("join aggregate support"),
-            RepartitionShape::JoinAggregate
-        );
-
-        let fan_in_aggregate = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
-            has_agg_state: true,
-            identity: RefreshIdentity::GroupRowId,
-            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-        assert_eq!(
-            select_repartition_shape(&fan_in_aggregate).expect("fan-in aggregate support"),
-            RepartitionShape::FanInAggregate
-        );
-
-        let union_projection = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
-            has_agg_state: false,
-            identity: RefreshIdentity::BranchScoped(Box::new(RefreshIdentity::BaseRowId)),
-            apply_key_column: Some(HIDDEN_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::BranchInt64),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-        assert_eq!(
-            select_repartition_shape(&union_projection).expect("union projection support"),
-            RepartitionShape::UnionProjectionFilter
-        );
-    }
-
-    #[test]
-    fn repartition_support_rejects_specific_unsupported_shape() {
-        let invalid = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
-            has_agg_state: false,
-            identity: RefreshIdentity::JoinRowKey,
-            apply_key_column: Some(JOIN_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-
-        let err = select_repartition_shape(&invalid).expect_err("shape must be rejected");
-        assert!(err.contains("UnsupportedRepartitionShape"));
-        assert!(err.contains("JoinRowKey"));
-        assert!(err.contains("AllBasesRequired"));
-        assert!(err.contains("aggregate_state=false"));
-
-        let branch_union_aggregate = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
-            has_agg_state: true,
-            identity: RefreshIdentity::BranchScoped(Box::new(RefreshIdentity::GroupRowId)),
-            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
-            apply_key_value_type: Some(ApplyKeyValueType::BranchUtf8),
-            partition_pruning: PartitionPruningPolicy::BestEffort,
-        };
-        let err = select_repartition_shape(&branch_union_aggregate)
-            .expect_err("branch UNION ALL aggregate repartition is unsupported");
-        assert!(err.contains("UnsupportedRepartitionShape"));
-        assert!(err.contains("BranchScoped"));
-        assert!(err.contains("aggregate_state=true"));
-    }
-
-    #[test]
-    fn refresh_status_names_the_table_and_which_mention_of_it() {
-        let base = RefreshBaseRelationOccurrence {
-            occurrence_id: SqlMvRelationOccurrenceId::new(1),
-            table: TableIdentity {
-                catalog: "ice".to_string(),
-                namespace: "sales".to_string(),
-                table: "orders".to_string(),
-            },
-        };
-
-        let status = base_snapshot_status_for_refresh(&base, Some(10), Some(11));
-
-        // Both, because a self-join would otherwise report two mentions of one
-        // table under one name.
-        assert_eq!(status.fqn, "ice.sales.orders (occurrence 1)");
-        assert_eq!(status.previous_snapshot_id, Some(10));
-        assert_eq!(status.current_snapshot_id_before_pin, Some(11));
-    }
-}
+pub mod async_preparation;
 
 #[allow(
     dead_code,
@@ -1911,4 +1553,362 @@ mod join_delta_append_only_fast_path_tests {
     }
 }
 
-pub mod async_preparation;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::refresh::apply_key::ApplyKeyValueType;
+    use crate::domain::refresh::capabilities::PartitionPruningPolicy;
+
+    #[test]
+    fn configuration_dispatch_contract_failure_keeps_unknown_barrier() {
+        let failure =
+            novarocks_catalog::connector::mutation::ResolvedCatalogMutation::ContractFailure {
+                error: ConnectorError::new(
+                    ConnectorErrorKind::Unavailable,
+                    "transport outcome unavailable",
+                ),
+                send_state: novarocks_catalog::connector::mutation::MutationSendState::PossiblySent,
+            };
+        assert_eq!(
+            configuration_effect_disposition(&failure),
+            crate::management::EffectDisposition::CommitUnknown
+        );
+    }
+
+    #[test]
+    fn aggregate_incremental_inserts_use_row_delta() {
+        assert!(matches!(
+            non_join_incremental_write_mode(true, false),
+            MvIncrementalWriteMode::RowDelta
+        ));
+        assert!(matches!(
+            non_join_incremental_write_mode(false, false),
+            MvIncrementalWriteMode::FastAppend
+        ));
+        assert!(matches!(
+            non_join_incremental_write_mode(false, true),
+            MvIncrementalWriteMode::RowDelta
+        ));
+    }
+    #[test]
+    fn imv_change_stream_effect_set_can_include_zero_row_route() {
+        let effects = [
+            novarocks_connector_types::ConnectorRowMutationEffect::Delete,
+            novarocks_connector_types::ConnectorRowMutationEffect::Replace,
+        ];
+        assert!(effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Delete));
+        assert!(effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Replace));
+    }
+
+    /// D's own effective SQL, not the order the caller happens to pass base
+    /// refs in, decides which relation is the join's left side. The retired
+    /// persisted join lineage is gone; the two-relation gate now comes from D's
+    /// occurrence inventory.
+    #[test]
+    fn join_base_refs_for_definition_uses_the_definition_join_order() {
+        let left = TableIdentity {
+            catalog: "ice".to_string(),
+            namespace: "sales".to_string(),
+            table: "fact".to_string(),
+        };
+        let right = TableIdentity {
+            catalog: "ice".to_string(),
+            namespace: "sales".to_string(),
+            table: "dim".to_string(),
+        };
+        // D records `fact` at occurrence 0 under `l` and `dim` at occurrence 1
+        // under `r`; the base list is in that same order.
+        let base_refs = vec![
+            RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(0),
+                table: left.clone(),
+            },
+            RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(1),
+                table: right.clone(),
+            },
+        ];
+        let projection = test_two_relation_projection(&left, &right);
+        let query = parse_select_query(
+            "SELECT l.order_id FROM ice.sales.dim r JOIN ice.sales.fact l ON l.order_id = r.order_id",
+        );
+
+        let (actual_left, actual_right) =
+            join_base_refs_for_definition(&projection, &query, &base_refs)
+                .expect("definition join base refs");
+
+        // The definition puts `r` on the left, so the resolved left side is
+        // `dim` even though the base list starts with `fact`.
+        assert_eq!(actual_left.table.fqn(), right.fqn());
+        assert_eq!(actual_right.table.fqn(), left.fqn());
+    }
+
+    /// A self-join has two D occurrences of one relation, and the qualifier is
+    /// the only thing that tells them apart. Resolving by table would have to
+    /// pick one; resolving by qualifier does not have to choose.
+    #[test]
+    fn join_base_refs_for_definition_resolves_a_self_join_by_qualifier() {
+        let table = TableIdentity {
+            catalog: "ice".to_string(),
+            namespace: "sales".to_string(),
+            table: "fact".to_string(),
+        };
+        let base_refs = vec![
+            RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(0),
+                table: table.clone(),
+            },
+            RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(1),
+                table: table.clone(),
+            },
+        ];
+        let projection = test_two_relation_projection(&table, &table);
+        let query = parse_select_query(
+            "SELECT l.order_id FROM ice.sales.fact l JOIN ice.sales.fact r ON l.order_id = r.order_id",
+        );
+
+        let (left, right) = join_base_refs_for_definition(&projection, &query, &base_refs)
+            .expect("a self join's sides are two occurrences of one table");
+
+        assert_eq!(left.occurrence_id, SqlMvRelationOccurrenceId::new(0));
+        assert_eq!(right.occurrence_id, SqlMvRelationOccurrenceId::new(1));
+        assert_eq!(left.table.fqn(), right.table.fqn());
+    }
+
+    /// Two sides bound under one qualifier is the definition being ambiguous
+    /// about itself, which no amount of resolving can fix.
+    #[test]
+    fn join_base_refs_for_definition_refuses_one_qualifier_for_both_sides() {
+        let table = TableIdentity {
+            catalog: "ice".to_string(),
+            namespace: "sales".to_string(),
+            table: "fact".to_string(),
+        };
+        let base_refs = vec![
+            RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(0),
+                table: table.clone(),
+            },
+            RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(1),
+                table: table.clone(),
+            },
+        ];
+        let projection =
+            test_two_relation_projection_with_qualifiers(&table, &table, "fact", "fact");
+        let query = parse_select_query(
+            "SELECT fact.order_id FROM ice.sales.fact JOIN ice.sales.fact ON true",
+        );
+
+        let error = join_base_refs_for_definition(&projection, &query, &base_refs)
+            .expect_err("one qualifier cannot name two sides");
+
+        assert!(error.contains("qualifier"), "{error}");
+    }
+
+    /// Two canonical D occurrences bound to the given locators. Every other
+    /// fact (outputs, interpretation, target binding) stays at the shared
+    /// fixture so only the relation shape under test varies.
+    fn test_two_relation_projection(
+        left: &TableIdentity,
+        right: &TableIdentity,
+    ) -> MvKeyedDocumentProjection {
+        test_two_relation_projection_with_qualifiers(left, right, "l", "r")
+    }
+
+    fn test_two_relation_projection_with_qualifiers(
+        left: &TableIdentity,
+        right: &TableIdentity,
+        left_qualifier: &str,
+        right_qualifier: &str,
+    ) -> MvKeyedDocumentProjection {
+        let mut fixture = crate::domain::test_admission::KeyedProjectionFixture::repeated(
+            crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+            None,
+        );
+        for (occurrence, (table, qualifier)) in fixture
+            .binding
+            .occurrences
+            .iter_mut()
+            .zip([(left, left_qualifier), (right, right_qualifier)])
+        {
+            occurrence.catalog_at_binding.clone_from(&table.catalog);
+            occurrence.namespace_at_binding.clone_from(&table.namespace);
+            occurrence.relation_at_binding.clone_from(&table.table);
+            occurrence.qualifier_at_binding = qualifier.to_string();
+        }
+        fixture.build().expect("two-relation fixture projection")
+    }
+
+    fn parse_select_query(sql: &str) -> ast::Query {
+        novarocks_sql_parser::parser::parse_query(sql).expect("parse")
+    }
+
+    #[test]
+    fn iceberg_join_mv_uses_join_apply_key_column() {
+        let column = crate::domain::refresh::target_apply::join_apply_key_table_column();
+        assert_eq!(column.name, JOIN_APPLY_KEY_COLUMN_NAME);
+    }
+
+    #[test]
+    fn create_apply_key_metadata_comes_from_refresh_contract() {
+        use crate::domain::refresh::apply_key::ApplyKeyContract;
+
+        assert_eq!(
+            create_apply_key_source_property(&ApplyKeyContract::projection_filter()),
+            SqlMvApplyKeySourceFacts::BaseRowId.table_property_value()
+        );
+        assert_eq!(
+            create_apply_key_source_property(&ApplyKeyContract::join_projection_filter()),
+            SqlMvApplyKeySourceFacts::JoinRowKey.table_property_value()
+        );
+        assert_eq!(
+            create_apply_key_source_property(&ApplyKeyContract::aggregate_group_row()),
+            SqlMvApplyKeySourceFacts::GroupRowId.table_property_value()
+        );
+        assert_eq!(
+            create_apply_key_source_property(&ApplyKeyContract::join_aggregate_group_row()),
+            SqlMvApplyKeySourceFacts::GroupRowId.table_property_value()
+        );
+    }
+
+    #[test]
+    fn repartition_support_accepts_projection_filter_and_aggregate() {
+        let projection = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::SingleBase,
+            has_agg_state: false,
+            identity: RefreshIdentity::BaseRowId,
+            apply_key_column: Some(HIDDEN_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::Int64),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+        assert_eq!(
+            select_repartition_shape(&projection).expect("projection/filter support"),
+            RepartitionShape::ProjectionFilterSingleBase
+        );
+
+        let aggregate = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::SingleBase,
+            has_agg_state: true,
+            identity: RefreshIdentity::GroupRowId,
+            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+        assert_eq!(
+            select_repartition_shape(&aggregate).expect("aggregate support"),
+            RepartitionShape::AggregateSingleBase
+        );
+    }
+
+    #[test]
+    fn repartition_support_accepts_join_projection_filter() {
+        let join = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::JoinPairPartialInitialSkip,
+            has_agg_state: false,
+            identity: RefreshIdentity::JoinRowKey,
+            apply_key_column: Some(JOIN_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+        assert_eq!(
+            select_repartition_shape(&join).expect("join projection/filter support"),
+            RepartitionShape::JoinProjectionFilter
+        );
+    }
+
+    #[test]
+    fn repartition_support_accepts_multi_base_shapes() {
+        let join_aggregate = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::JoinPairPartialInitialSkip,
+            has_agg_state: true,
+            identity: RefreshIdentity::GroupRowId,
+            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+        assert_eq!(
+            select_repartition_shape(&join_aggregate).expect("join aggregate support"),
+            RepartitionShape::JoinAggregate
+        );
+
+        let fan_in_aggregate = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
+            has_agg_state: true,
+            identity: RefreshIdentity::GroupRowId,
+            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+        assert_eq!(
+            select_repartition_shape(&fan_in_aggregate).expect("fan-in aggregate support"),
+            RepartitionShape::FanInAggregate
+        );
+
+        let union_projection = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
+            has_agg_state: false,
+            identity: RefreshIdentity::BranchScoped(Box::new(RefreshIdentity::BaseRowId)),
+            apply_key_column: Some(HIDDEN_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::BranchInt64),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+        assert_eq!(
+            select_repartition_shape(&union_projection).expect("union projection support"),
+            RepartitionShape::UnionProjectionFilter
+        );
+    }
+
+    #[test]
+    fn repartition_support_rejects_specific_unsupported_shape() {
+        let invalid = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
+            has_agg_state: false,
+            identity: RefreshIdentity::JoinRowKey,
+            apply_key_column: Some(JOIN_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::Utf8),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+
+        let err = select_repartition_shape(&invalid).expect_err("shape must be rejected");
+        assert!(err.contains("UnsupportedRepartitionShape"));
+        assert!(err.contains("JoinRowKey"));
+        assert!(err.contains("AllBasesRequired"));
+        assert!(err.contains("aggregate_state=false"));
+
+        let branch_union_aggregate = RefreshCapabilities {
+            snapshot_policy: BaseSnapshotPolicy::AllBasesRequired,
+            has_agg_state: true,
+            identity: RefreshIdentity::BranchScoped(Box::new(RefreshIdentity::GroupRowId)),
+            apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
+            apply_key_value_type: Some(ApplyKeyValueType::BranchUtf8),
+            partition_pruning: PartitionPruningPolicy::BestEffort,
+        };
+        let err = select_repartition_shape(&branch_union_aggregate)
+            .expect_err("branch UNION ALL aggregate repartition is unsupported");
+        assert!(err.contains("UnsupportedRepartitionShape"));
+        assert!(err.contains("BranchScoped"));
+        assert!(err.contains("aggregate_state=true"));
+    }
+
+    #[test]
+    fn refresh_status_names_the_table_and_which_mention_of_it() {
+        let base = RefreshBaseRelationOccurrence {
+            occurrence_id: SqlMvRelationOccurrenceId::new(1),
+            table: TableIdentity {
+                catalog: "ice".to_string(),
+                namespace: "sales".to_string(),
+                table: "orders".to_string(),
+            },
+        };
+
+        let status = base_snapshot_status_for_refresh(&base, Some(10), Some(11));
+
+        // Both, because a self-join would otherwise report two mentions of one
+        // table under one name.
+        assert_eq!(status.fqn, "ice.sales.orders (occurrence 1)");
+        assert_eq!(status.previous_snapshot_id, Some(10));
+        assert_eq!(status.current_snapshot_id_before_pin, Some(11));
+    }
+}

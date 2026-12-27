@@ -83,7 +83,7 @@ pub struct CurrentBindingCapture {
 }
 
 impl CurrentBindingCapture {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             capture: new_current_metadata_capture(),
         }
@@ -695,7 +695,7 @@ fn publication_admission_protocol(message: &'static str) -> super::application::
 }
 
 impl MvPublicationAdmissionReceiving {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             input: std::sync::OnceLock::new(),
             document: std::sync::OnceLock::new(),

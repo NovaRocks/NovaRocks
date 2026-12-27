@@ -180,7 +180,7 @@ pub(crate) fn prepare(
         source,
         pending: Some(pending),
         compiler: compiler.clone(),
-        interpreter: interpreter,
+        interpreter,
         catalog,
         context: Some((context, command_context)),
         control: SqlCompileControl::new(deadline, sql_cancellation_observation(cancellation)),

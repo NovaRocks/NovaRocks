@@ -1326,6 +1326,58 @@ pub fn validate_root_output_columns(
     Ok(())
 }
 
+pub fn validate_artifact_fragment_sets(
+    expected: &BTreeSet<FragmentId>,
+    bundle: &FragmentAttachment,
+    scheduling: &SchedulingPlan,
+) -> Result<(), String> {
+    let compiled_fragment_ids = bundle.fragment_ids().collect::<BTreeSet<_>>();
+    if &compiled_fragment_ids != expected {
+        return Err(fragment_set_mismatch(
+            "native",
+            expected,
+            &compiled_fragment_ids,
+        ));
+    }
+    let scheduled = scheduling.fragment_ids().collect::<BTreeSet<_>>();
+    if &scheduled != expected {
+        return Err(fragment_set_mismatch("scheduled", expected, &scheduled));
+    }
+    Ok(())
+}
+
+fn fragment_set_mismatch(
+    label: &str,
+    expected: &BTreeSet<FragmentId>,
+    actual: &BTreeSet<FragmentId>,
+) -> String {
+    let missing = expected.difference(actual).copied().collect::<Vec<_>>();
+    let unknown = actual.difference(expected).copied().collect::<Vec<_>>();
+    format!(
+        "{label} fragment ids mismatch: expected={expected:?} actual={actual:?} missing={missing:?} unknown={unknown:?}"
+    )
+}
+
+pub fn validate_scheduling_placements(plan: &SchedulingPlan) -> Result<(), String> {
+    for (&fragment_id, placements) in &plan.by_fragment {
+        if placements.is_empty() {
+            return Err(format!(
+                "scheduling plan fragment {fragment_id} has no placements"
+            ));
+        }
+        for (placement_index, placement) in placements.iter().enumerate() {
+            if placement.fragment_id != fragment_id {
+                return Err(format!(
+                    "scheduling plan map key {fragment_id} does not match placement \
+                     {placement_index} fragment_id {}",
+                    placement.fragment_id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1413,55 +1465,4 @@ mod tests {
         assert!(!attachment.matches(artifact_id, second_attempt));
         assert!(!attachment.matches(RuntimeFilterArtifactId(18), first_attempt));
     }
-}
-pub fn validate_artifact_fragment_sets(
-    expected: &BTreeSet<FragmentId>,
-    bundle: &FragmentAttachment,
-    scheduling: &SchedulingPlan,
-) -> Result<(), String> {
-    let compiled_fragment_ids = bundle.fragment_ids().collect::<BTreeSet<_>>();
-    if &compiled_fragment_ids != expected {
-        return Err(fragment_set_mismatch(
-            "native",
-            expected,
-            &compiled_fragment_ids,
-        ));
-    }
-    let scheduled = scheduling.fragment_ids().collect::<BTreeSet<_>>();
-    if &scheduled != expected {
-        return Err(fragment_set_mismatch("scheduled", expected, &scheduled));
-    }
-    Ok(())
-}
-
-fn fragment_set_mismatch(
-    label: &str,
-    expected: &BTreeSet<FragmentId>,
-    actual: &BTreeSet<FragmentId>,
-) -> String {
-    let missing = expected.difference(actual).copied().collect::<Vec<_>>();
-    let unknown = actual.difference(expected).copied().collect::<Vec<_>>();
-    format!(
-        "{label} fragment ids mismatch: expected={expected:?} actual={actual:?} missing={missing:?} unknown={unknown:?}"
-    )
-}
-
-pub fn validate_scheduling_placements(plan: &SchedulingPlan) -> Result<(), String> {
-    for (&fragment_id, placements) in &plan.by_fragment {
-        if placements.is_empty() {
-            return Err(format!(
-                "scheduling plan fragment {fragment_id} has no placements"
-            ));
-        }
-        for (placement_index, placement) in placements.iter().enumerate() {
-            if placement.fragment_id != fragment_id {
-                return Err(format!(
-                    "scheduling plan map key {fragment_id} does not match placement \
-                     {placement_index} fragment_id {}",
-                    placement.fragment_id
-                ));
-            }
-        }
-    }
-    Ok(())
 }

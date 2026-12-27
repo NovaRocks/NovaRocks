@@ -416,29 +416,25 @@ impl crate::system_tables::MaterializedViewSource for CoordinatorSystemTableFact
         let source = self.reference();
         let dependencies = InventoryDependencies::from_binding(binding)?;
         self.load_names(async move {
-            let result = async {
-                let source = source.upgrade().ok_or_else(lake_inventory_closed)?;
-                dependencies
-                    .resolve(|catalog| {
-                        let pin = source.pin(catalog)?;
-                        let cpu = source.metadata_cpu(catalog, &pin)?;
-                        let request = source
-                            .scope
-                            .access
-                            .connector_context()
-                            .clone()
-                            .with_metadata_cpu(cpu);
-                        let context =
-                            novarocks_query::preparation::request::context_for_planning_pin_typed(
-                                pin.pin(),
-                                request,
-                            )?;
-                        Ok((pin, context))
-                    })
-                    .await
-            }
-            .await;
-            result
+            let source = source.upgrade().ok_or_else(lake_inventory_closed)?;
+            dependencies
+                .resolve(|catalog| {
+                    let pin = source.pin(catalog)?;
+                    let cpu = source.metadata_cpu(catalog, &pin)?;
+                    let request = source
+                        .scope
+                        .access
+                        .connector_context()
+                        .clone()
+                        .with_metadata_cpu(cpu);
+                    let context =
+                        novarocks_query::preparation::request::context_for_planning_pin_typed(
+                            pin.pin(),
+                            request,
+                        )?;
+                    Ok((pin, context))
+                })
+                .await
         })
         .await
     }

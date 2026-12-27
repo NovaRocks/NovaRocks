@@ -625,6 +625,30 @@ fn finish_statistics_assembly(
     }
 }
 
+impl novarocks_query::internal_result_cpu::MetadataTurn for StatisticsPlanCpuInput {
+    fn run_once(&mut self) {
+        self.run_once();
+    }
+}
+impl novarocks_query::internal_result_cpu::PlanInput for StatisticsPlanCpuInput {
+    type Outcome = StatisticsPreparationOutcome;
+    type Custody = StatisticsPreparationCustody;
+    fn cpu_failure(
+        error: novarocks_query::execution_error::ExecutionFailureInput,
+    ) -> Self::Outcome {
+        Err(StatisticsPreparationFailure::Cpu(Box::new(error)))
+    }
+    fn take_result_in(
+        &mut self,
+        destination: &mut Option<Self::Outcome>,
+    ) -> Result<(), &'static str> {
+        self.take_result_in(destination)
+    }
+    fn return_access_in(&mut self, custody: &mut Self::Custody) {
+        self.return_access_in(custody);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,29 +783,5 @@ mod tests {
 
         control.admission.close();
         control.assert_idle();
-    }
-}
-
-impl novarocks_query::internal_result_cpu::MetadataTurn for StatisticsPlanCpuInput {
-    fn run_once(&mut self) {
-        self.run_once();
-    }
-}
-impl novarocks_query::internal_result_cpu::PlanInput for StatisticsPlanCpuInput {
-    type Outcome = StatisticsPreparationOutcome;
-    type Custody = StatisticsPreparationCustody;
-    fn cpu_failure(
-        error: novarocks_query::execution_error::ExecutionFailureInput,
-    ) -> Self::Outcome {
-        Err(StatisticsPreparationFailure::Cpu(Box::new(error)))
-    }
-    fn take_result_in(
-        &mut self,
-        destination: &mut Option<Self::Outcome>,
-    ) -> Result<(), &'static str> {
-        self.take_result_in(destination)
-    }
-    fn return_access_in(&mut self, custody: &mut Self::Custody) {
-        self.return_access_in(custody);
     }
 }

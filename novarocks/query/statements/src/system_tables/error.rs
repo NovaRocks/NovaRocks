@@ -97,21 +97,6 @@ impl fmt::Display for SystemTableRegistryError {
 }
 impl std::error::Error for SystemTableRegistryError {}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_connector_types::ConnectorErrorKind;
-    #[test]
-    fn connector_errors_keep_the_original_typed_fact() {
-        let original = ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "view listing is unsupported",
-        );
-        let wrapped = SystemTableError::from(original.clone());
-        assert_eq!(wrapped, SystemTableError::Connector(original));
-    }
-}
-
 use novarocks_sql::compiler::SqlCompileError;
 pub fn work_error(error: crate::statement_error::StatementError) -> SystemTableError {
     crate::system_tables::control_error(novarocks_scalar_types::CompileControlError::Source(
@@ -145,5 +130,20 @@ pub fn sql_error(error: SystemTableError) -> SqlCompileError {
         SystemTableError::InvalidRequest(message) | SystemTableError::Internal(message) => {
             SqlCompileError::Compilation(message)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use novarocks_connector_types::ConnectorErrorKind;
+    #[test]
+    fn connector_errors_keep_the_original_typed_fact() {
+        let original = ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "view listing is unsupported",
+        );
+        let wrapped = SystemTableError::from(original.clone());
+        assert_eq!(wrapped, SystemTableError::Connector(original));
     }
 }

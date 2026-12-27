@@ -53,7 +53,7 @@ use novarocks_sql_parser::{Span, ast::TrinoMaterializedViewExecute};
 
 pub enum PreparedTableExecute {
     Action(Box<dyn GovernedStatementAction>),
-    Metadata(MaintenanceCommandCall),
+    Metadata(Box<MaintenanceCommandCall>),
 }
 
 pub(super) struct MetadataPreparation {
@@ -222,6 +222,7 @@ impl MaintenanceCommandExecutor {
                 mv_step,
             },
         )
+        .map(Box::new)
         .map(PreparedTableExecute::Metadata)
     }
 }

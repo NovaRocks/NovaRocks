@@ -213,32 +213,6 @@ impl SubmissionAttachment {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_execution_types::AttemptId;
-    use novarocks_execution_types::QueryId;
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged query-execution contract and lifecycle integration."
-    )]
-    fn execution_id() -> QueryExecutionId {
-        QueryExecutionId::new(
-            QueryId::new(7, 9),
-            AttemptId::new(1).expect("nonzero attempt"),
-        )
-        .expect("valid execution id")
-    }
-
-    #[test]
-    fn view_rejects_duplicate_placement_key() {
-        let key = SubmissionKey::new(2, 3, UniqueId::new(5, 7));
-        let error = validate_keys(&[key, key], key).expect_err("duplicate key must be rejected");
-        assert!(error.message().contains("repeats a sealed placement key"));
-    }
-}
-
 use crate::preparation::contract::select_fragment_pipeline_dop;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -298,4 +272,30 @@ pub fn bind_task_placements(
     }
     view.seal(submissions)
         .map_err(|error| error.message().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use novarocks_execution_types::AttemptId;
+    use novarocks_execution_types::QueryId;
+
+    #[allow(
+        dead_code,
+        reason = "Retained for staged query-execution contract and lifecycle integration."
+    )]
+    fn execution_id() -> QueryExecutionId {
+        QueryExecutionId::new(
+            QueryId::new(7, 9),
+            AttemptId::new(1).expect("nonzero attempt"),
+        )
+        .expect("valid execution id")
+    }
+
+    #[test]
+    fn view_rejects_duplicate_placement_key() {
+        let key = SubmissionKey::new(2, 3, UniqueId::new(5, 7));
+        let error = validate_keys(&[key, key], key).expect_err("duplicate key must be rejected");
+        assert!(error.message().contains("repeats a sealed placement key"));
+    }
 }

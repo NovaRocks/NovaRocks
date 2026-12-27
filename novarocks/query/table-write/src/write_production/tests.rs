@@ -142,6 +142,10 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
 
     let (done, completed) = std::sync::mpsc::sync_channel(1);
     let lock = session.productions.lock().unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The registration fixture joins this checker after observing its completion."
+    )]
     let checker = std::thread::spawn(move || {
         let cohorts = TaskManifestBinding::original_writer_occurrences_for_test();
         for cohort in cohorts {

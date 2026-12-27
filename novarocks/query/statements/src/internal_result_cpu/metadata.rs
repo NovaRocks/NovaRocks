@@ -58,6 +58,10 @@ impl InternalResultCpu {
 }
 // One actual Box pointee in the original retirement packet. No open closure,
 // Any input or caller-selected factory enters the finite worker.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The retirement packet already boxes this input once for every operation."
+)]
 pub(super) enum ClosedCreatorInput {
     Read(super::super::connector_read_facts::ConnectorReadCreatorInput),
     MetadataTurn(Box<dyn MetadataTurn>),

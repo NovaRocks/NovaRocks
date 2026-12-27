@@ -15,11 +15,5 @@
 // specific language governing permissions and limitations
 // under the License.
 
-/// Stateless Coordinator facade for DML statement families.
+/// Prepares DML statements using the bound inputs from the caller.
 pub struct DmlService;
-
-impl DmlService {
-    pub fn new() -> Self {
-        Self
-    }
-}

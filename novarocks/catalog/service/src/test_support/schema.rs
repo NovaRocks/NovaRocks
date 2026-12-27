@@ -22,7 +22,6 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{ConnectorError, PureConnectorCompileError};
 /// Test connector authors supply complete declarations; source Fields carry
 /// only the connector's physical/attribute facts, never semantic defaults.
-
 pub fn declared_test_metadata(
     header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
     source: arrow::datatypes::SchemaRef,

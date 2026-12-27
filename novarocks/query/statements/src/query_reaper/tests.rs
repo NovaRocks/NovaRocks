@@ -64,6 +64,10 @@ async fn awaiting_a_join_counts_once_even_after_a_task_panic() {
         let registry = Registry::new();
         termination.register(&registry).unwrap();
         let (release, waiting) = tokio::sync::oneshot::channel();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The cleanup under test joins this task and checks its panic status."
+        )]
         let task = runtime.spawn(async move {
             waiting.await.unwrap();
             assert!(!panic, "local query panic");

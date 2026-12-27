@@ -207,7 +207,7 @@ impl Action {
                     &self.command,
                     self.family,
                     Some(output.clone()),
-                    || Ok(call),
+                    || Ok(*call),
                 )
                 .map_err(product_command_service_error)?
             }

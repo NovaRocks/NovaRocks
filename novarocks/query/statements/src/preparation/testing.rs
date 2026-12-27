@@ -16,7 +16,6 @@
 // under the License.
 
 /// Finite constant admission used only by explicit Coordinator unit fixtures.
-
 pub fn test_constant_policy() -> novarocks_functions::ConstantValidation {
     novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
         max_rows: 1 << 20,

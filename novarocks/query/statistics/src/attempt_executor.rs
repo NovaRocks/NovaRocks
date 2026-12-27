@@ -834,10 +834,6 @@ async fn begin_session(
     }
     Ok(())
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the statement times planning while the stage execution runs it"
-)]
 async fn prepare_plan(
     slot: Arc<tokio::sync::Mutex<PlanSlot>>,
 

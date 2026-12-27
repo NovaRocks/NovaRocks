@@ -137,7 +137,7 @@ impl RequiredConstantInterpreter {
             work.step()?;
             if !prepared.eligibility().allows_call(&claim.effects) {
                 return Err(SqlConstantEvaluationError::from_domain(
-                    RequiredConstantEligibilityFailure::new(),
+                    RequiredConstantEligibilityFailure::effectful_call(),
                 ));
             }
         }
@@ -436,7 +436,7 @@ impl RequiredConstantInterpreter {
 #[derive(Debug)]
 pub struct RequiredConstantEligibilityFailure(PackageSemanticsError);
 impl RequiredConstantEligibilityFailure {
-    pub fn new() -> Self {
+    pub fn effectful_call() -> Self {
         Self(PackageSemanticsError::UnsupportedCapability(
             "required constants do not execute volatile, stateful or effectful calls".into(),
         ))

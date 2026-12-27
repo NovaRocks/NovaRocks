@@ -165,7 +165,7 @@ fn command() -> TruncateCommand {
 }
 
 fn execute_test_truncate(engine: &FakeTruncateEngine) -> Result<(), DmlError> {
-    let service = DmlService::new();
+    let service = DmlService;
     let prepared = service.prepare_truncate(engine, command(), &context(), None)?;
     service.execute_prepared_truncate(engine, prepared)
 }
@@ -181,14 +181,14 @@ fn direct_truncate_uses_data_mutation_marker_family() {
 #[test]
 fn planned_truncate_does_not_send_until_the_second_edge() {
     let engine = FakeTruncateEngine::new(Mode::Committed, Mode::Committed);
-    let prepared = DmlService::new()
+    let prepared = DmlService
         .prepare_truncate(&engine, command(), &context(), None)
         .expect("plan truncate without send");
 
     assert_eq!(engine.plan_calls.load(Ordering::SeqCst), 1);
     assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 0);
 
-    DmlService::new()
+    DmlService
         .execute_prepared_truncate(&engine, prepared)
         .expect("explicit send succeeds");
     assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
@@ -233,7 +233,7 @@ fn finalization_failure_preserves_known_committed_terminal() {
 
 #[test]
 fn truncate_and_whole_branch_delete_preserve_definite_rejections() {
-    let service = DmlService::new();
+    let service = DmlService;
     for target in [
         TruncateTarget::Main,
         TruncateTarget::WholeBranch("audit".into()),

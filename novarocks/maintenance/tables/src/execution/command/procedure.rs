@@ -76,7 +76,7 @@ impl MaintenanceProcedures for MaintenanceCommandExecutor {
         let action = match prepared {
             PreparedTableExecute::Action(action) => action,
             PreparedTableExecute::Metadata(call) => {
-                prepare_metadata_action(request, command, family, None, || Ok(call))?
+                prepare_metadata_action(request, command, family, None, || Ok(*call))?
             }
         };
         Ok(Box::new(move |_| Ok(CommandWork::Action(action))))

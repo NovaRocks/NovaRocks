@@ -107,6 +107,10 @@ fn build_expected_output_schema(
     })
 }
 
+fn contract_error(message: impl Into<String>) -> DistributedQueryError {
+    DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
+}
+
 #[cfg(test)]
 mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
@@ -871,7 +875,4 @@ mod tests {
             }
         }
     }
-}
-fn contract_error(message: impl Into<String>) -> DistributedQueryError {
-    DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
 }

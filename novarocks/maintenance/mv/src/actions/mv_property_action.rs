@@ -232,7 +232,7 @@ pub(super) fn prepare(
         source,
         pending: Some(pending),
         compiler: compiler.clone(),
-        interpreter: interpreter,
+        interpreter,
         executor,
         context,
         command,

@@ -400,7 +400,7 @@ fn required_real_primitive_capability_refusal_is_not_constant_eligibility() {
             .downcast_ref::<RequiredConstantEligibilityFailure>()
             .is_none()
     );
-    let eligibility = RequiredConstantEligibilityFailure::new();
+    let eligibility = RequiredConstantEligibilityFailure::effectful_call();
     assert_eq!(
         eligibility.failure_fact().class(),
         FailureClass::Unsupported

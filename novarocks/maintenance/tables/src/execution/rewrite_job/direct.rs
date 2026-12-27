@@ -220,7 +220,7 @@ async fn run_direct_product(
             .map_err(from_connector_cause)?;
         let domain = upgrade_original(&source)?;
         if let Some(step) = &input.engine.mv_step
-            && &step.target.object != &binding.object_id
+            && step.target.object != binding.object_id
         {
             return Err(TerminalError::pre_effect_failed(
                 "MV maintenance storage object changed before rewrite",

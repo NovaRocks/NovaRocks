@@ -875,6 +875,10 @@ impl InternalResultCpu {
             state.connector_backing = backing;
             state.action = Some(CpuActionState::default());
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The original CPU job retains this forwarder and its retirement packet until exit."
+        )]
         let forwarder = runtime.spawn(make_operation_forwarder(
             self.executor.clone(),
             self.factory.clone(),
@@ -952,6 +956,10 @@ impl InternalResultCpu {
             state.closed_operation = Some(operation);
             state.action = Some(CpuActionState::default());
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The original CPU job retains this forwarder and its retirement packet until exit."
+        )]
         let forwarder = data_runtime.spawn(make_operation_forwarder(
             self.executor.clone(),
             self.factory.clone(),
@@ -1029,6 +1037,10 @@ impl InternalResultCpu {
             input.activity.take(),
         ));
         let original_retirement = Arc::clone(&retirement);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The original CPU job retains this forwarder and its retirement packet until exit."
+        )]
         let forwarder = data_runtime.spawn(make(
             executor,
             input,
@@ -2379,7 +2391,12 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(tokio::spawn(async { 11 }).await.unwrap(), 11);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The progress probe immediately joins the independent task."
+        )]
+        let probe = tokio::spawn(async { 11 });
+        assert_eq!(probe.await.unwrap(), 11);
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         release.send(()).unwrap();
         let result = take(&mut job).await.unwrap();
@@ -2514,6 +2531,10 @@ mod tests {
         assert!(take(&mut job).await.is_err());
         drop(job);
         let (fence_done, exited) = mpsc::channel();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The test joins the fence thread before checking retirement."
+        )]
         let fence = std::thread::spawn(move || {
             binding.wait_result_activities_exited();
             drop(binding);

@@ -858,7 +858,7 @@ mod tests {
                 .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
         );
         let eligibility = SharedFailureCause::new(
-            crate::preparation::required_constant_eval::RequiredConstantEligibilityFailure::new(),
+            crate::preparation::required_constant_eval::RequiredConstantEligibilityFailure::effectful_call(),
         );
         let error = evaluation_error(
             SqlConstantEvaluationError::Source(eligibility.clone()),

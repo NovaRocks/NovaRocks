@@ -666,6 +666,16 @@ fn refresh_explain_level(
     Ok(novarocks_query::command_result::explain_detail_mode(detail).0)
 }
 
+fn sql_mv_target(
+    target: crate::domain::refresh::target::IcebergMvTarget,
+) -> novarocks_sql::planning::mv::SqlMvTarget {
+    novarocks_sql::planning::mv::SqlMvTarget {
+        catalog: Some(target.catalog),
+        database: target.namespace,
+        name: target.table,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,15 +957,5 @@ mod original_publication_effect_tests {
             assert_eq!(command.external_effect_disposition(), Some(effect));
             assert_eq!(command.failure_cause(), None);
         }
-    }
-}
-
-fn sql_mv_target(
-    target: crate::domain::refresh::target::IcebergMvTarget,
-) -> novarocks_sql::planning::mv::SqlMvTarget {
-    novarocks_sql::planning::mv::SqlMvTarget {
-        catalog: Some(target.catalog),
-        database: target.namespace,
-        name: target.table,
     }
 }

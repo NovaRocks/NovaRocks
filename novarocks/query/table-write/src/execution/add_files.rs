@@ -462,77 +462,6 @@ fn contract_outcome(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
-    };
-    use novarocks_connector_types::{
-        ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
-    };
-
-    use super::*;
-
-    #[test]
-    fn reverse_port_is_object_safe() {
-        fn accepts_object_safe_port(_: &dyn AddFilesEngine) {}
-        let _ = accepts_object_safe_port;
-    }
-
-    #[test]
-    fn planning_contract_failure_precedes_send() {
-        let error = project_plan_error(ResolvedDataMutation::ContractFailure {
-            error: ConnectorError::new(
-                ConnectorErrorKind::CorruptData,
-                "ADD FILES plan identity mismatch",
-            ),
-            send_state: DataMutationSendState::ConfirmedNotSent,
-        });
-        assert!(matches!(
-            error,
-            AddFilesPlanError::ContractFailure {
-                send_state: AddFilesSendState::ConfirmedNotSent,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn finalization_failure_preserves_known_committed_external_truth() {
-        let receipt = ConnectorDataMutationReceipt::try_new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("iceberg").expect("connector"),
-                catalog_name: CatalogName::parse("catalog").expect("instance"),
-            },
-            LocalConnectorBindingEpoch::from_bytes([1; 16]),
-            ConnectorMutationOperationId::from_bytes([2; 16]),
-            novarocks_connector_types::REGISTER_EXISTING_FILES_KIND,
-            [3; 32],
-            [4; 32],
-            [5; 32],
-            ConnectorDataMutationPlanSummary::new(7, 11, 13),
-        )
-        .expect("receipt");
-        let outcome = project_committed(CompletedDataMutation {
-            cleanup: ExternalMutationFinalization::Complete,
-            effect: ExternalMutationEffect::Applied,
-            receipt,
-            finalization: ExternalMutationFinalization::Failed(ConnectorMutationFailure::new(
-                ConnectorMutationFailureKind::Internal,
-                "generic cache finalization failed",
-            )),
-        });
-        assert!(matches!(
-            outcome,
-            AddFilesOutcome::KnownCommitted {
-                file_count: 7,
-                finalization: AddFilesFinalization::Failed(_),
-                ..
-            }
-        ));
-    }
-}
-
 pub fn project_arguments(
     bound: novarocks_query::sql::table_procedure::BoundTableProcedure<'_>,
 ) -> Result<AddFilesArguments, novarocks_query::session_error::QueryServiceError> {
@@ -646,5 +575,76 @@ fn add_files_returns_trino_metric_name_and_bigint_count() {
         assert_eq!(window.retained_payload_bytes(), 0);
         drop((grant, window));
         root.statement.settle();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use novarocks_connector_types::{
+        CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
+    };
+    use novarocks_connector_types::{
+        ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
+    };
+
+    use super::*;
+
+    #[test]
+    fn reverse_port_is_object_safe() {
+        fn accepts_object_safe_port(_: &dyn AddFilesEngine) {}
+        let _ = accepts_object_safe_port;
+    }
+
+    #[test]
+    fn planning_contract_failure_precedes_send() {
+        let error = project_plan_error(ResolvedDataMutation::ContractFailure {
+            error: ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "ADD FILES plan identity mismatch",
+            ),
+            send_state: DataMutationSendState::ConfirmedNotSent,
+        });
+        assert!(matches!(
+            error,
+            AddFilesPlanError::ContractFailure {
+                send_state: AddFilesSendState::ConfirmedNotSent,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn finalization_failure_preserves_known_committed_external_truth() {
+        let receipt = ConnectorDataMutationReceipt::try_new(
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector"),
+                catalog_name: CatalogName::parse("catalog").expect("instance"),
+            },
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
+            ConnectorMutationOperationId::from_bytes([2; 16]),
+            novarocks_connector_types::REGISTER_EXISTING_FILES_KIND,
+            [3; 32],
+            [4; 32],
+            [5; 32],
+            ConnectorDataMutationPlanSummary::new(7, 11, 13),
+        )
+        .expect("receipt");
+        let outcome = project_committed(CompletedDataMutation {
+            cleanup: ExternalMutationFinalization::Complete,
+            effect: ExternalMutationEffect::Applied,
+            receipt,
+            finalization: ExternalMutationFinalization::Failed(ConnectorMutationFailure::new(
+                ConnectorMutationFailureKind::Internal,
+                "generic cache finalization failed",
+            )),
+        });
+        assert!(matches!(
+            outcome,
+            AddFilesOutcome::KnownCommitted {
+                file_count: 7,
+                finalization: AddFilesFinalization::Failed(_),
+                ..
+            }
+        ));
     }
 }

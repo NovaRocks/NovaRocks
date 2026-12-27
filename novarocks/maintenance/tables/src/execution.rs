@@ -170,7 +170,7 @@ impl RequestScopedMaintenanceEngine {
         };
         let identity = Self::target_identity(target)
             .map_err(novarocks_query::command_result::internal_error)?;
-        if &step.table != &identity {
+        if step.table != identity {
             return Err(novarocks_query::command_result::internal_error(
                 "MV maintenance changed its retained target".to_owned(),
             ));

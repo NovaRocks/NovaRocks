@@ -153,6 +153,10 @@ impl LogicalRuntimeInstall for Uninstalled {
         accepted: AcceptedExecution,
     ) -> Result<(), LogicalInstallRefusal> {
         // The execution reports its own exit, which each test observes.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The fixture observes the accepted execution through its original exit report."
+        )]
         tokio::spawn(accepted.task);
         Ok(())
     }

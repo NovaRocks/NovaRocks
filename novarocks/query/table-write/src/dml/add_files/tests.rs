@@ -131,7 +131,7 @@ fn original_root() -> (
 #[test]
 fn planned_add_files_does_not_send_until_the_second_edge() {
     let engine = RecordingAddFilesEngine::default();
-    let prepared = DmlService::new()
+    let prepared = DmlService
         .prepare_add_files(&engine, command(), &context(), None)
         .expect("plan ADD FILES without send");
 
@@ -202,7 +202,7 @@ fn add_files_original_cause_survives_plan_refusal_and_send_verdicts() {
             outcome: Some(outcome),
             ..Default::default()
         };
-        let dml = DmlService::new();
+        let dml = DmlService;
         let prepared = dml
             .prepare_add_files(&engine, command(), &context(), None)
             .unwrap();
@@ -235,7 +235,7 @@ fn add_files_unknown_adjudication_keeps_one_original_outcome() {
         adjudicated: Some(unknown),
         ..Default::default()
     };
-    let dml = DmlService::new();
+    let dml = DmlService;
     let (_control, _root, window) = original_root();
     let prepared = dml
         .prepare_add_files(&engine, command(), &context(), None)

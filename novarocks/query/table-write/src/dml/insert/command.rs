@@ -311,6 +311,10 @@ mod tests {
     #[test]
     fn deep_insert_values_are_classified_on_a_small_stack() {
         const DEPTH: usize = 5_000;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The depth test joins its worker with the specified stack size."
+        )]
         std::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(|| {

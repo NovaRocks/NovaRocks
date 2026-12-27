@@ -2021,6 +2021,10 @@ mod tests {
         )
         .unwrap();
         let barrier = Arc::new(std::sync::Barrier::new(2));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The fixture joins the resolver before checking the frozen credentials."
+        )]
         let resolving = {
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {

@@ -1170,6 +1170,10 @@ async fn cancellation_during_source_open_reaps_late_success() {
     recipe.started = Some(started);
     recipe.release = Some(released);
     let lifecycle = lifecycle(&cancellation);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The fixture awaits the actor to recover the original initialization state."
+    )]
     let actor = tokio::spawn(async move {
         let mut initializing = InitializationProgress::new(supervisor, lifecycle, state);
         let result = initializing.initialize().await;
@@ -1250,6 +1254,10 @@ async fn cancellation_closes_accepted_source_without_dropping_the_shared_attempt
     source_two.cleanup.closed = Some(source_two_closed);
     drop(attempt_context);
     let lifecycle = lifecycle(&cancellation);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The fixture awaits the actor to recover the original initialization state."
+    )]
     let actor = tokio::spawn(async move {
         let mut initializing = InitializationProgress::new(supervisor, lifecycle, state);
         let result = initializing.initialize().await;
@@ -1363,6 +1371,10 @@ pub async fn during_source_open(execution: QueryExecutionId, step: impl FnOnce()
     recipe.started = Some(started);
     recipe.release = Some(released);
     let lifecycle = lifecycle(&cancellation);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The fixture joins this actor after releasing the blocked input."
+    )]
     let mut actor = tokio::spawn(async move {
         let mut initializing = InitializationProgress::new(supervisor, lifecycle, state);
         initializing.initialize().await.unwrap();

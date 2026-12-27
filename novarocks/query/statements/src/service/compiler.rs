@@ -316,6 +316,12 @@ impl ExplainInput {
     }
 }
 
+/// Borrow the original Connector and pure CPU sources for one completion.
+pub struct CoordinatorCompletionPorts<'a> {
+    pub connector: &'a crate::completion_custody::CoordinatorCompletionCustody,
+    pub cpu: &'a Arc<crate::planning_cpu::CoordinatorPlanningCpuSource>,
+}
+
 #[cfg(test)]
 mod compile_control_tests {
     use super::*;
@@ -728,10 +734,4 @@ mod compile_control_tests {
             );
         }
     }
-}
-
-/// Borrow the original Connector and pure CPU sources for one completion.
-pub struct CoordinatorCompletionPorts<'a> {
-    pub connector: &'a crate::completion_custody::CoordinatorCompletionCustody,
-    pub cpu: &'a Arc<crate::planning_cpu::CoordinatorPlanningCpuSource>,
 }
