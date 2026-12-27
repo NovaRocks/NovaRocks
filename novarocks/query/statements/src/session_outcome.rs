@@ -29,7 +29,7 @@ use crate::session_control::GovernedStatementFinishOutcome;
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use crate::sql::session::SessionSqlState;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_query_admission::{CancellationReason as WorkCancellationReason, PlanningTimeLimit};
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
 
 pub fn governed_query_deadline(
     state: &SessionSqlState,
@@ -113,10 +113,7 @@ pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionF
     )
 }
 
-fn planning_time_message(limit: &PlanningTimeLimit) -> String {
-    format!("Query exceeded the maximum planning time limit of {limit}")
-}
-
+use novarocks_coordination::execution::planning_time_message;
 pub fn governed_execution_error(
     error: QueryExecutionError,
     completion: GovernedStatementFinishOutcome,
@@ -190,59 +187,7 @@ pub fn governed_cancellation_error(reason: WorkCancellationReason) -> QueryServi
     QueryServiceError::from_execution_failure(governed_cancellation_failure_input(reason))
 }
 
-/// Keep workload-owned cancellation facts on the same neutral result boundary
-/// as statement cancellation, including its original safe diagnostic.
-pub fn governed_cancellation_failure_input(
-    reason: WorkCancellationReason,
-) -> ExecutionFailureInput {
-    let (reason, message) = match reason {
-        WorkCancellationReason::ClusterMemory(reason) => {
-            return ExecutionFailureInput::cluster_memory(reason);
-        }
-        WorkCancellationReason::DeadlineExceeded => (
-            QueryFailureReason::DeadlineExceeded,
-            "query deadline exceeded".to_string(),
-        ),
-        WorkCancellationReason::PlanningTimeExceeded { limit } => (
-            QueryFailureReason::DeadlineExceeded,
-            planning_time_message(&limit),
-        ),
-        WorkCancellationReason::CoordinatorDrainDeadlineExceeded => (
-            QueryFailureReason::DeadlineExceeded,
-            "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded".to_string(),
-        ),
-        WorkCancellationReason::ExplicitKill { .. } => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted".to_string(),
-        ),
-        WorkCancellationReason::ExplicitKillConnection { .. } => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted because the connection was killed".to_string(),
-        ),
-        WorkCancellationReason::ClientCancelRequested
-        | WorkCancellationReason::ClientDisconnected => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted because the client disconnected".to_string(),
-        ),
-        WorkCancellationReason::ServerShutdown => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted because the server is shutting down".to_string(),
-        ),
-        WorkCancellationReason::Requested => (
-            QueryFailureReason::Cancelled,
-            "Query execution cancellation was requested".to_string(),
-        ),
-        WorkCancellationReason::StatementAbandoned => (
-            QueryFailureReason::Cancelled,
-            "Query execution protocol owner was dropped".to_string(),
-        ),
-    };
-    ExecutionFailureInput::new(
-        reason.failure_fact(),
-        SafeDetail::truncating(&message),
-        ExecutionFailureSite::Coordinator,
-    )
-}
+pub use novarocks_coordination::execution::governed_cancellation_failure_input;
 
 fn internal_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
@@ -415,7 +360,8 @@ mod tests {
 
     #[test]
     fn a_planning_timeout_shows_the_planning_limit_and_not_the_statement_timeout() {
-        let limit = PlanningTimeLimit::new(Duration::from_mins(10), "10.00m");
+        let limit =
+            novarocks_query_admission::PlanningTimeLimit::new(Duration::from_mins(10), "10.00m");
         for error in [
             cancellation_error(QueryCancellationReason::PlanningTimeExceeded {
                 limit: limit.clone(),

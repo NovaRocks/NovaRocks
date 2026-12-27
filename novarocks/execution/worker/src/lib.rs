@@ -55,6 +55,7 @@ pub mod connector_scan_test_support;
 pub mod connector_write_data_plane;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod connector_write_test_support;
+mod data;
 pub mod descriptor_snapshot;
 pub mod established_query_options;
 #[cfg(novarocks_dev_controls)]
@@ -65,6 +66,17 @@ pub mod query_options;
 pub mod query_resources;
 #[cfg(test)]
 mod query_resources_tests;
+#[cfg(novarocks_dev_controls)]
+pub use data::fixture_nodes;
+pub use data::{
+    NodeData, WorkerData,
+    endpoints::ExchangeEndpoints,
+    installation::{PreparedInstallationFailure, PreparedTaskInstallation},
+    root::{WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind},
+};
+pub mod guarded_bytes;
+pub mod ordered_retained_stream;
+pub mod root_result_channel;
 pub mod root_result_writer;
 pub mod root_statistics_codec;
 pub mod root_write_commit_codec;
@@ -104,3 +116,50 @@ pub mod execution_fixture;
 #[global_allocator]
 static TEST_ALLOCATOR: novarocks_memory::attribution::AttributingAllocator<std::alloc::System> =
     novarocks_memory::attribution::AttributingAllocator::new(std::alloc::System);
+
+pub mod connector_batch_transform;
+pub mod connector_page_source;
+mod connector_preparation_flow;
+pub mod connector_scan_filter;
+mod connector_scan_runtime;
+pub mod connector_scan_source;
+pub mod connector_write_runtime;
+mod failure_reason;
+pub mod read_attempt;
+mod runtime_filter_error;
+mod scan_sources;
+/// Execution-owned runtime-filter artifacts and local resource contracts.
+pub mod runtime_filter {
+    pub mod artifact;
+    pub mod artifact_query;
+    pub mod codec;
+    pub mod connector_scan;
+    pub mod domain;
+    pub mod execution_session;
+    pub mod fixture;
+    pub mod materializer;
+    pub mod observation;
+    pub mod participant;
+    pub mod participant_ingress;
+}
+pub use connector_preparation_flow::{ScanPreparationTimer, ScanPreparationTimerService};
+pub use connector_scan_runtime::{
+    CatalogExecutionAccessError, CatalogReadExecutionResolver, CatalogWriteExecutionResolver,
+    ConnectorReadDescriptor, ConnectorResourceBindingError, ConnectorScanRuntime,
+    RuntimeFilterSessionResolver, ScanPreparationConfig, ScanStreamHost,
+};
+pub use runtime_filter_error::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
+
+mod credential_slot;
+mod host;
+mod task_conclusion;
+mod task_domain_execution;
+mod task_job;
+pub use credential_slot::NodeExecutionCredentialSlot;
+pub use host::{HostRejection, PreparationControlLoan, TaskPreparationView};
+#[cfg(novarocks_dev_controls)]
+pub use task_job::ThreadExitWake;
+pub use task_job::{
+    PreparationFailure, PreparationRollback, PreparationWork, PreparedTask, StartOutcome,
+    StoppedExecution, TaskEndpoints, TaskPreparer, WorkerTaskJobs,
+};

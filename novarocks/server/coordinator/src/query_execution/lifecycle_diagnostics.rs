@@ -18,40 +18,11 @@
 #[cfg(any(test, novarocks_dev_controls))]
 use std::sync::Mutex;
 
-use crate::query_execution::runtime_filter_terminal_rollup::RuntimeFilterTerminalRollup;
+pub(crate) use novarocks_coordination::diagnostics::rollup::{
+    QueryLifecycleConvergenceSnapshot, RuntimeFilterTerminalRollupSnapshot,
+    RuntimeFilterTerminalRollupUnavailable,
+};
 use novarocks_execution_types::QueryExecutionId;
-
-/// Immutable, query-scoped terminal convergence evidence. It is intentionally
-/// produced by the attempt that owns the execution id, never reconstructed
-/// from process metrics or logs.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct QueryLifecycleConvergenceSnapshot {
-    pub(crate) execution_id: QueryExecutionId,
-    pub(crate) primary_error: Option<String>,
-    /// Original attempt terminal input, not a second logical failure acceptor.
-    pub(crate) failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,
-    /// Set only after the original convergence future returned proof.
-    pub(crate) worker_node_executions_converged: bool,
-    /// Runtime Filter terminal facts are normalized only from a complete set
-    /// of participant contributions. The unavailable variant records why no
-    /// such set existed for this attempt.
-    pub(crate) runtime_filter: RuntimeFilterTerminalRollupSnapshot,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The available variant owns the complete terminal runtime-filter snapshot."
-)]
-pub(crate) enum RuntimeFilterTerminalRollupSnapshot {
-    Available(RuntimeFilterTerminalRollup),
-    Unavailable(RuntimeFilterTerminalRollupUnavailable),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RuntimeFilterTerminalRollupUnavailable {
-    TerminalOutcomesIncomplete,
-}
 
 /// Read-only diagnostic seam for frozen terminal evidence. It carries no
 /// admission, scheduling, attempt, or query-outcome authority.

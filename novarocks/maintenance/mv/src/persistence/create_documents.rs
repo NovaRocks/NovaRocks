@@ -423,7 +423,7 @@ fn field_identity(value: Bytes) -> Result<FieldIdentity, String> {
     FieldIdentity::try_new(value.to_vec()).map_err(|error| error.to_string())
 }
 
-/// Project B5 and the exact root fields whose values supply the output.
+/// Project the binding and the exact root fields whose values supply the output.
 pub fn build_binding_outputs(
     sql: &SqlMvCreatePersistenceFacts,
     source_observations: &[MvCreateRelationObservation],

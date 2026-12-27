@@ -124,7 +124,7 @@ pub(super) struct Spec {
     pub(super) kind: JoinKind,
     /// `left.x < right.y`.
     pub(super) residual: bool,
-    /// Publish a reordered subset through the selection Project.
+    /// Publish a reordered subset of the join output.
     pub(super) permuted: bool,
 }
 
@@ -355,6 +355,7 @@ fn add_join(
     spec: Spec,
     placement: Placement,
     checked_right: bool,
+    output_ordinals: Option<&[usize]>,
 ) -> Vec<ValueId> {
     let (left_node, l) = left;
     let (right_node, r) = right;
@@ -468,6 +469,10 @@ fn add_join(
             vec![l[0], l[1], mark]
         }
         other => panic!("no fixture output for {other:?}"),
+    };
+    let output = match output_ordinals {
+        None => output,
+        Some(ordinals) => ordinals.iter().map(|index| output[*index]).collect(),
     };
     let null_extended = output
         .iter()
@@ -666,6 +671,7 @@ pub(super) fn single_plan_with_dop(
         pipeline_dop,
         false,
         novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+        None,
     )
 }
 
@@ -677,6 +683,7 @@ pub(super) fn drain_input_join_plan(spec: Spec, left: &[Row], right: &[Row]) -> 
         1,
         false,
         novarocks_physical_plan::FragmentInputCompletion::MustDrain,
+        None,
     )
 }
 
@@ -687,6 +694,7 @@ fn single_plan_with_predicate(
     pipeline_dop: u32,
     checked_right: bool,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
+    output_ordinals: Option<&[usize]>,
 ) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
@@ -719,6 +727,7 @@ fn single_plan_with_predicate(
         spec,
         Placement::Single,
         checked_right,
+        output_ordinals,
     );
     builder.seal_catalogue_units();
     let fragment = builder
@@ -831,6 +840,7 @@ fn exchange_plan(
         spec,
         placement,
         false,
+        None,
     );
     builder.seal_catalogue_units();
     let join_fragment = builder
@@ -987,7 +997,30 @@ pub(super) fn sliced_probe_program() -> (Arc<LocalProgram>, Rows) {
 }
 
 fn try_run_single(spec: Spec, left: &[Row], right: &[Row]) -> Result<Rows, String> {
-    let mut packages = packages(&single_plan(spec, left, right));
+    try_run_single_plan(&single_plan(spec, left, right))
+}
+
+pub(crate) fn run_selected_hash_join(
+    kind: JoinKind,
+    residual: bool,
+    left: &[Row],
+    right: &[Row],
+    ordinals: &[usize],
+) -> Rows {
+    let plan = single_plan_with_predicate(
+        Spec::hash(kind, residual),
+        left,
+        right,
+        1,
+        false,
+        FragmentInputCompletion::MayShortCircuit,
+        Some(ordinals),
+    );
+    try_run_single_plan(&plan).unwrap()
+}
+
+fn try_run_single_plan(plan: &PhysicalPlan) -> Result<Rows, String> {
+    let mut packages = packages(plan);
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let output = ResultSinkBuffer::new();
     try_run(
@@ -1934,9 +1967,8 @@ fn compiled_join_gather_rejects_nested_domain_and_child_null_drift() {
 
 #[test]
 fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
-    use crate::exec::operators::hashjoin::{
-        CanonicalJoinOutput, JoinGatherError, JoinPairRow, PagedJoinGather,
-    };
+    use crate::exec::operators::hashjoin::{JoinGatherError, JoinPairRow, PagedJoinGather};
+    use novarocks_local_program::JoinOutputSource;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
     let left = join_nested_fixture_source(901, true);
     let right = join_nested_fixture_source(902, false);
@@ -1972,11 +2004,11 @@ fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
         probe: Some(0),
         build: None,
     }];
-    let gather = PagedJoinGather::new_canonical(
+    let gather = PagedJoinGather::from_sources(
         required,
         left.chunk_schema(),
         right.chunk_schema(),
-        CanonicalJoinOutput::Pairs,
+        [JoinOutputSource::Probe(0), JoinOutputSource::Build(0)],
         owner.as_ref(),
     )
     .unwrap();
@@ -2004,11 +2036,11 @@ fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
         &tracker,
         &control,
     );
-    let gather = PagedJoinGather::new_canonical(
+    let gather = PagedJoinGather::from_sources(
         nullable,
         left.chunk_schema(),
         right.chunk_schema(),
-        CanonicalJoinOutput::Pairs,
+        [JoinOutputSource::Probe(0), JoinOutputSource::Build(0)],
         owner.as_ref(),
     )
     .unwrap();
@@ -2700,7 +2732,8 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
         step::NextStep,
     };
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_types::{TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase};
+    use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+    use novarocks_execution_types::TaskFailurePhase;
     use std::num::NonZeroU64;
     for (nested, task_owned) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut packages = packages(&single_plan_with_dop(
@@ -3535,6 +3568,7 @@ fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
         1,
         true,
         novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+        None,
     );
     let mut packages = packages(&plan);
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);

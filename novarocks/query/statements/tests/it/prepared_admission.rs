@@ -104,6 +104,10 @@ fn resource_group_query_types_follow_trino_484_statements() {
             "ALTER TABLE t EXECUTE optimize",
             QueryType::AlterTableExecute,
         ),
+        (
+            "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
+            QueryType::AlterTableExecute,
+        ),
         ("CREATE TABLE t (x BIGINT)", QueryType::DataDefinition),
         ("TRUNCATE TABLE t", QueryType::DataDefinition),
         ("CALL lake.system.proc()", QueryType::DataDefinition),

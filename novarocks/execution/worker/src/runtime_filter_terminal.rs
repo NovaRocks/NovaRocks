@@ -20,11 +20,11 @@
 //! Worker owns the observation and its semantics. This adapter only encodes
 //! that immutable snapshot as terminal telemetry for the RPC carrier.
 
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionV1;
-use novarocks_worker::RuntimeFilterContractError;
-use novarocks_worker::runtime_filter::observation::{
+use crate::RuntimeFilterContractError;
+use crate::runtime_filter::observation::{
     RuntimeFilterChannelTerminal, RuntimeFilterConsumerOutcome, RuntimeFilterObservationSnapshot,
 };
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionV1;
 use tracing::warn;
 
 /// The stage every unavailable runtime-filter contribution names.

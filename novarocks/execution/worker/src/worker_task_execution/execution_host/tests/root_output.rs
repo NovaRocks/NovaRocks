@@ -19,10 +19,10 @@
 //! fails, encoding that fails, and an abort before the first row.
 
 use super::*;
+use crate::root_result_channel::RootResultChannel;
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::task_execution::status::TerminationDetail;
 use novarocks_result_types::{FrozenRootOutput, InternalResultDomain};
-use novarocks_worker::root_result_channel::RootResultChannel;
 use std::sync::Weak;
 use std::time::Instant;
 

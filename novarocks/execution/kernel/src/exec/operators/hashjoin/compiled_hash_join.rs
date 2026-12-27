@@ -23,7 +23,7 @@
 //! physical rows; independent T sources publish retained build rows after the
 //! original Q completion barrier. Every participant has an exact installed slot.
 //!
-//! Canonical output roles and signed null extension come from LocalCompiler.
+//! Ordered output sources and signed null extension come from LocalCompiler.
 //! SharedBuild is a local layout, independent of the network distribution.
 //! Runtime-filter producers receive each key once from the actual E participants.
 

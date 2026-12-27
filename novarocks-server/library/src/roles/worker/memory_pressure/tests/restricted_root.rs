@@ -42,7 +42,7 @@ use novarocks_result_types::{
     TrinoJsonFacts,
 };
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
-use novarocks_worker::root_result_channel::RootResultChannel;
+use novarocks_worker_execution::root_result_channel::RootResultChannel;
 use novarocks_worker_execution::root_result_writer::RootSegmentWriter;
 
 const MIB: u64 = 1 << 20;

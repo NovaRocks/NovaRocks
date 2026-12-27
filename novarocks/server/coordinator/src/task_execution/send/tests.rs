@@ -24,14 +24,19 @@ use crate::{
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
     },
-    task_execution::{closing::ClosingRoster, sources::AttemptCreationHeaderFacts},
+    task_execution::sources::AttemptCreationHeaderFacts,
 };
-use job::{SendEnv, SendJob};
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core,
     effect::{DispatchBatch, EffectBody, OperationIntent as ProtocolIntent, Publication},
     input::{AttemptInput, ExecutorFact, PublicationApplied},
     start::{AttemptStart, FrozenCreation, FrozenTask, FrozenTaskGraph, PayloadRef},
+};
+use novarocks_coordination::closing::ClosingRoster;
+use novarocks_coordination::header::CreationHeaderMaterialPreparation;
+use novarocks_coordination::intent::{AckPayload, OperationAcknowledgement};
+use novarocks_coordination::send::{
+    FrozenSendRequests, PreparedSendBatch, SendPayloads, job::SendJob, report,
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, MonotonicClock, MonotonicInstant,
@@ -73,7 +78,11 @@ pub(crate) fn bind(
     batch: PreparedSendBatch,
     roster: &mut ClosingRoster,
     env: SendEnv,
-) -> (SendState, SendJob, mpsc::UnboundedReceiver<SendReport>) {
+) -> (
+    SendState,
+    SendJob<SendEnv>,
+    mpsc::UnboundedReceiver<SendReport>,
+) {
     let (tx, rx) = mpsc::unbounded_channel();
     let (state, job) = SendJob::new(batch, roster, env, move |report| tx.send(report).unwrap());
     (state, job, rx)
@@ -109,7 +118,8 @@ pub(crate) fn creation() -> (
     FrozenSendRequests,
     SendPayloads,
 ) {
-    use crate::task_execution::creation::{PricedTaskCreation, tests::original_creation_seed};
+    use crate::task_execution::creation::tests::original_creation_seed;
+    use novarocks_coordination::creation::PricedTaskCreation;
     let mut start = start();
     let seed = original_creation_seed();
     let task = seed.identity();
@@ -160,11 +170,7 @@ pub(crate) fn creation() -> (
 }
 
 pub(crate) fn boot(start: AttemptStart) -> (Core, AttemptStep) {
-    let mut core = Core::new(
-        start,
-        crate::task_execution::manifest_projection::price_task,
-    )
-    .unwrap();
+    let mut core = Core::new(start, novarocks_coordinator_rpc::pricing::price_task).unwrap();
     let now = MonotonicInstant::ORIGIN;
     core.apply(now, AttemptInput::StartProtocol).unwrap();
     let initial = core.drive(now).unwrap();
@@ -207,10 +213,7 @@ pub(crate) fn closing_ack(
     roster: &mut ClosingRoster,
     emit: impl Fn(SendReport) + Send + Sync + 'static,
 ) -> (SendState, Box<dyn FnOnce()>) {
-    use crate::task_execution::{
-        closing::CleanupRequest,
-        intent::{AckPayload, OperationAcknowledgement},
-    };
+    use novarocks_coordination::closing::CleanupRequest;
     use novarocks_execution_types::{
         AbortCause, AbortNodeExecution, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
     };
@@ -260,7 +263,8 @@ fn header_material(
         &QueryCredentialLeases::empty(),
     )
     .unwrap();
-    let mut header = CreationHeaderMaterialPreparation::new();
+    let mut header =
+        CreationHeaderMaterialPreparation::new(novarocks_coordinator_rpc::pricing::price_header);
     header
         .freeze(
             &source,

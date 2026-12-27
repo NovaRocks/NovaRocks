@@ -38,9 +38,9 @@ use super::*;
 use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
+use novarocks_coordination::delivery::{BoundedRootReadPort, RetainedRootReply};
 use novarocks_execution_types::failure::FailureProjection as _;
 use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultRead};
-use novarocks_query::api::{BoundedRootReadPort, RetainedRootReply};
 use novarocks_query::execution_error::QueryFailureReason;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 
@@ -107,7 +107,7 @@ impl RootWireFixture {
         );
         let lengths = seed.size_without_projection().unwrap();
         let parts = seed.freeze(lengths).unwrap();
-        let create = crate::task_execution::creation::CreateTaskIntent::new(
+        let create = novarocks_coordination::creation::CreateTaskIntent::new(
             novarocks_execution_types::OperationEnvelope::with_default_wait(
                 novarocks_execution_types::testkit::task_operation_id(),
                 OperationKind::CreateTask,
@@ -162,7 +162,7 @@ impl RootWireFixture {
         &self,
         wanted: Option<u64>,
         consumed: u64,
-    ) -> Result<RetainedRootReply, novarocks_query::coordination::RootResultFetchFailure> {
+    ) -> Result<RetainedRootReply, novarocks_coordination::delivery::RootResultFetchFailure> {
         self.read_through(&self.port, wanted, consumed).await
     }
 
@@ -171,7 +171,7 @@ impl RootWireFixture {
         port: &RpcBoundedRootReadPort,
         wanted: Option<u64>,
         consumed: u64,
-    ) -> Result<RetainedRootReply, novarocks_query::coordination::RootResultFetchFailure> {
+    ) -> Result<RetainedRootReply, novarocks_coordination::delivery::RootResultFetchFailure> {
         port.read(
             RootResultRead::try_new(
                 self.root,
@@ -193,7 +193,7 @@ impl RootWireFixture {
         &self,
         answer: RootAnswer,
     ) -> (
-        novarocks_query::coordination::RootResultFetchFailure,
+        novarocks_coordination::delivery::RootResultFetchFailure,
         [std::net::SocketAddr; 2],
     ) {
         let backend = self.root.worker_process_id();

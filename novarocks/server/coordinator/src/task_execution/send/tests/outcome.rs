@@ -19,29 +19,22 @@
 //! drive the real protocol to distinguish an internal failure from a bad reply.
 
 use super::*;
-use crate::{
-    rpc::{
-        task_transport::wire::{self, SentOperation},
-        transport::{ApplyEvent, ChannelAcquisitionError},
-    },
-    task_execution::{
-        closing::{
-            CleanupRequest,
-            resend::{NodeResult, run},
-        },
-        intent::{AckPayload, OperationAcknowledgement},
-        operation::OperationDispatchResult,
-    },
-};
+use crate::rpc::transport::{ApplyEvent, ChannelAcquisitionError};
 use futures::FutureExt;
-use job::{PreparationFailure, preparation_failed};
 use novarocks_attempt::{
     failure::{HostFailureKind, HostFailureRef},
     input::{LocalDispatchResult, OperationReplyResult, WithdrawalOutcome},
     operation::{CoordinatorAction, coordinator_action},
     port_projection::{owner_failure, project_failure},
 };
+use novarocks_coordination::closing::CleanupRequest;
+use novarocks_coordination::closing::resend::NodeResult;
+use novarocks_coordination::closing::resend::run;
+use novarocks_coordination::intent::{AckPayload, OperationAcknowledgement};
+use novarocks_coordination::send::job::{PreparationFailure, preparation_failed};
+use novarocks_coordination_types::OperationDispatchResult;
 use novarocks_coordination_types::QueryFailureReason;
+use novarocks_coordinator_rpc::wire::{self, SentOperation};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, OperationOutcome, failure::FailureProjection,
     testkit::task_operation_id,
@@ -123,8 +116,7 @@ fn local_refusals_preserve_the_original_workload_type_for_every_operation() {
                 assert_eq!(original.original, HostFailureRef(positive(effect.get())));
                 assert_eq!(
                     failures.project_failure(original.original).unwrap(),
-                    crate::task_execution::error::TaskExecutionError::Workload(error.clone())
-                        .preparation_input()
+                    novarocks_coordination::intent::workload_failure(&error)
                 );
             }
         }
@@ -158,7 +150,7 @@ async fn channel_failures_distinguish_fatal_rejection_from_retryable_unsent() {
         let mut roster = roster(target, env.clock.clone());
         let mut failures = SendFailures::default();
         let (mut state, report, mut rx) = scripted(&batch, &mut roster);
-        preparation_failed(&batch, &report, PreparationFailure::Channel(error));
+        preparation_failed(&batch, &report, channel_failure(error));
         let outcome = signal(&mut state, &mut rx, &mut failures);
         if retry {
             assert!(
@@ -526,8 +518,9 @@ async fn a_panicked_close_neither_confirms_nor_replays_the_original() {
 }
 
 fn paired_batches() -> (NodeExecutionRef, [PreparedSendBatch; 2]) {
-    use crate::task_execution::creation::{PricedTaskCreation, tests::paired_creation_seeds};
+    use crate::task_execution::creation::tests::paired_creation_seeds;
     use novarocks_attempt::effect::TaskDomainIntent;
+    use novarocks_coordination::creation::PricedTaskCreation;
     use novarocks_execution_types::ExchangeEdgeId;
     let pair = paired_creation_seeds();
     let target = pair[0].node_execution();
@@ -610,7 +603,7 @@ fn accepted(sent: &SentOperation) -> novarocks_proto::novarocks::TaskOperationRe
 
 #[tokio::test]
 async fn a_send_reports_each_operation_once() {
-    use super::super::settlement::AcceptedReceipts;
+    use novarocks_coordination::send::settlement::AcceptedReceipts;
     use novarocks_proto::novarocks::ApplyTaskOperationsResponse;
     enum Response {
         Full,

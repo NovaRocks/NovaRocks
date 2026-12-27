@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::Positions;
 use arrow::array::ArrayRef;
 use arrow::record_batch::RecordBatch;
 
@@ -24,6 +25,10 @@ use crate::{EvaluationInput, InputColumnProjection, InputSourceStorage, InputSto
 #[derive(Clone, Copy)]
 pub(super) struct FrameInput<'a> {
     input: EvaluationInput<'a>,
+    pub(super) project: Option<(
+        &'a super::input::BoundProjectChild<'a>,
+        &'a std::sync::Arc<InputColumnProjection>,
+    )>,
     /// The current predicate's original input ordinals. The source remains intact.
     pub(super) filter_columns: Option<&'a std::sync::Arc<InputColumnProjection>>,
     shared: Option<&'a super::input::EvaluationBatch<'a>>,
@@ -36,6 +41,7 @@ impl<'a> FrameInput<'a> {
         Self {
             input,
             shared: None,
+            project: None,
             filter_columns: None,
             #[cfg(test)]
             observer: None,
@@ -46,9 +52,20 @@ impl<'a> FrameInput<'a> {
         Self {
             input: batch.input,
             shared: Some(batch),
+            project: None,
             filter_columns: None,
             #[cfg(test)]
             observer: None,
+        }
+    }
+
+    pub(super) fn project(
+        batch: &'a super::ProjectBatch<'a>,
+        columns: &'a std::sync::Arc<InputColumnProjection>,
+    ) -> Self {
+        Self {
+            project: batch.bound.as_ref().map(|child| (child, columns)),
+            ..Self::shared(&batch.shared)
         }
     }
 
@@ -71,6 +88,7 @@ impl<'a> FrameInput<'a> {
         FrameInput {
             input: self.input,
             shared: self.shared,
+            project: self.project,
             filter_columns: self.filter_columns,
             observer: Some(observer),
         }
@@ -491,11 +509,18 @@ struct FiniteSourceStorage {
 }
 
 /// Authored by the real root/control, never reconstructed by a Functions leaf.
-/// The batch is an actual input/filter result; the map gives its original rows.
+/// Original columns are borrowed from the driver's FrameInput at the Slot.
+/// A mixed mask owns only the referenced columns in original ordinal order.
+enum DomainBatch {
+    Original,
+    Materialized(RecordBatch),
+    Filtered(Vec<ArrayRef>),
+}
+
 pub(super) struct ActualInvocationDomain {
-    batch: RecordBatch,
+    batch: DomainBatch,
     batch_rows: usize,
-    rows: Vec<usize>,
+    rows: Positions,
     projection: Option<std::sync::Arc<InputColumnProjection>>,
     element_allocator: Option<std::sync::Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     _element_rows: Option<novarocks_functions::opaque_memory::OpaqueReservation>,
@@ -512,10 +537,17 @@ impl ActualInvocationDomain {
             ));
         }
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
-        let mut rows = Vec::with_capacity(actual.len());
-        for row in actual.iter() {
-            rows.push(row);
-            work.step()?;
+        let rows = Positions::from_selection(actual, || work.step())?;
+        if let Some((_, columns)) = input.project {
+            work.finish()?;
+            return Ok(Self {
+                batch: DomainBatch::Original,
+                batch_rows: actual.batch_rows(),
+                rows,
+                projection: Some(columns.clone()),
+                element_allocator: None,
+                _element_rows: None,
+            });
         }
         let source = input.domain_batch(&mut work)?;
         let batch = if actual.is_all() {
@@ -532,7 +564,7 @@ impl ActualInvocationDomain {
         };
         work.finish()?;
         Ok(Self {
-            batch,
+            batch: DomainBatch::Materialized(batch),
             batch_rows: actual.batch_rows(),
             rows,
             projection: input.filter_columns.or_else(|| input.projection()).cloned(),
@@ -541,19 +573,15 @@ impl ActualInvocationDomain {
         })
     }
     pub(super) fn elements(
-        rows: &[usize],
+        rows: &Positions,
         batch_rows: usize,
         allocator: &std::sync::Arc<dyn novarocks_functions::AggregateStateAllocator>,
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<Self, novarocks_functions::KernelFailure> {
         let storage =
             super::mapped::reserve(Some(allocator), super::mapped::bytes::<usize>(rows.len())?)?;
-        let mut selected = super::mapped::buffer(rows.len())?;
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
-        for &row in rows {
-            selected.push(row);
-            work.step()?;
-        }
+        let selected = rows.copy(|| work.step())?;
         work.flush()?;
         let batch = RecordBatch::try_new_with_options(
             std::sync::Arc::new(arrow::datatypes::Schema::empty()),
@@ -563,7 +591,7 @@ impl ActualInvocationDomain {
         .map_err(|_| super::internal("could not construct the lambda's empty input carrier"))?;
         work.finish()?;
         Ok(Self {
-            batch,
+            batch: DomainBatch::Materialized(batch),
             batch_rows,
             rows: selected,
             projection: None,
@@ -574,10 +602,10 @@ impl ActualInvocationDomain {
     fn mask(
         len: usize,
         parent: impl Iterator<Item = usize>,
-        rows: &[usize],
+        rows: &Positions,
         work: &mut novarocks_functions::EvaluationCheckpoints<'_>,
     ) -> Result<arrow::array::BooleanArray, novarocks_functions::KernelFailure> {
-        let mut next = rows.iter().copied().peekable();
+        let mut next = rows.iter().peekable();
         let mut values = Vec::with_capacity(len);
         for row in parent {
             let selected = next.peek().is_some_and(|selected| *selected == row);
@@ -601,14 +629,20 @@ impl ActualInvocationDomain {
     /// All-true is a real no-filter fast path; mixed always calls Arrow filter.
     pub(super) fn filtered(
         self: &std::sync::Arc<Self>,
-        rows: &[usize],
+        input: FrameInput<'_>,
+        rows: &Positions,
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<std::sync::Arc<Self>, novarocks_functions::KernelFailure> {
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
         let mut same = rows.len() == self.rows.len();
-        for (&left, &right) in rows.iter().zip(&self.rows) {
-            same &= left == right;
-            work.step()?;
+        if same && !matches!((rows, &self.rows), (Positions::All(_), Positions::All(_))) {
+            for (left, right) in rows.iter().zip(self.rows.iter()) {
+                work.step()?;
+                if left != right {
+                    same = false;
+                    break;
+                }
+            }
         }
         if same {
             work.finish()?;
@@ -623,16 +657,33 @@ impl ActualInvocationDomain {
                 control,
             )?));
         }
-        let mask = Self::mask(self.rows.len(), self.rows.iter().copied(), rows, &mut work)?;
+        let mask = Self::mask(self.rows.len(), self.rows.iter(), rows, &mut work)?;
         work.flush()?;
-        let batch = arrow::compute::filter_record_batch(&self.batch, &mask)
-            .map_err(|error| super::invalid(&format!("actual control filter failed: {error}")))?;
+        let failed = |error| super::invalid(&format!("actual control filter failed: {error}"));
+        let batch = match &self.batch {
+            DomainBatch::Materialized(batch) => DomainBatch::Materialized(
+                arrow::compute::filter_record_batch(batch, &mask).map_err(failed)?,
+            ),
+            DomainBatch::Original | DomainBatch::Filtered(_) => {
+                let projection = self.projection.as_ref().expect("Project column map");
+                let filter = arrow::compute::FilterBuilder::new(&mask).optimize().build();
+                let mut arrays = Vec::with_capacity(projection.ordinals().len());
+                for (index, &ordinal) in projection.ordinals().iter().enumerate() {
+                    work.flush()?;
+                    let column = match &self.batch {
+                        DomainBatch::Filtered(arrays) => &arrays[index],
+                        _ => input
+                            .original_column(ordinal)
+                            .ok_or_else(|| super::invalid("slot source ordinal is absent"))?,
+                    };
+                    arrays.push(filter.filter(column.as_ref()).map_err(failed)?);
+                    work.step()?;
+                }
+                DomainBatch::Filtered(arrays)
+            }
+        };
         work.flush()?;
-        let mut mapped = Vec::with_capacity(rows.len());
-        for &row in rows {
-            mapped.push(row);
-            work.step()?;
-        }
+        let mapped = rows.copy(|| work.step())?;
         work.finish()?;
         Ok(std::sync::Arc::new(Self {
             batch,
@@ -645,28 +696,38 @@ impl ActualInvocationDomain {
     }
     #[cfg(test)]
     pub(super) fn shape(&self) -> (usize, usize) {
-        (self.batch.num_rows(), self.batch.num_columns())
+        (
+            self.rows.len(),
+            match &self.batch {
+                DomainBatch::Original => 0,
+                DomainBatch::Materialized(batch) => batch.num_columns(),
+                DomainBatch::Filtered(arrays) => arrays.len(),
+            },
+        )
     }
-    pub(super) fn rows(&self) -> &[usize] {
+    pub(super) fn rows(&self) -> &Positions {
         &self.rows
+    }
+    pub(super) fn is_original(&self) -> bool {
+        matches!(self.batch, DomainBatch::Original)
     }
     pub(super) fn column(&self, ordinal: usize) -> Option<&ArrayRef> {
         let physical = match &self.projection {
             Some(projection) => projection.ordinals().binary_search(&ordinal).ok()?,
             None => ordinal,
         };
-        self.batch.columns().get(physical)
+        match &self.batch {
+            DomainBatch::Original => None,
+            DomainBatch::Materialized(batch) => batch.columns().get(physical),
+            DomainBatch::Filtered(arrays) => arrays.get(physical),
+        }
     }
     pub(super) fn selection(
         &self,
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<novarocks_functions::Selection<'_>, novarocks_functions::KernelFailure> {
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
-        let selection = novarocks_functions::Selection::try_sparse_observed(
-            self.batch_rows,
-            &self.rows,
-            || work.step(),
-        )?;
+        let selection = self.rows.selection(self.batch_rows, || work.step())?;
         work.finish()?;
         Ok(selection)
     }

@@ -16,12 +16,13 @@
 // under the License.
 
 use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_coordination::logical_source::LogicalFuture;
 use novarocks_execution_types::{QueryExecutionId, QueryProcessNamespace};
 use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::{
     api::{
         AcceptedExecution, BackendInstalledAttemptPort, InstalledRun, LogicalExecutionBackendPort,
-        LogicalFuture, LogicalInstallRefusal, LogicalRuntimeComposition, LogicalRuntimeInstall,
+        LogicalInstallRefusal, LogicalRuntimeComposition, LogicalRuntimeInstall,
         QueryExecutionClient, StatementBackendHealthFailure,
     },
     coordination::{

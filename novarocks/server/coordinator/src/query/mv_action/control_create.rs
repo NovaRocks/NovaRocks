@@ -229,6 +229,7 @@ impl MvCreateStepOriginal {
                 },
                 original,
             )
+            .with_statement_time(self.input.execution.sql_semantics().statement_time())
             .with_activity(self.input.activity.clone()),
         );
         let planning = crate::connector::metadata_binding_typed(

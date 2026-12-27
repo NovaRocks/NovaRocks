@@ -43,6 +43,7 @@ mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
 mod observation_records;
+mod ordered_memory;
 mod ordered_window;
 mod paimon;
 mod preparation_capacity;
@@ -131,6 +132,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
+    scenarios.push(Box::<ordered_memory::OrderedMemory>::default());
     scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());
     scenarios.extend(control_rpc_progress::scenarios());

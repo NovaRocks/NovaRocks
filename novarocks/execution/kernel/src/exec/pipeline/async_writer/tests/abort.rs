@@ -582,9 +582,8 @@ fn abort_deadline_reports_failure_without_discarding_actual_exit() {
 #[test]
 fn actual_actor_finish_refines_peer_but_abort_failure_only_reports_cleanup() {
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_types::{
-        AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-    };
+    use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+    use novarocks_execution_types::{AbortCause, TaskFailurePhase};
     struct Execution {
         catalog: CatalogHandle,
         opened: Arc<AtomicBool>,

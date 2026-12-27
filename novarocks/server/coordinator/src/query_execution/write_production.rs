@@ -22,8 +22,9 @@ use novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenT
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteProductionProof, ConnectorWriterPhysicalContext,
 };
+use novarocks_coordination::PlanSeal;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_query::api::PlanSeal;
+
 use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::statement_error::StatementError;
 use std::num::{NonZeroU64, NonZeroUsize};

@@ -235,6 +235,7 @@ fn join_opt(
     });
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type,
             condition: cond_id,
@@ -758,6 +759,7 @@ fn rejects_cross_join() {
     let b = scan_opt(&[("x", DataType::Int64)]);
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Cross,
             condition: None,

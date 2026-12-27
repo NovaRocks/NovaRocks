@@ -580,16 +580,16 @@ async fn read_only_show_create_and_builtin_function_differences() {
 }
 
 #[tokio::test]
-async fn malformed_conditions_unknown_fields_and_unsupported_expressions_never_load() {
+async fn malformed_conditions_unknown_fields_and_invalid_policy_structures_never_load() {
     for text in [
         r#"{"impersonation":[{"new_user":"x","group":"team"}]}"#,
         r#"{"principals":[{"principal":"x","principal_to_user":"$1"}]}"#,
         r#"{"authorization":[{"original_user":"x"}]}"#,
         r#"{"queries":[{"queryOwner":"x","allow":["execute"]}]}"#,
-        r#"{"tables":[{"privileges":["SELECT"],"filter":"true"}]}"#,
-        r#"{"tables":[{"privileges":["SELECT"],"filter_environment":{}}]}"#,
-        r#"{"tables":[{"privileges":["SELECT"],"columns":[{"name":"id","mask":"0"}]}]}"#,
-        r#"{"tables":[{"privileges":["SELECT"],"columns":[{"name":"id","mask_environment":{}}]}]}"#,
+        r#"{"tables":[{"privileges":["SELECT"],"filter":true}]}"#,
+        r#"{"tables":[{"privileges":["SELECT"],"filter_environment":{"user":1}}]}"#,
+        r#"{"tables":[{"privileges":["SELECT"],"columns":[{"name":"id","mask":0}]}]}"#,
+        r#"{"tables":[{"privileges":["SELECT"],"columns":[{"name":"id","mask_environment":{"unknown":"reader"}}]}]}"#,
         r#"{"tables":[{"privileges":["SELECT"],"columns":[{"name":"id"},{"name":"id"}]}]}"#,
         r#"{"tables":[{"privileges":["select"]}]}"#,
         r#"{"tables":[{"privileges":[],"user":"(?=a).*"}]}"#,
@@ -622,7 +622,7 @@ async fn malformed_conditions_unknown_fields_and_unsupported_expressions_never_l
         r#"{"functions":[{"catalog":"lake","privileges":[]}]}"#,
         r#"{"authorization":[{"originalRole":"x","new_user":"a"}]}"#,
         r#"{"authorization":[{"newRole":"x"}]}"#,
-        r#"{"tables":[{"privileges":["SELECT"],"filter":"true"}]}"#,
+        r#"{"tables":[{"privileges":["SELECT"],"filter":true}]}"#,
     ] {
         assert!(
             ConnectorPolicy::File(file())
@@ -811,6 +811,79 @@ async fn delegated_denials_name_the_actual_owner_and_object() {
         assert_eq!(
             policy.check_catalog(&subject, "lake", &action).await,
             Err(AccessError::Denied(reason.into()))
+        );
+    }
+}
+
+fn document(sql: &str, masked: bool) -> String {
+    let columns = if masked {
+        json!([{"name":"phone","mask":"NULL","mask_environment":{"user":"reader"}}])
+    } else {
+        json!([])
+    };
+    json!({"tables":[{"table":"orders","privileges":[],"filter":sql,"columns":columns},{"privileges":["SELECT"],"filter":"unreachable"}]}).to_string()
+}
+
+#[tokio::test]
+async fn expressions_merge_connector_first_and_duplicate_masks_fail_before_column_access() {
+    let user = AccessSubject::new("alice", vec![]).unwrap();
+    let table = TableName::new("sales", "orders");
+    let columns = Names::from(["phone".into()]);
+    for duplicate in [false, true] {
+        let connector = connector(&document("c", true)).await;
+        let manager = AccessControlManager::new(
+            vec![
+                system(&document("s1", duplicate)).await,
+                system(&document("s2", false)).await,
+            ],
+            move |_| Ok(Some(connector.clone())),
+        )
+        .unwrap();
+        let filters = manager
+            .get_row_filters(&user, "lake", &table)
+            .await
+            .unwrap();
+        assert_eq!(
+            filters.iter().map(|f| f.sql.as_str()).collect::<Vec<_>>(),
+            ["c", "s1", "s2"]
+        );
+        let masks = manager
+            .get_column_masks(&user, "lake", &table, &columns)
+            .await;
+        if duplicate {
+            assert_eq!(
+                masks,
+                Err(ColumnMaskError::Duplicate {
+                    column: "phone".into()
+                })
+            );
+        } else {
+            assert_eq!(
+                masks.unwrap()["phone"].environment_user.as_deref(),
+                Some("reader")
+            );
+        }
+        assert!(
+            manager
+                .get_column_masks(&user, "lake", &table, &Names::from(["amount".into()]))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let info = TableName::new("information_schema", "orders");
+        assert!(
+            manager
+                .get_row_filters(&user, "lake", &info)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            manager
+                .get_column_masks(&user, "lake", &info, &columns)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 }

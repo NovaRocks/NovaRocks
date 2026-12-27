@@ -20,12 +20,11 @@
 
 use super::*;
 use crate::runtime::task_control::test_support::Owner;
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+use novarocks_execution_types::exchange_stream::{
     ExchangeBacklog, ExchangeEnd, ExchangeUnitSequence,
 };
-use novarocks_execution_types::{
-    AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-};
+use novarocks_execution_types::{AbortCause, TaskFailurePhase};
 
 struct Input {
     task: Arc<Owner>,

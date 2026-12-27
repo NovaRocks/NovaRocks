@@ -25,11 +25,12 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::outcome::FragmentProfileSet;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+use novarocks_coordination::diagnostics::rollup::{
+    RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetryValue,
+};
 use novarocks_execution::task_execution::FinalTaskInfo;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -138,19 +139,20 @@ impl ProfileTerminalBuilder {
         &mut self,
         execution_id: QueryExecutionId,
         process_id: WorkerProcessId,
-        telemetry: &QueryTerminalProfileContributionTelemetry,
+        telemetry: &RuntimeFilterParticipantTerminalTelemetryValue,
     ) -> Result<(), DistributedQueryError> {
-        let Some(contribution) = telemetry.available_ref() else {
+        let RuntimeFilterParticipantTerminalTelemetryValue::Available(contribution) = telemetry
+        else {
             return Ok(());
         };
-        if contribution.as_proto().channels.is_empty()
-            && contribution.as_proto().producer_streams.is_empty()
-            && contribution.as_proto().transport_routes.is_empty()
-            && contribution.as_proto().consumers.is_empty()
+        if contribution.channels.is_empty()
+            && contribution.producer_streams.is_empty()
+            && contribution.transport_routes.is_empty()
+            && contribution.consumers.is_empty()
         {
             return Ok(());
         }
-        let participant_totals = RuntimeFilterProfileTotals::from_contribution(&contribution)?;
+        let participant_totals = RuntimeFilterProfileTotals::from_contribution(contribution)?;
         let execution_totals = self
             .runtime_filter_totals
             .checked_merged(participant_totals)?;
@@ -159,7 +161,7 @@ impl ProfileTerminalBuilder {
             runtime_filter_profile_tree(
                 execution_id,
                 process_id,
-                &contribution,
+                contribution,
                 participant_totals,
             )?,
         ));
@@ -315,10 +317,10 @@ struct RuntimeFilterProfileTotals {
 
 impl RuntimeFilterProfileTotals {
     fn from_contribution(
-        contribution: &QueryTerminalProfileContributionRef<'_>,
+        contribution: &RuntimeFilterParticipantTerminalDetails,
     ) -> Result<Self, DistributedQueryError> {
         let mut totals = Self::default();
-        for consumer in contribution.consumers() {
+        for consumer in &contribution.consumers {
             totals.has_row_evaluation |= consumer.row_evaluations != 0;
             checked_add_profile_counter(
                 &mut totals.input_rows,
@@ -365,7 +367,7 @@ impl RuntimeFilterProfileTotals {
 fn runtime_filter_profile_tree(
     execution_id: QueryExecutionId,
     process_id: WorkerProcessId,
-    contribution: &QueryTerminalProfileContributionRef<'_>,
+    contribution: &RuntimeFilterParticipantTerminalDetails,
     totals: RuntimeFilterProfileTotals,
 ) -> Result<RuntimeProfileTree, DistributedQueryError> {
     let participant = RuntimeProfile::new(format!(
@@ -389,7 +391,7 @@ fn runtime_filter_profile_tree(
         );
     }
 
-    for channel in contribution.channels() {
+    for channel in &contribution.channels {
         let channel_profile = participant.child(format!(
             "RuntimeFilterChannel (channel_binding_id={}, channel_id={})",
             channel.channel_binding_id, channel.channel_id
@@ -400,25 +402,13 @@ fn runtime_filter_profile_tree(
                 .latest_published_logical_version
                 .map_or_else(|| "none".to_string(), |version| version.to_string()),
         );
-        for consumer in contribution.consumers().iter().filter(|consumer| {
+        for consumer in contribution.consumers.iter().filter(|consumer| {
             consumer.channel_binding_id == channel.channel_binding_id
                 && consumer.channel_id == channel.channel_id
         }) {
             let consumer_profile = channel_profile.child(format!(
                 "RuntimeFilterConsumer (consumer_binding_id={}, task_key={})",
-                consumer.consumer_binding_id,
-                novarocks_cluster_types::UniqueId::new(
-                    consumer
-                        .task_key
-                        .as_ref()
-                        .expect("validated runtime-filter consumer has fragment identity")
-                        .hi,
-                    consumer
-                        .task_key
-                        .as_ref()
-                        .expect("validated runtime-filter consumer has fragment identity")
-                        .lo,
-                )
+                consumer.consumer_binding_id, consumer.task_key
             ));
             consumer_profile.add_info_string(
                 "LatestDeliveredLogicalVersion",
@@ -1186,7 +1176,7 @@ mod tests {
         builder.apply_runtime_filter_contribution(
             fixture_execution_id(),
             test_worker_process_id_value(worker_process_seed),
-            telemetry,
+            &novarocks_coordinator_rpc::reads::terminal::contribution(telemetry),
         )
     }
 
@@ -2060,7 +2050,7 @@ mod tests {
             .apply_runtime_filter_contribution(
                 execution_id,
                 test_worker_process_id_value(1),
-                &telemetry,
+                &novarocks_coordinator_rpc::reads::terminal::contribution(&telemetry),
             )
             .expect("a final node execution contribution applies");
 

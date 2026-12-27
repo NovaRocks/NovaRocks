@@ -146,6 +146,7 @@ impl ChunkBatchProjection {
     pub fn chunk_schema_ref(&self) -> ChunkSchemaRef {
         self.chunk_schema.clone()
     }
+    #[cfg(test)]
     pub(crate) fn array_type_storage_lifetime(&self) -> ValueTypeStorageLifetime {
         self.array_type_storage.clone()
     }

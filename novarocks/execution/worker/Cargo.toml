@@ -9,6 +9,10 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+novarocks-failure-types.workspace = true
+novarocks-worker-decisions.workspace = true
+futures.workspace = true
+novarocks-coordination-runtime.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-arrow-batch-codec.workspace = true
@@ -47,7 +51,6 @@ tracing.workspace = true
 [dev-dependencies]
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true, features = ["v7"] }
-futures.workspace = true
 arrow-buffer.workspace = true
 novarocks-value-arrays.workspace = true
 novarocks-execution-testkit.workspace = true
@@ -58,7 +61,6 @@ novarocks-iceberg.workspace = true
 novarocks-value-functions.workspace = true
 novarocks-expression.workspace = true
 novarocks-sql-parser.workspace = true
-novarocks-worker-decisions.workspace = true
 tempfile.workspace = true
 novarocks-sql.workspace = true
 

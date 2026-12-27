@@ -183,6 +183,9 @@ impl SqlDmlCatalogPreparation {
                 "DML source already has write assignments".into(),
             ));
         }
+        if let Some(target) = &assignments.insert_policy {
+            self.catalog.add_insert_policy(target, &self.control)?;
+        }
         self.write_assignments = Some(assignments);
         Ok(self)
     }
@@ -606,6 +609,59 @@ mod tests {
             FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
             None,
         )])
+    }
+
+    #[test]
+    fn insert_checks_the_assigned_row_and_rejects_only_required_hidden_values() {
+        use super::super::{RelationPolicyFacts, SelectedPolicy, SqlInsertPolicy};
+        use arrow::datatypes::DataType;
+        let check = |sql: &str| {
+            let mut write = bigint_assignment();
+            Arc::make_mut(&mut write).set_insert_policy(Arc::new(SqlInsertPolicy {
+                relation: novarocks_catalog_types::naming::TableIdentity::new(
+                    "ice", "db", "orders",
+                ),
+                caller: novarocks_access_control::AccessSubject::new("alice", vec![]).unwrap(),
+                columns: vec!["id".into()],
+                hidden: vec![(
+                    "_file".into(),
+                    FunctionValueType::new(DataType::Utf8, false),
+                )],
+                branch: None,
+                facts: RelationPolicyFacts {
+                    filters: vec![SelectedPolicy {
+                        sql: sql.to_string(),
+                        subject: None,
+                    }],
+                    ..Default::default()
+                },
+            }));
+            let source = prepare(SqlStatementInput::parsed_query(Box::new(query(
+                "VALUES (1), (NULL)",
+            ))))
+            .with_write_assignments(write)?;
+            let installation = installation![Collection, Value, System, Numeric];
+            source.analyze(
+                &[],
+                installation.metadata(),
+                installation.clone(),
+                crate::constant::test_constant_policy(),
+            )
+        };
+        let analyzed = check("id IS NOT NULL").unwrap();
+        assert_eq!(
+            crate::planner::plan_output_columns(&analyzed.logical_plan)
+                .unwrap()
+                .len(),
+            1
+        );
+        let error = check(r#""_file" IS NOT NULL"#)
+            .err()
+            .expect("unavailable target value");
+        assert!(
+            error.to_string().contains("hidden target column"),
+            "{error:?}"
+        );
     }
 
     #[test]

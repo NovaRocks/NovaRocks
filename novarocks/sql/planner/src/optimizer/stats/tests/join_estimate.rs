@@ -518,6 +518,7 @@ fn logical_hash_and_nested_loop_joins_agree() {
     for kind in [JoinKind::Inner, JoinKind::LeftOuter, JoinKind::FullOuter] {
         let ops = [
             Operator::LogicalJoin(crate::optimizer::operator::LogicalJoinOp {
+                output_columns: None,
                 naa_author: None,
                 join_type: kind,
                 condition: Some(condition),

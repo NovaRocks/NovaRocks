@@ -18,25 +18,29 @@
 mod send_progress;
 use crate::rpc::transport::ApplyEvent;
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::Client};
+use novarocks_coordination::creation::PricedTaskCreation;
 
 mod ordinary_mass;
 
 use crate::{
     rpc::task_transport::tests::Loopback,
     task_execution::{
-        closing::resend::{self, NodeResult},
-        creation::{PricedTaskCreation, tests::original_creation_seed},
-        send::{
-            FrozenSendRequests, PreparedSendBatch, SendPayloads,
-            report::{SendFailures, SendOutcome, SendState},
-            tests::{action, batch, bind, env, record_header, roster, shutdown},
-        },
+        creation::tests::original_creation_seed,
+        send::tests::{action, batch, bind, env, record_header, roster, shutdown},
     },
 };
 use novarocks_attempt::{
     effect::OperationIntent as ProtocolIntent, input::ExecutorFact,
     operation::OperationDispatchResult as PassiveDispatch, start::PayloadRef,
 };
+use novarocks_coordination::closing::resend;
+use novarocks_coordination::closing::resend::NodeResult;
+use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::send::PreparedSendBatch;
+use novarocks_coordination::send::SendPayloads;
+use novarocks_coordination::send::report::SendFailures;
+use novarocks_coordination::send::report::SendOutcome;
+use novarocks_coordination::send::report::SendState;
 use novarocks_coordination_types::logical_port::WorkerClosure;
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, NodeExecutionRef, OperationEnvelope, OperationKind,
@@ -487,13 +491,13 @@ async fn run_send_on(
         if lost_reply || replay {
             assert_eq!(
                 ack.dispatch_result(),
-                crate::task_execution::operation::OperationDispatchResult::TransportUnknown
+                novarocks_coordination_types::OperationDispatchResult::TransportUnknown
             );
         } else {
             assert_eq!(ack.worker_outcome(), Some(expected_receipt));
             if normal_close {
                 assert!(
-                    matches!(ack.payload(),crate::task_execution::intent::AckPayload::NodeExecution(receipt) if receipt.node_execution()==node_execution && receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing)
+                    matches!(ack.payload(),novarocks_coordination::intent::AckPayload::NodeExecution(receipt) if receipt.node_execution()==node_execution && receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing)
                 );
             }
         }

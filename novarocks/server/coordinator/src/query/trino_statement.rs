@@ -10,7 +10,7 @@ mod kill_query;
 mod operation_access;
 #[cfg(test)]
 pub(super) mod tests;
-use crate::query_execution::dml::truncate::{TruncateCommand, TruncateTarget};
+use crate::query_execution::dml::truncate::TruncateCommand;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     session::{QuerySessionStatement, StatementAdmission, StatementOutputShape},
@@ -474,11 +474,8 @@ fn preparation_plan(
         Prep::DropBranch(_) => local(DropBranch),
         Prep::FastForwardBranch(_) | Prep::ShowBranches(_) => local(Call),
         Prep::Insert(_) => CommandPlan::write(Insert),
-        Prep::Delete(node) if node.predicate.is_none() => {
-            CommandPlan::local(Delete, StatementOutputShape::Rows)
-        }
         Prep::Delete(_) => CommandPlan::write(Delete),
-        Prep::DeleteEntireBranch { .. } => CommandPlan::local(Delete, StatementOutputShape::Rows),
+
         Prep::Update(_) => CommandPlan::write(Update),
         Prep::Merge(_) => CommandPlan::write(Merge),
         #[cfg(novarocks_dev_controls)]
@@ -621,7 +618,6 @@ impl CoordinatorQuerySession {
                         .execute_trino_truncate(
                             TruncateCommand {
                                 target_parts: table.parts,
-                                target: TruncateTarget::Main,
                             },
                             None,
                             CommandEntry { statement, input },
@@ -1009,33 +1005,6 @@ impl CoordinatorQuerySession {
                     .execute_trino_write(
                         source,
                         TrinoWrite::Insert(node),
-                        CommandEntry { statement, input },
-                    )
-                    .await;
-            }
-            Prep::DeleteEntireBranch { table, branch } => {
-                let projection = self
-                    .state
-                    .lock()
-                    .map_err(poisoned_state)?
-                    .presentation()
-                    .copied()
-                    .map(|family| {
-                        StatementCompletionProjection::new(StatementOutputShape::Rows, family)
-                    });
-                let Some(projection) = projection else {
-                    return Ok(self.governed_typed_error(
-                        internal_error("client statement requires an explicit presentation"),
-                        statement,
-                    ));
-                };
-                return self
-                    .execute_trino_truncate(
-                        TruncateCommand {
-                            target_parts: table.parts,
-                            target: TruncateTarget::WholeBranch(branch),
-                        },
-                        Some(projection),
                         CommandEntry { statement, input },
                     )
                     .await;
@@ -1867,12 +1836,14 @@ impl CoordinatorQuerySession {
         let command = input.command.clone();
         let statement_started_at = input.statement_started_at;
         let mv = self.service.command_executor.mv_call.clone();
+        let access = self.access.clone();
         #[cfg(novarocks_dev_controls)]
         let observation = input.observation.clone();
         let (result, _window) = self
             .prepare_command_stage(&mut statement, window, move || {
                 super::mv_maintenance_action::prepare(
                     maintenance,
+                    access,
                     &mv,
                     &source,
                     &node,
@@ -1902,6 +1873,21 @@ impl CoordinatorQuerySession {
             mut statement,
             input,
         } = entry;
+        let session = input.request.session();
+        if let Err(error) = operation_access::while_active(
+            &input,
+            self.service.maintenance_command.check_procedure_policies(
+                &self.access,
+                &node,
+                session.current_catalog(),
+                session.current_database(),
+                input.command.connector_context(),
+            ),
+        )
+        .await
+        {
+            return Ok(self.governed_typed_error(error, statement));
+        }
         let Some(window) = input.command.result_window_alias() else {
             return Ok(self.governed_typed_error(
                 internal_error("ALTER TABLE EXECUTE has no original result window"),
@@ -2137,16 +2123,11 @@ mod branch_delete_tests {
 
     #[test]
     fn delete_enters_the_original_root_before_selecting_compute() {
-        for (sql, window_class) in [
-            ("DELETE FROM lake.db.t", ResultWindowClass::Local),
-            (
-                "DELETE FROM lake.db.t WHERE FALSE",
-                ResultWindowClass::Internal,
-            ),
-            (
-                "DELETE FROM lake.db.t WHERE id = 9",
-                ResultWindowClass::Internal,
-            ),
+        // Even without WHERE a target row filter can require a worker scan.
+        for sql in [
+            "DELETE FROM lake.db.t",
+            "DELETE FROM lake.db.t WHERE FALSE",
+            "DELETE FROM lake.db.t WHERE id = 9",
         ] {
             let statement = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
             let TrinoStatementAction::Prepare(preparation) =
@@ -2156,7 +2137,7 @@ mod branch_delete_tests {
             };
             let plan = preparation_plan(&preparation).unwrap();
             assert_eq!(plan.admission.kind, StatementKind::Delete);
-            assert_eq!(plan.window_class, window_class);
+            assert_eq!(plan.window_class, ResultWindowClass::Internal);
         }
     }
 
@@ -2172,13 +2153,12 @@ mod branch_delete_tests {
         let plan = preparation_plan(&preparation).unwrap();
         assert_eq!(plan.admission.kind, StatementKind::Delete);
         assert_eq!(plan.admission.shape, StatementOutputShape::Rows);
-        assert_eq!(plan.window_class, ResultWindowClass::Local);
-
-        let TrinoStatementPreparation::DeleteEntireBranch { table, branch } = preparation else {
-            panic!("expected whole-branch delete preparation");
+        assert_eq!(plan.window_class, ResultWindowClass::Internal);
+        let TrinoStatementPreparation::Delete(node) = preparation else {
+            panic!("expected DELETE")
         };
-        assert_eq!(table.parts, ["lake", "db", "t"]);
-        assert_eq!(branch, "dev");
+        assert_eq!(node.table.branch.unwrap().value, "dev");
+        assert!(node.predicate.is_none());
     }
 }
 

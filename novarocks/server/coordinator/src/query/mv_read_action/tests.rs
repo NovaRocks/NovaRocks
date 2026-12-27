@@ -154,6 +154,7 @@ impl Fixture {
         };
         let explain_ports = input.ports.clone();
         let mut state = State {
+            statement_time: None,
             view_owners: Default::default(),
             workers: novarocks_query::statement_workers::testkit::statement_workers(1),
             family: novarocks_result_types::ClientPresentationFamily::TrinoJson(

@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::WorkerProcessDescriptor;
 
-use super::{TopologyState, WorkerTopologyRow};
+use novarocks_coordination::topology::WorkerTopologyRow;
 
 /// The installation and exact process selected at startup. Only the existing
 /// HTTP address owner may publish the URI after the listener is available.
@@ -126,12 +126,11 @@ impl Observation<'_> {
 }
 
 pub(super) fn installation_conflicts(
-    state: &TopologyState,
+    descriptors: &[&WorkerProcessDescriptor],
     coordinator: &CoordinatorNodeIdentity,
 ) -> Vec<NodeConflict> {
     let mut observed = vec![(coordinator.node_id(), Observation::Coordinator(coordinator))];
-    observed.extend(state.registrations.values().filter_map(|registration| {
-        let descriptor = &registration.process.as_ref()?.descriptor;
+    observed.extend(descriptors.iter().filter_map(|&descriptor| {
         Some((
             descriptor.node_id()?.as_str(),
             Observation::Worker(descriptor),

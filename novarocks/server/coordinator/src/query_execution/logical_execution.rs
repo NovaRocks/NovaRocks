@@ -496,7 +496,7 @@ impl PreparedLogicalComputation {
 
 fn validate_prepared_computation(
     description: &FrozenExecutionDescription,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
 ) -> Result<(), String> {
     if description.finish_boundary() != ExecutionFinishBoundary::ComputationReady
         || !description.matches_plan_seal(plan)
@@ -521,7 +521,7 @@ pub(crate) struct PreparedLogicalComputationParts {
 impl PreparedLogicalComputationParts {
     pub(crate) fn try_new(
         description: FrozenExecutionDescription,
-        plan: novarocks_query::api::PlanSeal,
+        plan: novarocks_coordination::PlanSeal,
         options: Arc<ResolvedQueryOptions>,
         consumer: Arc<dyn InternalComputationConsumer>,
         handoffs: AttemptHandoffOfferPort,

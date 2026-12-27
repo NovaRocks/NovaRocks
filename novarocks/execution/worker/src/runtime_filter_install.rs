@@ -38,14 +38,14 @@ use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 use novarocks_rpc_codec::lifecycle::RuntimeFilterContribution;
 use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 
-use novarocks_worker::runtime_filter::domain::{
+use crate::runtime_filter::domain::{
     BackendChannelInstall, BackendConsumerInstall, BackendEnvelopeKind,
     BackendMaterializationOwner, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
     BackendParticipantInstall, BackendProducerInstall, BackendRouteEdgeId, BackendRouteEndpoint,
     BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
     BackendRoutingShard, WorkerCoordinatorFeedbackPublication,
 };
-use novarocks_worker::{
+use crate::{
     RuntimeFilterContractError,
     runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile, HashContractDigest},
 };
@@ -1647,13 +1647,7 @@ mod tests {
         decode_contract, decode_route_peer, decode_runtime_filter_contribution,
         validate_participant_install,
     };
-    use novarocks_execution_types::QueryId;
-    use novarocks_proto::{filter, novarocks as proto_novarocks, plan};
-    use novarocks_rpc_codec::{
-        FieldPath, ProtocolErrorKind,
-        lifecycle::{AttemptId, QueryExecutionId, RuntimeFilterContribution},
-    };
-    use novarocks_worker::{
+    use crate::{
         RuntimeFilterContractError, RuntimeFilterContractErrorCode,
         runtime_filter::{
             artifact::{ArtifactKind, ConsumerArtifactProfile},
@@ -1663,6 +1657,12 @@ mod tests {
             },
             fixture::WorkerRuntimeFilterFixture,
         },
+    };
+    use novarocks_execution_types::QueryId;
+    use novarocks_proto::{filter, novarocks as proto_novarocks, plan};
+    use novarocks_rpc_codec::{
+        FieldPath, ProtocolErrorKind,
+        lifecycle::{AttemptId, QueryExecutionId, RuntimeFilterContribution},
     };
 
     fn execution_id() -> QueryExecutionId {
@@ -1841,7 +1841,7 @@ mod tests {
 
     #[test]
     fn remote_peer_retains_the_frozen_process_even_when_endpoint_is_reused() {
-        use novarocks_worker::runtime_filter::domain::BackendRoutePeer;
+        use crate::runtime_filter::domain::BackendRoutePeer;
         let original = novarocks_cluster_types::testkit::worker_process_id();
         let replacement = novarocks_cluster_types::testkit::worker_process_id();
         let peer =

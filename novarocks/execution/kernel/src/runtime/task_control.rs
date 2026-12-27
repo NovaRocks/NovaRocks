@@ -17,6 +17,11 @@
 //! Scoped failure publication and stop observation of one exact Task owner.
 //! This view never chooses a first cause, turns a notification into a decision,
 //! or keeps an independent logical conclusion.
+mod conclusion;
+pub use conclusion::{
+    AcceptedTaskConclusion, ConclusionSourceError, TaskConclusionPort, TaskConclusionProposal,
+};
+
 use crate::runtime::{
     observable::Observable,
     task::{ExecutionFailure, ExecutionReason, ExecutionResult},
@@ -24,8 +29,7 @@ use crate::runtime::{
 #[cfg(test)]
 use novarocks_execution_types::{AbortCause, CancelReason};
 use novarocks_execution_types::{
-    AcceptedTaskConclusion, TaskConclusion, TaskConclusionPort, TaskConclusionProposal,
-    TaskFailurePhase, TaskIdentity, TerminationDetail,
+    TaskConclusion, TaskFailurePhase, TaskIdentity, TerminationDetail,
 };
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
 use std::{

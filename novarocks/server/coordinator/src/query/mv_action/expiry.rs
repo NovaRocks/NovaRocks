@@ -108,7 +108,7 @@ fn cutoff(start: SystemTime, retention_ms: i64) -> Option<i64> {
 }
 
 #[derive(Default)]
-// Design: ADR-0417 (docs/adr/ADR-0417-expire-owned-iceberg-snapshots-after-refresh.md)
+// Design: ADR-0421 (docs/adr/ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md)
 pub(super) struct RefreshExpiry {
     phase: Phase,
     // The command releases this generation only after its I/O has quiesced.

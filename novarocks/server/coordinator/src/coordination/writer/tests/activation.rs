@@ -35,7 +35,7 @@ fn cancellation_during_activation_does_not_start_the_attempt_or_replace_the_caus
                 root: None,
             })
         } else {
-            logical::missing(StatementJob::Activate, script.activation)
+            missing(StatementJob::Activate, script.activation)
         };
         script.result(result);
         script.apply(LogicalInput::ActionExited {

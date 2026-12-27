@@ -26,7 +26,7 @@ pub(crate) mod backend_execution_adapter;
 pub(crate) mod cohort_read;
 pub mod completion;
 pub(crate) mod completion_facts;
-pub(crate) mod connector_domain;
+
 pub(crate) mod connector_read_facts;
 pub mod contract;
 pub(crate) mod ddl_properties;
@@ -63,7 +63,7 @@ pub mod post_compile;
 pub mod preparation;
 pub(crate) mod profile;
 pub mod required_constant_eval;
-pub(crate) mod runtime_filter_terminal_rollup;
+pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_terminal_rollup;
 pub(crate) mod schedule;
 pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;

@@ -19,8 +19,8 @@
 //! decide which observations are due, replay a request or advance a cursor.
 use crate::transport::{ChannelAcquisitionError, Client};
 use novarocks_execution_types::{
-    DomainVersion, FetchTaskDynamicFilters, FinalTaskInfo, FinalTaskInfoKey, OperationOutcome,
-    QueryId, TaskIdentity, TaskOperationId,
+    DomainVersion, FetchTaskDynamicFilters, FinalTaskInfoKey, OperationOutcome, QueryId,
+    TaskIdentity, TaskOperationId,
 };
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::operation::{
@@ -29,23 +29,16 @@ use novarocks_rpc_codec::operation::{
 use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_codec::status::decode_final_task_info;
 use novarocks_rpc_transport::process_refusal::refusing_process;
-use std::{fmt, sync::Arc};
+use std::sync::Arc;
+pub mod terminal;
+pub use novarocks_coordination::diagnostics::{
+    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead,
+};
 use tokio::time::Instant;
 
 mod filter;
 use filter::classify_dynamic_filter_status;
 pub use filter::{decode_dynamic_filter_response, encode_dynamic_filter_request};
-/// What a final task info read answered.
-///
-/// Losing final info costs diagnostics only, so absence is a reported category
-/// rather than an error: success and failure are decided by `TaskStatus`
-/// alone.
-#[derive(Clone, Debug)]
-pub enum FinalTaskInfoRead {
-    Available(Arc<FinalTaskInfo>),
-    Unavailable(OperationOutcome),
-}
-
 /// What one dynamic filter read answered.
 ///
 /// A version of `None` is the settled "nothing to fetch": either the task has
@@ -69,33 +62,8 @@ impl DynamicFilterRead {
     }
 }
 
-/// Why one dynamic filter read produced no answer.
-///
-/// The two are acted on differently and must not be collapsed. `Unavailable`
-/// means the read did not complete -- the original Task retries after backoff, and the split
-/// source keeps waiting inside its own cap. `Refused` ends this read
-/// without retry, including permanent protocol and capacity failures.
-#[derive(Clone, Debug)]
-pub enum DynamicFilterReadError {
-    Unavailable(String),
-    Refused(String),
-}
-
-impl fmt::Display for DynamicFilterReadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable(detail) | Self::Refused(detail) => formatter.write_str(detail),
-        }
-    }
-}
-
+pub use novarocks_coordination::filters::DynamicFilterReadError;
 use novarocks_execution_types::NodeExecutionRef;
-
-#[derive(Debug, Clone)]
-pub enum FinalNodeExecutionInfoRead {
-    Available(novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry),
-    Unavailable(OperationOutcome),
-}
 
 /// What one publisher reported for one channel, as the task carrier delivers it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -189,26 +157,6 @@ impl TaskRuntimeFilterFeedback {
     }
     pub const fn channel_id(&self) -> u32 {
         self.channel_id
-    }
-}
-
-/// Why one read of a frozen final record produced no answer.
-///
-/// The record never changes, so asking again is only useful if the request
-/// was not answered. Whether to ask again is the caller's decision.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FinalReadError {
-    /// No answer arrived. Another attempt addresses the same record.
-    Unanswered(String),
-    /// Another attempt would end the same way.
-    Refused(String),
-}
-
-impl fmt::Display for FinalReadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unanswered(detail) | Self::Refused(detail) => formatter.write_str(detail),
-        }
     }
 }
 
@@ -348,7 +296,9 @@ impl Client {
         )
         .map_err(|e| FinalReadError::Refused(e.to_string()))?
         {
-            Ok(info) => Ok(FinalNodeExecutionInfoRead::Available(info)),
+            Ok(info) => Ok(FinalNodeExecutionInfoRead::Available(
+                terminal::contribution(&info),
+            )),
             Err(outcome) => classify_node_outcome(outcome),
         }
     }

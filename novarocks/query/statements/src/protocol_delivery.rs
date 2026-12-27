@@ -21,8 +21,8 @@
 use crate::execution_error::ExecutionFailurePresentation;
 
 use crate::api::{
-    ExecutionOutput, ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult,
-    QueryExecutionError, QueryResult, QueryResultStream, ResultFailureView,
+    ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult, QueryExecutionError,
+    QueryResult,
 };
 use crate::cancellation::QueryCancellationView;
 use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
@@ -32,6 +32,7 @@ use crate::session_control::{
 };
 use crate::session_error::QueryServiceError;
 use crate::statement_error::StatementError;
+use novarocks_coordination::delivery::{ExecutionOutput, QueryResultStream, ResultFailureView};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 /// Shared move-only owner for any governed query result presented to a client.

@@ -381,6 +381,7 @@ fn join(
     let condition = scalar_expr::combine_conjuncts(arena, terms, control)?;
     inputs.extend(added);
     let op = Operator::LogicalJoin(LogicalJoinOp {
+        output_columns: None,
         naa_author: None,
         join_type: if condition.is_some() {
             JoinKind::Inner

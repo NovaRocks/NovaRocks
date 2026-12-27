@@ -14,18 +14,13 @@
 //! application owns admission; independently emitted wrappers retain only
 //! finite creation and shared type storage, never this access or an operator.
 
-use super::super::compiled_expression::RuntimeKernelControl;
-use super::keys::OrderKey;
 use super::operation_failure::{self as failure, Operation};
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator::{
     ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
 };
 use crate::runtime::task::ExecutionResult;
-use arrow::array::{ArrayRef, LargeBinaryArray};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use arrow_buffer::{Buffer, OffsetBuffer};
-use novarocks_functions::{EvaluationCheckpoints, KernelFailure};
 
 enum ComparisonFailure {
     Creator(ConstructionFailure),
@@ -45,25 +40,6 @@ impl ComparisonFailure {
     }
 }
 
-pub(crate) struct CreatedSortArray {
-    array: arrow::array::ArrayRef,
-    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-}
-impl CreatedSortArray {
-    pub(crate) fn new(
-        array: arrow::array::ArrayRef,
-        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-    ) -> Self {
-        Self {
-            array,
-            _storage: storage,
-        }
-    }
-    pub(crate) fn array(&self) -> &arrow::array::ArrayRef {
-        &self.array
-    }
-}
-
 pub(crate) struct SortCreation<'a> {
     factory: &'a dyn InputConstructionFactory,
     output: &'a crate::exec::chunk::ChunkSchemaRef,
@@ -74,72 +50,6 @@ impl<'a> SortCreation<'a> {
         output: &'a crate::exec::chunk::ChunkSchemaRef,
     ) -> Self {
         Self { factory, output }
-    }
-
-    /// A private binary column for a tuple of fields. Size its exact data
-    /// buffer first, including escaping and nested values. Both passes read
-    /// the same already bound values, never the source expressions.
-    pub(in crate::exec::operators) fn encode_keys(
-        &self,
-        keys: &[OrderKey],
-        source: &Chunk,
-        owner: &dyn InputConstructionOwner,
-        control: &RuntimeKernelControl,
-    ) -> ExecutionResult<ArrayRef> {
-        use crate::exec::pipeline::driver_step::PendingGrowth;
-        use novarocks_scalar_types::owned_resources::layout::arc_layout;
-        use std::alloc::Layout;
-
-        let temporary = self.begin(source)?;
-        let mut work = EvaluationCheckpoints::new(control);
-        let mut columns = self.vector(keys.len(), temporary.as_ref())?;
-        for key in keys {
-            columns.push(key.bind(source.columns(), &mut work)?);
-        }
-        let entries = source
-            .len()
-            .checked_add(1)
-            .ok_or(KernelFailure::ResourceExhausted)?;
-        let mut offsets = self.vector::<i64>(entries, owner)?;
-        offsets.push(0);
-        let mut size = 0usize;
-        for row in 0..source.len() {
-            for key in &columns {
-                key.write(row, &mut work, |part| {
-                    size = size
-                        .checked_add(part.len())
-                        .ok_or(KernelFailure::ResourceExhausted)?;
-                    Ok(())
-                })?;
-            }
-            offsets.push(i64::try_from(size).map_err(|_| KernelFailure::ResourceExhausted)?);
-        }
-        work.flush()?;
-        let allocate = || self.vector::<u8>(size, owner);
-        let mut bytes = if let Some(memory) = control.query_memory() {
-            PendingGrowth::post(memory.memory_context(), size as u64)?.finish(allocate)?
-        } else {
-            allocate()?
-        };
-        for row in 0..source.len() {
-            for key in &columns {
-                key.write(row, &mut work, |part| {
-                    bytes.extend_from_slice(part);
-                    Ok(())
-                })?;
-            }
-        }
-        work.finish()?;
-        owner.request(
-            arc_layout(Layout::new::<LargeBinaryArray>()).map_err(ConstructionFailure::Resource)?,
-        )?;
-        let array = LargeBinaryArray::try_new(
-            OffsetBuffer::new(offsets.into()),
-            Buffer::from_vec(bytes),
-            None,
-        )
-        .map_err(|source| failure::arrow(Operation::KeyColumn, source))?;
-        Ok(std::sync::Arc::new(array))
     }
 
     pub(crate) fn observe_work(&self, units: usize) -> ExecutionResult<()> {
@@ -234,65 +144,6 @@ impl<'a> SortCreation<'a> {
         Ok(Vec::with_capacity(count))
     }
 
-    pub(crate) fn lexsort(
-        &self,
-        columns: &[arrow::compute::SortColumn],
-        limit: Option<usize>,
-        source: &Chunk,
-    ) -> ExecutionResult<CreatedSortArray> {
-        let temporary = self.begin(source)?;
-        let retained = self.begin(source)?;
-        let mut temporary_request = |layout| temporary.request(layout);
-        let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
-        let mut retained_request = |layout| retained.request(layout);
-        let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            temporary.storage_lifetime(),
-            &mut temporary_request,
-            &mut temporary_opaque,
-        );
-        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            retained.storage_lifetime(),
-            &mut retained_request,
-            &mut retained_opaque,
-        );
-        novarocks_functions::arrow_sort_construction::preflight_lexsort_structure_construction(
-            columns,
-            limit,
-            &mut temporary_creation,
-            &mut retained_creation,
-            &mut |_boundary| self.factory.observe_input_work(1),
-        )
-        .map_err(copy_failure)?;
-        let indices = arrow::compute::lexsort_to_indices(columns, limit)
-            .map_err(|source| failure::arrow(Operation::Lexsort, source))?;
-        // The shared result header bound includes this ONE public Array Arc.
-        let array = std::sync::Arc::new(indices) as arrow::array::ArrayRef;
-        Ok(CreatedSortArray::new(array, retained.storage_lifetime()))
-    }
-
-    pub(crate) fn stable_index(
-        &self,
-        columns: &mut Vec<arrow::compute::SortColumn>,
-        rows: usize,
-        owner: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<()> {
-        self.observe_work(0)?;
-        super::append_stable_row_index_sort_column_observed(
-            columns,
-            rows,
-            &mut |event| match event {
-                super::StableIndexConstruction::ArrayHeader => {
-                    owner.request(novarocks_scalar_types::owned_resources::layout::arc_layout(
-                        std::alloc::Layout::new::<arrow::array::UInt64Array>(),
-                    )?)
-                }
-                super::StableIndexConstruction::ColumnGrowth(layout) => owner.request(layout),
-            },
-        )?;
-        Ok(())
-    }
-
     /// Selected payload and computed keys form one retention domain. A body
     /// allocation shared by their views is copied once across that domain.
     pub(crate) fn compact_selected(
@@ -352,6 +203,44 @@ impl<'a> SortCreation<'a> {
         let batch = RecordBatch::try_new_with_options(schema, columns, &options)
             .map_err(|source| failure::arrow(Operation::Batch, source))?;
         Ok((batch, true))
+    }
+
+    /// Keep aligned ordinary columns as slices. Only view-bearing branches
+    /// need a new backing decision, shared by the whole selected range.
+    pub(crate) fn retain_ordered_range(
+        &self,
+        source: &Chunk,
+        offset: usize,
+        len: usize,
+        control: &super::super::compiled_expression::RuntimeKernelControl,
+    ) -> ExecutionResult<Chunk> {
+        use super::super::retained_views::{Retention, contains_views};
+        let selected = if offset == 0 && len == source.len() {
+            source.clone()
+        } else {
+            self.slice(source, offset, len)?
+        };
+        if !selected
+            .columns()
+            .iter()
+            .any(|a| contains_views(a.data_type()))
+        {
+            return Ok(selected);
+        }
+        let owner = self.begin(&selected)?;
+        let (batch, _) = self.compact_selected(
+            selected.record_batch().clone(),
+            &mut [],
+            Retention::Complete,
+            &selected,
+            owner.as_ref(),
+            control,
+        )?;
+        let storage = selected.source_storage_lifetime_observed::<ConstructionFailure>(
+            owner.storage_lifetime(),
+            |layout| owner.request(layout),
+        )?;
+        self.publish_with_storage(batch, &selected, storage, owner.as_ref())
     }
 
     pub(crate) fn retain_chunk_range(

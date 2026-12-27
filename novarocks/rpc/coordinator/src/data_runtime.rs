@@ -44,47 +44,7 @@ impl From<WorkerProcessId> for RpcChannelPeer {
     }
 }
 
-/// A topology-owned lifetime for one address pool. Retiring it fences a slot
-/// before removing the cache rows, including callers that have yet to dial.
-#[derive(Clone, Debug)]
-pub struct HeartbeatChannelGeneration {
-    retired: Arc<AtomicBool>,
-}
-
-impl Default for HeartbeatChannelGeneration {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl HeartbeatChannelGeneration {
-    pub fn new() -> Self {
-        Self {
-            retired: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    pub fn retire(&self) {
-        self.retired.store(true, Ordering::Release);
-    }
-
-    fn is_retired(&self) -> bool {
-        self.retired.load(Ordering::Acquire)
-    }
-}
-
-impl PartialEq for HeartbeatChannelGeneration {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.retired, &other.retired)
-    }
-}
-
-impl Eq for HeartbeatChannelGeneration {}
-
-impl std::hash::Hash for HeartbeatChannelGeneration {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::hash::Hash::hash(&Arc::as_ptr(&self.retired), state);
-    }
-}
+use novarocks_coordination::topology::HeartbeatChannelGeneration;
 
 impl RpcChannelKey {
     pub(crate) fn is_subscription(&self) -> bool {

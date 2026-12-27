@@ -3758,8 +3758,9 @@ fn network_partition_scope_preserves_the_exact_originating_stop() {
 
 #[test]
 fn async_send_failure_remains_visible_while_task_conclusion_owner_is_deferred() {
+    use crate::runtime::task_control::TaskConclusionPort;
     use crate::runtime::task_control::test_support::DeferredOwner;
-    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
+    use novarocks_execution_types::TaskFailurePhase;
     use novarocks_failure_types::FailureProjection;
     let owner = DeferredOwner::new();
     let state = Arc::new(RuntimeErrorState::for_task(Arc::new(

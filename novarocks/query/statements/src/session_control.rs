@@ -1346,7 +1346,7 @@ impl<'a> GovernedActionContext<'a> {
         };
         Some(StatementMemoryControl {
             limits,
-            root,
+            root: Arc::new(root),
             cancellation: self.cancellation.clone(),
         })
     }
@@ -1969,14 +1969,7 @@ impl QueryControlPort for TestQueryControlPort {
     fn cancel_all(&self, _reason: QueryCancellationReason) {}
 }
 
-/// An original Root and frozen distributed limits. The statement link is weak:
-/// an installed computation must never keep the session service alive.
-#[derive(Clone)]
-pub struct StatementMemoryControl {
-    pub(crate) limits: Option<crate::sql::session::ClusterMemoryLimits>,
-    root: MemoryRoot,
-    pub(crate) cancellation: CancellationView,
-}
+pub use novarocks_coordination::memory::{StatementMemoryControl, StatementRequestGuard};
 
 #[derive(Clone)]
 enum MemoryRoot {
@@ -1984,27 +1977,21 @@ enum MemoryRoot {
     Independent(crate::cancellation::deadlines::StatementContext),
 }
 
-/// Held only until the original Root records its decision.
-pub struct StatementRequestGuard<'a> {
-    pub(crate) _original: std::sync::MutexGuard<'a, Option<StatementMemoryControl>>,
-}
-
-impl StatementMemoryControl {
+impl novarocks_coordination::memory::MemoryRootPort for MemoryRoot {
     #[cfg(novarocks_dev_controls)]
-    pub(crate) fn statement_token(&self) -> Option<StatementToken> {
-        match &self.root {
-            MemoryRoot::Statement(_, token) => Some(*token),
-            MemoryRoot::Independent(_) => None,
+    fn statement_token(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Statement(_, token) => Some((token.session().key().get(), token.generation())),
+            Self::Independent(_) => None,
         }
     }
-
-    pub(crate) fn request(
+    fn request(
         &self,
         reason: novarocks_failure_types::ClusterMemoryFailure,
         guard: StatementRequestGuard<'_>,
     ) -> Result<Option<CancellationReceipt>, StatementError> {
         let reason = CancellationReason::ClusterMemory(reason);
-        match &self.root {
+        match self {
             MemoryRoot::Statement(control, token) => match control.upgrade() {
                 Some(control) => {
                     control.cancel_governed_statement_guarded(*token, reason, Some(guard))

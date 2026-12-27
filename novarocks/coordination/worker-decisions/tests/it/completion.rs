@@ -320,9 +320,12 @@ fn delivery_failure_targets_each_live_phase_or_fails_the_empty_node() {
     m.finish(false);
     m.send(exited(1));
     m.send(exited(2));
-    m.send(Input::DeliveryFailed {
+    let empty = m.send(Input::DeliveryFailed {
         failure: Box::new(failure(2)),
     });
+    assert!(matches!(empty.first(), Some(Effect::AssignDeliverySource {
+        source: SourceId(2), tasks
+    }) if tasks.is_empty()));
     assert_eq!(m.core.state(), NodeExecutionState::Aborting);
 }
 
@@ -353,5 +356,49 @@ fn job_panic_is_a_task_failure_and_a_real_join_without_overwriting_the_first_cau
                 .actual_stopped()
         );
         assert_eq!(m.core.state(), NodeExecutionState::Active);
+    }
+}
+
+#[test]
+fn delivery_uses_the_roster_after_earlier_decisions_in_the_same_batch() {
+    let mut m = Model::running();
+    m.command(create(3));
+    m.send(install(3));
+    m.send(Input::ReadyToRun { task: task(3) });
+    // Keep all effects pending, exactly as in a writer turn.
+    let mut effects = m.command(cancel());
+    effects.extend(m.command(create(2)));
+    let delivery = m.send(Input::DeliveryFailed {
+        failure: Box::new(failure(27)),
+    });
+    assert!(
+        matches!(delivery.first(), Some(Effect::AssignDeliverySource {
+        source: SourceId(27), tasks
+    }) if tasks.len() == 3 && (1..=3).all(|n| tasks.contains(&task(n))))
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Accept { task: id, .. } if *id == task(2)))
+    );
+    assert!(delivery.iter().any(
+        |e| matches!(e, Effect::DisposeSource { task: id, source: SourceId(27) } if *id == task(1))
+    ));
+    assert!(matches!(
+        m.core.status(task(1)).unwrap().termination(),
+        Some(TerminationDetail::Canceled(_))
+    ));
+    for (n, phase) in [
+        (2, TaskFailurePhase::Preparation),
+        (3, TaskFailurePhase::Execution),
+    ] {
+        assert!(
+            delivery
+                .iter()
+                .any(|e| matches!(e, Effect::PublishConclusion {
+            task: id, source: Some(SourceId(27)),
+            conclusion: TaskConclusion::Terminated(TerminationDetail::Failed(f)), ..
+        } if *id == task(n) && f.phase() == phase))
+        );
     }
 }

@@ -181,6 +181,20 @@ fn tdigest_preserves_public_bytes_and_nulls_in_scalar_and_nested_results() {
     );
 }
 
+#[test]
+fn setdigest_preserves_public_bytes_and_nulls_in_scalar_and_nested_results() {
+    // Trino 484 make_set_digest(7).
+    check_binary_sketch(
+        N::SetDigest,
+        &[
+            0x01, 0x08, 0x00, 0x00, 0x00, 0x02, 0x0b, 0x01, 0x00, 0x81, 0x29, 0xe1, 0x30, 0x00,
+            0x20, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xb2, 0x8f, 0x7f, 0x25, 0x93, 0x29, 0xe1,
+            0x30, 0x01, 0x00,
+        ],
+        "AQgAAAACCwEAgSnhMAAgAAABAAAAso9/JZMp4TABAA==",
+    );
+}
+
 fn check_binary_sketch(ty: N, sketch: &[u8], base64: &str) {
     let values: ArrayRef = Arc::new(BinaryArray::from(vec![Some(sketch), None]));
     let list = ListArray::new(

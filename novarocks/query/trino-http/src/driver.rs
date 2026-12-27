@@ -27,8 +27,9 @@ use crate::{
     settlement::{Disposition, Settlement, SettlementOwner},
 };
 use bytes::Bytes;
+use novarocks_coordination::delivery::ResultDelivery;
 use novarocks_query::{
-    api::{ResultDelivery, StatementExternalEffectDisposition},
+    api::StatementExternalEffectDisposition,
     cancellation::{QueryCancellationReason, QueryCancellationView},
     protocol_delivery::QuerySessionOutput,
     query_control::ClientQueryClaim,

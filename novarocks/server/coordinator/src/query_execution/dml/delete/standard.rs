@@ -83,22 +83,6 @@ pub(super) fn resolve_target(
     Ok((target, target_ref.to_owned()))
 }
 
-fn delete_where_expr<'a>(
-    stmt: &'a PreparedPredicateDelete,
-    target_binding: &ConnectorWriteTargetBinding,
-    parameters: Option<&SqlPreparedParameters>,
-) -> Result<&'a Expr, crate::dml::error::DmlExecutionError> {
-    let where_clause = stmt.selection.as_ref().ok_or_else(|| {
-        "Explicit branch row-level DELETE lost its original WHERE predicate".to_owned()
-    })?;
-    validate_bound_where(
-        where_clause,
-        &target_binding.dml_target_columns()?,
-        parameters,
-    )?;
-    Ok(where_clause)
-}
-
 pub(crate) async fn load_delete_target(
     target: &ResolvedTableTarget,
     planning_pin: ConnectorControlPlanningPin,
@@ -121,6 +105,8 @@ pub(crate) async fn load_delete_target(
 }
 
 pub(super) async fn describe_predicate_delete(
+    state: &DmlExecutionKernel,
+    execution: &QueryExecutionContext,
     statement: &PreparedPredicateDelete,
     target: &ResolvedTableTarget,
     target_ref: &str,
@@ -129,13 +115,31 @@ pub(super) async fn describe_predicate_delete(
     parameters: &SqlPreparedParameters,
 ) -> Result<(Query, QueryLocalTableOverlay), DmlExecutionError> {
     let target_binding = load_delete_target(target, planning_pin, connector_context).await?;
+    use super::super::target_policy::{self, Operation};
+    let policies = target_policy::select(
+        state,
+        target,
+        &target_binding,
+        execution,
+        connector_context,
+        Operation::Delete,
+    )
+    .await?;
     if !statement.target.branch_is_explicit() {
         return Ok((
             super::absorption::predicate_query(target, statement.selection.as_deref().cloned())?,
-            super::absorption::original_target_overlay(target, &target_binding)?,
+            super::absorption::original_target_overlay(target, &target_binding)?
+                .with_target_policies(policies),
         ));
     }
-    let predicate = delete_where_expr(statement, &target_binding, Some(parameters))?;
+    let predicate = statement.selection.as_deref();
+    if let Some(predicate) = predicate {
+        validate_bound_where(
+            predicate,
+            &target_binding.dml_target_columns()?,
+            Some(parameters),
+        )?;
+    }
     let (_, mutation) = target_binding.prepare_row_mutation(
         target_ref,
         ConnectorWriteOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
@@ -161,7 +165,8 @@ pub(super) async fn describe_predicate_delete(
         target_binding.metadata(),
         target_binding.planning_pin(),
     )?
-    .with_mutation_target(&target.table, Some(target_ref.to_owned()));
+    .with_mutation_target(&target.table, Some(target_ref.to_owned()))
+    .with_target_policies(policies);
     Ok((query, overlay))
 }
 
@@ -177,22 +182,17 @@ pub(super) async fn prepare_delete_statement_async(
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 ) -> Result<super::PreparedDeleteWrite, crate::dml::error::DmlExecutionError> {
     let cpu = super::super::planning_cpu::WritePlanningCpu::new(state, &execution)?;
-    let where_expr = if stmt.target.branch_is_explicit() {
-        let predicate = stmt.selection.clone().ok_or_else(|| {
-            "Explicit branch row-level DELETE lost its original WHERE predicate".to_owned()
-        })?;
+    let where_expr = stmt.selection.clone();
+    if stmt.target.branch_is_explicit()
+        && let Some(predicate) = where_expr.clone()
+    {
         let columns = target_binding.dml_target_columns()?;
         let parameters = execution.prepared_parameters().cloned();
         cpu.run("delete_predicate", move |_| {
-            validate_bound_where(&predicate, &columns, parameters.as_deref())?;
-            Ok::<_, crate::dml::error::DmlExecutionError>(predicate)
+            validate_bound_where(&predicate, &columns, parameters.as_deref())
         })
-        .await?
-    } else {
-        stmt.selection
-            .clone()
-            .ok_or_else(|| "Row-level DELETE lost its original predicate".to_owned())?
-    };
+        .await?;
+    }
     // This connector author is pure over the frozen table metadata. It keeps
     // the original operation identity and signs strategy, base and routing.
     let (write_lease, mutation) = target_binding.prepare_row_mutation(
@@ -233,7 +233,7 @@ pub(super) async fn prepare_delete_statement_async(
     let reference = target_ref.to_owned();
     let mut delete_query = cpu
         .run("delete_source", move |_| {
-            build_delete_position_sink_query(&source, &where_expr, &columns, &reference)
+            build_delete_position_sink_query(&source, where_expr.as_deref(), &columns, &reference)
                 .map_err(crate::dml::error::DmlExecutionError::from)
         })
         .await?;
@@ -251,7 +251,8 @@ pub(super) async fn prepare_delete_statement_async(
         stmt.target
             .branch_is_explicit()
             .then(|| target_ref.to_owned()),
-    );
+    )
+    .with_target_policies(stmt.policies.clone());
     Ok(super::PreparedDeleteWrite {
         state: state.clone(),
         target: target.clone(),
@@ -360,7 +361,7 @@ pub(super) const fn delete_change_stream_kind() -> novarocks_sql::planning::dml:
 
 fn build_delete_position_sink_query(
     target: &ResolvedTableTarget,
-    where_clause: &Expr,
+    where_clause: Option<&Expr>,
     sink_columns: &[ColumnDef],
     target_ref: &str,
 ) -> Result<Query, String> {
@@ -370,7 +371,7 @@ fn build_delete_position_sink_query(
 
 fn delete_position_sink_query_ast(
     target: &ResolvedTableTarget,
-    where_clause: &Expr,
+    where_clause: Option<&Expr>,
     sink_columns: &[ColumnDef],
     target_ref: &str,
 ) -> Result<Query, String> {
@@ -383,7 +384,7 @@ fn delete_position_sink_query_ast(
 
 fn delete_match_query(
     target: &ResolvedTableTarget,
-    where_clause: &Expr,
+    where_clause: Option<&Expr>,
     projection: Vec<ast::SelectItem>,
     target_ref: &str,
 ) -> Result<Query, String> {
@@ -403,7 +404,7 @@ fn delete_match_query(
     let select = build::select(
         projection,
         Some(build::table(name, version, None)),
-        Some(where_clause.clone()),
+        where_clause.cloned(),
         None,
     )
     .map_err(|error| format!("internal DELETE query construction failed: {error}"))?;
@@ -913,7 +914,7 @@ fn validate_value_for_column(
 mod tests {
     use arrow::datatypes::DataType;
     use novarocks_sql_parser::Span;
-    use novarocks_sql_parser::ast::{Expr, Literal, LiteralKind};
+    use novarocks_sql_parser::ast::{self, Expr, Literal, LiteralKind};
 
     fn column(name: &str, data_type: DataType) -> novarocks_catalog_types::schema::ColumnDef {
         novarocks_catalog_types::schema::ColumnDef {
@@ -1280,9 +1281,13 @@ mod tests {
         ];
         let where_clause = where_expr("region = 'east' AND amount = 10");
 
-        let query =
-            super::build_delete_position_sink_query(&target, &where_clause, &sink_columns, "main")
-                .expect("rewrite query");
+        let query = super::build_delete_position_sink_query(
+            &target,
+            Some(&where_clause),
+            &sink_columns,
+            "main",
+        )
+        .expect("rewrite query");
         let novarocks_sql_parser::ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("SELECT");
         };
@@ -1328,11 +1333,28 @@ mod tests {
             column("_file", DataType::Utf8),
             column("_pos", DataType::Int64),
         ];
+        // A policy can require the row sink even without a user predicate.
+        let bare =
+            super::build_delete_position_sink_query(&target, None, &sink_columns, "dev").unwrap();
+        let ast::SetExpr::Select(bare) = bare.body.as_ref() else {
+            panic!("SELECT")
+        };
+        assert!(bare.selection.is_none());
+        let Some(ast::Relation::Table(input)) = &bare.from else {
+            panic!("branch target")
+        };
+        assert!(
+            matches!(input.query_period.as_ref().and_then(|p|p.end.as_deref()), Some(Expr::Literal(lit)) if lit.kind==LiteralKind::String("dev".into()))
+        );
         let where_clause = where_expr("id = 1");
 
-        let query =
-            super::build_delete_position_sink_query(&target, &where_clause, &sink_columns, "dev")
-                .expect("rewrite query");
+        let query = super::build_delete_position_sink_query(
+            &target,
+            Some(&where_clause),
+            &sink_columns,
+            "dev",
+        )
+        .expect("rewrite query");
         let novarocks_sql_parser::ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("SELECT");
         };
@@ -1373,9 +1395,13 @@ mod tests {
             column("_pos", DataType::Int64),
         ];
         let branch = "feature\\branch'quoted";
-        let query =
-            super::delete_position_sink_query_ast(&target, &where_clause, &sink_columns, branch)
-                .unwrap();
+        let query = super::delete_position_sink_query_ast(
+            &target,
+            Some(&where_clause),
+            &sink_columns,
+            branch,
+        )
+        .unwrap();
         let novarocks_sql_parser::ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("SELECT");
         };
@@ -1419,9 +1445,13 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(&format!(" {operator} "));
                 let original = where_expr(&input);
-                let query =
-                    super::build_delete_position_sink_query(&target, &original, &columns, "main")
-                        .unwrap();
+                let query = super::build_delete_position_sink_query(
+                    &target,
+                    Some(&original),
+                    &columns,
+                    "main",
+                )
+                .unwrap();
                 let ast::SetExpr::Select(select) = query.body.as_ref() else {
                     panic!("DELETE selection query");
                 };
@@ -1453,7 +1483,8 @@ mod tests {
              OR (id > 40000 AND id <= 58000) OR (id > 60000 AND id <= 78000)",
         );
         let query =
-            super::build_delete_position_sink_query(&target, &predicate, &columns, "main").unwrap();
+            super::build_delete_position_sink_query(&target, Some(&predicate), &columns, "main")
+                .unwrap();
         let ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("DELETE selection query");
         };
@@ -1529,7 +1560,7 @@ mod tests {
             super::super::absorption::predicate_query(&target, Some(predicate.clone())).unwrap();
         let sink = super::build_delete_position_sink_query(
             &target,
-            &predicate,
+            Some(&predicate),
             &[
                 column("_file", DataType::Utf8),
                 column("_pos", DataType::Int64),

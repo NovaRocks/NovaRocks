@@ -14,8 +14,8 @@ provenance:
   - "discussion: 2026-12-26 runtime filter publishers, final reads and whole-response limits"
 code-anchors:
   - "novarocks/server/coordinator/src/runtime_filter/compiler.rs (compile_feedback_declaration)"
-  - "novarocks/worker/src/runtime_filter/domain/session.rs (FeedbackDelivery)"
-  - "novarocks/worker/src/coordination/dynamic_filters.rs (TaskDynamicFilters)"
+  - "novarocks/execution/worker/src/runtime_filter/domain/session.rs (FeedbackDelivery)"
+  - "novarocks/coordination/worker/src/coordination/dynamic_filters.rs (TaskDynamicFilters)"
   - "novarocks/coordination/attempt/src/execution/dynamic_feedback.rs (DynamicFeedback)"
   - "novarocks/server/coordinator/src/runtime_filter/feedback.rs (admit_task_feedback_from)"
   - "idl/novarocks/service.proto (FetchTaskDynamicFiltersResponse)"

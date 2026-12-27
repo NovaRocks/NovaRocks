@@ -122,10 +122,8 @@ async fn client_failure_uses_the_actual_end_handoff_and_preserves_the_statement_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn failure_closes_each_dispatched_node_before_the_caller_collects_its_failure() {
-    use crate::task_execution::{
-        closing::ClosingRoster,
-        send::tests::{env, record_header},
-    };
+    use crate::task_execution::send::tests::{env, record_header};
+    use novarocks_coordination::closing::ClosingRoster;
     use novarocks_execution_types::{NodeExecutionRef, OperationWaitCaps};
 
     for prior_unknown in [false, true] {

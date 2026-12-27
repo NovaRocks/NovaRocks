@@ -219,6 +219,62 @@ impl std::fmt::Debug for StatementExecutionWriter {
     }
 }
 
+use novarocks_coordination::diagnostics::profile::ProfileDiagnosticMissing;
+use novarocks_execution_types::OperationOutcome;
+
+impl novarocks_coordination::diagnostics::TaskDetails for StatementExecutionWriter {
+    fn observe(
+        &self,
+        task: TaskIdentity,
+        result: &Result<Arc<FinalTaskInfo>, ProfileDiagnosticMissing>,
+    ) {
+        let written = match result {
+            Ok(info) => self.observe_final_task_info(info.clone()),
+            Err(missing) => self.observe_missing_task_info(task, detail_reason(*missing)),
+        };
+        if let Err(error) = written {
+            tracing::error!(%task, %error, "Query details refused the final task info");
+        }
+    }
+}
+
+fn detail_reason(missing: ProfileDiagnosticMissing) -> StatementDetailMissingReason {
+    match missing {
+        ProfileDiagnosticMissing::Unavailable(OperationOutcome::Gone)
+        | ProfileDiagnosticMissing::ReadFailed => StatementDetailMissingReason::Lost,
+        ProfileDiagnosticMissing::Unavailable(OperationOutcome::ResourceExhausted) => {
+            StatementDetailMissingReason::StorageUnavailable
+        }
+        _ => StatementDetailMissingReason::Unavailable,
+    }
+}
+
+impl novarocks_coordination::runtime::ports::StatementObservation for StatementExecutionWriter {
+    fn close_operator_details(&self, id: QueryExecutionId) {
+        self.close_operator_details(id)
+    }
+    type Error = StatementExecutionError;
+    async fn counter_observation_closed(&self, id: QueryExecutionId) {
+        self.counter_observation_closed(id).await
+    }
+    fn close_unstarted_attempt(&self, id: QueryExecutionId) -> Result<(), Self::Error> {
+        self.close_unstarted_attempt(id)
+    }
+    fn reject_create(&self, task: TaskIdentity) -> Result<(), Self::Error> {
+        self.reject_create(task)
+    }
+    fn close_local_observation(&self, id: QueryExecutionId) -> Result<(), Self::Error> {
+        self.close_local_observation(id)
+    }
+    fn close_attempt(
+        &self,
+        id: QueryExecutionId,
+        closure: Arc<AttemptConvergenceClosure>,
+    ) -> Result<(), Self::Error> {
+        self.close_attempt(id, closure)
+    }
+}
+
 impl StatementExecutionWriter {
     pub(super) fn new(info: Arc<StatementExecutionInfo>) -> Self {
         Self(info)
@@ -1941,4 +1997,32 @@ fn info_retention_bytes(info: &FinalTaskInfo) -> Option<u64> {
 
 fn add(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     left?.checked_add(right?)
+}
+impl novarocks_coordination::protocol_facts::StatementTasks for StatementExecutionWriter {
+    type Observation = StatementTaskObservation;
+    fn observation(
+        identity: TaskIdentity,
+        accepted: Option<bool>,
+        status: Option<Arc<TaskStatus>>,
+    ) -> Self::Observation {
+        StatementTaskObservation {
+            identity,
+            status,
+            acceptance: accepted.map(|accepted| {
+                if accepted {
+                    StatementTaskAcceptance::Accepted
+                } else {
+                    StatementTaskAcceptance::Rejected
+                }
+            }),
+        }
+    }
+    fn observe_tasks(
+        &self,
+        changes: Vec<Self::Observation>,
+    ) -> Result<(), novarocks_coordination::error::TaskExecutionError> {
+        StatementExecutionWriter::observe_tasks(self, changes).map_err(|error| {
+            novarocks_coordination::error::TaskExecutionError::Schedule(error.to_string())
+        })
+    }
 }

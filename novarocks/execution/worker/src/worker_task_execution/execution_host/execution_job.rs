@@ -19,7 +19,12 @@
 //! Task endpoints carry only the identity needed to address the installed receiver.
 
 use super::*;
+use crate::PreparedTaskInstallation;
 use crate::worker_task_execution::prepared_owner::ResourceRollback;
+use crate::{
+    PreparationFailure, PreparationRollback, PreparationWork, PreparedTask, StoppedExecution,
+    TaskEndpoints,
+};
 use novarocks_execution::runtime::{
     task::handle::{JobTaskExecution, StartOutcome},
     task_control::TaskExecutionControl,
@@ -27,11 +32,7 @@ use novarocks_execution::runtime::{
 use novarocks_execution_types::{
     TaskConclusion, TaskDomainApplication, TaskOperationId, TerminationDetail,
 };
-use novarocks_worker::{
-    ExecutionOutcome, PreparationFailure, PreparationRollback, PreparationWork, PreparedTask,
-    PreparedTaskInstallation, StoppedExecution, TaskEndpoints, TaskIngressRetirement,
-    TaskTerminalIntent,
-};
+use novarocks_worker::{ExecutionOutcome, TaskIngressRetirement, TaskTerminalIntent};
 use std::task::{Context, Poll};
 use tokio::sync::oneshot;
 
@@ -259,7 +260,7 @@ impl WorkerTaskExecutionHost {
         })
     }
 }
-impl novarocks_worker::TaskPreparer for WorkerTaskExecutionHost {
+impl crate::TaskPreparer for WorkerTaskExecutionHost {
     fn prepare(
         self: Arc<Self>,
         work: PreparationWork,
@@ -433,8 +434,24 @@ impl PreparedTask for Prepared {
                 .unwrap()
                 .take()
                 .expect("one final snapshot");
-            let (final_statistics, final_memory, final_split_progress, counters) =
-                finalizer.seal_with_profile_diagnostics(fact.profile());
+            // The stopped group owns the complete physical inventory, even
+            // when no diagnostic profile was requested.
+            let measurements = self
+                .control
+                .execution_measurements()
+                .expect("original Worker Task measurements");
+            if let Some(profile) = fact.profile() {
+                let rows =
+                    novarocks_execution::runtime::operator_stats::project_operator_stats(profile)
+                        .into_statistics();
+                measurements.attach_profile_diagnostics(rows);
+            }
+            let (statistics, truncated) = measurements.operator_snapshot();
+            let (final_statistics, final_memory, final_split_progress, counters) = finalizer
+                .seal_execution(novarocks_worker::TaskTerminalStatistics {
+                    statistics,
+                    truncated,
+                });
             runtime.execution_counter_sink.stop_sampling();
             let intent = self.production(&runtime, &fact);
             ExecutionOutcome {

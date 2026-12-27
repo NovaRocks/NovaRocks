@@ -31,9 +31,7 @@ fn send_to_test_endpoint(
     timeout: Duration,
     stop: StopToken,
 ) -> Result<(), PeerRpcFailure> {
-    use novarocks_execution_types::ordered_retained_stream::exchange::{
-        ExchangeUnitRange, ExchangeUnitSequence,
-    };
+    use novarocks_execution_types::exchange_stream::{ExchangeUnitRange, ExchangeUnitSequence};
     use novarocks_rpc_codec::exchange_unit_codec::{
         DecodedExchangeUnit, DecodedExchangeUnitFrame, encode_delivery_request,
     };

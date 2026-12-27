@@ -215,10 +215,10 @@ fn install_management_binding(
     encode_varint(fact.len() as u64, &mut replacement);
     replacement.extend(fact);
     replacement.extend_from_slice(&source[source.len() - 5..]);
-    let prefix = [8, 5, 3 << 3 | 2];
+    let prefix = [8, 6, 3 << 3 | 2];
     ensure!(
         bytes.starts_with(&prefix),
-        "expected B5 and one source occurrence"
+        "expected B6 and one source occurrence"
     );
     let mut next = prefix.to_vec();
     encode_varint(replacement.len() as u64, &mut next);

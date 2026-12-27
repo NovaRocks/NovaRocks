@@ -22,10 +22,8 @@ use super::{
     fixtures::{Output, Script},
     *,
 };
-use crate::task_execution::{
-    clock::ManualClock,
-    subscription::read_record::{FrameContent, SubscriptionEvent},
-};
+use crate::task_execution::clock::ManualClock;
+use novarocks_coordination::subscription::read_record::{FrameContent, SubscriptionEvent};
 use novarocks_execution_types::TaskState;
 use std::task::Poll;
 
@@ -126,6 +124,19 @@ fn waiting_for_content_does_not_hold_up_cancellation_or_extend_the_batch() {
         ),
         reply,
     ));
+    use crate::task_execution::send::tests::{action, closing_ack, roster};
+    let target = stream.node_execution;
+    let mut roster = roster(target, Arc::new(ManualClock::new()));
+    let sender = inbox.sender.clone();
+    let (mut state, deliver) = closing_ack(
+        target,
+        novarocks_execution_types::testkit::task_operation_id(),
+        action(1),
+        MonotonicInstant::from_origin(std::time::Duration::from_secs(1)),
+        &mut roster,
+        move |report| sender.emit(Message::Send(report)),
+    );
+    deliver();
     inbox.mark_batch();
     inbox.sender.emit(Message::CounterClosed);
     assert!(inbox.next_received().is_none());
@@ -133,10 +144,116 @@ fn waiting_for_content_does_not_hold_up_cancellation_or_extend_the_batch() {
         inbox.next_in_batch(),
         Some(Message::Statement(LogicalInput::Cancelled(_), _))
     ));
+    let Some(Message::Send(report)) = inbox.next_in_batch() else {
+        panic!("missing delivery")
+    };
+    assert!(matches!(
+        state.settle(report, &mut SendFailures::default()).unwrap(),
+        ExecutorFact::Operation(_)
+    ));
+    assert!(inbox.next_received().is_none());
     assert!(inbox.next_in_batch().is_none());
     inbox.mark_batch();
     assert!(matches!(
         inbox.next_in_batch(),
         Some(Message::CounterClosed)
     ));
+}
+
+#[test]
+fn a_delayed_failure_preserves_the_original_seal_order() {
+    use crate::task_execution::send::tests::action;
+    use novarocks_attempt::observation::SubscriptionRequest;
+    for seal_first in [false, true] {
+        let mut script = Script::chain(false);
+        script.frame(script.status(script.root, TaskState::Finished, 4));
+        script.drive();
+        let mut inbox = Inbox::default();
+        let sender = inbox.sender.clone();
+        let clock = Arc::new(ManualClock::new());
+        let reception = Reception::new(clock.clone(), move |event| {
+            sender.emit(Message::Subscription(event))
+        });
+        let sibling = script.siblings[0];
+        let key = script.stream(sibling);
+        let reader = reception.prepare(
+            action(1),
+            &SubscriptionRequest {
+                node_execution: key.node_execution,
+                generation: key.generation,
+                resume: 0,
+            },
+        );
+        assert!(reader.poll_open(|| Poll::Ready(Ok::<_, ()>(()))).is_ready());
+        if seal_first {
+            reception.root_control(script.seal());
+        }
+        assert!(reader.poll_frame(|| Poll::Ready(())).is_ready());
+        if !seal_first {
+            reception.root_control(script.seal());
+        }
+        // The RPC has returned, but decoding has not supplied the frame yet.
+        clock.advance(std::time::Duration::from_secs(1));
+        inbox.mark_batch();
+        while let Some(Message::Subscription(event)) = inbox.next_in_batch() {
+            match event {
+                SubscriptionEvent::Position(k) => inbox.position(k),
+                SubscriptionEvent::RootControl(request) => inbox.control(request),
+                SubscriptionEvent::Progress(_) => {}
+                SubscriptionEvent::Content(_) => panic!("decoded before release"),
+            }
+        }
+        if seal_first {
+            let Some(Received::Control(request)) = inbox.next_received() else {
+                panic!("seal must be ready")
+            };
+            script.apply(AttemptInput::Port(*request));
+            script.drive();
+            assert_eq!(script.sealed(), Some(true));
+        }
+        assert!(inbox.next_received().is_none());
+        let mut permit = reader.finish(script.failed(sibling).event).unwrap();
+        inbox.mark_batch();
+        let Some(Message::Subscription(SubscriptionEvent::Content(frame))) = inbox.next_in_batch()
+        else {
+            panic!("missing failure frame")
+        };
+        inbox.fill(frame);
+        let Some(Received::Frame(frame)) = inbox.next_received() else {
+            panic!("expected failure before pending seal")
+        };
+        let FrameContent::Observation {
+            observation,
+            permit: Some(ack),
+            ..
+        } = *frame
+        else {
+            panic!("expected status")
+        };
+        assert_eq!(observation.received_at, MonotonicInstant::ORIGIN);
+        assert!(matches!(
+            permit.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        script.frame(observation);
+        ack.release();
+        permit.try_recv().unwrap();
+        if !seal_first {
+            let Some(Received::Control(request)) = inbox.next_received() else {
+                panic!("missing pending seal")
+            };
+            script.apply(AttemptInput::Port(*request));
+        }
+        script.drive();
+        assert_eq!(script.sealed(), Some(seal_first), "{:?}", script.ports);
+        assert_eq!(
+            script
+                .ports
+                .iter()
+                .filter(|p| matches!(p, Output::SealResult { .. }))
+                .count(),
+            1
+        );
+        assert!(inbox.next_received().is_none());
+    }
 }

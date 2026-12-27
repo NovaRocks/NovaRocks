@@ -411,6 +411,12 @@ impl CoordinatorCatalogFacts {
         else {
             return Ok(None);
         };
+        if matches!(usage, ViewStorageUse::Rewrite(..))
+            && candidate.current.publication_policy_applied()
+        {
+            tracing::debug!(view = %view.definition.identity.fqn(), "Skipping MV rewrite because stored rows were computed under read policies");
+            return Ok(None);
+        }
         let policy = match usage {
             ViewStorageUse::Historical(_) => None,
             ViewStorageUse::NamedRead | ViewStorageUse::Rewrite(..) => {
@@ -492,13 +498,7 @@ impl CoordinatorCatalogFacts {
             return Ok(None);
         }
         candidate
-            .bind(
-                storage,
-                bindings,
-                None,
-                Some(assessment.sources),
-                context.clone(),
-            )
+            .bind(storage, bindings, None, Some(assessment), context.clone())
             .map(Some)
     }
 
@@ -513,7 +513,7 @@ impl CoordinatorCatalogFacts {
         active: &mut HashSet<TableIdentity>,
         rewrite: bool,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
-        match self
+        let mut assessment = match self
             .prove_view_sources(materializer, current, definition, functions, active)
             .await
         {
@@ -529,7 +529,30 @@ impl CoordinatorCatalogFacts {
                 ))
             }
             result => result,
+        }?;
+        // Named reads and inventory share this exact V/S observation. Policy
+        // changes alone do not invalidate P. Only its recorded inputs matter.
+        if assessment.sources_exact
+            && let Some(publication) = current.servable_publication()
+            && let Some(state) = &publication.refresh_state
+            && !crate::mv::domain::policy_sources::policy_sources_current(
+                Some(publication),
+                self.owners.connector_control.as_ref(),
+                &self.scope.connector_context,
+                None,
+            )
+            .await
+            .map_err(connector_error)?
+        {
+            assessment.sources_exact = false;
+            if matches!(assessment.freshness, MvReadFreshness::Exact) {
+                assessment.freshness = MvReadFreshness::Stale {
+                    reason: MvStaleReason::SourcesOlder,
+                    refreshed_at_ms: state.refresh_start_timestamp_ms,
+                };
+            }
         }
+        Ok(assessment)
     }
 
     async fn prove_view_sources(

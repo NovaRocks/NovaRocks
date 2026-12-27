@@ -364,6 +364,20 @@ impl AnalyzerScope {
             .insert(name, (column_id, value_type.clone()));
     }
 
+    /// A system table column list names only the visible fields. Policies
+    /// have already bound the complete declaration, including hidden fields.
+    pub(super) fn apply_system_column_aliases(
+        &mut self,
+        aliases: &[novarocks_sql_parser::ast::Ident],
+        span: Span,
+    ) -> Result<(), AnalyzeError> {
+        if !aliases.is_empty() {
+            self.qualified.clear();
+            self.unqualified.clear();
+        }
+        self.apply_column_aliases(aliases, span)
+    }
+
     /// Rebind visible fields only; hidden lineage lookup retains its own names.
     pub(super) fn apply_column_aliases(
         &mut self,
@@ -612,6 +626,50 @@ impl AnalyzerScope {
     }
 
     /// Iterate columns in declaration order (for SELECT * expansion).
+    /// All raw fields of one relation, including explicitly addressable
+    /// hidden columns. Star expansion still uses only the ordered fields.
+    pub(super) fn policy_fields(&self) -> Vec<(crate::analysis::AnalyzedOutputField, bool)> {
+        use crate::analysis::AnalyzedOutputField;
+        let mut fields: Vec<_> = self
+            .ordered
+            .iter()
+            .map(|(_, label, id, ty, name)| {
+                (
+                    AnalyzedOutputField {
+                        aliased: false,
+                        name: label.clone(),
+                        field_name: name.clone(),
+                        column_id: *id,
+                        value_type: ty.clone(),
+                        is_internal: false,
+                    },
+                    false,
+                )
+            })
+            .collect();
+        let visible: HashSet<_> = fields.iter().map(|(field, _)| field.column_id).collect();
+        let mut hidden: Vec<_> = self
+            .unqualified
+            .iter()
+            .filter(|(_, (id, _))| !visible.contains(id))
+            .collect();
+        hidden.sort_by_key(|(_, (id, _))| id.0);
+        fields.extend(hidden.into_iter().map(|(name, (id, ty))| {
+            (
+                AnalyzedOutputField {
+                    aliased: false,
+                    name: name.clone(),
+                    field_name: Some(name.clone()),
+                    column_id: *id,
+                    value_type: ty.clone(),
+                    is_internal: false,
+                },
+                true,
+            )
+        }));
+        fields
+    }
+
     pub(super) fn iter_columns(
         &self,
     ) -> impl Iterator<

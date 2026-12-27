@@ -43,6 +43,7 @@ use crate::dml::attempt::{
 use crate::query_execution::kernels::DmlExecutionKernel;
 
 pub(crate) struct DeleteCommitInput {
+    pub(crate) branch: Option<String>,
     pub(crate) kernel: DmlExecutionKernel,
     pub(crate) target: ConnectorWriteTargetBinding,
     pub(crate) context: ConnectorRequestContext,
@@ -77,10 +78,13 @@ impl DeleteCommitInput {
                     lease,
                     self.operation,
                     self.target.identity().clone(),
-                    DataMutationIntent::DeleteByCondition {
-                        original_table: self.target.handle().clone(),
-                        condition: self.condition,
-                        process_local: self.payload.take(),
+                    match &self.branch {
+                        Some(branch) => DataMutationIntent::truncate(branch.as_str()),
+                        None => DataMutationIntent::DeleteByCondition {
+                            original_table: self.target.handle().clone(),
+                            condition: self.condition,
+                            process_local: self.payload.take(),
+                        },
                     },
                     self.context.clone(),
                 )

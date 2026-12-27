@@ -584,6 +584,7 @@ fn tag_join_splits_needed_by_child_outputs_and_adds_condition_cols() {
 
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(cond),
@@ -883,6 +884,7 @@ fn tag_cte_anchor_unions_multi_consumer_producer_ids() {
 
     let consumer = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: None,
@@ -912,10 +914,7 @@ fn tag_cte_anchor_unions_multi_consumer_producer_ids() {
 // -----------------------------------------------------------------------
 
 #[test]
-fn tag_window_passes_none_to_child_keeps_all_input_cols() {
-    // Window node must pass None to its child because window output_columns
-    // carry fresh ColumnIds distinct from the child's ids — any attempt to
-    // remap them risks under-tagging.  The safe fallback is None (keep all).
+fn tag_window_distinguishes_passthrough_and_function_inputs() {
     let arena_rc = make_arena();
     let mut arena_mut = arena_rc.borrow_mut();
     let part_by = col_ref_scalar(&mut arena_mut, ColumnId::new_for_test(2));
@@ -956,21 +955,29 @@ fn tag_window_passes_none_to_child_keeps_all_input_cols() {
         vec![scan_with_3_cols(&arena_rc)],
     );
     let arena = arena_rc.borrow();
-    let tagged = tag_required_columns(window, &arena, Some(needed_set(&[1])));
-    assert!(matches!(&tagged.op, Operator::LogicalWindow(_)));
-    // The window node itself records the parent's request.
+    for (requested, inputs) in [
+        (&[1][..], &[1][..]),
+        (&[301], &[2, 3]),
+        (&[1, 301], &[1, 2, 3]),
+    ] {
+        let tagged = tag_required_columns(window.clone(), &arena, Some(needed_set(requested)));
+        assert_eq!(required_columns(&tagged), &needed_set(requested));
+        assert_eq!(
+            scan_required_columns(tagged.unary_input()),
+            &needed_set(inputs)
+        );
+    }
+    let rules = Pruning {
+        arena: &arena,
+        window: false,
+        project: true,
+        aggregate: true,
+    };
+    let tagged = tag(window, &rules, Some(needed_set(&[1])));
     assert_eq!(
-        tagged.required_output_columns.as_ref().unwrap(),
-        &needed_set(&[1])
+        scan_required_columns(tagged.unary_input()),
+        &needed_set(&[1, 2, 3])
     );
-    let input = tagged.unary_input();
-    assert!(matches!(&input.op, Operator::LogicalScan(_)));
-    // Child got None → Scan expands to all its columns.
-    let req = required_columns(input);
-    assert_eq!(req.len(), 3, "scan keeps all 3 input columns");
-    assert!(req.contains(&ColumnId::new_for_test(1)));
-    assert!(req.contains(&ColumnId::new_for_test(2)));
-    assert!(req.contains(&ColumnId::new_for_test(3)));
 }
 
 #[test]
@@ -1210,6 +1217,7 @@ fn tag_join_none_parent_propagates_none_to_both_children() {
 
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(cond),
@@ -1259,6 +1267,7 @@ fn tag_join_splits_needed_columns_through_imv_delta_marker() {
     let right_scan = make_scan_with_ids(&arena_rc, 4, 5, 6);
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: None,
@@ -1764,5 +1773,66 @@ fn ordered_array_agg_window_retains_function_ordering_dependencies_and_error_eff
     assert_eq!(
         crate::optimizer::scalar_expr::collect_column_ids_strict(&arena, invalid),
         None
+    );
+}
+
+#[test]
+fn stacked_windows_retain_arguments_order_and_variable_frame_inputs() {
+    use crate::common::{WindowBound, WindowFrame, WindowFrameType};
+    use novarocks_scalar_types::{WindowFrameExclusion, WindowFrameOffset};
+    let id = ColumnId::new_for_test;
+    let arena = make_arena();
+    let [argument, ordering, offset, result] =
+        [1, 2, 3, 301].map(|column| col_ref_scalar(&mut arena.borrow_mut(), id(column)));
+    let call = |output, arg| ScalarWindowSpec {
+        output_column_id: id(output),
+        name: "sum".into(),
+        args: vec![arg],
+        distinct: false,
+        binding: crate::analysis::test_window_binding("sum", &[], DataType::Int64, true),
+        function_order_by: vec![],
+        aggregate_binding: None,
+        partition_by: vec![],
+        order_by: vec![],
+        window_frame: None,
+        ignore_nulls: false,
+    };
+    let lower = OptExpr::new(
+        Operator::LogicalWindow(WindowOp {
+            window_exprs: vec![call(301, argument)],
+            output_columns: [2, 3, 301]
+                .map(|n| make_output_column(id(n), &format!("c{n}")))
+                .to_vec(),
+        }),
+        vec![scan_with_3_cols(&arena)],
+    );
+    let mut upper = call(302, result);
+    upper.function_order_by.push(SortKey {
+        expr: ordering,
+        asc: true,
+        nulls_first: false,
+        display: None,
+    });
+    upper.window_frame = Some(WindowFrame {
+        frame_type: WindowFrameType::Rows,
+        start: WindowBound::Preceding(WindowFrameOffset::Count(offset)),
+        end: WindowBound::CurrentRow,
+        exclusion: WindowFrameExclusion::NoOthers,
+    });
+    let outer = OptExpr::new(
+        Operator::LogicalWindow(WindowOp {
+            window_exprs: vec![upper],
+            output_columns: vec![make_output_column(id(302), "total")],
+        }),
+        vec![lower],
+    );
+    let tagged = tag_required_columns(outer, &arena.borrow(), Some(needed_set(&[302])));
+    assert_eq!(
+        required_columns(tagged.unary_input()),
+        &needed_set(&[2, 3, 301])
+    );
+    assert_eq!(
+        scan_required_columns(tagged.unary_input().unary_input()),
+        &needed_set(&[1, 2, 3])
     );
 }

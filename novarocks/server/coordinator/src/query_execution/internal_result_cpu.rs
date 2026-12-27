@@ -25,10 +25,11 @@ use std::{num::NonZeroUsize, time::Instant};
 use crate::query_execution::internal_consumer::domain_state::{
     InternalDomainFailure, InternalDomainSlot,
 };
+use novarocks_coordination::delivery::RetainedRootReply;
 use novarocks_execution_types::{
     SafeDetail, failure::FailureProjection, root_result::RootResultEnd,
 };
-use novarocks_query::api::RetainedRootReply;
+
 use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::cpu::{
     CoordinatorCpuExecutor, CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner,

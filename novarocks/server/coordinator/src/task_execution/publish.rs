@@ -17,10 +17,7 @@
 
 //! Publication of protocol facts to the original statement.
 
-use super::{
-    error::TaskExecutionError, manifest_projection::ManifestPublications,
-    protocol_facts::AttemptProtocolFactsPublisher,
-};
+use super::manifest_projection::ManifestPublications;
 use crate::query_execution::logical_binding::OriginalAttemptObservation;
 use novarocks_attempt::{
     effect::Publication,
@@ -29,10 +26,10 @@ use novarocks_attempt::{
     },
     input::{ExecutorFact, PublicationApplied},
 };
+use novarocks_coordination::delivery::ComputationReadyToken;
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
-    api::ComputationReadyToken,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
     query_control::{StatementExecutionError, StatementExecutionWriter},
 };
@@ -113,6 +110,8 @@ impl PublicationResult {
 }
 
 pub(crate) struct Publications {
+    #[cfg(novarocks_dev_controls)]
+    usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
     activation: AttemptActivationIdentity,
     observation: Arc<OriginalAttemptObservation>,
     protocol: AttemptProtocolFactsPublisher,
@@ -138,6 +137,8 @@ impl Publications {
             activation: observation.activation,
             observation,
             protocol: publications.protocol,
+            #[cfg(novarocks_dev_controls)]
+            usage_observation: publications.usage_observation,
             unobserved: publications.unobserved_statement,
             #[cfg(novarocks_dev_controls)]
             root_observer,
@@ -186,7 +187,7 @@ impl Publications {
                         .observe_stop(*receipt)
                         .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
                     #[cfg(novarocks_dev_controls)]
-                    if let Some(observer) = &self.protocol.usage_observation {
+                    if let Some(observer) = &self.usage_observation {
                         observer.accepted(
                             receipt.identity(),
                             "stop",
@@ -228,7 +229,7 @@ impl Publications {
                     .publish_core_batch(self.activation, batch)
                     .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
                 #[cfg(novarocks_dev_controls)]
-                if published && let Some(observer) = &self.protocol.usage_observation {
+                if published && let Some(observer) = &self.usage_observation {
                     for status in batch.changes.iter().filter_map(|row| row.status.as_ref()) {
                         if let Some(counters) = status.execution_counters() {
                             observer.accepted(
@@ -283,3 +284,9 @@ impl Publications {
 
 #[cfg(test)]
 mod tests;
+
+use novarocks_coordination::error::TaskExecutionError;
+type AttemptProtocolFactsPublisher =
+    novarocks_coordination::protocol_facts::AttemptProtocolFactsPublisher<
+        novarocks_query::query_control::StatementExecutionWriter,
+    >;

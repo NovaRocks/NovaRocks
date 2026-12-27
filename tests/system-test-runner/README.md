@@ -146,6 +146,12 @@ process diagnostics, the retained runtime/log directory and an exact rerun
 command. Successful scenarios explicitly stop their own process group and
 remove the generated runtime directory.
 
+## 行过滤与列掩码的显式对照
+
+`auth-g4/` 的成员均需 1FE+3BE 和私有 REST 湖。使用 `--list-declarations` 查看各自的输入和选择名。共享读写、权限错误和刷新结果以已供应的 Trino 484 为对照。物化视图在对照端使用独立的 `mv` Catalog。变更区间由两次 INSERT 生成，无需 Spark。
+
+`policy-rewrite`、`policy-nested` 和 `policy-state` 仅检查 NovaRocks。最后一项在状态表提交后中断原 FE，再用新 FE 核对原发布和状态快照，并反向切换刷新身份。只有这个成员申请对应的停点和后继启动。执行记录保留在各场景的私有目录中，沿用授权场景的角色退出、容器和湖数据清理。
+
 ## In CI
 
 默认场景 `query-cancel/client-abandonment` 在无数据 fixture 的真实 1FE+3BE

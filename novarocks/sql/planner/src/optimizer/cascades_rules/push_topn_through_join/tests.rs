@@ -84,6 +84,7 @@ fn join_group_with_condition(
     let group = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: kind,
             condition,
@@ -350,6 +351,7 @@ fn commuted_left_outer_alternative_does_not_reenable_right_outer_pushdown() {
     memo.groups[join].logical_exprs.push(MExpr {
         id: commuted_id,
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::LeftOuter,
             condition: None,

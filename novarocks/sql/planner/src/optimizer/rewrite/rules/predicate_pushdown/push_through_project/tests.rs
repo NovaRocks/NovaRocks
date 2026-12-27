@@ -579,6 +579,7 @@ fn filter_eliminates_unused_rows_of_pure_projection_but_retains_internal_asserti
             let right = scan_opt(&mut arena, &[("a", col_id(3))]);
             let join = OptExpr::new(
                 Operator::LogicalJoin(crate::optimizer::operator::LogicalJoinOp {
+                    output_columns: None,
                     join_type: crate::common::JoinKind::LeftOuter,
                     condition: None,
                     naa_author: None,

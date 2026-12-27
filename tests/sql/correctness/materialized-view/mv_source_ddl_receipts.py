@@ -77,10 +77,10 @@ def bound_region(uri, namespace, publication):
     assert frame == "2", frame
     binding = json.loads(table["properties"]["novarocks.doc.v2.rev." + revision])
     assert binding["id"] == revision
-    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 5}
+    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 6}
     content = binding["content"]
     fields = protobuf_fields(base64.urlsafe_b64decode(content + "=" * (-len(content) % 4)))
-    assert fields[1] == [5]
+    assert fields[1] == [6]
     [occurrence] = map(protobuf_fields, fields[3])
     assert occurrence[3] == [namespace.encode()] and occurrence[4] == [b"orders"]
     nodes = [

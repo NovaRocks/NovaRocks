@@ -9,11 +9,10 @@ use crate::{
     coordination::jobs::{SplitJob, SplitJobKind},
     fixtures::splits::{ScriptedSource, Sent, Splits, owned_source},
     query_execution::{
-        split_assignment::{AssignmentTarget, ScanNodeKey, source::OwnedSource},
-        split_assignment_round::RoundSplitAssignmentPlan,
+        split_assignment::source::OwnedSource, split_assignment_round::RoundSplitAssignmentPlan,
     },
     rpc::data_runtime::CoordinatorDataRuntime,
-    task_execution::{send::FrozenSendRequests, tests::start},
+    task_execution::tests::start,
 };
 use futures::FutureExt;
 use novarocks_attempt::{
@@ -29,6 +28,8 @@ use novarocks_attempt::{
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionRef, OperationOutcome, PlanNodeId,
     PlanNodeSplitReceipt, SplitOffer, SplitProgress, SplitWatermark, StageId, TaskDomainReceipt,
@@ -280,7 +281,13 @@ impl Bench {
         let tasks = layout.stages.iter().flatten().copied();
         let by_key = tasks.map(|task| (layout.key(task), task)).collect();
         let (publish, profile) = oneshot::channel();
-        let splits = SplitSupply::prepare(layout.execution(), plan, by_key, &data, Some(publish));
+        let splits = crate::coordination::writer::splits::prepare(
+            layout.execution(),
+            plan,
+            by_key,
+            &data,
+            Some(publish),
+        );
         let mut script = Script::with_silent_worker(
             layout.start,
             NonZeroU64::new(100).unwrap(),
@@ -470,7 +477,8 @@ impl Bench {
     }
 
     fn collect(&mut self) {
-        self.splits.start_jobs(
+        crate::coordination::writer::splits::start_jobs(
+            &mut self.splits,
             self.script.now,
             &mut self.jobs.split,
             &mut self.output,

@@ -28,8 +28,8 @@ use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadRefusal, RootResultRead, RootResultReply,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_worker::root_result_channel::{RootChannelError, RootDeliveryOwner};
-use novarocks_worker::{WorkerRootRead, WorkerRootReadError, WorkerTaskControl};
+use novarocks_worker_execution::root_result_channel::{RootChannelError, RootDeliveryOwner};
+use novarocks_worker_execution::{WorkerData, WorkerRootRead, WorkerRootReadError};
 
 /// Closed-route responses carry domain facts without admitting a new context read.
 pub enum RpcRootReadResponse {
@@ -112,7 +112,7 @@ impl RpcRootResultReply {
 /// A composition handle over the same original Worker Node. The Context
 /// result holder survives Task retirement without a second registry lookup.
 pub struct RpcRootResultReader {
-    control: WorkerTaskControl,
+    data: WorkerData,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -122,9 +122,9 @@ pub struct RpcRootResultReader {
 }
 
 impl RpcRootResultReader {
-    pub fn new(control: WorkerTaskControl) -> Self {
+    pub fn new(data: WorkerData) -> Self {
         Self {
-            control,
+            data,
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
@@ -223,7 +223,7 @@ impl RpcRootResultReader {
             return false;
         };
         let identity = request.root_task();
-        let Some(control) = self.control.live_task_execution_control_for_test(identity) else {
+        let Some(control) = self.data.control().live_task_fault_probe(identity) else {
             return false;
         };
         let claim = match controls.claim_dormant_after_visible_prefix(
@@ -273,52 +273,37 @@ impl RpcRootResultReader {
         // This finite action borrows the original read R while waiting. The
         // subscription is only a readiness callback and is removed with this
         // future; it grants no new settlement registration or Task authority.
-        let ready = Arc::new(tokio::sync::Notify::new());
-        let notice = ready.clone();
-        let observable = control.stop_observable();
-        let _subscription = observable.subscribe(Arc::new(move || {
-            notice.notify_one();
-        }));
-        let original =
-            novarocks_worker_execution::execution_fault::injected_task_execution_failure();
-        control.report_failure(original.clone());
+        let accepted = control.clone().inject();
         let consumed = admitted.accepted_consumed();
-        loop {
-            let changed = ready.notified();
-            if let Some(accepted) = control.accepted() {
-                if accepted
-                    .originating_failure()
-                    .is_some_and(|cause| std::ptr::eq(cause.cause(), original.cause()))
-                {
-                    if let Err(error) =
-                        novarocks_worker_execution::execution_fault::record_task_execution_failure(
-                            identity, &claim,
-                        )
-                    {
-                        control.report_cleanup(&error);
-                        return true;
-                    }
-                    let execution = identity.query_execution_id();
-                    eprintln!(
-                        "{} execution_id={}:{}:{} stage={} task={} backend={} token={} accepted_consumed={}", novarocks_observation_markers::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED,
-                        execution.query_id().high(),
-                        execution.query_id().low(),
-                        execution.attempt_id().get(),
-                        identity.stage_id().get(),
-                        identity.task_id().get(),
-                        identity.worker_process_id(),
-                        claim.token,
-                        consumed
-                    );
-                }
+        let won = tokio::select! {
+            biased;
+            won = accepted => won,
+            _ = cancellation.cancelled() => return true,
+        };
+        if won {
+            if let Err(detail) =
+                novarocks_worker_execution::execution_fault::record_execution_fault_hit(
+                    identity, &claim,
+                )
+            {
+                control.evidence_failed(detail);
                 return true;
             }
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return true,
-                _ = changed => {},
-            }
+            let execution = identity.query_execution_id();
+            eprintln!(
+                "{} execution_id={}:{}:{} stage={} task={} backend={} token={} accepted_consumed={}",
+                novarocks_observation_markers::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                identity.stage_id().get(),
+                identity.task_id().get(),
+                identity.worker_process_id(),
+                claim.token,
+                consumed
+            );
         }
+        true
     }
 
     pub async fn read(&self, request: &RootResultRead) -> RpcRootReadResponse {
@@ -329,13 +314,8 @@ impl RpcRootResultReader {
     }
 
     async fn read_owned(&self, request: &RootResultRead) -> RpcRootReadResponse {
-        let deadline = self.control.now().saturating_add(request.max_wait());
-        let admitted = match self.control.begin_task_root_read(
-            novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
-                .expect("fresh UUIDv7 is a valid TaskOperationId"),
-            deadline,
-            request,
-        ) {
+        let deadline = self.data.control().now().saturating_add(request.max_wait());
+        let admitted = match self.data.begin_root_read(None, request) {
             Ok(read) => read,
             Err(error) => return worker_refusal(request, error, "begin"),
         };

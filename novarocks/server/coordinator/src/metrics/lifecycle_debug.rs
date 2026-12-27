@@ -10,8 +10,6 @@ use crate::query_execution::runtime_filter_terminal_rollup::{
     RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
 };
 
-use novarocks_proto::novarocks as proto;
-
 pub(crate) const LIFECYCLE_CONVERGENCE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
 
 #[derive(serde::Serialize)]
@@ -318,18 +316,8 @@ fn runtime_filter_participant_available_debug(
             .map(|channel| RuntimeFilterChannelDebug {
                 channel_binding_id: channel.channel_binding_id,
                 channel_id: channel.channel_id,
-                install_state: proto::QueryTerminalRuntimeFilterChannelInstallStateV1::try_from(
-                    channel.install_state,
-                )
-                .expect("validated runtime-filter channel install state")
-                .as_str_name()
-                .to_owned(),
-                terminal_state: proto::QueryTerminalRuntimeFilterChannelTerminalStateV1::try_from(
-                    channel.terminal_state,
-                )
-                .expect("validated runtime-filter channel terminal state")
-                .as_str_name()
-                .to_owned(),
+                install_state: channel.install_state.to_owned(),
+                terminal_state: channel.terminal_state.to_owned(),
                 latest_published_logical_version: channel.latest_published_logical_version,
                 published_count: channel.published_count,
                 completed_count: channel.completed_count,
@@ -343,7 +331,7 @@ fn runtime_filter_participant_available_debug(
             .map(|stream| RuntimeFilterProducerStreamDebug {
                 channel_binding_id: stream.channel_binding_id,
                 channel_id: stream.channel_id,
-                producer_task_key: stream.producer_task_key.map(runtime_filter_unique_id_debug),
+                producer_task_key: Some(runtime_filter_unique_id_debug(stream.producer_task_key)),
                 partition_id: stream.partition_id,
                 latest_accepted_sequence: stream.latest_accepted_sequence,
                 accepted_count: stream.accepted_count,
@@ -377,16 +365,10 @@ fn runtime_filter_participant_available_debug(
                 channel_binding_id: consumer.channel_binding_id,
                 channel_id: consumer.channel_id,
                 consumer_binding_id: consumer.consumer_binding_id,
-                task_key: consumer.task_key.map(runtime_filter_unique_id_debug),
+                task_key: Some(runtime_filter_unique_id_debug(consumer.task_key)),
                 latest_delivered_logical_version: consumer.latest_delivered_logical_version,
                 latest_applied_logical_version: consumer.latest_applied_logical_version,
-                subscription_terminal:
-                    proto::QueryTerminalRuntimeFilterSubscriptionTerminalV1::try_from(
-                        consumer.subscription_terminal,
-                    )
-                    .expect("validated runtime-filter subscription terminal state")
-                    .as_str_name()
-                    .to_owned(),
+                subscription_terminal: consumer.subscription_terminal.to_owned(),
                 row_evaluations: consumer.row_evaluations,
                 input_rows: consumer.input_rows,
                 output_rows: consumer.output_rows,
@@ -396,11 +378,11 @@ fn runtime_filter_participant_available_debug(
 }
 
 fn runtime_filter_unique_id_debug(
-    id: novarocks_proto::common::UniqueId,
+    id: novarocks_cluster_types::UniqueId,
 ) -> RuntimeFilterUniqueIdDebug {
     RuntimeFilterUniqueIdDebug {
-        high: id.hi,
-        low: id.lo,
+        high: id.high(),
+        low: id.low(),
     }
 }
 
@@ -465,7 +447,7 @@ fn runtime_filter_available_totals_debug(
 
 #[cfg(test)]
 mod tests {
-    use super::{lifecycle_convergence_debug_snapshot, proto};
+    use super::lifecycle_convergence_debug_snapshot;
     use crate::query_execution::lifecycle_diagnostics::{
         RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
     };
@@ -475,7 +457,9 @@ mod tests {
         RuntimeFilterTerminalRollup, RuntimeFilterTerminalTotals,
         RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
     };
+    use novarocks_coordination::diagnostics::rollup::*;
     use novarocks_execution_types::QueryId;
+    use novarocks_proto::novarocks as proto;
     use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
 
     fn debug_snapshot_with_runtime_filter(
@@ -504,28 +488,25 @@ mod tests {
                 },
                 telemetry: RuntimeFilterParticipantTerminalTelemetryValue::Available(
                     RuntimeFilterParticipantTerminalDetails {
-                        channels: vec![proto::QueryTerminalRuntimeFilterChannelV1 {
+                        channels: vec![TerminalChannel {
                             channel_binding_id: 3,
                             channel_id: 5,
                             install_state:
                                 proto::QueryTerminalRuntimeFilterChannelInstallStateV1::Installed
-                                    as i32,
+                                    .as_str_name(),
                             terminal_state:
                                 proto::QueryTerminalRuntimeFilterChannelTerminalStateV1::Completed
-                                    as i32,
+                                    .as_str_name(),
                             latest_published_logical_version: Some(4),
                             published_count: 2,
                             completed_count: 1,
                             unavailable_count: 0,
                             cancelled_count: 0,
                         }],
-                        producer_streams: vec![proto::QueryTerminalRuntimeFilterProducerStreamV1 {
+                        producer_streams: vec![TerminalProducerStream {
                             channel_binding_id: 3,
                             channel_id: 5,
-                            producer_task_key: Some(novarocks_proto::common::UniqueId {
-                                hi: 9,
-                                lo: 10,
-                            }),
+                            producer_task_key: novarocks_cluster_types::UniqueId::new(9, 10),
                             partition_id: 0,
                             latest_accepted_sequence: Some(0),
                             accepted_count: 1,
@@ -534,7 +515,7 @@ mod tests {
                             conflict_count: 0,
                             resource_limit_count: 0,
                         }],
-                        transport_routes: vec![proto::QueryTerminalRuntimeFilterTransportRouteV1 {
+                        transport_routes: vec![TerminalTransportRoute {
                             channel_binding_id: 3,
                             channel_id: 5,
                             route_edge_id: 13,
@@ -547,16 +528,16 @@ mod tests {
                             fail_open_count: 0,
                             fail_open_bytes: 0,
                         }],
-                        consumers: vec![proto::QueryTerminalRuntimeFilterConsumerV1 {
+                        consumers: vec![TerminalConsumer {
                             channel_binding_id: 3,
                             channel_id: 5,
                             consumer_binding_id: 8,
-                            task_key: Some(novarocks_proto::common::UniqueId { hi: 12, lo: 14 }),
+                            task_key: novarocks_cluster_types::UniqueId::new(12, 14),
                             latest_delivered_logical_version: Some(4),
                             latest_applied_logical_version: Some(4),
                             subscription_terminal:
                                 proto::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Completed
-                                    as i32,
+                                    .as_str_name(),
                             row_evaluations: 9,
                             input_rows: 8,
                             output_rows: 7,

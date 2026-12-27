@@ -22,9 +22,8 @@ use novarocks_rpc_codec::membership::{WorkerProcessDescriptor, parse_reported_st
 use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod, RpcTrafficClass};
 use novarocks_rpc_trust::RpcClientAuthInterceptor;
 
-use super::data_runtime::{
-    CachedRpcChannel, HeartbeatChannelGeneration, RpcChannelKey, RpcChannelPeer, WorkerCalls,
-};
+use super::data_runtime::{CachedRpcChannel, RpcChannelKey, RpcChannelPeer, WorkerCalls};
+use novarocks_coordination::topology::HeartbeatChannelGeneration;
 use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
 use novarocks_rpc_transport::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_endpoint};
 
