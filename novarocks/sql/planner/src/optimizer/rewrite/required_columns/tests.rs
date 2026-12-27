@@ -1829,6 +1829,7 @@ fn stacked_windows_retain_arguments_order_and_variable_frame_inputs() {
         display: None,
     });
     upper.window_frame = Some(WindowFrame {
+        source: None,
         frame_type: WindowFrameType::Rows,
         start: WindowBound::Preceding(WindowFrameOffset::Count(offset)),
         end: WindowBound::CurrentRow,
