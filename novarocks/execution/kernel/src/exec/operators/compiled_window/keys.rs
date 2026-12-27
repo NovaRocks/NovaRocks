@@ -105,7 +105,73 @@ fn classify(
     })
 }
 
+/// Borrow the typed keys once per input slice being advanced. No key from
+/// a later row is inspected until the driver pays for that position.
+pub(super) struct KeyBatch<'a> {
+    fields: AggregateVec<BoundKey<'a>>,
+    partition_keys: usize,
+    rows: usize,
+}
+
+impl<'a> KeyBatch<'a> {
+    pub(super) fn bind(
+        keys: &'a [OrderKey],
+        partition_keys: usize,
+        columns: &'a [ArrayRef],
+        rows: usize,
+        allocator: AggregateAllocator,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<Self> {
+        let mut work = EvaluationCheckpoints::new(control);
+        work.flush()?;
+        let mut fields = AggregateVec::new_in(allocator);
+        fields
+            .try_reserve_exact(keys.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        for key in keys {
+            fields.push(key.bind(columns, &mut work)?);
+        }
+        work.finish()?;
+        Ok(Self {
+            fields,
+            partition_keys,
+            rows,
+        })
+    }
+}
+
 impl Stream {
+    pub(super) fn at(
+        &mut self,
+        batch: &KeyBatch<'_>,
+        row: usize,
+        allocator: AggregateAllocator,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> ExecutionResult<Boundary> {
+        let (partition, order) = batch.fields.split_at(batch.partition_keys);
+        work.step()?;
+        let mut first = None;
+        let boundary = if row > 0 {
+            classify(adjacent(partition, row, work)?, || {
+                adjacent(order, row, work)
+            })?
+        } else if let Some(previous) = &self.last {
+            let right = LastKey::copy(partition, order, 0, allocator.clone(), work)?;
+            let boundary = previous.boundary(&right, work)?;
+            first = Some(right);
+            boundary
+        } else {
+            Boundary::Partition
+        };
+        if row + 1 == batch.rows {
+            self.last = Some(match first {
+                Some(key) => key,
+                None => LastKey::copy(partition, order, row, allocator, work)?,
+            });
+        }
+        Ok(boundary)
+    }
+
     pub(super) fn observe(
         &mut self,
         keys: &[OrderKey],
@@ -119,39 +185,22 @@ impl Stream {
         if rows == 0 {
             return Ok(starts);
         }
+        let batch = KeyBatch::bind(
+            keys,
+            partition_keys,
+            columns,
+            rows,
+            allocator.clone(),
+            control,
+        )?;
         let mut work = EvaluationCheckpoints::new(control);
-        work.flush()?;
-        let mut fields = AggregateVec::new_in(allocator.clone());
-        fields
-            .try_reserve_exact(keys.len())
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        for key in keys {
-            fields.push(key.bind(columns, &mut work)?);
-        }
-        let (partition, order) = fields.split_at(partition_keys);
         starts
             .try_reserve_exact(rows)
             .map_err(|_| KernelFailure::ResourceExhausted)?;
-        let first = if let Some(previous) = &self.last {
-            let first = LastKey::copy(partition, order, 0, allocator.clone(), &mut work)?;
-            starts.push(previous.boundary(&first, &mut work)?);
-            (rows == 1).then_some(first)
-        } else {
-            starts.push(Boundary::Partition);
-            None
-        };
-        for row in 1..rows {
-            work.step()?;
-            starts.push(classify(adjacent(partition, row, &mut work)?, || {
-                adjacent(order, row, &mut work)
-            })?);
+        for row in 0..rows {
+            starts.push(self.at(&batch, row, allocator.clone(), &mut work)?);
         }
-        let last = match first {
-            Some(first) => first,
-            _ => LastKey::copy(partition, order, rows - 1, allocator, &mut work)?,
-        };
         work.finish()?;
-        self.last = Some(last);
         Ok(starts)
     }
 }

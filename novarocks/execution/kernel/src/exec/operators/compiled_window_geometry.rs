@@ -17,10 +17,10 @@
 
 //! Partition-local window geometry of the compiled Analytic operator.
 //!
-//! Coordinates are half-open row ranges within one complete partition. Peer
+//! Coordinates are half-open row ranges within one partition. Peer
 //! groups are maximal runs of rows whose ORDER BY keys are equal; without
-//! ORDER BY every row of the partition is one peer group. A frame table holds
-//! one range per row, computed from the call's explicit frozen frame:
+//! ORDER BY every row of the partition is one peer group. The cursor resolves
+//! one range per ready row from the call's frozen frame:
 //!
 //! - ROWS counts rows: `n PRECEDING` starts `n` rows before the current row
 //!   and `n FOLLOWING` ends `n` rows after it, both clamped to the partition.
@@ -31,7 +31,7 @@
 
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use arrow::array::{Array, ArrayRef, Int64Array};
-use novarocks_functions::{KernelEvaluationControl, WindowRowRange};
+use novarocks_functions::{KernelEvaluationControl, WindowProgress, WindowRowRange, WindowWork};
 use novarocks_local_program::{WindowBoundary, WindowFrame, WindowOffset, WindowType};
 use novarocks_scalar_types::TemporalType;
 use novarocks_value_arrays::decode::PreparedTemporalArray;
@@ -138,120 +138,168 @@ pub(crate) fn frame_table_tracked(
     Ok(out)
 }
 
-struct RangeCursor<'a> {
-    key: &'a dyn Array,
-    boundary: &'a dyn Array,
-    temporal: Option<TemporalType>,
-    ascending: bool,
-    recent: usize,
-    base: usize,
+/// The projected root number is local to one call's frame. A boundary and
+/// a comparison key may be borrowed from different input segments.
+pub(super) trait FrameColumns {
+    fn get(&self, column: usize, position: usize) -> ExecutionResult<(&dyn Array, usize)>;
 }
 
-impl RangeCursor<'_> {
-    fn compare(&self, pos: usize, row: usize) -> ExecutionResult<std::cmp::Ordering> {
-        use arrow::array::*;
-        use arrow::datatypes::DataType;
-        let (a, b) = (self.base + pos, self.base + row);
-        if let Some(ty) = self.temporal {
-            let left = PreparedTemporalArray::bind(ty, self.key, true)
-                .map_err(ExecutionFailure::from_domain)?
-                .relation_key(a)
-                .map_err(ExecutionFailure::from_domain)?;
-            let right = PreparedTemporalArray::bind(ty, self.boundary, true)
-                .map_err(ExecutionFailure::from_domain)?
-                .relation_key(b)
-                .map_err(ExecutionFailure::from_domain)?;
-            return Ok(left.cmp(&right));
-        }
-        macro_rules! values {
-            ($ty:ty) => {{
-                let x = self
-                    .key
-                    .as_any()
-                    .downcast_ref::<$ty>()
-                    .ok_or(WindowGeometryError::RangeOffset)?;
-                let y = self
-                    .boundary
-                    .as_any()
-                    .downcast_ref::<$ty>()
-                    .ok_or(WindowGeometryError::RangeOffset)?;
-                (x.value(a), y.value(b))
-            }};
-        }
-        macro_rules! compare {
-            ($ty:ty) => {{
-                let (x, y) = values!($ty);
-                x.cmp(&y)
-            }};
-        }
-        Ok(match self.key.data_type() {
-            DataType::Int8 => compare!(Int8Array),
-            DataType::Int16 => compare!(Int16Array),
-            DataType::Int32 => compare!(Int32Array),
-            DataType::Int64 => compare!(Int64Array),
-            DataType::Decimal128(..) => compare!(Decimal128Array),
-            DataType::Decimal256(..) => compare!(Decimal256Array),
-            DataType::Date32 => compare!(Date32Array),
-            DataType::Float32 => {
-                let (x, y) = values!(Float32Array);
-                super::analytic_shared::cmp_f64(x.into(), y.into())
-            }
-            DataType::Float64 => {
-                let (x, y) = values!(Float64Array);
-                super::analytic_shared::cmp_f64(x, y)
-            }
-            _ => return Err(WindowGeometryError::RangeOffset.into()),
-        })
+impl FrameColumns for FrameInputs<'_> {
+    fn get(&self, column: usize, position: usize) -> ExecutionResult<(&dyn Array, usize)> {
+        Ok((self.arrays[column].as_ref(), self.base + position))
     }
+}
 
-    // Follow the previous inclusive boundary in both directions. A binary
-    // search would change results for non-monotone floating comparisons.
+pub(super) struct FramePosition<'a> {
+    pub row: usize,
+    pub rows: usize,
+    pub group: usize,
+    pub peer: WindowRowRange,
+    pub groups: &'a dyn Fn(usize) -> Option<WindowRowRange>,
+    pub temporal: [Option<TemporalType>; 2],
+}
+
+/// Separate cursors are necessary because the two boundary expressions can
+/// have different comparison domains and can move in opposite directions.
+#[derive(Default)]
+pub(super) struct FrameCursor {
+    bounds: [RangeCursor; 2],
+    first: Option<usize>,
+}
+
+#[derive(Default)]
+struct RangeCursor {
+    recent: Option<usize>,
+    seek: Option<Seek>,
+}
+
+#[derive(Clone, Copy)]
+enum Seek {
+    SkipNull { pos: usize, forward: bool },
+    Find(usize),
+    Extend(usize),
+}
+
+fn compare_range(
+    (key, a): (&dyn Array, usize),
+    (boundary, b): (&dyn Array, usize),
+    temporal: Option<TemporalType>,
+) -> ExecutionResult<std::cmp::Ordering> {
+    use arrow::array::*;
+    use arrow::datatypes::DataType;
+    if let Some(ty) = temporal {
+        let left = PreparedTemporalArray::bind(ty, key, true)
+            .map_err(ExecutionFailure::from_domain)?
+            .relation_key(a)
+            .map_err(ExecutionFailure::from_domain)?;
+        let right = PreparedTemporalArray::bind(ty, boundary, true)
+            .map_err(ExecutionFailure::from_domain)?
+            .relation_key(b)
+            .map_err(ExecutionFailure::from_domain)?;
+        return Ok(left.cmp(&right));
+    }
+    macro_rules! values {
+        ($ty:ty) => {{
+            let x = key
+                .as_any()
+                .downcast_ref::<$ty>()
+                .ok_or(WindowGeometryError::RangeOffset)?;
+            let y = boundary
+                .as_any()
+                .downcast_ref::<$ty>()
+                .ok_or(WindowGeometryError::RangeOffset)?;
+            (x.value(a), y.value(b))
+        }};
+    }
+    macro_rules! compare {
+        ($ty:ty) => {{
+            let (x, y) = values!($ty);
+            x.cmp(&y)
+        }};
+    }
+    Ok(match key.data_type() {
+        DataType::Int8 => compare!(Int8Array),
+        DataType::Int16 => compare!(Int16Array),
+        DataType::Int32 => compare!(Int32Array),
+        DataType::Int64 => compare!(Int64Array),
+        DataType::Decimal128(..) => compare!(Decimal128Array),
+        DataType::Decimal256(..) => compare!(Decimal256Array),
+        DataType::Date32 => compare!(Date32Array),
+        DataType::Float32 => {
+            let (x, y) = values!(Float32Array);
+            super::analytic_shared::cmp_f64(x.into(), y.into())
+        }
+        DataType::Float64 => {
+            let (x, y) = values!(Float64Array);
+            super::analytic_shared::cmp_f64(x, y)
+        }
+        _ => return Err(WindowGeometryError::RangeOffset.into()),
+    })
+}
+
+impl RangeCursor {
     fn seek(
         &mut self,
-        row: usize,
-        peer: WindowRowRange,
-        rows: usize,
+        columns: &dyn FrameColumns,
+        position: &FramePosition<'_>,
+        column: usize,
         start: bool,
         preceding: bool,
+        ascending: bool,
+        visits: &mut WindowWork<'_>,
         control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<usize> {
-        let null = |p| self.key.is_null(self.base + p);
-        if null(row) {
-            self.recent = if start { peer.start } else { peer.end - 1 };
-            return Ok(self.recent + usize::from(!start));
+    ) -> ExecutionResult<WindowProgress<usize>> {
+        use WindowProgress::{Complete, Pending};
+        let row = position.row;
+        let key = |p| columns.get(column + 1, p);
+        let null = |p| -> ExecutionResult<bool> {
+            let (array, index) = key(p)?;
+            Ok(array.is_null(index))
+        };
+        let after = usize::from(!start);
+        if self.seek.is_none() && null(row)? {
+            let pos = if start {
+                position.peer.start
+            } else {
+                position.peer.end - 1
+            };
+            self.recent = Some(pos);
+            return Ok(Complete(pos + after));
         }
-        if self.boundary.is_null(self.base + row) {
+        let boundary = columns.get(column, row)?;
+        if boundary.0.is_null(boundary.1) {
             return Err(WindowGeometryError::RangeOffset.into());
         }
-        let mut pos = self.recent;
-        if null(pos) {
-            if start && preceding {
-                self.recent = row;
-                return Ok(row);
-            }
-            // NULLs form one run at an edge. Resume at the nearest
-            // non-NULL key, or at the current row after the leading run.
-            if start && pos != 0 {
-                while null(pos) {
-                    control.checkpoint(1)?;
-                    pos = pos.checked_sub(1).ok_or(WindowGeometryError::RangeOffset)?;
+        if self.seek.is_none() {
+            let pos = match self.recent {
+                Some(p) => p,
+                None if start => 0,
+                None => {
+                    (position.groups)(0)
+                        .ok_or(WindowGeometryError::RangeOffset)?
+                        .end
+                        - 1
+                }
+            };
+            self.seek = Some(if !null(pos)? {
+                Seek::Find(pos)
+            } else if start && preceding {
+                self.recent = Some(row);
+                return Ok(Complete(row));
+            } else if start && pos != 0 {
+                Seek::SkipNull {
+                    pos,
+                    forward: false,
                 }
             } else if !start && preceding {
-                while pos < rows && null(pos) {
-                    control.checkpoint(1)?;
-                    pos += 1;
-                }
-                if pos == rows {
-                    return Err(WindowGeometryError::RangeOffset.into());
-                }
+                Seek::SkipNull { pos, forward: true }
             } else {
-                pos = row;
-            }
+                Seek::Find(row)
+            });
         }
         let qualifies = |p| -> ExecutionResult<bool> {
-            control.checkpoint(1)?;
-            let cmp = self.compare(p, row)?;
-            Ok(if self.ascending == start {
+            let cmp = compare_range(key(p)?, boundary, position.temporal[after])?;
+            Ok(if ascending == start {
                 !cmp.is_lt()
             } else {
                 !cmp.is_gt()
@@ -259,43 +307,168 @@ impl RangeCursor<'_> {
         };
         let next = |p: usize, forward: bool| {
             if forward {
-                p.checked_add(1).filter(|&n| n < rows)
+                p.checked_add(1).filter(|n| *n < position.rows)
             } else {
                 p.checked_sub(1)
             }
         };
-        while !qualifies(pos)? {
-            let n = next(pos, start);
-            if n.is_none_or(null) {
-                // The outer sides cannot normally cross a NULL. A NaN
-                // boundary may do so when the sort uses unordered-first.
-                if start == preceding && n.is_some() {
-                    return Err(novarocks_functions::invalid_function_argument(
-                        "A never null argument is null",
-                    )
-                    .into());
+        // Follow the prior inclusive position. Binary search changes the
+        // original floating-point behavior around unordered keys.
+        let (recent, result) = loop {
+            let phase = self.seek.expect("started boundary search");
+            if let Seek::Extend(pos) = phase
+                && next(pos, !start).is_none()
+            {
+                break (pos, pos + after);
+            }
+            if !visits.visit() {
+                return Ok(Pending);
+            }
+            control.checkpoint(1)?;
+            self.seek = Some(match phase {
+                Seek::SkipNull { pos, forward } => {
+                    let n = next(pos, forward).ok_or(WindowGeometryError::RangeOffset)?;
+                    if null(n)? {
+                        Seek::SkipNull { pos: n, forward }
+                    } else {
+                        Seek::Find(n)
+                    }
                 }
-                self.recent = n.unwrap_or(pos);
-                return Ok(pos + usize::from(start));
-            }
-            pos = n.ok_or(WindowGeometryError::RangeOffset)?;
-        }
-        while let Some(n) = next(pos, !start).filter(|&n| !null(n)) {
-            if !qualifies(n)? {
-                break;
-            }
-            pos = n;
-        }
-        self.recent = pos;
-        Ok(pos + usize::from(!start))
+                Seek::Find(pos) if qualifies(pos)? => Seek::Extend(pos),
+                Seek::Find(pos) => {
+                    let n = next(pos, start);
+                    if let Some(n) = n {
+                        if null(n)? {
+                            if start == preceding {
+                                return Err(novarocks_functions::invalid_function_argument(
+                                    "A never null argument is null",
+                                )
+                                .into());
+                            }
+                            break (n, pos + usize::from(start));
+                        }
+                        Seek::Find(n)
+                    } else {
+                        break (pos, pos + usize::from(start));
+                    }
+                }
+                Seek::Extend(pos) => {
+                    let n = next(pos, !start).ok_or(WindowGeometryError::RangeOffset)?;
+                    if null(n)? || !qualifies(n)? {
+                        break (pos, pos + after);
+                    }
+                    Seek::Extend(n)
+                }
+            });
+        };
+        self.seek = None;
+        self.recent = Some(recent);
+        Ok(Complete(result))
     }
 }
 
-enum BoundInput<'a> {
-    Unbounded,
-    Current,
-    Count(&'a Int64Array, bool),
-    Range(RangeCursor<'a>, bool),
+impl FrameCursor {
+    pub(super) fn advance(
+        &mut self,
+        frame: &WindowFrame,
+        columns: &dyn FrameColumns,
+        position: &FramePosition<'_>,
+        visits: &mut WindowWork<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<WindowProgress<WindowRowRange>> {
+        use WindowProgress::{Complete, Pending};
+        let mut column = 0;
+        for (index, bound) in [frame.start, frame.end].into_iter().enumerate() {
+            let start = index == 0;
+            let width = match bound {
+                Some(WindowBoundary::Preceding(offset) | WindowBoundary::Following(offset)) => {
+                    if matches!(offset, WindowOffset::Range { .. }) {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                _ => 0,
+            };
+            if start && self.first.is_some() {
+                column += width;
+                continue;
+            }
+            let row = position.row;
+            let rows = position.rows;
+            let endpoint = match bound {
+                None => {
+                    if start {
+                        0
+                    } else {
+                        rows
+                    }
+                }
+                Some(WindowBoundary::CurrentRow) if frame.window_type == WindowType::Rows => {
+                    row + index
+                }
+                Some(WindowBoundary::CurrentRow) => {
+                    if start {
+                        position.peer.start
+                    } else {
+                        position.peer.end
+                    }
+                }
+                Some(WindowBoundary::Preceding(offset) | WindowBoundary::Following(offset)) => {
+                    let preceding = matches!(bound, Some(WindowBoundary::Preceding(_)));
+                    match offset {
+                        WindowOffset::Count(_) => {
+                            let (array, i) = columns.get(column, row)?;
+                            let values = array
+                                .as_any()
+                                .downcast_ref::<Int64Array>()
+                                .ok_or(WindowGeometryError::RangeOffset)?;
+                            if values.is_null(i) {
+                                return Err(WindowGeometryError::RangeOffset.into());
+                            }
+                            let value = values.value(i);
+                            let n = u64::try_from(value)
+                                .map_err(|_| WindowGeometryError::NegativeOffset { value })?;
+                            let n = usize::try_from(n).unwrap_or(usize::MAX);
+                            let groups = frame.window_type == WindowType::Groups;
+                            let here = if groups { position.group } else { row } + index;
+                            let target = if preceding {
+                                here.saturating_sub(n)
+                            } else {
+                                here.saturating_add(n)
+                            };
+                            if groups {
+                                (position.groups)(target).map_or(rows, |p| p.start)
+                            } else {
+                                target.min(rows)
+                            }
+                        }
+                        WindowOffset::Range { ascending, .. } => {
+                            let Complete(p) = self.bounds[index].seek(
+                                columns, position, column, start, preceding, ascending, visits,
+                                control,
+                            )?
+                            else {
+                                return Ok(Pending);
+                            };
+                            p
+                        }
+                    }
+                }
+            };
+            if start {
+                self.first = Some(endpoint);
+                column += width;
+            } else {
+                let first = self.first.take().expect("resolved frame start");
+                return Ok(Complete(WindowRowRange {
+                    start: first.min(endpoint),
+                    end: endpoint,
+                }));
+            }
+        }
+        unreachable!("frame always has two boundaries")
+    }
 }
 
 fn frame_table_authored(
@@ -307,97 +480,34 @@ fn frame_table_authored(
 ) -> ExecutionResult<()> {
     admit_frame(frame)?;
     let rows = peers.last().map_or(0, |p| p.end);
-    let mut arrays = inputs.arrays.iter();
-    let mut take = || {
-        arrays
-            .next()
-            .filter(|v| v.len().saturating_sub(inputs.base) >= rows)
-            .ok_or(WindowGeometryError::RangeOffset)
-    };
-    let mut prepare = |bound, start: bool, index: usize| -> ExecutionResult<_> {
-        let (offset, preceding) = match bound {
-            None => return Ok(BoundInput::Unbounded),
-            Some(WindowBoundary::CurrentRow) => return Ok(BoundInput::Current),
-            Some(WindowBoundary::Preceding(o)) => (o, true),
-            Some(WindowBoundary::Following(o)) => (o, false),
-        };
-        Ok(match offset {
-            WindowOffset::Count(_) => BoundInput::Count(
-                take()?
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .ok_or(WindowGeometryError::RangeOffset)?,
-                preceding,
-            ),
-            WindowOffset::Range { ascending, .. } => {
-                let boundary = take()?;
-                let key = take()?;
-                let recent = if start {
-                    0
-                } else {
-                    peers.first().map_or(0, |p| p.end - 1)
-                };
-                BoundInput::Range(
-                    RangeCursor {
-                        key: key.as_ref(),
-                        boundary: boundary.as_ref(),
-                        temporal: inputs.temporal[index],
-                        ascending,
-                        recent,
-                        base: inputs.base,
-                    },
-                    preceding,
-                )
-            }
-        })
-    };
-    let mut left = prepare(frame.start, true, 0)?;
-    let mut right = prepare(frame.end, false, 1)?;
-    if arrays.next().is_some() {
+    if frame.roots().count() != inputs.arrays.len()
+        || inputs
+            .arrays
+            .iter()
+            .any(|v| v.len().saturating_sub(inputs.base) < rows)
+    {
         return Err(WindowGeometryError::RangeOffset.into());
     }
+    let mut cursor = FrameCursor::default();
+    let mut all = |n| n;
+    let mut visits = WindowWork::new(&mut all);
     for (group, &peer) in peers.iter().enumerate() {
         for row in peer.start..peer.end {
             control.checkpoint(1)?;
-            let position = |bound: &mut BoundInput<'_>, start: bool| -> ExecutionResult<usize> {
-                let after = usize::from(!start);
-                match bound {
-                    BoundInput::Unbounded => Ok(if start { 0 } else { rows }),
-                    BoundInput::Current if frame.window_type == WindowType::Rows => Ok(row + after),
-                    BoundInput::Current => Ok(if start { peer.start } else { peer.end }),
-                    BoundInput::Count(values, preceding) => {
-                        let index = inputs.base + row;
-                        if values.is_null(index) {
-                            return Err(WindowGeometryError::RangeOffset.into());
-                        }
-                        let value = values.value(index);
-                        let n = u64::try_from(value)
-                            .map_err(|_| WindowGeometryError::NegativeOffset { value })?;
-                        let n = usize::try_from(n).unwrap_or(usize::MAX);
-                        let groups = frame.window_type == WindowType::Groups;
-                        let here = if groups { group } else { row } + after;
-                        let target = if *preceding {
-                            here.saturating_sub(n)
-                        } else {
-                            here.saturating_add(n)
-                        };
-                        Ok(if groups {
-                            peers.get(target).map_or(rows, |p| p.start)
-                        } else {
-                            target.min(rows)
-                        })
-                    }
-                    BoundInput::Range(cursor, preceding) => {
-                        cursor.seek(row, peer, rows, start, *preceding, control)
-                    }
-                }
+            let pos = FramePosition {
+                row,
+                rows,
+                group,
+                peer,
+                groups: &|i| peers.get(i).copied(),
+                temporal: inputs.temporal,
             };
-            let first = position(&mut left, true)?;
-            let last = position(&mut right, false)?;
-            push(WindowRowRange {
-                start: first.min(last),
-                end: last,
-            })?;
+            let WindowProgress::Complete(range) =
+                cursor.advance(frame, &inputs, &pos, &mut visits, control)?
+            else {
+                unreachable!("unlimited frame traversal")
+            };
+            push(range)?;
         }
     }
     Ok(())
@@ -692,6 +802,86 @@ mod tests {
                 }
             }
         }
+    }
+
+    // Inspect suspension of both endpoints. The lower bound retreats from
+    // 2 to 0 and the upper one from 6 to 3, across the segment split.
+    #[test]
+    fn range_search_resumes_with_separate_channels_and_previous_boundaries() {
+        struct Columns([Vec<ArrayRef>; 2]);
+        impl FrameColumns for Columns {
+            fn get(&self, channel: usize, p: usize) -> ExecutionResult<(&dyn Array, usize)> {
+                let segment = usize::from(p >= 2);
+                Ok((self.0[segment][channel].as_ref(), p - segment * 2))
+            }
+        }
+        let column =
+            |data: Vec<Option<i64>>| std::sync::Arc::new(Int64Array::from(data)) as ArrayRef;
+        let keys = column(vec![None, Some(1), Some(3), Some(5), Some(7)]);
+        let arrays = [
+            column(vec![None, Some(0), Some(2), Some(0), Some(7)]),
+            keys.clone(),
+            column(vec![None, Some(6), Some(3), Some(5), Some(10)]),
+            keys,
+        ];
+        let columns = Columns(
+            [(0, 2), (2, 3)].map(|(start, n)| arrays.iter().map(|a| a.slice(start, n)).collect()),
+        );
+        let offset = |i| WindowOffset::Range {
+            boundary: root(i),
+            comparison_key: root(i + 1),
+            ascending: true,
+            nulls_first: true,
+        };
+        let frame = frame(
+            WindowType::Range,
+            Some(WindowBoundary::Preceding(offset(0))),
+            Some(WindowBoundary::Following(offset(2))),
+        );
+        let peers = peer_groups(5, |_| false);
+        let expected = ranges(&[(0, 1), (1, 4), (2, 3), (1, 4), (4, 5)]);
+        let run = |quantum: usize| {
+            let mut cursor = FrameCursor::default();
+            let mut writes = 0usize;
+            let mut yielded_after_start = false;
+            for (row, &peer) in peers.iter().enumerate() {
+                let position = FramePosition {
+                    row,
+                    rows: 5,
+                    group: row,
+                    peer,
+                    groups: &|i| peers.get(i).copied(),
+                    temporal: [None; 2],
+                };
+                loop {
+                    let mut units = quantum;
+                    let progress = cursor
+                        .advance(
+                            &frame,
+                            &columns,
+                            &position,
+                            &mut WindowWork::new(&mut |requested| {
+                                let n = requested.min(units);
+                                units -= n;
+                                writes += n;
+                                n
+                            }),
+                            &Control,
+                        )
+                        .unwrap();
+                    if let WindowProgress::Complete(raw) = progress {
+                        assert_eq!(raw, expected[row]);
+                        break;
+                    }
+                    assert_eq!(units, 0);
+                    yielded_after_start |= cursor.first.is_some();
+                }
+            }
+            (writes, yielded_after_start)
+        };
+        let (full, paused) = run(usize::MAX);
+        assert!(!paused);
+        assert_eq!(run(1), (full, true));
     }
 
     #[test]

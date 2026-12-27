@@ -310,3 +310,5 @@ fn real_key_equality_guard_does_not_keep_its_input_array() {
         }
     }
 }
+
+mod stream;

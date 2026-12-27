@@ -63,7 +63,9 @@ use novarocks_local_program::{
 #[path = "compiled_window_invocation_input.rs"]
 mod invocation_input;
 use invocation_input::{InvocationInputBuffer, InvocationRanges};
+mod history;
 mod keys;
+mod stream;
 use keys::{Boundary, Stream};
 #[path = "compiled_window_batch.rs"]
 mod output_batch;
