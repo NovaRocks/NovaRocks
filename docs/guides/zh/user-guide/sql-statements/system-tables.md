@@ -40,7 +40,9 @@ Iceberg 的 `information_schema.columns` 和 `system.jdbc.columns` 逐表列举�
 
 ### system.metadata.materialized_views
 
-查公开名、存储表、定义与新鲜度。读取某个对象前还要看实际源表变化。
+`freshness` 显示应用宽限前的状态。定义和策略的来源一起判断。已知变化为 `STALE`，没有已知变化但有不可比较的来源为 `UNKNOWN`，全部可证未变为 `FRESH`。
+
+`last_fresh_time` 在仍然新鲜、没有发布或可证从未新鲜时为 NULL。能确定首次变化时显示所有来源中最早的变化时间，包括上游物化视图的输入。证据不完整或状态未知时使用本视图该次刷新的开始时间。这个值不用于重算[宽限](../connectors/iceberg/materialized-views.md#点名读取与查询改写)。
 
 `catalog_name varchar`、`schema_name varchar`、`name varchar`、`storage_catalog varchar`、`storage_schema varchar`、`storage_table varchar`、`freshness varchar`、`last_fresh_time timestamp(9) with time zone`、`comment varchar`、`definition varchar`。
 

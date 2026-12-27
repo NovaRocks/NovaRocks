@@ -160,9 +160,26 @@ ALTER MATERIALIZED VIEW top_orders SET PROPERTIES partitioning = ARRAY['bucket(o
 SELECT order_id, customer_name FROM top_orders ORDER BY order_id DESC;
 
 -- query 32
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW all_samples AS TABLE samples;
+REFRESH MATERIALIZED VIEW all_samples;
+
+-- query 33
+SELECT v FROM all_samples;
+
+-- query 34
+-- @skip_result_check=true
+INSERT INTO samples VALUES 6;
+REFRESH MATERIALIZED VIEW all_samples;
+
+-- query 35
+SELECT v FROM all_samples ORDER BY v;
+
+-- query 36
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS top_orders;
+DROP MATERIALIZED VIEW IF EXISTS all_samples;
 DROP MATERIALIZED VIEW IF EXISTS empty_agg;
 DROP MATERIALIZED VIEW IF EXISTS complete_deps;
 DROP MATERIALIZED VIEW IF EXISTS one_value;

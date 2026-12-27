@@ -57,7 +57,7 @@ SELECT * FROM lake.demo_shop.sales_copy ORDER BY id;
 
 TABLE 和 SELECT * 在这里返回相同的列名、类型与三行数据。带括号的查询只取两行。UNION ALL 另加 (4,400)，不会把第四行写回原表。INSERT 按位置复制原表的三行。要选列、改顺序或加条件，应把来源写成 SELECT。
 
-普通查询和物化视图定义的限制不同。在启用物化视图的 REST 环境中，`CREATE MATERIALIZED VIEW lake.demo_shop.mv_sales AS TABLE lake.demo_shop.sales` 当前会被拒绝，错误为 `GENERIC_INTERNAL_ERROR`，信息中含 `TABLE query bodies`。请改用满足[物化视图定义条件](../connectors/iceberg/materialized-views.md)的显式 SELECT。
+在启用物化视图的 REST 环境中，可以用 `AS TABLE lake.demo_shop.sales` 作为[物化视图定义](../connectors/iceberg/materialized-views.md)。要固定输出列，建议在定义中显式列出所需字段。
 
 ```sql
 DROP TABLE lake.demo_shop.sales_copy;

@@ -74,3 +74,14 @@ n	total
 order_id	customer_name
 4	Li
 3	Li
+
+-- query 33
+-- types	bigint
+v
+5
+
+-- query 35
+-- types	bigint
+v
+5
+6

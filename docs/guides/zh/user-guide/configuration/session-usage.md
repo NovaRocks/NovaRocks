@@ -407,7 +407,7 @@ DROP TABLE sales;
 
 <!-- doc:session Iceberg -->
 
-`boolean`，true 或 false。公开基准为 `true`，来源为部署 `iceberg.incremental-refresh-enabled。决定刷新时是否允许考虑增量方式。关闭后在同一连接执行 REFRESH 并核对刷新前后行集。打开时能否增量还取决于定义、快照和既有状态。
+`boolean`，true 或 false。公开基准为 `true`，来源为部署 `iceberg.incremental-refresh-enabled`。关闭后，即使输入未变，REFRESH 也从当前输入全量重算。打开时能否增量还取决于定义、快照和既有状态。
 
 `SET SESSION lake.incremental_refresh_enabled = false` · `RESET SESSION lake.incremental_refresh_enabled`
 

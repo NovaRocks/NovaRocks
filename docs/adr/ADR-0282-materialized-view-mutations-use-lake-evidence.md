@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0422
+    scope: "Rule 2. Disabling incremental refresh requires complete recomputation. Keep conditional publication."
+    link: "ADR-0422-choose-materialized-view-refreshes-from-current-inputs.md"
   - id: ADR-0333
     scope: "Pending-based recovery and exclusive coordination. Named lake observations, original request evidence and conditional commits remain in force."
     link: "ADR-0333-verify-materialized-view-refreshes-within-the-statement.md"

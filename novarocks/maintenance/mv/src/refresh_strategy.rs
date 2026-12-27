@@ -90,6 +90,7 @@ pub struct RefreshFacts {
     pub source_capable: bool,
 }
 
+// Design: ADR-0422 (docs/adr/ADR-0422-choose-materialized-view-refreshes-from-current-inputs.md)
 impl RefreshFacts {
     pub fn decide(&self) -> RefreshAction {
         use RefreshAction::*;
