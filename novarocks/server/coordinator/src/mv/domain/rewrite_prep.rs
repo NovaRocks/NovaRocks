@@ -26,8 +26,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::catalog_application::query_bindings::{QueryTableBindingKey, QueryTableBindingStore};
-use crate::catalog_application::query_catalog::CatalogResolutionError;
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::mv::domain::refresh::definition::read_stored_mv_query;
 use crate::query_execution::completion_facts::CoordinatorCatalogFacts;
 use novarocks_catalog_types::naming::TableIdentity;
@@ -38,6 +37,8 @@ use novarocks_mv::persistence::{
     keyed_documents::MvKeyedObservedCurrentDocuments,
 };
 use novarocks_mv::rewrite_index::{RewriteHit, RewriteIndex};
+use novarocks_query::preparation::bindings::CatalogResolutionError;
+use novarocks_query::preparation::bindings::QueryTableBindingKey;
 use novarocks_sql::compiler::MvIdentity;
 use novarocks_sql::compiler::{
     MaterializedViewFact, MaterializedViewNeed, SqlCompileError, SqlMvDefinitionResolutionContext,
@@ -94,7 +95,7 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
     let requested_relations: HashSet<_> = need.referenced_relations().iter().cloned().collect();
     let mut requested_physical = requested_relations.clone();
     {
-        let observed = bindings.mv_view_reads.lock().await;
+        let observed = bindings.mv.mv_view_reads.lock().await;
         for relation in need.referenced_relations() {
             if let Some(Some(read)) = observed.get(relation) {
                 let physical = &read.current.view.table;
@@ -396,12 +397,12 @@ pub(crate) fn bind_publication_snapshot(
     revision: &novarocks_connector_types::ConnectorExactSemanticRevision,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<novarocks_sql::planning::catalog::ResolvedAnalyzerTable, SqlCompileError> {
-    use crate::catalog_application::query_bindings::QueryTableBindingAdmission;
     use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
     use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
     use crate::connector::schema_creation;
     use crate::mv::domain::view_read::connector_error;
     use novarocks_connector_types::ConnectorReadSelector;
+    use novarocks_query::preparation::bindings::QueryTableBindingAdmission;
 
     let connector = planning.binding().metadata();
     let projected = schema_creation::with_schema_creation(context, |creation| {

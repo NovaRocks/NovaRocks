@@ -30,18 +30,19 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::LocalConnectorBindingKey;
 
-use crate::catalog_application::query_bindings::{
-    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
-    QueryTableBindingStore,
-};
-use crate::catalog_application::query_catalog::{
-    CatalogResolutionError, CatalogResolutionResult, ConnectorQueryTableMaterialization,
-    QueryCatalogService, catalog_application_resolution_error,
-    load_connector_table_alias_materialization_with_lease_typed,
-    load_connector_table_materialization_at_pin, load_connector_table_materialization_at_pin_async,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use crate::catalog_application::query_catalog::ConnectorQueryTableMaterialization;
+use crate::catalog_application::query_catalog::QueryCatalogService;
+use crate::catalog_application::query_catalog::catalog_application_resolution_error;
+use crate::catalog_application::query_catalog::load_connector_table_alias_materialization_with_lease_typed;
+use crate::catalog_application::query_catalog::load_connector_table_materialization_at_pin;
+use crate::catalog_application::query_catalog::load_connector_table_materialization_at_pin_async;
 use crate::catalog_application::quoted_metadata_qualification::{
     CatalogReadFenceError, QualifiedCatalogRead,
+};
+use novarocks_query::preparation::bindings::{CatalogResolutionError, CatalogResolutionResult};
+use novarocks_query::preparation::bindings::{
+    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
 };
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::CatalogRelationMissingKind;
@@ -637,7 +638,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
                 "metadata qualification names a different catalog",
             ));
         }
-        self.bindings.qualified_catalog_read(key)
+        self.bindings.catalog.qualified_catalog_read(key)
     }
 
     fn metadata_catalog_admission(
@@ -674,8 +675,12 @@ impl<'a> CatalogServiceMaterializer<'a> {
         let (controls, _) = self.loader.connector_read_context().ok_or_else(|| {
             CatalogResolutionError::failed("exact metadata planning controls are not injected")
         })?;
-        read.acquire_for_read(&self.bindings, self.qualification_application()?, controls)
-            .map_err(metadata_pin_error)
+        read.acquire_for_read(
+            |generation| self.bindings.bind_catalog(generation),
+            self.qualification_application()?,
+            controls,
+        )
+        .map_err(metadata_pin_error)
     }
 
     fn verify_quoted_metadata_binding(
@@ -962,7 +967,7 @@ impl CatalogServiceMaterializer<'_> {
         let planning_pin = match &quoted {
             Some(read) => read
                 .acquire_for_read(
-                    &self.bindings,
+                    |generation| self.bindings.bind_catalog(generation),
                     self.qualification_application()
                         .map_err(original_metadata_resolution_error)?,
                     controls,
@@ -2491,10 +2496,11 @@ mod async_observation_tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(bindings.resolved_lookup(&key).is_none());
         let request =
-            crate::catalog_application::query_bindings::QueryRelationRequestKey::from_need(need)
+            novarocks_query::preparation::bindings::QueryRelationRequestKey::from_need(need)
                 .unwrap();
+        use novarocks_query::preparation::bindings::CatalogBindings;
         assert!(matches!(
-            bindings.relations.lock().unwrap().get(&request),
+            bindings.catalog.lookup(&request),
             Some(Err(CatalogResolutionError::Missing { .. }))
         ));
     }

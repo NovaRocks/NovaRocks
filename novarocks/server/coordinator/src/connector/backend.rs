@@ -18,25 +18,6 @@
 //! Connector-agnostic metadata and materialized-view backend traits.
 
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::ConnectorTableHandle;
-use novarocks_connector_types::StatisticsDataVersion;
-
-/// Immutable table/version pair from one connector metadata resolution.
-#[derive(Clone)]
-pub struct ResolvedTableStatisticsPin {
-    pub table: ConnectorTableHandle,
-    pub data_version: StatisticsDataVersion,
-}
-
-impl std::fmt::Debug for ResolvedTableStatisticsPin {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ResolvedTableStatisticsPin")
-            .field("owner", self.table.owner())
-            .field("data_version", &self.data_version)
-            .finish_non_exhaustive()
-    }
-}
 
 /// Resolved table metadata returned by the connector metadata SPI. This is
 /// the subset of table shape the engine layer needs in order to plan INSERTs

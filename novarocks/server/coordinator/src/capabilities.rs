@@ -62,7 +62,6 @@ pub(crate) struct QueryCompilerPorts {
     static_plan_carrier: CompiledPackageCarrier,
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-    connector_control: Arc<dyn ConnectorControlRegistry>,
     connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     worker_topology: WorkerTopologyService,
@@ -84,7 +83,6 @@ impl QueryCompilerPorts {
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-        connector_control: Arc<dyn ConnectorControlRegistry>,
         connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         worker_topology: WorkerTopologyService,
@@ -106,7 +104,6 @@ impl QueryCompilerPorts {
             static_plan_carrier,
             catalog_service,
             catalog_application,
-            connector_control,
             connector_control_host,
             unified_statistics,
             worker_topology,
@@ -133,23 +130,30 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         ports.static_plan_carrier,
         Arc::clone(&ports.sealed_functions),
     );
-    let view = domain::ViewExecutionKernel::new(
-        Arc::clone(&ports.functions),
-        Arc::clone(&ports.connector_control),
-        ports.view_service,
-        ports.constant_policy,
-        Arc::clone(&ports.sealed_functions),
-    );
-    let system_tables = domain::SystemTableQueryKernel::new(ports.system_relations.clone());
-    CoordinatorQueryCompiler::new(
+    let owners = crate::query_execution::completion_facts::CompletionFactOwners::new(
         ports.apply_operations_bytes,
+        ports.catalog_service,
+        ports.catalog_application,
+        ports.connector_control_host,
+        ports.unified_statistics,
+        ports.mv_rewrite.index.clone(),
+        ports.mv_storage_observation,
+        ports.dispatch_executor,
+        ports.connector_blocking_io,
+        ports.view_service,
+        ports.system_relations,
+        Arc::new(crate::RequiredConstantInterpreter::new(
+            Arc::clone(&ports.sealed_functions),
+            ports.constant_policy,
+        )),
+    )
+    .with_mv_view_functions(Arc::clone(&ports.functions), ports.constant_policy);
+    CoordinatorQueryCompiler::new(
         ports.functions,
         query,
-        view,
-        system_tables,
-        ports.mv_rewrite,
-        ports.mv_storage_observation,
-        (ports.dispatch_executor, ports.connector_blocking_io),
+        owners,
+        #[cfg(novarocks_dev_controls)]
+        ports.mv_rewrite.controls.clone(),
         ports.constant_policy,
         ports.sealed_functions,
     )

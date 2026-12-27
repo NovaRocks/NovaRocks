@@ -53,14 +53,12 @@ use super::{
         io_gate::MvRefreshPreparationIo,
     },
 };
-use crate::{
-    catalog_application::query_bindings::{QueryPreparedSourceSelector, QueryTableBindingStore},
-    mv::domain::{
-        iceberg_refresh::IcebergMvCorePorts,
-        refresh::{strategy::RefreshStrategy, target_binding::MvTargetBinding},
-        rewrite::context::IcebergMvRewriteContext,
-    },
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
+use crate::mv::domain::refresh::strategy::RefreshStrategy;
+use crate::mv::domain::refresh::target_binding::MvTargetBinding;
+use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
+use novarocks_query::preparation::bindings::QueryPreparedSourceSelector;
 
 pub(crate) async fn cost_candidate(
     io: &MvRefreshPreparationIo,

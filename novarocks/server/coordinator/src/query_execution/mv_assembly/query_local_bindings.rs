@@ -33,16 +33,16 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorReadSelector;
 use novarocks_connector_types::ConnectorReadSourceProjection as Projection;
 
-use crate::catalog_application::query_bindings::{
-    MvTargetReadAdmission, QueryScanMaterialization, QueryTableBinding, QueryTableBindingKey,
-    QueryTableBindingStore,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_materializer::{
     QueryLocalTableOverlay, connector_query_binding_from_materialization,
 };
 use crate::mv::domain::model::{AffectedTargetPartitions, MvPartitionValue};
 use crate::mv::domain::rewrite::context::{IcebergMvRewriteContext, MvRewriteSourceSnapshot};
 use novarocks_mv::persistence::codec::TargetPartitionTransform;
+use novarocks_query::preparation::bindings::{
+    MvTargetReadAdmission, QueryScanMaterialization, QueryTableBinding, QueryTableBindingKey,
+};
 
 struct SourceGroup {
     base: TableIdentity,
@@ -195,10 +195,9 @@ fn bind_target_query_read(
         Ok(QueryTableBinding {
             resolved,
             statistics_pin: None,
-            admission:
-                crate::catalog_application::query_bindings::QueryTableBindingAdmission::Exact(
-                    planning_pin,
-                ),
+            admission: novarocks_query::preparation::bindings::QueryTableBindingAdmission::Exact(
+                planning_pin,
+            ),
             source_metadata: retain_original_source.then(|| metadata.clone()),
             scan_materialization: Some(mv_target_read.full.clone()),
             mv_target_read: Some(mv_target_read),

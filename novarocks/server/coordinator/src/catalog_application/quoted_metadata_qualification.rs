@@ -141,7 +141,7 @@ impl QualifiedCatalogRead {
     /// binding. A connector loader called with this pin has no acquire step.
     pub(crate) fn acquire_for_read(
         &self,
-        bindings: &super::query_bindings::QueryTableBindingStore,
+        bind: impl FnOnce(&CatalogRuntimeObservation) -> Result<(), &'static str>,
         catalogs: &dyn CatalogApplicationPort,
         controls: &dyn ConnectorControlResolver,
     ) -> Result<ConnectorControlPlanningPin, CatalogReadFenceError> {
@@ -149,7 +149,7 @@ impl QualifiedCatalogRead {
             .map_err(CatalogReadFenceError::Catalog)?;
         // Only a selected metadata alias or table_changes call binds the
         // catalog. The SQL prepass can also observe names it never uses.
-        bindings.bind_catalog(&self.runtime).map_err(|message| {
+        bind(&self.runtime).map_err(|message| {
             CatalogReadFenceError::Catalog(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Conflict,
                 message,

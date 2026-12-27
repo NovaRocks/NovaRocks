@@ -23,7 +23,6 @@ pub(crate) mod attempt_initialization;
 pub(crate) mod attempt_plan_facts;
 pub(crate) mod attempt_runtime_filter_facts;
 pub(crate) mod backend_execution_adapter;
-pub(crate) mod cohort_read;
 pub mod completion;
 pub(crate) mod completion_facts;
 

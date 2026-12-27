@@ -64,6 +64,7 @@ use novarocks_query::preparation::{
     CatalogFactPort, ConnectorReadFactPort, MaterializedViewFactPort, QueryCompletionFactSource,
     StatisticsFactPort, TableSequenceArgumentFactPort,
 };
+use novarocks_query::preparation::{CompilationAccess, ConnectorCreatorMode};
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationNeed, MaterializedViewFact, MaterializedViewNeed,
     SqlCompileError, StatisticsFact, StatisticsNeed, TableSequenceArgumentFact,
@@ -71,20 +72,19 @@ use novarocks_sql::compiler::{
 };
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
-use crate::catalog_application::query_catalog::{
-    CatalogResolutionError, CatalogResolutionResult, QueryCatalogService,
-};
+use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::catalog_application::query_materializer::{
     CatalogServiceMaterializer, iceberg_table_binding_loader,
 };
 use crate::connector::UnifiedStatisticsResolver;
 use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async;
 use crate::query_execution::connector_read_facts::{
-    ConnectorCreatorMode, CoordinatorConnectorReadFacts, FrozenConnectorReadAccess,
+    CoordinatorConnectorReadFacts, FrozenConnectorReadAccess,
 };
 use crate::query_execution::planning::statistics::resolve_statistics_need_async;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_mv::rewrite_index::RewriteIndex;
+use novarocks_query::preparation::bindings::{CatalogResolutionError, CatalogResolutionResult};
 
 /// Only the FE's ordinary Apply envelope is known before placement. The actual
 /// operation and the peer's receive limit remain transport responsibilities.
@@ -101,7 +101,8 @@ pub(crate) fn read_apply_operations_bytes(
 /// The owners in this process that can answer a compilation question, and the
 /// lane their synchronous calls are admitted through.
 ///
-/// One value per process: nothing here is statement-scoped.
+/// The read compiler takes a fresh local catalog snapshot per compilation.
+/// It shares the other services, never a previous statement's bindings.
 #[derive(Clone)]
 pub(crate) struct CompletionFactOwners {
     apply_operations_bytes: usize,
@@ -123,6 +124,19 @@ pub(crate) struct CompletionFactOwners {
 }
 
 impl CompletionFactOwners {
+    pub(crate) fn with_catalog_snapshot(&self, snapshot: QueryCatalogService) -> Self {
+        Self {
+            catalog_service: Arc::new(snapshot),
+            ..self.clone()
+        }
+    }
+    pub(crate) fn dispatch_executor(&self) -> &novarocks_query::cpu::DispatchExecutor {
+        &self.dispatch_executor
+    }
+    pub(crate) fn blocking_io(&self) -> &ConnectorBlockingIoSupervisor {
+        &self.blocking
+    }
+
     pub(crate) fn with_mv_view_functions(
         mut self,
         catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -197,15 +211,10 @@ pub(crate) enum SystemTableSourcePolicy {
 /// against whatever the catalog holds at the moment the question is asked.
 #[derive(Clone)]
 pub(crate) struct StatementFactScope {
-    view_owners: novarocks_query::admitted_query_context::ViewOwners,
+    access: CompilationAccess<QueryTableBindingStore>,
     system_table_sources: SystemTableSourcePolicy,
-    creator_mode: ConnectorCreatorMode,
     ordinary_query_reads: bool,
     statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
-    bindings: Arc<QueryTableBindingStore>,
-    connector_context: ConnectorRequestContext,
-    current_catalog: Option<Arc<str>>,
-    capacity: QueryResultCapacityBinding,
     planning: Option<StatementPlanningInputs>,
     #[cfg(novarocks_dev_controls)]
     rewrite_observation: Option<Arc<ReadRewriteInput>>,
@@ -242,24 +251,28 @@ impl StatementFactScope {
         work_scope: &novarocks_query::cancellation::deadlines::StatementContext,
         capacity: QueryResultCapacityBinding,
     ) -> Result<Self, novarocks_query::statement_error::StatementError> {
-        if !capacity.window_alias().belongs_to(work_scope.results()) {
-            return Err(novarocks_query::statement_error::StatementError::Conflict);
-        }
-        Ok(Self {
-            view_owners: view_owners.clone(),
-            creator_mode: ConnectorCreatorMode::BindingOnly,
+        CompilationAccess::new(
+            ConnectorCreatorMode::BindingOnly,
+            view_owners,
+            bindings,
+            connector_context,
+            current_catalog,
+            work_scope,
+            capacity,
+        )
+        .map(Self::from_access)
+    }
+    fn from_access(access: CompilationAccess<QueryTableBindingStore>) -> Self {
+        Self {
+            access,
             ordinary_query_reads: false,
             statement_start: None,
             system_table_sources: SystemTableSourcePolicy::Query,
-            bindings,
-            connector_context,
-            current_catalog: current_catalog.map(Arc::from),
-            capacity,
             planning: None,
             #[cfg(novarocks_dev_controls)]
             rewrite_observation: None,
             query_local_overlays: Vec::new(),
-        })
+        }
     }
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_rewrite_observation(
@@ -277,23 +290,16 @@ impl StatementFactScope {
         work_scope: &novarocks_query::cancellation::deadlines::StatementContext,
         capacity: QueryResultCapacityBinding,
     ) -> Result<Self, novarocks_query::statement_error::StatementError> {
-        if connector_context
-            .io_admission()
-            .and_then(|p| p.upgrade())
-            .is_none()
-        {
-            return Err(novarocks_query::statement_error::StatementError::NotReady);
-        }
-        let mut scope = Self::binding_only(
+        CompilationAccess::new(
+            ConnectorCreatorMode::GovernedReadIo,
             view_owners,
             bindings,
             connector_context,
             current_catalog,
             work_scope,
             capacity,
-        )?;
-        scope.creator_mode = ConnectorCreatorMode::GovernedReadIo;
-        Ok(scope)
+        )
+        .map(Self::from_access)
     }
     pub(crate) fn with_snapshot_planning_owned(
         mut self,
@@ -356,7 +362,8 @@ pub(crate) struct CoordinatorCatalogFacts {
 impl CoordinatorCatalogFacts {
     pub(crate) fn new(owners: CompletionFactOwners, scope: StatementFactScope) -> Self {
         let local_views = scope
-            .bindings
+            .access
+            .bindings()
             .capture_local_views(|| owners.view_service.catalog_snapshot());
         Self {
             local_views,
@@ -372,9 +379,9 @@ impl CoordinatorCatalogFacts {
     ) -> Result<(), SqlCompileError> {
         complete_view_owners(
             facts,
-            &self.scope.view_owners,
+            self.scope.access.view_owners(),
             self.owners.connector_control.user_groups().as_ref(),
-            self.scope.connector_context.stop(),
+            self.scope.access.connector_context().stop(),
         )
         .await
     }
@@ -387,12 +394,12 @@ impl CoordinatorCatalogFacts {
     > {
         let loader = iceberg_table_binding_loader(
             self.owners.connector_control.as_ref(),
-            self.scope.connector_context.clone(),
+            self.scope.access.connector_context().clone(),
         );
         Ok(CatalogServiceMaterializer::new_with_query_local_overlays(
-            self.scope.current_catalog.as_deref(),
+            self.scope.access.current_catalog(),
             self.owners.catalog_service.as_ref(),
-            Arc::clone(&self.scope.bindings),
+            Arc::clone(self.scope.access.bindings()),
             loader,
             self.scope.query_local_overlays.clone(),
         )
@@ -422,7 +429,7 @@ fn statement_access(
     scope: &StatementFactScope,
 ) -> Result<novarocks_access_control::StatementAccess, SqlCompileError> {
     caller_access(
-        &scope.connector_context,
+        scope.access.connector_context(),
         owners.connector_control.access_control(),
     )
 }
@@ -566,7 +573,7 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 .iter()
                 .find_map(|overlay| overlay.mutation_access(read));
             check_access_record(
-                self.scope.connector_context.stop(),
+                self.scope.access.connector_context().stop(),
                 &access,
                 target.as_ref().unwrap_or(read),
             )
@@ -679,9 +686,9 @@ impl StatisticsFactPort for CoordinatorStatisticsFacts {
             facts.push(
                 resolve_statistics_need_async(
                     self.owners.statistics.as_ref(),
-                    self.scope.bindings.as_ref(),
+                    self.scope.access.bindings().as_ref(),
                     need,
-                    &self.scope.connector_context,
+                    self.scope.access.connector_context(),
                 )
                 .await?,
             );
@@ -711,9 +718,9 @@ impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
                 need,
                 &self.owners.materialized_views,
                 self.owners.catalog_application.as_deref(),
-                &self.scope.bindings,
+                self.scope.access.bindings(),
                 self.catalog.as_ref(),
-                &self.scope.connector_context,
+                self.scope.access.connector_context(),
             )
             .await?;
             #[cfg(novarocks_dev_controls)]
@@ -735,7 +742,8 @@ impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
                     .await
             {
                 self.scope
-                    .connector_context
+                    .access
+                    .connector_context()
                     .original_operation_control()
                     .check_active()
                     .map_err(|cause| {
@@ -777,14 +785,14 @@ pub(crate) fn install_coordinator_fact_source(
         CoordinatorConnectorReadFacts::binding_only(
             owners.apply_operations_bytes,
             Arc::clone(&owners.connector_control),
-            Arc::clone(&scope.bindings),
+            Arc::clone(scope.access.bindings()),
             session,
             session_properties,
-            scope.connector_context.clone(),
+            scope.access.connector_context().clone(),
             owners.blocking.clone(),
-            scope.capacity.clone(),
+            scope.access.capacity().clone(),
         )
-        .with_creator_mode(scope.creator_mode)
+        .with_creator_mode(scope.access.creator_mode())
         .with_ordinary_query_reads(scope.ordinary_query_reads),
     );
     let system = system_source::CoordinatorSystemTableFacts::new(owners.clone(), scope.clone())
@@ -828,7 +836,8 @@ impl TableSequenceArgumentFactPort for CoordinatorTableSequenceFacts {
             .table_sequence_arguments(
                 Arc::clone(&self.interpreter),
                 self.scope
-                    .capacity
+                    .access
+                    .capacity()
                     .try_clone()
                     .map_err(super::required_constant_eval::work_error_to_compile)?,
                 needs.to_vec(),

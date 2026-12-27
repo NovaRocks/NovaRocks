@@ -28,11 +28,11 @@ use std::collections::BTreeMap;
 
 use novarocks_connector_types::ConnectorReadExecutionSchema;
 
-use crate::catalog_application::query_bindings::{
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use novarocks_query::preparation::bindings::QueryPinnedFileSetRead;
+use novarocks_query::preparation::bindings::{
     QueryFrozenCohortRead, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
-    QueryTableBindingStore,
 };
-use crate::query_execution::cohort_read::QueryPinnedFileSetRead;
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::query_execution::{
     FrozenConnectorScanIdentity, FrozenConnectorScanPlan, build_pinned_file_set_scan_plan,

@@ -21,20 +21,15 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::connector::connector_request_context_for_execution;
-use crate::mv::service::MvRewritePorts;
 use crate::query_execution::compiler::query_catalog_service_snapshot;
 use crate::query_execution::completion::PreparedQueryOperation;
-use crate::query_execution::kernels::{
-    QueryPreparationKernel, SystemTableQueryKernel, ViewExecutionKernel,
-};
+use crate::query_execution::completion_facts::CompletionFactOwners;
+use crate::query_execution::kernels::QueryPreparationKernel;
 use crate::query_execution::planning::sql_compile_control_from_execution;
-use novarocks_connector_api::connector::{
-    ConnectorIoAdmissionPort, ConnectorPlanningContext, MvStorageObservationPort,
-};
+use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorPlanningContext};
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::api::StatementBackendHealthFailure;
-use novarocks_query::cpu::DispatchExecutor;
 use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql::compiler::{
@@ -122,20 +117,15 @@ impl From<String> for CoordinatorQueryCompilerError {
 
 #[derive(Clone)]
 pub(crate) struct CoordinatorQueryCompiler {
-    apply_operations_bytes: usize,
     #[cfg(test)]
     pub(super) catalog_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     query: QueryPreparationKernel,
-    view: ViewExecutionKernel,
-    system_tables: SystemTableQueryKernel,
-    runtime_metadata: Option<Arc<crate::system_tables::CoordinatorRuntimeMetadata>>,
-    mv_rewrite: Arc<MvRewritePorts>,
-    mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    dispatch_executor: DispatchExecutor,
-    connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+    owners: CompletionFactOwners,
+    #[cfg(novarocks_dev_controls)]
+    rewrite_controls: Option<Arc<crate::mv::test_controls::MvTestControls>>,
 }
 
 mod async_explain;
@@ -230,10 +220,10 @@ impl CoordinatorQueryCompiler {
     pub(crate) fn validate_original_read_runtime(
         &self,
     ) -> Result<(), novarocks_query::statement_error::StatementError> {
-        self.connector_blocking_io.validate_original_read_runtime()
+        self.owners.blocking_io().validate_original_read_runtime()
     }
     pub(crate) fn connector_runtime(&self) -> &tokio::runtime::Handle {
-        self.connector_blocking_io.runtime()
+        self.owners.blocking_io().runtime()
     }
 
     pub(crate) fn table_metadata_cpu(
@@ -242,38 +232,27 @@ impl CoordinatorQueryCompiler {
         crate::query_execution::internal_result_cpu::InternalResultCpu,
         novarocks_query::statement_error::StatementError,
     > {
-        self.connector_blocking_io.connector_creator_cpu()
+        self.owners.blocking_io().connector_creator_cpu()
     }
 
     pub(crate) fn new(
-        apply_operations_bytes: usize,
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         query: QueryPreparationKernel,
-        view: ViewExecutionKernel,
-        system_tables: SystemTableQueryKernel,
-        mv_rewrite: Arc<MvRewritePorts>,
-        mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        executors: (
-            DispatchExecutor,
-            crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        ),
+        owners: CompletionFactOwners,
+        #[cfg(novarocks_dev_controls)] rewrite_controls: Option<
+            Arc<crate::mv::test_controls::MvTestControls>,
+        >,
         constant_policy: novarocks_functions::ConstantValidation,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
-        let (dispatch_executor, connector_blocking_io) = executors;
         Self {
-            apply_operations_bytes,
             functions,
             sealed_functions,
             constant_policy,
             query,
-            view,
-            system_tables,
-            runtime_metadata: None,
-            mv_rewrite,
-            mv_storage_observation,
-            dispatch_executor,
-            connector_blocking_io,
+            owners,
+            #[cfg(novarocks_dev_controls)]
+            rewrite_controls,
             #[cfg(test)]
             catalog_requests: None,
         }
@@ -283,7 +262,7 @@ impl CoordinatorQueryCompiler {
         mut self,
         runtime_metadata: Option<Arc<crate::system_tables::CoordinatorRuntimeMetadata>>,
     ) -> Self {
-        self.runtime_metadata = runtime_metadata;
+        self.owners = self.owners.with_runtime_metadata(runtime_metadata);
         self
     }
 
@@ -408,25 +387,9 @@ impl CoordinatorQueryCompiler {
     pub(super) fn completion_fact_owners(
         &self,
     ) -> crate::query_execution::completion_facts::CompletionFactOwners {
-        let owners = crate::query_execution::completion_facts::CompletionFactOwners::new(
-            self.apply_operations_bytes,
-            Arc::new(query_catalog_service_snapshot(&self.query)),
-            self.query.catalog_application().cloned(),
-            Arc::clone(self.query.connector_control_host()),
-            Arc::clone(self.query.unified_statistics()),
-            self.mv_rewrite.index.clone(),
-            Arc::clone(&self.mv_storage_observation),
-            self.dispatch_executor.clone(),
-            self.connector_blocking_io.clone(),
-            Arc::clone(self.view.view_service()),
-            self.system_tables.system_relations().clone(),
-            Arc::new(crate::RequiredConstantInterpreter::new(
-                Arc::clone(&self.sealed_functions),
-                self.constant_policy,
-            )),
-        )
-        .with_runtime_metadata(self.runtime_metadata.clone())
-        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy);
+        let owners = self
+            .owners
+            .with_catalog_snapshot(query_catalog_service_snapshot(&self.query));
         #[cfg(test)]
         let owners = {
             let mut observed = owners;

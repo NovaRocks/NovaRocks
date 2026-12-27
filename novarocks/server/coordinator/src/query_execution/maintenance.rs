@@ -472,7 +472,7 @@ fn prepare_rewrite_cohort_recipe(
     // same group its commit resolves the replaced artifacts from.
     let (cohort_read, source_binding, physical_plan) = match cohort.read() {
         ConnectorRewriteCohortRead::PinnedFileSet(pinned) => {
-            let read = crate::query_execution::cohort_read::QueryPinnedFileSetRead {
+            let read = novarocks_query::preparation::bindings::QueryPinnedFileSetRead {
                 pinned: pinned.clone(),
                 planning_pin: session.rewrite().planning_pin(),
             };
@@ -488,9 +488,7 @@ fn prepare_rewrite_cohort_recipe(
                     source_binding,
                 )?;
             (
-                crate::catalog_application::query_bindings::QueryFrozenCohortRead::PinnedFileSet(
-                    read,
-                ),
+                novarocks_query::preparation::bindings::QueryFrozenCohortRead::PinnedFileSet(read),
                 source_binding,
                 physical_plan,
             )

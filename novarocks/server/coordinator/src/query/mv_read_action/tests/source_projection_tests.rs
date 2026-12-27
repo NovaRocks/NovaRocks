@@ -332,11 +332,9 @@ impl SourceFixture {
     fn bind_original_projection(
         self: &Arc<Self>,
     ) -> novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection {
-        use crate::catalog_application::{
-            query_bindings::{QueryTableBindingKey, QueryTableBindingStore},
-            query_catalog::connector_table_materialization_from_metadata,
-            query_materializer::connector_query_binding_from_materialization,
-        };
+        use crate::catalog_application::query_bindings::QueryTableBindingStore;
+        use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
+        use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
         use crate::mv::domain::{
             analysis::refresh_property::derive_fragment_property,
             analysis_adapter::analyze_mv_select_with_captured_catalog,
@@ -350,6 +348,7 @@ impl SourceFixture {
             exact_revision::persist_exact_connector_revision,
             storage_mapping::{build_storage_mapping, storage_mapping_requests},
         };
+        use novarocks_query::preparation::bindings::QueryTableBindingKey;
         use novarocks_sql::compiler::{
             CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl,
         };
@@ -434,7 +433,7 @@ impl SourceFixture {
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,
                 },
-                nested: &bindings.mv_nested_view_reads(),
+                nested: &bindings.mv.mv_nested_view_reads(),
             },
         )
         .unwrap();
@@ -2078,9 +2077,11 @@ async fn named_grace_skips_definition_and_quoted_catalog_on_initial_and_cached_r
                             .unwrap()
                     );
                     assert!(
-                        !bindings.has_catalog_qualification(&CatalogName::parse("absent").unwrap())
+                        !bindings
+                            .catalog
+                            .has_catalog_qualification(&CatalogName::parse("absent").unwrap())
                     );
-                    let nested = bindings.mv_nested_view_reads();
+                    let nested = bindings.mv.mv_nested_view_reads();
                     assert_eq!(nested.len(), 1);
                     assert_eq!(nested.values().next().unwrap().sources_exact, None);
                 }
@@ -2125,6 +2126,7 @@ async fn historical_edge_proves_sources_after_an_unchecked_named_read() {
                 );
                 assert_eq!(
                     bindings
+                        .mv
                         .mv_nested_view_reads()
                         .values()
                         .next()
@@ -2138,7 +2140,7 @@ async fn historical_edge_proves_sources_after_an_unchecked_named_read() {
                         .await
                         .unwrap()
                 );
-                let nested = bindings.mv_nested_view_reads();
+                let nested = bindings.mv.mv_nested_view_reads();
                 assert_eq!(nested.len(), 1);
                 assert_eq!(nested.values().next().unwrap().sources_exact, Some(true));
             },
@@ -2177,6 +2179,7 @@ async fn named_grace_requires_matching_version_time_and_intact_publication() {
                     assert!(catalog.resolve_test_storage(name, None).await.unwrap());
                     assert_eq!(
                         bindings
+                            .mv
                             .mv_nested_view_reads()
                             .values()
                             .next()
@@ -2200,7 +2203,7 @@ async fn named_grace_requires_matching_version_time_and_intact_publication() {
             Duration::from_secs(1),
             |catalog, bindings| async move {
                 assert!(catalog.resolve_test_storage(name, None).await.is_err());
-                assert!(bindings.mv_nested_view_reads().is_empty());
+                assert!(bindings.mv.mv_nested_view_reads().is_empty());
             },
         )
         .await;

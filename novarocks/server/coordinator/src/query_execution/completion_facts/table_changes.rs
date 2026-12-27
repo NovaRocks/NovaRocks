@@ -23,9 +23,6 @@ use novarocks_sql::compiler::AccessRecord;
 
 #[cfg(test)]
 mod tests;
-use crate::catalog_application::query_bindings::{
-    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
-};
 use crate::connector::schema_creation;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_api::connector::read_stack::{
@@ -39,6 +36,9 @@ use novarocks_connector_types::{
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::preparation::TableChangesFactPort;
+use novarocks_query::preparation::bindings::{
+    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
+};
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::compiler::{TableChangesFact, TableChangesNeed, TableChangesSelectors};
 
@@ -73,7 +73,7 @@ impl TableChangesFactPort for CoordinatorTableChangesFacts {
         for need in needs {
             let fact = authorize_description(
                 need.requires_early_authorization(),
-                self.scope.connector_context.stop(),
+                self.scope.access.connector_context().stop(),
                 &access,
                 need.catalog_binding().catalog_name.as_str(),
                 need.span(),
@@ -128,7 +128,13 @@ impl CoordinatorTableChangesFacts {
         cpu: &CoordinatorPlanningCpuSource,
         need: &TableChangesNeed,
     ) -> Result<TableChangesFact, SqlCompileError> {
-        let mut calls = self.scope.bindings.table_changes_calls.lock().await;
+        let mut calls = self
+            .scope
+            .access
+            .bindings()
+            .table_changes_calls
+            .lock()
+            .await;
         if let Some((_, selectors)) = calls
             .iter()
             .find(|(original, _)| original == need.invocation())
@@ -136,14 +142,16 @@ impl CoordinatorTableChangesFacts {
             return self.describe(cpu, need, selectors).await;
         }
         self.scope
-            .bindings
+            .access
+            .bindings()
             .require_catalog_observation_allowed()
             .map_err(SqlCompileError::Compilation)?;
         let selectors = cpu
             .table_changes_arguments(
                 Arc::clone(&self.owners.required_constants),
                 self.scope
-                    .capacity
+                    .access
+                    .capacity()
                     .try_clone()
                     .map_err(super::super::required_constant_eval::work_error_to_compile)?,
                 need.clone(),
@@ -165,7 +173,7 @@ impl CoordinatorTableChangesFacts {
         need: &TableChangesNeed,
         selectors: &TableChangesSelectors,
     ) -> Result<TableChangesFact, SqlCompileError> {
-        let bindings = &self.scope.bindings;
+        let bindings = self.scope.access.bindings();
         let key = QueryTableBindingKey::table_changes(selectors, need);
         if let Some(id) = bindings
             .known_table_changes_binding(&key)
@@ -178,7 +186,7 @@ impl CoordinatorTableChangesFacts {
         bindings
             .require_catalog_observation_allowed()
             .map_err(SqlCompileError::Compilation)?;
-        let context = &self.scope.connector_context;
+        let context = self.scope.access.connector_context();
         let name = &selectors.relation;
         let (original, pin) = {
             let mut sources = bindings.table_changes_sources.lock().await;

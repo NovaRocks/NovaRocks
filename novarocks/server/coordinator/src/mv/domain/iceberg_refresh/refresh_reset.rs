@@ -106,7 +106,7 @@ pub(super) async fn reset_to_current_view(
         .map_err(|error| {
             definition_error(novarocks_sql::compiler::SqlCompileError::from(error).into())
         })?;
-    let nested = bindings.mv_nested_view_reads();
+    let nested = bindings.mv.mv_nested_view_reads();
     let observed = observe_mv_view_binding(
         source.storage_observation(),
         &persistence,

@@ -16,10 +16,9 @@
 // under the License.
 
 use super::*;
-use crate::catalog_application::{
-    query_bindings::QueryTableBindingKey, query_materializer::QueryLocalTableOverlay,
-};
+use crate::catalog_application::query_materializer::QueryLocalTableOverlay;
 use novarocks_connector_types::{ConnectorValue, Domain, TupleDomain};
+use novarocks_query::preparation::bindings::QueryTableBindingKey;
 
 fn mutation_columns() -> Vec<ColumnDef> {
     vec![

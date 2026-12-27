@@ -17,14 +17,13 @@
 
 use std::sync::Arc;
 
-use crate::catalog_application::query_bindings::{
-    QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingStore,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::connector::unified_statistics::{
     ResolvedStatisticsTable, StatisticsResolutionFailure, UnifiedStatisticsResolver,
 };
 use crate::query_execution::kernels::{DmlExecutionKernel, QueryPreparationKernel};
 use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
+use novarocks_query::preparation::bindings::{QueryTableBinding, QueryTableBindingAdmission};
 use novarocks_sql::compiler::{StatisticsFact, StatisticsNeed};
 use novarocks_sql::planning::catalog::materialization_statistics_facts;
 use novarocks_sql::planning::dml::{
@@ -713,14 +712,16 @@ mod unified_tests {
         );
         let planning_pin = ConnectorControlPlanningPin::new(control, || {});
         let mut binding = local_binding("ice.main", "db", "orders", 73);
-        binding.statistics_pin = Some(crate::connector::backend::ResolvedTableStatisticsPin {
-            table: ConnectorTableHandle::try_new(
-                connector.descriptor.catalog_name.clone(),
-                Bytes::from_static(b"orders"),
-            )
-            .expect("table handle"),
-            data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
-        });
+        binding.statistics_pin = Some(
+            novarocks_query::preparation::bindings::ResolvedTableStatisticsPin {
+                table: ConnectorTableHandle::try_new(
+                    connector.descriptor.catalog_name.clone(),
+                    Bytes::from_static(b"orders"),
+                )
+                .expect("table handle"),
+                data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
+            },
+        );
         binding.admission = QueryTableBindingAdmission::Exact(planning_pin);
         binding
     }

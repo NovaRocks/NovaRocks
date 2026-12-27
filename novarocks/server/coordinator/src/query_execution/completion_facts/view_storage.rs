@@ -217,9 +217,13 @@ impl CoordinatorCatalogFacts {
         definition: &SqlViewDefinition,
     ) -> Result<MvReadFreshness, SqlCompileError> {
         let _round = self.resolving.lock().await;
-        let control = self.scope.connector_context.original_operation_control();
+        let control = self
+            .scope
+            .access
+            .connector_context()
+            .original_operation_control();
         control.check_active().map_err(connector_error)?;
-        let cache = &self.scope.bindings.mv_inventory_reads;
+        let cache = &self.scope.access.bindings().mv.mv_inventory_reads;
         let key = &definition.identity;
         if let Some(freshness) = cache
             .lock()
@@ -326,15 +330,19 @@ impl CoordinatorCatalogFacts {
         active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<Arc<QualifiedMvStorageRead>>, SqlCompileError> {
         let key = view.definition.identity.clone();
-        let context = &self.scope.connector_context;
+        let context = self.scope.access.connector_context();
         let control = context.original_operation_control();
         control.check_active().map_err(connector_error)?;
-        let bindings = &self.scope.bindings;
+        let bindings = self.scope.access.bindings();
         let cached = match &usage {
-            ViewStorageUse::Historical(edge) => {
-                bindings.mv_historical_reads.lock().await.get(edge).cloned()
-            }
-            ViewStorageUse::NamedRead => bindings.mv_view_reads.lock().await.get(&key).cloned(),
+            ViewStorageUse::Historical(edge) => bindings
+                .mv
+                .mv_historical_reads
+                .lock()
+                .await
+                .get(edge)
+                .cloned(),
+            ViewStorageUse::NamedRead => bindings.mv.mv_view_reads.lock().await.get(&key).cloned(),
             ViewStorageUse::Rewrite(..) => None,
         };
         if let Some(result) = cached {
@@ -360,6 +368,7 @@ impl CoordinatorCatalogFacts {
         match usage {
             ViewStorageUse::Historical(edge) => {
                 bindings
+                    .mv
                     .mv_historical_reads
                     .lock()
                     .await
@@ -367,6 +376,7 @@ impl CoordinatorCatalogFacts {
             }
             ViewStorageUse::NamedRead => {
                 bindings
+                    .mv
                     .mv_view_reads
                     .lock()
                     .await
@@ -387,7 +397,7 @@ impl CoordinatorCatalogFacts {
         let Some(functions) = &self.owners.view_read_functions else {
             return Ok(None);
         };
-        let context = &self.scope.connector_context;
+        let context = self.scope.access.connector_context();
         let expected = match usage {
             ViewStorageUse::Historical(edge) => Some(edge),
             ViewStorageUse::NamedRead | ViewStorageUse::Rewrite(..) => None,
@@ -395,7 +405,7 @@ impl CoordinatorCatalogFacts {
         let Some(candidate) = observe_mv_storage_candidate_in_query(
             view,
             expected,
-            &self.scope.bindings,
+            self.scope.access.bindings(),
             context.clone(),
             |object| {
                 if let ViewStorageUse::Rewrite(hit, _) = usage
@@ -433,7 +443,7 @@ impl CoordinatorCatalogFacts {
             return Ok(None);
         };
         let storage = self.owners.mv_storage_observation.as_ref();
-        let bindings = &self.scope.bindings;
+        let bindings = self.scope.access.bindings();
         if matches!(usage, ViewStorageUse::NamedRead)
             && let Some(policy) = policy
             && policy.grace != Some(Duration::ZERO)
@@ -541,7 +551,7 @@ impl CoordinatorCatalogFacts {
         active: &mut HashSet<TableIdentity>,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
         let children = MvStorageReadCandidate::historical_children(current)?;
-        let context = &self.scope.connector_context;
+        let context = self.scope.access.connector_context();
         let catalog = Some(definition.default_catalog.as_ref());
         let database = definition.default_database.as_ref();
         let control = self
@@ -552,7 +562,8 @@ impl CoordinatorCatalogFacts {
             .unwrap_or_else(|| sql_compile_control_from_connector_request(context));
         let (query, mut preparation) = prepare_storage_definition(definition, &control, |names| {
             self.scope
-                .bindings
+                .access
+                .bindings()
                 .observe_catalog_qualifications(names, self.owners.catalog_application.as_deref())
         })?;
         let in_definition = |error| definition_failure(definition, error);
@@ -627,7 +638,7 @@ impl CoordinatorCatalogFacts {
             current,
             self.owners.mv_storage_observation.as_ref(),
             &sql,
-            &self.scope.bindings,
+            self.scope.access.bindings(),
             context.clone(),
         )
         .await

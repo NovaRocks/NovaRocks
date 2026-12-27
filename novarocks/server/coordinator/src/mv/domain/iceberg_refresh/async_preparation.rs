@@ -339,7 +339,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         .view
         .as_ref()
         .ok_or_else(|| RefreshError::user("Refresh binding has no view definition evidence"))?;
-    let nested = bindings.mv_nested_view_reads();
+    let nested = bindings.mv.mv_nested_view_reads();
     let mut observed = observe_mv_view_binding(
         source.storage_observation(),
         &sql,

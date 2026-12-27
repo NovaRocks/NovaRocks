@@ -508,12 +508,9 @@ async fn original_system_gate_resolves_declarations_without_connector_data_work(
 
 #[tokio::test(flavor = "current_thread")]
 async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path() {
-    use crate::catalog_application::{
-        query_bindings::QueryTableBindingKey,
-        query_materializer::{
-            QueryLocalTableOverlay, connector_query_binding_from_materialization,
-        },
-    };
+    use crate::catalog_application::query_materializer::QueryLocalTableOverlay;
+    use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
+    use novarocks_query::preparation::bindings::QueryTableBindingKey;
     use novarocks_sql::compiler::{CatalogRelationOutcome, SqlCompileError};
 
     with_gate(|gate, context| {

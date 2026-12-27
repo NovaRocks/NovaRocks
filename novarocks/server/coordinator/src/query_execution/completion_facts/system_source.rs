@@ -219,7 +219,7 @@ impl CoordinatorSystemTableFacts {
         let mut catalog_names = self.catalog_names()?;
         if matches!(kind, InventoryKind::Public { .. }) {
             let access = self.access()?;
-            let visible = ListingAccess::new(&access, &self.scope.connector_context)
+            let visible = ListingAccess::new(&access, self.scope.access.connector_context())
                 .catalogs(catalog_names.iter().cloned().collect())
                 .await?;
             catalog_names.retain_visible(&visible);
@@ -252,10 +252,12 @@ impl CoordinatorSystemTableFacts {
         scope: StatementFactScope,
     ) -> Result<Arc<Self>, SqlCompileError> {
         let local_views = scope
-            .bindings
+            .access
+            .bindings()
             .capture_local_views(|| owners.view_service.catalog_snapshot())?;
         let io = scope
-            .connector_context
+            .access
+            .connector_context()
             .io_admission()
             .and_then(|p| p.upgrade());
         Ok(Arc::new_cyclic(|this| Self {
@@ -295,7 +297,11 @@ impl CoordinatorSystemTableFacts {
         needs: &[SystemTableSnapshotNeed],
     ) -> Result<Vec<SystemTableSnapshotFact>, SqlCompileError> {
         let snapshots = self.resolve_system_tables(needs).await;
-        self.scope.bindings.seal_catalog_observations().await;
+        self.scope
+            .access
+            .bindings()
+            .seal_catalog_observations()
+            .await;
         snapshots
     }
     fn catalog_application(
@@ -320,7 +326,8 @@ impl CoordinatorSystemTableFacts {
             }
         }
         self.scope
-            .bindings
+            .access
+            .bindings()
             .require_catalog_observation_allowed()
             .map_err(SystemTableError::Internal)?;
         if self._io.is_none() {
@@ -335,7 +342,7 @@ impl CoordinatorSystemTableFacts {
         // A named system relation was admitted during SQL binding. Independent
         // inventory enumeration does not establish a statement catalog binding.
         let name = &pin.binding().descriptor().catalog_name;
-        if self.scope.bindings.bound_catalog(name).is_some() {
+        if self.scope.access.bindings().bound_catalog(name).is_some() {
             let current = self
                 .catalog_application()?
                 .admit_catalog_configuration(name)
@@ -347,13 +354,14 @@ impl CoordinatorSystemTableFacts {
                 ));
             }
             self.scope
-                .bindings
+                .access
+                .bindings()
                 .bind_catalog(&current.runtime)
                 .map_err(|error| SystemTableError::Internal(error.into()))?;
         }
         let pin = Arc::new(PinnedCatalogListing::new(
             pin,
-            self.scope.connector_context.clone(),
+            self.scope.access.connector_context().clone(),
         )?);
         let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
         if state.closing {
@@ -372,8 +380,12 @@ impl CoordinatorSystemTableFacts {
                 .blocking
                 .connector_creator_cpu()
                 .map_err(work_error)?,
-            self.scope.capacity.scope().clone(),
-            self.scope.capacity.try_window_alias().map_err(work_error)?,
+            self.scope.access.capacity().scope().clone(),
+            self.scope
+                .access
+                .capacity()
+                .try_window_alias()
+                .map_err(work_error)?,
             planning.cancellation.clone(),
             self.owners.blocking.runtime().clone(),
             Arc::new(NotifyWake::new(Arc::clone(&self.notify))),
@@ -690,12 +702,13 @@ async fn retain_visible_views(
 impl OwnedMvInventory for LakeMvInventory {
     async fn next(&mut self) -> Result<Option<InventoryRow>, SystemTableError> {
         let source = self.source.upgrade().ok_or_else(lake_inventory_closed)?;
-        let context = &source.scope.connector_context;
+        let context = source.scope.access.connector_context();
         let access = source.access()?;
         let listing = ListingAccess::new(&access, context);
         let window = source
             .scope
-            .capacity
+            .access
+            .capacity()
             .try_window_alias()
             .map_err(work_error)?;
         loop {
@@ -912,7 +925,8 @@ impl CoordinatorSystemTableFacts {
         let context = crate::connector::context_for_planning_pin_typed(
             pin.pin(),
             self.scope
-                .connector_context
+                .access
+                .connector_context()
                 .clone()
                 .with_metadata_cpu(self.metadata_cpu(catalog, &pin)?),
         )?;
@@ -987,7 +1001,7 @@ impl CoordinatorSystemTableFacts {
         use crate::catalog_application::query_catalog::relation::project_view;
         use novarocks_sql::analyze_error::AnalyzeErrorKind;
 
-        self.scope.connector_context.check_active()?;
+        self.scope.access.connector_context().check_active()?;
         // Use the public definition and S already loaded for this row. A fresh
         // name lookup can see a concurrent publication under the same V UUID.
         let view = project_view(
@@ -1004,7 +1018,7 @@ impl CoordinatorSystemTableFacts {
         let result = catalog
             .qualify_inventory_storage(current, &view.definition)
             .await;
-        self.scope.connector_context.check_active()?;
+        self.scope.access.connector_context().check_active()?;
         match result {
             Ok(MvReadFreshness::Exact) => Ok("FRESH"),
             Ok(MvReadFreshness::Stale { .. } | MvReadFreshness::Ineligible(_)) => Ok("STALE"),
@@ -1080,7 +1094,8 @@ impl CoordinatorSystemTableFacts {
         let context = crate::connector::context_for_planning_pin_typed(
             pin.pin(),
             self.scope
-                .connector_context
+                .access
+                .connector_context()
                 .clone()
                 .with_metadata_cpu(self.metadata_cpu(&row.catalog, pin)?),
         )?;
@@ -1107,7 +1122,7 @@ impl CoordinatorSystemTableFacts {
                 Ok(NamedViewStorage::OrdinaryView) => return Ok(None),
                 Err(error) => {
                     let error = system_mv_document_error(error);
-                    self.scope.connector_context.check_active()?;
+                    self.scope.access.connector_context().check_active()?;
                     if freshness && !unavailable_inventory_storage(&error) {
                         return Err(error);
                     }
@@ -1131,7 +1146,7 @@ impl CoordinatorSystemTableFacts {
             Ok(current) => current,
             Err(error) => {
                 let error = system_mv_document_error(error);
-                self.scope.connector_context.check_active()?;
+                self.scope.access.connector_context().check_active()?;
                 if (freshness && !unavailable_inventory_storage(&error))
                     || matches!(&error, SystemTableError::Connector(cause) if matches!(cause.kind(),
                     ConnectorErrorKind::Cancelled | ConnectorErrorKind::DeadlineExceeded | ConnectorErrorKind::ResourceExhausted))
@@ -1230,7 +1245,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         self.owners.runtime_metadata.as_deref().map(|metadata| {
             crate::system_tables::RuntimeMetadataObservation {
                 metadata,
-                capacity: &self.scope.capacity,
+                capacity: self.scope.access.capacity(),
             }
         })
     }
@@ -1238,12 +1253,17 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
     fn catalog_names(&self) -> Result<MetadataNames, SystemTableError> {
         use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
 
-        let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
+        let window = self
+            .scope
+            .access
+            .capacity()
+            .try_window_alias()
+            .map_err(work_error)?;
         let names = self
             .catalog_application()?
             .current_catalog_names()
             .map_err(|error| SystemTableError::Internal(error.to_string()))?;
-        MetadataNames::copy(&window, &self.scope.connector_context, || {
+        MetadataNames::copy(&window, self.scope.access.connector_context(), || {
             names
                 .iter()
                 .map(|name| name.as_str())
@@ -1287,7 +1307,8 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         let pin = self.pin(catalog)?;
         let context = self
             .scope
-            .connector_context
+            .access
+            .connector_context()
             .clone()
             .with_metadata_cpu(self.metadata_cpu(catalog, &pin)?);
         let view = ConnectorViewIdentity {
@@ -1318,7 +1339,8 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         projection: DiscoveryProjection,
     ) -> Result<Option<DiscoveredRelation>, SystemTableError> {
         self.scope
-            .connector_context
+            .access
+            .connector_context()
             .original_operation_control()
             .check_active()?;
         {
@@ -1347,10 +1369,14 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
                 return Ok(None);
             };
             let storage = crate::system_tables::DiscoveryStorage::try_new(
-                &self.scope.capacity.window_alias(),
+                &self.scope.access.capacity().window_alias(),
             )
             .map_err(work_error)?;
-            let control = self.scope.connector_context.original_operation_control();
+            let control = self
+                .scope
+                .access
+                .connector_context()
+                .original_operation_control();
             let mut request = |layout| storage.request(layout);
             let mut work = |_| {
                 control.check_active().map_err(|error| match error.kind() {
@@ -1433,12 +1459,17 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         catalog: &str,
         _: &ConnectorRequestContext,
     ) -> Result<MetadataNames, SystemTableError> {
-        let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
+        let window = self
+            .scope
+            .access
+            .capacity()
+            .try_window_alias()
+            .map_err(work_error)?;
         if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG {
             let local = self.owners.catalog_service.local().read().map_err(|_| {
                 SystemTableError::Internal("local catalog snapshot lock poisoned".into())
             })?;
-            return MetadataNames::copy(&window, &self.scope.connector_context, || {
+            return MetadataNames::copy(&window, self.scope.access.connector_context(), || {
                 local.database_names()
             });
         }
@@ -1491,7 +1522,12 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         schema: &str,
         _: &ConnectorRequestContext,
     ) -> Result<MetadataNames, SystemTableError> {
-        let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
+        let window = self
+            .scope
+            .access
+            .capacity()
+            .try_window_alias()
+            .map_err(work_error)?;
         let pin = self.pin(catalog)?;
         let schema = schema.to_owned();
         self.install(Box::pin(async move {
@@ -1508,7 +1544,12 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         schema: &str,
         _: &ConnectorRequestContext,
     ) -> Result<MetadataNames, SystemTableError> {
-        let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
+        let window = self
+            .scope
+            .access
+            .capacity()
+            .try_window_alias()
+            .map_err(work_error)?;
         let pin = self.pin(catalog)?;
         let schema = schema.to_owned();
         let cpu = self.metadata_cpu(catalog, &pin)?;
@@ -1607,7 +1648,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             .begin_system_snapshot(
                 declaration,
                 required_columns,
-                &self.scope.capacity,
+                self.scope.access.capacity(),
                 self.planning()?.control.clone(),
             )
             .map_err(health_error)?
@@ -1651,7 +1692,7 @@ impl SystemTableSnapshotFactPort for CoordinatorSystemTableFacts {
                 Arc::clone(need.declaration()),
                 need.required_columns().to_vec(),
                 need.key_constraint().clone(),
-                &self.scope.connector_context,
+                self.scope.access.connector_context(),
                 self.planning().map_err(sql_error)?.batch_target_rows,
             )
             .map_err(sql_error)?;

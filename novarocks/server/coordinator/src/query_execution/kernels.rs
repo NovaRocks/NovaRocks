@@ -54,23 +54,6 @@ pub struct QueryPreparationKernel {
     worker_topology: WorkerTopologyService,
 }
 
-/// Read-only system-table query dependencies.
-///
-/// Immutable system declarations only. Statement capabilities are owned by
-/// the original completion Source, never by this static kernel.
-#[derive(Clone)]
-pub struct SystemTableQueryKernel {
-    system_relations: Arc<SystemTableRegistry>,
-}
-impl SystemTableQueryKernel {
-    pub fn new(system_relations: Arc<SystemTableRegistry>) -> Self {
-        Self { system_relations }
-    }
-    pub fn system_relations(&self) -> &Arc<SystemTableRegistry> {
-        &self.system_relations
-    }
-}
-
 impl QueryPreparationKernel {
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,

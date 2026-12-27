@@ -22,9 +22,9 @@ use novarocks_connector_types::ConnectorPinnedFileSet;
 
 /// The exact file set a mutation or rewrite cohort reads and later replaces.
 #[derive(Clone)]
-pub(crate) struct QueryPinnedFileSetRead {
-    pub(crate) pinned: ConnectorPinnedFileSet,
-    pub(crate) planning_pin: ConnectorControlPlanningPin,
+pub struct QueryPinnedFileSetRead {
+    pub pinned: ConnectorPinnedFileSet,
+    pub planning_pin: ConnectorControlPlanningPin,
 }
 
 impl std::fmt::Debug for QueryPinnedFileSetRead {

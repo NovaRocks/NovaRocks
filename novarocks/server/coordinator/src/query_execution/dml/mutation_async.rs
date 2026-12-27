@@ -272,7 +272,8 @@ impl PreparedMutationFacts {
             explicit_branch.then(|| self.target_ref().to_owned()),
         );
         let bindings = Arc::new(QueryTableBindingStore::try_new()?);
-        bindings.register_row_mutation_current(
+        crate::catalog_application::query_bindings::register_row_mutation_current(
+            &bindings,
             original,
             self.planning_pin(),
             &preparations.preparation,

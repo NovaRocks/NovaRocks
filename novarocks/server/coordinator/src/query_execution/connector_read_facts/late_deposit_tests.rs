@@ -16,9 +16,6 @@
 // under the License.
 
 use super::*;
-use crate::catalog_application::query_bindings::{
-    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
-};
 use bytes::Bytes;
 use novarocks_connector_api::connector::read_stack::adapter::{
     ReadRuntimeAdapter, TypedConnectorReadColumnBinding, TypedConnectorReadFilterApplication,
@@ -43,6 +40,9 @@ use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
 };
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+use novarocks_query::preparation::bindings::{
+    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
+};
 use novarocks_query_admission::CancellationReason;
 use novarocks_query_results::ResultWindowClass;
 use std::collections::BTreeSet;
@@ -1502,8 +1502,8 @@ impl ConnectorOriginalResultScopeCheck for RoutingMustNotRunPreparation {
 
 #[test]
 fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts() {
-    use crate::catalog_application::query_bindings::QueryPreparedSourceSelector;
     use novarocks_connector_types::ConnectorReadSourceProjection as P;
+    use novarocks_query::preparation::bindings::QueryPreparedSourceSelector;
     let selected_catalog_name = CatalogName::parse("catalog.analytics").unwrap();
     let catalog = CatalogHandle::new(
         selected_catalog_name.clone(),

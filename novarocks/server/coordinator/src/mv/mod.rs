@@ -28,3 +28,5 @@ pub use service::CoordinatorMvProductAdapter;
 
 #[cfg(novarocks_dev_controls)]
 pub mod test_controls;
+
+pub(crate) mod bindings;

@@ -42,7 +42,7 @@ struct ReadSqlInput {
 }
 impl CoordinatorQueryCompiler {
     pub(crate) fn new_planning_cpu_source(&self) -> Arc<CoordinatorPlanningCpuSource> {
-        CoordinatorPlanningCpuSource::new(self.dispatch_executor.clone())
+        CoordinatorPlanningCpuSource::new(self.owners.dispatch_executor().clone())
     }
 
     pub(crate) async fn prepare_read_async(
@@ -120,7 +120,7 @@ impl CoordinatorQueryCompiler {
         #[cfg(novarocks_dev_controls)]
         let rewrite = match &query {
             ReadCompilerInput::Query(query) => rewrite_statement
-                .zip(self.mv_rewrite.controls.clone())
+                .zip(self.rewrite_controls.clone())
                 .map(|(target, controls)| {
                     Arc::new(crate::query_execution::completion_facts::ReadRewriteInput {
                         controls,

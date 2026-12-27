@@ -24,9 +24,7 @@
 
 pub(crate) use super::source_proof::MvViewBindingTarget;
 use super::source_proof::{ObservedFieldPaths, bind_field_uses};
-use crate::catalog_application::query_bindings::{
-    QueryTableBindingAdmission, QueryTableBindingStore,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::mv::domain::storage_observation as storage;
 use bytes::Bytes;
@@ -51,6 +49,7 @@ use novarocks_mv::persistence::{
     exact_revision::persist_exact_connector_revision,
     identity::{FieldIdentity, ObjectIdentity},
 };
+use novarocks_query::preparation::bindings::QueryTableBindingAdmission;
 use novarocks_scalar_types::CanonicalFactWriter;
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
@@ -437,11 +436,11 @@ pub(crate) fn validate_saved_nested_sources(
     saved: &BindingDocument,
     bindings: &QueryTableBindingStore,
 ) -> Result<(), MvApplicationError> {
-    use crate::catalog_application::query_bindings::QueryTableBindingKey;
     use novarocks_mv::persistence::exact_revision::restore_persisted_object;
+    use novarocks_query::preparation::bindings::QueryTableBindingKey;
 
     let captured = bindings.captured_bindings();
-    let nested_views = bindings.mv_nested_view_reads();
+    let nested_views = bindings.mv.mv_nested_view_reads();
     for dependency in &saved.dependencies {
         let BindingDependency::NestedMvView {
             object_id,

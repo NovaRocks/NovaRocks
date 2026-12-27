@@ -64,7 +64,7 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
                 SqlCompileIntent::Query,
                 control.clone(),
             ),
-            source.scope.capacity.scope(),
+            source.scope.access.capacity().scope(),
             &taken,
             cpu.as_ref(),
         ),
@@ -105,11 +105,11 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
             .collect::<Vec<_>>();
         assert!(sizes.len() > 1);
         assert_eq!(sizes.iter().sum::<usize>(), rows);
-        let window = source.scope.capacity.window_alias();
+        let window = source.scope.access.capacity().window_alias();
         let before = window.retained_payload_bytes();
         let artifact =
             crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_statement_package(
-                source.scope.capacity.root_scope(),
+                source.scope.access.capacity().root_scope(),
                 package,
                 completed.plan().edges(),
                 &carrier,

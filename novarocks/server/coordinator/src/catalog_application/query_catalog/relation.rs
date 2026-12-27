@@ -67,22 +67,21 @@ struct HeldTableObservation {
 }
 
 #[derive(Default)]
-pub(in crate::catalog_application) struct StatementRelationObservations {
+pub struct StatementRelationObservations {
     names: std::collections::HashMap<
-        super::super::query_bindings::QueryTableBindingKey,
+        novarocks_query::preparation::bindings::QueryTableBindingKey,
         CatalogResolutionResult<StatementRelationObservation>,
     >,
     objects:
         std::collections::HashMap<(CatalogName, ConnectorSemanticFact), Arc<HeldTableObservation>>,
 }
 
-impl StatementRelationObservations {
-    pub(crate) fn frozen_views(
-        &self,
-    ) -> Vec<(
-        super::super::query_bindings::QueryTableBindingKey,
+impl novarocks_query::preparation::bindings::ExternalViews for StatementRelationObservations {
+    type Snapshot = Vec<(
+        novarocks_query::preparation::bindings::QueryTableBindingKey,
         ConnectorQueryViewMaterialization,
-    )> {
+    )>;
+    fn frozen_views(&self) -> Self::Snapshot {
         self.names
             .iter()
             .filter_map(|(key, observed)| match observed {
@@ -92,20 +91,15 @@ impl StatementRelationObservations {
             .collect()
     }
 
-    pub(crate) fn retain_frozen_views(
-        &mut self,
-        views: &[(
-            super::super::query_bindings::QueryTableBindingKey,
-            ConnectorQueryViewMaterialization,
-        )],
-    ) {
+    fn retain_frozen_views(&mut self, views: &Self::Snapshot) {
         for (key, view) in views {
             self.names
                 .entry(key.clone())
                 .or_insert_with(|| Ok(StatementRelationObservation::View(view.clone())));
         }
     }
-
+}
+impl StatementRelationObservations {
     fn remember_table(
         &mut self,
         original: ConnectorTableMetadata,
@@ -164,7 +158,7 @@ pub(in crate::catalog_application) async fn load_statement_relation(
     complete_first: bool,
     io: StatementCatalogIo<'_>,
 ) -> CatalogResolutionResult<ConnectorQueryRelationMaterialization> {
-    use super::super::query_bindings::QueryTableBindingKey;
+    use novarocks_query::preparation::bindings::QueryTableBindingKey;
     let relation = need.relation();
     let key =
         QueryTableBindingKey::strict_base(&relation.catalog, &relation.namespace, &relation.table);
@@ -790,7 +784,7 @@ pub(crate) async fn load_statement_public_view(
     identity: &ConnectorViewIdentity,
     context: ConnectorRequestContext,
 ) -> CatalogResolutionResult<Option<ConnectorQueryViewMaterialization>> {
-    use super::super::query_bindings::QueryTableBindingKey;
+    use novarocks_query::preparation::bindings::QueryTableBindingKey;
     let key = QueryTableBindingKey::strict_base(
         identity.catalog_name.as_str(),
         &identity.namespace,

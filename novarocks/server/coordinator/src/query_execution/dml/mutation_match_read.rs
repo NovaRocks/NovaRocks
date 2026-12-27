@@ -29,11 +29,11 @@ use novarocks_connector_types::{
 };
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
 
-use crate::catalog_application::query_bindings::{
-    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
-};
 use crate::catalog_application::query_materializer::QueryLocalTableOverlay;
 use crate::catalog_application::resolver::ResolvedTableTarget;
+use novarocks_query::preparation::bindings::{
+    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
+};
 
 /// Admit the ordinary row-level target through the statement's existing planning pin.
 pub(super) async fn load_row_mutation_target(

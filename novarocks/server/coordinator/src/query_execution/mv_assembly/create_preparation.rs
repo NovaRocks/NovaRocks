@@ -222,7 +222,7 @@ async fn prepare_create_inner(
             )
             .await?,
     );
-    let nested = captured.bindings.mv_nested_view_reads();
+    let nested = captured.bindings.mv.mv_nested_view_reads();
     use crate::mv::domain::persistence::source_bindings::{
         MvViewBindingInput, MvViewBindingTarget, observe_mv_view_binding,
     };

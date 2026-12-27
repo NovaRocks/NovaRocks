@@ -19,11 +19,9 @@ use super::{
     IcebergMvCorePorts, MvRefreshPreparationIo, PreparedPrivateAggregateSourceWindow,
     RefreshBindingCandidate, RefreshError,
 };
-use crate::catalog_application::{
-    query_bindings::{QueryFrozenReadInput, QueryTableBindingKey, QueryTableBindingStore},
-    query_catalog::connector_table_materialization_from_metadata,
-    query_materializer::connector_query_binding_from_materialization,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
+use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
 use crate::mv::domain::storage_observation::observe_source_schema;
 use crate::query_execution::mv_assembly::refresh_preparation::captured_sources::CapturedRefreshSource;
 use arrow::datatypes::DataType;
@@ -45,6 +43,7 @@ use novarocks_connector_types::{
     ConnectorReadSelector, ConnectorSourceType, IcebergSourcePrimitive, IcebergSourceTypeNode,
 };
 use novarocks_mv::persistence::codec::SourceNodeKind;
+use novarocks_query::preparation::bindings::{QueryFrozenReadInput, QueryTableBindingKey};
 use novarocks_sql::planning::mv::first_refresh::{
     SqlMvPartitionSourceBinding, SqlMvPrivateAggregateSourceWindow,
 };

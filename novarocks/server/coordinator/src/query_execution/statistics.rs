@@ -271,7 +271,7 @@ fn admit_statistics_scan_binding(
         )
         .map_err(contract_violation)?;
     let version_ordinal = program.read_version_ordinal();
-    let key = crate::catalog_application::query_bindings::QueryTableBindingKey::snapshot(
+    let key = novarocks_query::preparation::bindings::QueryTableBindingKey::snapshot(
         &identity.catalog,
         &identity.namespace,
         &identity.table,
@@ -279,7 +279,7 @@ fn admit_statistics_scan_binding(
     );
     bindings
         .resolve_or_insert_with_id(key, |binding| {
-            Ok(crate::catalog_application::query_bindings::QueryTableBinding {
+            Ok(novarocks_query::preparation::bindings::QueryTableBinding {
                 resolved: novarocks_sql::planning::query_execution::pinned_version_resolved_analyzer_table(
                     &scan_identity,
                     input_schema.clone(),
@@ -287,7 +287,7 @@ fn admit_statistics_scan_binding(
                     version_ordinal,
                 ),
                 statistics_pin: None,
-                admission: crate::catalog_application::query_bindings::QueryTableBindingAdmission::Exact(
+                admission: novarocks_query::preparation::bindings::QueryTableBindingAdmission::Exact(
                     planning_pin.clone(),
                 ),
                 source_metadata: None,
@@ -302,7 +302,7 @@ fn admit_statistics_scan_binding(
                 frozen_cohort_read: None,
                 frozen_snapshot_materializations: BTreeMap::from([(
                     version_ordinal,
-                    crate::catalog_application::query_bindings::QueryScanMaterialization {
+                    novarocks_query::preparation::bindings::QueryScanMaterialization {
                         table: program.table().clone(),
                         selector: ConnectorReadSelector::SnapshotId(version_ordinal),
                         mv_partition_selection: None,

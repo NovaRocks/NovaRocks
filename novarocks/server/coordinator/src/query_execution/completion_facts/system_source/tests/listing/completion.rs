@@ -155,7 +155,7 @@ async fn original_fe_completion_materializes_reads_joins_aggregates_and_analyze_
                     intent,
                     compile,
                 ),
-                source.scope.capacity.scope(),
+                source.scope.access.capacity().scope(),
                 &taken,
                 cpu.as_ref(),
             ),
@@ -214,7 +214,7 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
             need.declaration().clone(),
             need.required_columns().to_vec(),
             need.key_constraint().clone(),
-            &self.source.scope.connector_context,
+            self.source.scope.access.connector_context(),
             self.source.planning().unwrap().batch_target_rows,
         )
         .unwrap();
@@ -283,7 +283,7 @@ async fn original_fe_completion_rejects_a_connector_carrier_type_mismatch_as_int
                 SqlCompileIntent::Query,
                 source.planning().unwrap().control.clone(),
             ),
-            source.scope.capacity.scope(),
+            source.scope.access.capacity().scope(),
             &taken,
             cpu.as_ref(),
         ),
@@ -370,7 +370,7 @@ async fn original_fe_completion_carries_typed_state_table_declaration_into_compi
                 },
                 control,
             ),
-            source.scope.capacity.scope(),
+            source.scope.access.capacity().scope(),
             &taken,
             cpu.as_ref(),
         )

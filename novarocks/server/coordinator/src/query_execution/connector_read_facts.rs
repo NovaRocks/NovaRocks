@@ -99,9 +99,10 @@ use novarocks_sql::compiler::{
 };
 use novarocks_sql::planning::catalog::MetadataTableKind;
 
-use crate::catalog_application::query_bindings::{QueryFrozenReadInput, QueryTableBindingStore};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::connector::until_stopped;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use novarocks_query::preparation::bindings::QueryFrozenReadInput;
 
 /// Variable names offered to a connector for one read's projection.
 ///
@@ -179,12 +180,7 @@ pub(crate) struct FrozenReadEncoding {
     pub(crate) public_schema: Result<ConnectorReadPublicSchema, ConnectorError>,
 }
 
-/// Freezes each scan of one statement with its connector.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum ConnectorCreatorMode {
-    BindingOnly,
-    GovernedReadIo,
-}
+use novarocks_query::preparation::ConnectorCreatorMode;
 pub(crate) struct CoordinatorConnectorReadFacts {
     apply_operations_bytes: usize,
     creator_mode: ConnectorCreatorMode,
@@ -560,13 +556,13 @@ fn bound_read_session(
 /// admitted as itself: the files or the group *are* the read, and the only
 /// thing a name and a version would select is a different read.
 enum AdmittedRead {
-    Relation(crate::catalog_application::query_bindings::QueryScanMaterialization),
+    Relation(novarocks_query::preparation::bindings::QueryScanMaterialization),
     RowMutationCurrent {
-        materialization: crate::catalog_application::query_bindings::QueryScanMaterialization,
+        materialization: novarocks_query::preparation::bindings::QueryScanMaterialization,
         source: novarocks_connector_api::connector::ConnectorRowMutationCurrent,
     },
     RowMutationMatch {
-        materialization: crate::catalog_application::query_bindings::QueryScanMaterialization,
+        materialization: novarocks_query::preparation::bindings::QueryScanMaterialization,
         original_identity: novarocks_connector_types::ConnectorTableIdentity,
         original_source: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
         snapshot_id: Option<i64>,
@@ -574,13 +570,13 @@ enum AdmittedRead {
             novarocks_connector_api::connector::ConnectorRowMutationPreparationIdentity,
         source_schema_digest: [u8; 32],
     },
-    PreparedSource(Arc<crate::catalog_application::query_bindings::QueryPreparedSourceRead>),
+    PreparedSource(Arc<novarocks_query::preparation::bindings::QueryPreparedSourceRead>),
     MvTarget {
-        materialization: crate::catalog_application::query_bindings::QueryScanMaterialization,
+        materialization: novarocks_query::preparation::bindings::QueryScanMaterialization,
         object_id: novarocks_connector_types::ConnectorTableObjectId,
         original_source: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     },
-    Cohort(crate::catalog_application::query_bindings::QueryFrozenCohortRead),
+    Cohort(novarocks_query::preparation::bindings::QueryFrozenCohortRead),
 }
 
 impl AdmittedRead {
@@ -614,7 +610,7 @@ impl AdmittedRead {
         &self,
         relation: &ConnectorReadRelationNeed,
     ) -> Result<SchemaTableName, ConnectorReadError> {
-        use crate::catalog_application::query_bindings::QueryFrozenCohortRead;
+        use novarocks_query::preparation::bindings::QueryFrozenCohortRead;
 
         let (namespace, table) = match self {
             Self::PreparedSource(source) => return Ok(source.receipt.request().name().clone()),
@@ -722,7 +718,7 @@ fn prepare_read_opening(
     } else {
         let input = frozen_input(relation)?;
         let binding = bindings.binding(need.binding())?;
-        use crate::catalog_application::query_bindings::QueryTableBindingAdmission;
+        use novarocks_query::preparation::bindings::QueryTableBindingAdmission;
         match &binding.admission {
             QueryTableBindingAdmission::MvRewriteSnapshot(planning, revision) => {
                 let ConnectorReadRelationNeed::FrozenInputSet {
@@ -1002,11 +998,11 @@ async fn prepare_observation(
     prepared: &mut PreparedConnectorRead,
     session: &ConnectorSession,
 ) -> Result<(), ConnectorReadError> {
-    use crate::catalog_application::query_bindings::QueryFrozenCohortRead;
     use novarocks_connector_api::connector::read_stack::{
         ConnectorReadRelationPreparationKind as K,
         ConnectorReadRelationPreparationRequest as Request,
     };
+    use novarocks_query::preparation::bindings::QueryFrozenCohortRead;
     let PreparedConnectorRead {
         need,
         opening,
@@ -1321,9 +1317,7 @@ fn relation_open_error(
         }
         ConnectorReadRelationNeed::PinnedFileSet { .. } => {
             let AdmittedRead::Cohort(
-                crate::catalog_application::query_bindings::QueryFrozenCohortRead::PinnedFileSet(
-                    read,
-                ),
+                novarocks_query::preparation::bindings::QueryFrozenCohortRead::PinnedFileSet(read),
             ) = &opening.admitted
             else {
                 return ConnectorReadError::Contract(unsupported_family(relation));
@@ -1830,7 +1824,7 @@ fn open_relation(
     ),
     ConnectorReadError,
 > {
-    use crate::catalog_application::query_bindings::QueryFrozenCohortRead;
+    use novarocks_query::preparation::bindings::QueryFrozenCohortRead;
 
     if let AdmittedRead::PreparedSource(source) = admitted {
         return metadata

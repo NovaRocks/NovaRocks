@@ -35,13 +35,14 @@ use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::SqlCompileError;
 use novarocks_sql::planning::{catalog::ResolvedAnalyzerTable, mv::SqlMvCreatePersistenceFacts};
 
-use crate::catalog_application::query_bindings::{QueryFrozenReadInput, QueryTableBindingStore};
-use crate::catalog_application::query_catalog::{
-    CatalogResolutionError,
-    relation::{ConnectorQueryViewMaterialization, NamedViewStorage, observe_public_view_storage},
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use crate::catalog_application::query_catalog::relation::ConnectorQueryViewMaterialization;
+use crate::catalog_application::query_catalog::relation::NamedViewStorage;
+use crate::catalog_application::query_catalog::relation::observe_public_view_storage;
 use crate::mv::domain::application::MvApplicationError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
+use novarocks_query::preparation::bindings::CatalogResolutionError;
+use novarocks_query::preparation::bindings::QueryFrozenReadInput;
 
 use super::persistence::mapping::{compare_source_mappings, complete_observation};
 use super::persistence::source_bindings::{
@@ -67,7 +68,7 @@ pub(crate) struct MvObservedStorageForRead {
 }
 
 #[derive(Clone)]
-pub(crate) struct MvStorageReadCandidate {
+pub struct MvStorageReadCandidate {
     pub(crate) current: MvKeyedObservedCurrentDocuments,
     pub(crate) original: ConnectorTableMetadata,
     pub(crate) view: ConnectorQueryViewMaterialization,
@@ -233,6 +234,7 @@ pub(crate) async fn observe_mv_storage_candidate_in_query(
         public.version.version_id,
     );
     let pinned = bindings
+        .mv
         .mv_storage_pins
         .lock()
         .await
@@ -569,6 +571,7 @@ impl MvStorageReadCandidate {
         };
         let published = &current.versions.binding_document;
         let nested = bindings
+            .mv
             .nested_mv_view_reads
             .lock()
             .map_err(|_| {
@@ -878,7 +881,7 @@ impl MvStorageReadCandidate {
                 .map(|sources| sources.values().all(|source| source.same_content)),
             original_metadata: self.original.clone(),
         };
-        let mut observations = bindings.nested_mv_view_reads.lock().map_err(|_| {
+        let mut observations = bindings.mv.nested_mv_view_reads.lock().map_err(|_| {
             SqlCompileError::Compilation("MV source observation lock poisoned".into())
         })?;
         if let Some(previous) = observations.get_mut(&binding) {

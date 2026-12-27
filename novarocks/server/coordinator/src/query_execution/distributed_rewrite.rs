@@ -35,8 +35,8 @@ use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
-use crate::query_execution::cohort_read::QueryPinnedFileSetRead;
 use crate::query_execution::write_session::ConnectorWriteSession;
+use novarocks_query::preparation::bindings::QueryPinnedFileSetRead;
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::query_execution::{
     FrozenConnectorScanIdentity, FrozenConnectorScanPlan,
@@ -78,9 +78,9 @@ pub(crate) fn pinned_rewrite_scan_physical_plan(
 pub(crate) fn rewrite_cohort_connector_read_need(
     binding: SqlTableBindingId,
     input_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
-    cohort: &crate::catalog_application::query_bindings::QueryFrozenCohortRead,
+    cohort: &novarocks_query::preparation::bindings::QueryFrozenCohortRead,
 ) -> Result<novarocks_sql::compiler::ConnectorReadNeed, String> {
-    use crate::catalog_application::query_bindings::QueryFrozenCohortRead;
+    use novarocks_query::preparation::bindings::QueryFrozenCohortRead;
 
     let identity = frozen_rewrite_identity();
     let relation = novarocks_catalog_types::naming::TableIdentity::new(

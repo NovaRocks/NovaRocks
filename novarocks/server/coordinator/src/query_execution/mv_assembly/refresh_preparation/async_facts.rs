@@ -362,7 +362,7 @@ impl MvRefreshPreparationIo {
         context: &ConnectorRequestContext,
     ) -> Result<(), PreparationError> {
         let inventory = self.captured_sources();
-        let nested_views = bindings.mv_nested_view_reads();
+        let nested_views = bindings.mv.mv_nested_view_reads();
         for relation in sql.relation_occurrences() {
             let binding = bindings.binding(relation.binding())?;
             let metadata = nested_views

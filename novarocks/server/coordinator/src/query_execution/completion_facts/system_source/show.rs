@@ -229,7 +229,7 @@ impl CoordinatorSystemTableFacts {
     ) -> Result<PreparedShowQuery, CoordinatorQueryCompilerError> {
         let mut names = self.catalog_names().map_err(show_connector_error)?;
         let access = self.access().map_err(show_connector_error)?;
-        let context = &self.scope.connector_context;
+        let context = self.scope.access.connector_context();
         let mut facts = ShowFacts::default();
         let (query, private_relation) = match &show.action {
             TrinoShowAction::Schemas(node) => {
@@ -510,7 +510,8 @@ impl CoordinatorSystemTableFacts {
 
     fn check_show_progress(&self) -> Result<(), CoordinatorQueryCompilerError> {
         self.scope
-            .connector_context
+            .access
+            .connector_context()
             .original_operation_control()
             .check_active()
             .map_err(|error| show_connector_error(error.into()))
@@ -550,7 +551,7 @@ impl CoordinatorSystemTableFacts {
                 .iter()
                 .any(|name| name == schema)
         } else {
-            self.schema_exists(catalog, schema, &self.scope.connector_context)
+            self.schema_exists(catalog, schema, self.scope.access.connector_context())
                 .await
                 .map_err(show_connector_error)?
         };
@@ -666,7 +667,8 @@ impl ShowRowsBuilder {
         let layout = std::alloc::Layout::array::<[ShowCell; 6]>(count).map_err(|_| overflow())?;
         let bytes = source
             .scope
-            .capacity
+            .access
+            .capacity()
             .try_window_alias()
             .and_then(|window| {
                 window

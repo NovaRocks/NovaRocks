@@ -19,8 +19,10 @@
 //! runs only on the caller's existing serialized capture path.
 
 use super::*;
-use crate::catalog_application::query_bindings::{MemoizedQueryRelation, QueryRelationRequestKey};
+use crate::catalog_application::query_bindings::MemoizedQueryRelation;
 use crate::catalog_application::query_catalog::relation::ConnectorQueryRelationMaterialization;
+use novarocks_query::preparation::bindings::CatalogBindings;
+use novarocks_query::preparation::bindings::QueryRelationRequestKey;
 use novarocks_sql::compiler::{
     CatalogLookupTarget, CatalogRelationFact, CatalogRelationNeed, SqlCompileError,
 };
@@ -116,6 +118,7 @@ impl CatalogServiceMaterializer<'_> {
             use crate::mv::domain::view_read::{observe_mv_storage_candidate, optional_read};
             let previous = self
                 .bindings
+                .mv
                 .mv_view_reads
                 .lock()
                 .await
@@ -126,6 +129,7 @@ impl CatalogServiceMaterializer<'_> {
             } else {
                 let retained = self
                     .bindings
+                    .mv
                     .retained_mv_views
                     .lock()
                     .await
@@ -171,6 +175,7 @@ impl CatalogServiceMaterializer<'_> {
                     Some(_) | None => None,
                 };
                 self.bindings
+                    .mv
                     .mv_view_reads
                     .lock()
                     .await
@@ -390,12 +395,7 @@ impl CatalogServiceMaterializer<'_> {
         &self,
         key: &QueryRelationRequestKey,
     ) -> Option<CatalogResolutionResult<MemoizedQueryRelation>> {
-        self.bindings
-            .relations
-            .lock()
-            .expect("statement relation memo lock")
-            .get(key)
-            .cloned()
+        self.bindings.catalog.lookup(key)
     }
 
     fn retain_relation_observation(
@@ -451,17 +451,7 @@ impl CatalogServiceMaterializer<'_> {
             .err()
             .is_none_or(CatalogResolutionError::is_object_outcome)
         {
-            let mut entries = self
-                .bindings
-                .relations
-                .lock()
-                .expect("statement relation memo lock");
-            if entries.contains_key(&key) {
-                return Err(CatalogResolutionError::failed(
-                    "serialized relation source attempted another observation of a completed request",
-                ));
-            }
-            entries.insert(key, memo.clone());
+            self.bindings.catalog.remember(key, memo.clone())?;
         }
         self.relation_answer_typed(need, memo)
     }

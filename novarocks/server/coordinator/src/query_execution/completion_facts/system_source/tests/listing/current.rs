@@ -37,7 +37,7 @@ async fn borrow_current(
         table,
         resolution: ConnectorTableResolution::StrictBaseTable,
         selector: ConnectorTableObjectSelector::Current,
-        context: source.scope.connector_context.clone(),
+        context: source.scope.access.connector_context().clone(),
     };
     source.install(Box::pin(async move {
         let capture = crate::mv::domain::staged_create::new_current_metadata_capture();
@@ -203,8 +203,8 @@ async fn inventory_row(
             SystemTableKeyValues::Values([key.to_owned()].into_iter().collect()),
         );
     }
-    let window = source.scope.capacity.try_window_alias().unwrap();
-    let catalogs = MetadataNames::copy(&window, &source.scope.connector_context, || {
+    let window = source.scope.access.capacity().try_window_alias().unwrap();
+    let catalogs = MetadataNames::copy(&window, source.scope.access.connector_context(), || {
         std::iter::once("ice")
     })?;
     let inventory = LakeMvInventory {
@@ -247,7 +247,9 @@ async fn inventory_uses_its_fixed_publication_even_after_the_same_view_advances(
     advanced.publication_revision = Some(DocumentRevision::from_canonical_bytes(b"publication-12"));
     source
         .scope
-        .bindings
+        .access
+        .bindings()
+        .mv
         .mv_inventory_reads
         .lock()
         .await
@@ -260,7 +262,14 @@ async fn inventory_uses_its_fixed_publication_even_after_the_same_view_advances(
         assert_eq!(row.qualified_freshness, Some("STALE"));
     }
     {
-        let cache = source.scope.bindings.mv_inventory_reads.lock().await;
+        let cache = source
+            .scope
+            .access
+            .bindings()
+            .mv
+            .mv_inventory_reads
+            .lock()
+            .await;
         let entry = &cache[&identity];
         assert_eq!(entry.for_row(&advanced), None);
         assert!(matches!(
@@ -313,8 +322,15 @@ async fn inventory_classifies_missing_or_rejected_definitions_and_broken_history
             "sales",
             connector.view_name(),
         );
-        let decision =
-            source.scope.bindings.mv_inventory_reads.lock().await[&key].for_row(&connector.current);
+        let decision = source
+            .scope
+            .access
+            .bindings()
+            .mv
+            .mv_inventory_reads
+            .lock()
+            .await[&key]
+            .for_row(&connector.current);
         assert_eq!(decision, Some(MvReadFreshness::Ineligible(reason)));
         drop(source);
         fixture.finish().await;
@@ -421,9 +437,9 @@ async fn inventory_keeps_native_record_damage_and_provider_errors_when_freshness
 
 #[tokio::test]
 async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_preserves_control() {
-    use crate::catalog_application::query_bindings::QueryRelationRequestKey;
     use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
+    use novarocks_query::preparation::bindings::QueryRelationRequestKey;
     use novarocks_sql::analyze_error::AnalyzeError;
     use novarocks_sql::compiler::{CatalogLookupTarget, fixtures};
     use novarocks_sql::planning::catalog::TableLookupMode;
@@ -443,7 +459,9 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
     let inject = |error: SqlCompileError| {
         source
             .scope
-            .bindings
+            .access
+            .bindings()
+            .catalog
             .relations
             .lock()
             .unwrap()
@@ -466,7 +484,9 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
         assert!(
             source
                 .scope
-                .bindings
+                .access
+                .bindings()
+                .mv
                 .mv_inventory_reads
                 .lock()
                 .await
@@ -487,7 +507,15 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
             .unwrap();
         assert_eq!(sql_error(failure), SqlCompileError::from(control));
     }
-    source.scope.bindings.relations.lock().unwrap().remove(&key);
+    source
+        .scope
+        .access
+        .bindings()
+        .catalog
+        .relations
+        .lock()
+        .unwrap()
+        .remove(&key);
     let row = inventory_row(&source, connector.view_name(), true, false)
         .await
         .unwrap();

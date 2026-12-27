@@ -216,7 +216,7 @@ async fn broad_listing_charges_fe_names_until_the_original_observation_retires()
     let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
     let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
     let source = fixture.source();
-    let context = &source.scope.connector_context;
+    let context = source.scope.access.connector_context();
     let window = fixture.window.as_ref().unwrap().retain_alias();
     let schema_bytes = (2 * size_of::<String>() + "a".len() + "b".len()) as u64;
     let table_bytes = (size_of::<String>() + "existing_table".len()) as u64;
@@ -248,7 +248,7 @@ async fn cancelled_listing_borrow_and_close_retain_the_original_raw_outcome() {
         let fixture = Fixture::new(&connector, class).await;
         let source = fixture.source();
         let mut borrowed =
-            Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+            Box::pin(source.view_names("catalog", "db", source.scope.access.connector_context()));
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
         assert_eq!(connector.calls(), ["views-start"]);
         drop(borrowed);
@@ -288,7 +288,7 @@ async fn same_poll_root_stop_does_not_reclassify_the_raw_listing_error() {
     connector.stop_inside_view_poll(fixture.root.statement.clone());
     let source = fixture.source();
     let mut borrowed =
-        Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+        Box::pin(source.view_names("catalog", "db", source.scope.access.connector_context()));
     assert!(futures::poll!(borrowed.as_mut()).is_pending());
     drop(borrowed);
     gate.notify_one();
@@ -332,7 +332,7 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
     }
     let error = tokio::time::timeout(
         Duration::from_secs(5),
-        source.view_names("catalog", "db", &source.scope.connector_context),
+        source.view_names("catalog", "db", source.scope.access.connector_context()),
     )
     .await
     .unwrap()
@@ -412,7 +412,7 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
         .await;
         let source = fixture.source();
         let mut borrowed =
-            Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+            Box::pin(source.view_names("catalog", "db", source.scope.access.connector_context()));
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
         drop(borrowed);
         let deadline = fixture
@@ -456,8 +456,11 @@ async fn stabilized_listing_errors_keep_their_original_cause_after_a_late_root_s
             connector.hold_views(gate.clone());
             let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
             let source = fixture.source();
-            let mut borrowed =
-                Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+            let mut borrowed = Box::pin(source.view_names(
+                "catalog",
+                "db",
+                source.scope.access.connector_context(),
+            ));
             assert!(futures::poll!(borrowed.as_mut()).is_pending());
             drop(borrowed);
             gate.notify_one();
@@ -487,7 +490,7 @@ async fn original_listing_port_keeps_each_connector_error_fact_and_detail() {
         let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
         let source = fixture.source();
         let error = source
-            .view_names("catalog", "db", &source.scope.connector_context)
+            .view_names("catalog", "db", source.scope.access.connector_context())
             .await
             .unwrap_err();
         let SystemTableError::Connector(error) = error else {

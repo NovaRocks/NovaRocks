@@ -27,15 +27,15 @@ use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
-use crate::catalog_application::query_bindings::{
-    QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey, QueryTableBindingStore,
-    QueryWriteTargetAdmission,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteLayoutPreference, ConnectorWriteTargetPlan,
 };
 use novarocks_connector_types::ConnectorWriteInputShape;
+use novarocks_query::preparation::bindings::{
+    QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey, QueryWriteTargetAdmission,
+};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::dml::{
     DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget, DmlWriteTargetField,
@@ -145,7 +145,7 @@ pub(crate) fn admit_session_connector_write_target(
 
 fn admitted_write_target(
     binding: &QueryTableBinding,
-) -> Result<&crate::catalog_application::query_bindings::QueryWriteTargetAdmission, String> {
+) -> Result<&novarocks_query::preparation::bindings::QueryWriteTargetAdmission, String> {
     binding
         .write_target_admission
         .as_ref()

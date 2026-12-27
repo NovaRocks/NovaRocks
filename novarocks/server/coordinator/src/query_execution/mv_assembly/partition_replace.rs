@@ -39,11 +39,9 @@ use super::query_local_bindings::target_partition_replacement_selection;
 use super::refresh_preparation::async_facts::PreparationError;
 use super::refresh_preparation::captured_sources::CapturedRefreshSource;
 use super::refresh_preparation::io_gate::MvRefreshPreparationIo;
-use crate::catalog_application::{
-    query_bindings::{QueryFrozenReadInput, QueryTableBindingKey, QueryTableBindingStore},
-    query_catalog::connector_table_materialization_from_metadata,
-    query_materializer::connector_query_binding_from_materialization,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
+use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::model::{AffectedTargetPartitions, MvPartitionValue};
 use crate::mv::domain::partition::mapping::{
@@ -51,6 +49,7 @@ use crate::mv::domain::partition::mapping::{
 };
 use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
 use crate::mv::domain::storage_observation::observe_source_schema;
+use novarocks_query::preparation::bindings::{QueryFrozenReadInput, QueryTableBindingKey};
 
 pub(crate) struct PreparedPartitionReplacement {
     pub(crate) affected: AffectedTargetPartitions,

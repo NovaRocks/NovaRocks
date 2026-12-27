@@ -17,11 +17,14 @@
 
 //! Immutable completed-plan and attempt handoff contracts.
 
+mod access;
+pub mod bindings;
 mod description;
 mod fact_source;
 mod final_plan;
 mod runtime_access;
 
+pub use access::{CompilationAccess, ConnectorCreatorMode};
 pub use description::*;
 pub use fact_source::*;
 pub use final_plan::*;

@@ -31,9 +31,7 @@ use novarocks_sql::compiler::{
 };
 use novarocks_sql_parser::{ast, build};
 
-use crate::catalog_application::query_bindings::{
-    QueryTableBindingAdmission, QueryTableBindingKey, QueryTableBindingStore,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
 use crate::catalog_application::query_materializer::{
     QueryLocalTableOverlay, connector_query_binding_from_materialization,
@@ -47,6 +45,7 @@ use crate::query_execution::completion_facts::{
 };
 use crate::query_execution::connector_read_facts;
 use crate::query_execution::kernels::DmlExecutionKernel;
+use novarocks_query::preparation::bindings::{QueryTableBindingAdmission, QueryTableBindingKey};
 
 pub(crate) enum DeletePath {
     Empty,

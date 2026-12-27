@@ -184,7 +184,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
             "a system producer never acquires external scan access"
         );
         assert_eq!(completion.system_table_needs().len(), 1);
-        let bindings = &source.scope.bindings;
+        let bindings = source.scope.access.bindings();
         bindings.require_catalog_observation_allowed().unwrap();
         let facts = tokio::time::timeout(
             Duration::from_secs(5),

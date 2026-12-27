@@ -19,10 +19,9 @@
 //! installed catalog application and control owners. Only Connector I/O is doubled.
 
 use super::*;
-use crate::catalog_application::{
-    CatalogRuntimeProjection, query_bindings::QueryTableBindingKey,
-    query_catalog::QueryCatalogService, query_materializer::OriginalCatalogLookup,
-};
+use crate::catalog_application::CatalogRuntimeProjection;
+use crate::catalog_application::query_catalog::QueryCatalogService;
+use crate::catalog_application::query_materializer::OriginalCatalogLookup;
 use novarocks_catalog::{
     CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
     CatalogApplicationService, CatalogConfigurationAdmission, CatalogDesiredStateEntry,
@@ -39,6 +38,7 @@ use novarocks_connector_types::{
     CatalogProperties, ConnectorControlRuntimeId, ConnectorName, LocalConnectorBinding,
     LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
+use novarocks_query::preparation::bindings::QueryTableBindingKey;
 use novarocks_sql::{
     compiler::{
         CatalogRelationFact, CatalogRelationOutcome, SqlCapturedCatalogPreparation,
