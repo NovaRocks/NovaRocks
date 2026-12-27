@@ -130,7 +130,7 @@ pub struct S3WriteEvent {
     pub xml_code: Option<String>,
     pub upstream_response_complete: bool,
     pub downstream_response_dropped: bool,
-    /// Exact S3 locations from a path-style DeleteObjects body.
+    /// Exact warehouse locations from path-style and virtual-host DeleteObjects.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub delete_objects: Vec<String>,
     pub refused_before_forwarding: bool,
@@ -700,14 +700,19 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
         .request(parts.method, url)
         .headers(parts.headers);
     let payload = Arc::new(Mutex::new((0_u64, Sha256::new())));
-    if operation == S3Operation::DeleteObjects && shared.oss_bucket.is_none() {
-        // S3 DeleteObjects carries at most 1,000 keys of 1,024 bytes each.
+    if operation == S3Operation::DeleteObjects {
+        // The connector sends at most 1,000 keys of 1,024 bytes each.
         // Allow XML entity expansion and per-object tags in this fixture.
         let bytes = axum::body::to_bytes(Body::new(incoming), 1000 * (6 * 1024 + 128))
             .await
             .map_err(|_| transport_error())?;
         let event = recorded.event.as_mut().expect("S3 request event is owned");
+        // observed_path has already bound virtual-host OSS requests to their
+        // signed bucket. Only the event path is normalized.
         let bucket = event.object_path.trim_matches('/');
+        if bucket.is_empty() || bucket.contains('/') {
+            return Err(transport_error());
+        }
         let xml = std::str::from_utf8(&bytes).map_err(|_| transport_error())?;
         for item in xml.split("<Key>").skip(1) {
             let (key, _) = item.split_once("</Key>").ok_or_else(transport_error)?;
@@ -941,6 +946,34 @@ mod tests {
         event.object_path = "/bucket/path/region%253Dwest/object.parquet".into();
         assert!(!event.requested_get_for(location));
         assert!(event.requested_get_for("s3://bucket/path/region%3Dwest/object.parquet"));
+    }
+
+    #[test]
+    fn intercepts_the_signed_virtual_host_delete_without_reaching_oss() {
+        let host = "127.0.0.1";
+        let mut proxy = S3WriteFault::bind(
+            Url::parse("http://127.0.0.1").unwrap(),
+            Some("bucket".to_owned()),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        proxy
+            .deny_delete_batch(["s3://bucket/a".into(), "s3://bucket/b".into()].into())
+            .unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .proxy(reqwest::Proxy::http(proxy.endpoint()).unwrap())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let response=client.post(format!("http://{host}/?delete"))
+            .body("<Delete><Quiet>false</Quiet><Object><Key>a</Key></Object><Object><Key>b</Key></Object></Delete>")
+            .send().unwrap();
+        assert_eq!(response.status(), 403);
+        let events = proxy.shutdown().unwrap().events;
+        assert_eq!(events.len(), 1);
+        assert!(events[0].refused_before_forwarding && !events[0].upstream_response_complete);
+        assert_eq!(events[0].object_path, "/bucket/");
+        assert_eq!(events[0].delete_objects, ["s3://bucket/a", "s3://bucket/b"]);
     }
 
     #[test]

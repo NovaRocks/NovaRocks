@@ -176,6 +176,77 @@ impl OssWarehouse {
         Ok(Some(fs::read(file)?))
     }
 
+    fn observe(&self, action: &str, location: &str) -> Result<serde_json::Value> {
+        self.check_location(location)?;
+        let mut command = self.command()?;
+        command.args([action, "--uri", location]);
+        let output = run_managed_command_until(command, self.deadline)?;
+        ensure!(
+            output.status.success(),
+            "private OSS {action} failed: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        ensure!(result["ok"] == true, "missing OSS {action} acknowledgement");
+        Ok(result)
+    }
+
+    pub fn exists(&self, location: &str) -> Result<bool> {
+        self.observe("stat", location)?["exists"]
+            .as_bool()
+            .context("missing OSS existence fact")
+    }
+
+    pub fn delete(&self, location: &str) -> Result<()> {
+        ensure!(
+            !location.ends_with('/') && self.exists(location)?,
+            "fixture deletion requires an existing object"
+        );
+        self.observe("delete", location)?;
+        Ok(())
+    }
+
+    pub fn table_files(&self, table_location: &str) -> Result<std::collections::BTreeSet<String>> {
+        self.list_table_files(table_location, false)
+    }
+
+    pub fn metadata_files(
+        &self,
+        table_location: &str,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        self.list_table_files(table_location, true)
+    }
+
+    fn list_table_files(
+        &self,
+        table_location: &str,
+        metadata_only: bool,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let table = table_location.trim_end_matches('/');
+        self.check_location(table)?;
+        let prefix = if metadata_only {
+            format!("{table}/metadata/")
+        } else {
+            format!("{table}/")
+        };
+        // The scoped SDK command follows all continuation tokens, including empty pages.
+        let listing = self.observe("list", &prefix)?;
+        let mut files = std::collections::BTreeSet::new();
+        for item in listing["objects"]
+            .as_array()
+            .context("missing OSS object list")?
+        {
+            let uri = item["uri"].as_str().context("missing OSS object URI")?;
+            let relative = uri
+                .strip_prefix(&prefix)
+                .context("OSS returned an object outside the requested prefix")?;
+            if !metadata_only || (!relative.contains('/') && relative.ends_with(".metadata.json")) {
+                files.insert(uri.into());
+            }
+        }
+        Ok(files)
+    }
+
     pub fn cleanup(&self) -> Result<()> {
         let (parent, _) = self
             .warehouse

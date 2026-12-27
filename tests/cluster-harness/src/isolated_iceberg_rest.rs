@@ -156,6 +156,18 @@ impl FixtureObjectStore {
         &self,
         table_location: &str,
     ) -> Result<std::collections::BTreeSet<String>> {
+        self.list_table_files(table_location, true)
+    }
+
+    pub fn table_files(&self, table_location: &str) -> Result<std::collections::BTreeSet<String>> {
+        self.list_table_files(table_location, false)
+    }
+
+    fn list_table_files(
+        &self,
+        table_location: &str,
+        metadata_only: bool,
+    ) -> Result<std::collections::BTreeSet<String>> {
         let location = table_location.trim_end_matches('/');
         let (bucket, table) = location
             .strip_prefix("s3://")
@@ -170,7 +182,11 @@ impl FixtureObjectStore {
                     .starts_with(&format!("{}/", warehouse.trim_end_matches('/')))),
             "metadata listing requires a table within the private warehouse"
         );
-        let prefix = format!("{table}/metadata/");
+        let prefix = if metadata_only {
+            format!("{table}/metadata/")
+        } else {
+            format!("{table}/")
+        };
         let bucket_uri = format!("s3://{bucket}/");
         let mut files = std::collections::BTreeSet::new();
         let mut continuation = String::new();
@@ -192,10 +208,9 @@ impl FixtureObjectStore {
                     "Key",
                 )?;
                 let key = percent_encoding::percent_decode_str(&key).decode_utf8()?;
-                if key
-                    .strip_prefix(&prefix)
-                    .is_some_and(|name| !name.contains('/') && name.ends_with(".metadata.json"))
-                {
+                if key.strip_prefix(&prefix).is_some_and(|name| {
+                    !metadata_only || (!name.contains('/') && name.ends_with(".metadata.json"))
+                }) {
                     files.insert(format!("{bucket_uri}{key}"));
                 }
             }
