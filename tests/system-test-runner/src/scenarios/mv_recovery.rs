@@ -2953,10 +2953,7 @@ impl Scenario for MvContentRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(match self.mode {
-                ContentRecoveryMode::Restart => ScenarioFixture::PrivateMvRest,
-                ContentRecoveryMode::Budget => ScenarioFixture::PrivateRest,
-            })
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2976,14 +2973,7 @@ impl Scenario for MvContentRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = match self.mode {
-            ContentRecoveryMode::Restart => {
-                ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?
-            }
-            ContentRecoveryMode::Budget => {
-                ManagedMvRestFixture::start_unbound(scenario_root, deadline)?
-            }
-        };
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
         let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
@@ -6694,6 +6684,11 @@ mod control_plan_tests {
         for declaration in [
             MvCurrentDependencyRecheck::default().declaration(),
             MvContentRefresh::default().declaration(),
+            MvContentRefresh {
+                mode: ContentRecoveryMode::Budget,
+                ..Default::default()
+            }
+            .declaration(),
             MvStagedPublishedRecovery::default().declaration(),
         ] {
             assert!(matches!(
@@ -6705,14 +6700,6 @@ mod control_plan_tests {
                 input.name == "NOVA_ENV_OBJECT_STORE_CONFIG" && input.kind == "file-content"
             }));
         }
-        let budget = MvContentRefresh {
-            mode: ContentRecoveryMode::Budget,
-            ..Default::default()
-        };
-        assert!(matches!(
-            budget.declaration().fixture,
-            ScenarioFixture::PrivateRest
-        ));
     }
 
     struct PlanInputs {
