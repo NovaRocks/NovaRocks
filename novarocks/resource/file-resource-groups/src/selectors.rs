@@ -45,6 +45,7 @@ pub struct Selector {
     pub variables: BTreeMap<String, VariableSource>,
     /// The target group from its root down.
     pub target: Vec<Target>,
+    capture_fields: [bool; PatternField::ALL.len()],
 }
 
 #[derive(Debug)]
@@ -64,7 +65,7 @@ pub enum PatternField {
 }
 
 impl PatternField {
-    const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::User,
         Self::OriginalUser,
         Self::AuthenticatedUser,
@@ -140,6 +141,10 @@ pub struct Range<T> {
 }
 
 impl Selector {
+    pub(crate) fn needs_capture(&self, field: PatternField) -> bool {
+        self.capture_fields[field as usize]
+    }
+
     pub fn pattern(&self, field: PatternField) -> Option<&JavaPattern> {
         match field {
             PatternField::User => &self.user,
@@ -175,6 +180,7 @@ pub(crate) fn read(
         resource_estimates: resource_estimates(&mut fields)?,
         variables: BTreeMap::new(),
         target: Vec::new(),
+        capture_fields: [false; PatternField::ALL.len()],
     };
     let target = fields.required_text("group")?;
     fields.finish()?;
@@ -190,11 +196,14 @@ pub(crate) fn read(
             None => {
                 return Err(fields.error("group", format!("Variable {name} is not defined")));
             }
-            Some(VariableSource::Capture { field, group }) => selector
-                .pattern(*field)
-                .expect("the condition defined this variable")
-                .check_capture(*group)
-                .map_err(|error| fields.error(field.name(), error.to_string()))?,
+            Some(VariableSource::Capture { field, group }) => {
+                selector
+                    .pattern(*field)
+                    .expect("the condition defined this variable")
+                    .check_capture(*group)
+                    .map_err(|error| fields.error(field.name(), error.to_string()))?;
+                selector.capture_fields[*field as usize] = true;
+            }
             Some(VariableSource::User | VariableSource::Source) => {}
         }
     }

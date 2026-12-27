@@ -17,7 +17,11 @@
 
 //! Every sample keeps the decision and the values that Trino 484 gives it.
 
+use crate::{accepted, fixtures::request, group};
+use novarocks_resource_group_types::{ClientTags, SelectionCriteria};
+use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 
 use novarocks_file_resource_groups::{
     ContentError, FileConfiguration, GroupTemplate, PatternField, QueryType, QueryTypeCondition,
@@ -289,4 +293,106 @@ fn mistakes_in_the_documented_example_are_located() {
         assert_eq!(error.path.as_deref(), Some(path), "{to}: {error}");
         assert!(error.reason.contains(reason), "{to}: {error}");
     }
+}
+
+fn example() -> Value {
+    serde_json::from_str(&read("resource-groups-example.json")).unwrap()
+}
+
+#[test]
+fn ordered_example_uses_the_first_complete_match() {
+    let mut document = example();
+    let config = Arc::new(accepted(&document));
+    let mut tags = ClientTags::from(["hipri".into(), "finance".into()]);
+    let selection = config.select(request(&tags)).unwrap().unwrap();
+    assert_eq!(
+        selection.path(),
+        ["global", "adhoc", "bi-bi.v2", "alice.smith"]
+    );
+    tags.shift_remove("hipri");
+    assert_eq!(
+        config.select(request(&tags)).unwrap().unwrap().path(),
+        ["global", "adhoc", "other", "alice.smith"]
+    );
+    document["selectors"].as_array_mut().unwrap().pop();
+    assert!(
+        Arc::new(accepted(&document))
+            .select(request(&tags))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn each_identity_and_any_matching_group_can_select_admin() {
+    let mut document = example();
+    let original = Arc::new(accepted(&document));
+    let tags = ClientTags::from(["hipri".into(), "finance".into()]);
+    let groups = ["staff".to_owned(), "admin".to_owned()];
+    for index in 0..4 {
+        let name = format!("rule{index}");
+        document["rootGroups"]
+            .as_array_mut()
+            .unwrap()
+            .push(group(&name, json!({})));
+        document["selectors"][index]["group"] = json!(name);
+    }
+    let distinct = Arc::new(accepted(&document));
+    for index in 0..4 {
+        let input = || {
+            let mut input = request(&tags);
+            match index {
+                0 => input.user = "bob",
+                1 => input.original_user = "bob",
+                2 => input.authenticated_user = Some("bob"),
+                _ => input.groups = &groups,
+            }
+            input
+        };
+        assert_eq!(original.select(input()).unwrap().unwrap().path(), ["admin"]);
+        assert_eq!(
+            distinct.select(input()).unwrap().unwrap().path(),
+            [format!("rule{index}")]
+        );
+    }
+}
+
+#[test]
+fn pipeline_dispatch_keeps_the_query_type_spelling() {
+    let tags = ClientTags::new();
+    for (spelling, expected) in [
+        ("data_definition", vec!["global", "data_definition"]),
+        ("DATA_DEFıNITION", vec!["global", "data_definition"]),
+        (
+            "DATA_DEﬁNITION",
+            vec!["global", "pipeline", "pipeline_alice"],
+        ),
+    ] {
+        let mut document = example();
+        document["selectors"][4]["queryType"] = json!(spelling);
+        let config = Arc::new(accepted(&document));
+        let input = SelectionCriteria {
+            user: "alice",
+            original_user: "alice",
+            authenticated_user: Some("alice"),
+            source: Some("pipeline"),
+            query_type: Some(QueryType::DataDefinition),
+            query_text: "SET SESSION query_priority = 7",
+            ..request(&tags)
+        };
+        assert_eq!(config.select(input).unwrap().unwrap().path(), expected);
+    }
+}
+
+#[test]
+fn captures_from_two_fields_keep_their_own_group_numbers() {
+    let config = Arc::new(load("resource_groups_config_extract_variable.json").unwrap());
+    let tags = ClientTags::new();
+    let input = SelectionCriteria {
+        user: "someuser@presto.io",
+        source: Some("scheduler.us_east.12"),
+        ..request(&tags)
+    };
+    let selection = config.select(input).unwrap().unwrap();
+    assert_eq!(selection.path(), ["global", "presto:us_east:12"]);
 }

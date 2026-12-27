@@ -24,6 +24,7 @@
 // Design: ADR-0395 (docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)
 mod fields;
 mod groups;
+mod selection;
 mod selectors;
 
 use std::fmt;
@@ -32,6 +33,7 @@ use novarocks_config_value::DurationValue;
 
 pub use groups::{GroupId, GroupTemplate, SchedulingPolicy, Segment, SegmentPart, SoftMemoryLimit};
 pub use novarocks_resource_group_types::QueryType;
+pub use selection::{ExpansionError, FileSelection};
 pub use selectors::{
     PatternField, QueryTypeCondition, Range, ResourceEstimates, Selector, Target, VariableSource,
 };
