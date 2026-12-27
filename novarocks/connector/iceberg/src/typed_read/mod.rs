@@ -102,13 +102,13 @@ pub use split::{
     IcebergDeleteFileParams, IcebergFileFormat, IcebergSplit, IcebergSplitParams,
     IcebergSplitWeightParameters, ParquetFileDecryptionData, iceberg_split_weight,
 };
-pub(crate) use split_enumerator::SplitCutter;
 pub use split_enumerator::{
     DEFAULT_TARGET_SPLIT_SIZE_BYTES, IcebergChangeWindowEndpoints,
     IcebergChangeWindowSplitEnumerator, IcebergDeleteFileFacts, IcebergPlannedDataFile,
     IcebergSplitEnumerator, IcebergSplitEnumeratorOptions, READ_SPLIT_TARGET_SIZE_PROPERTY,
     plan_change_window_splits,
 };
+pub(crate) use split_enumerator::{SplitCutter, WindowFile, WindowFiles};
 pub(crate) use system_page_source::metadata_temporal_declaration;
 pub use system_page_source::{
     IcebergSystemPageSource, IcebergSystemTableProvider, bounds_row_type, derived_row_type_json,

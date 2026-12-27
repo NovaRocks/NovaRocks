@@ -767,6 +767,7 @@ impl WindowFile {
     pub(crate) fn project(
         change: FileChange<'_, IcebergPlannedDataFile>,
         partition_types: &BTreeMap<i32, Type>,
+        deletes: &mut crate::delete_semantics::WindowDeletes,
     ) -> Result<Self, ConnectorError> {
         let (file, change) = match change {
             FileChange::Added(file) => (file, WindowChange::Added),
@@ -774,7 +775,7 @@ impl WindowFile {
             FileChange::Visibility { from, to } => (
                 to,
                 WindowChange::Visibility(IcebergSplitDeletes::Planned(
-                    from.read_file.deletes.clone(),
+                    deletes.project(&from.read_file.deletes),
                 )),
             ),
         };
@@ -811,7 +812,7 @@ impl WindowFile {
             partition: encode_partition_data_json(partition_type, data)?,
             sequence: data.data_sequence_number,
             first_row: data.first_row_id,
-            deletes: IcebergSplitDeletes::Planned(data.deletes.clone()),
+            deletes: IcebergSplitDeletes::Planned(deletes.project(&data.deletes)),
             change,
         })
     }
@@ -875,22 +876,99 @@ pub fn plan_change_window_splits(
         }
     }
     let mut files = Vec::new();
+    let mut deletes = crate::delete_semantics::WindowDeletes::default();
     compare_window_files(
         endpoints.from_visible,
         endpoints.to_visible,
         |f| &f.read_file,
         || Ok(()),
         |change| {
-            files.push(WindowFile::project(change, partition_types)?);
+            files.push(WindowFile::project(change, partition_types, &mut deletes)?);
             Ok(())
         },
     )?;
-    IcebergChangeWindowSplitEnumerator::open(files.into(), options)
+    IcebergChangeWindowSplitEnumerator::open(
+        Arc::new(WindowFiles {
+            files,
+            specs: Default::default(),
+            _backing: None,
+        }),
+        options,
+    )
+}
+
+/// The charge travels with the last cursor or prepared receipt, independently
+/// of the original metadata work and of all subsequent execution attempts.
+pub(crate) struct WindowFiles {
+    files: Vec<WindowFile>,
+    pub(crate) specs: [Box<[i32]>; 2],
+    _backing: Option<Box<dyn novarocks_connector_api::connector::ConnectorMetadataBacking>>,
+}
+
+impl std::fmt::Debug for WindowFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowFiles")
+            .field("count", &self.files.len())
+            .finish()
+    }
+}
+
+impl WindowFiles {
+    pub(crate) fn freeze(
+        mut files: Vec<WindowFile>,
+        specs: [&[i32]; 2],
+        deletes: crate::delete_semantics::WindowDeletes,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<Arc<Self>, ConnectorError> {
+        let delete_bytes = deletes.retained_bytes();
+        let retention: Option<
+            Arc<dyn novarocks_connector_api::connector::ConnectorMetadataBacking>,
+        > = if delete_bytes > 0 {
+            context
+                .reserve_metadata_backing(delete_bytes as u64)?
+                .map(Arc::from)
+        } else {
+            None
+        };
+        let mut bytes = size_of::<Self>()
+            + files.capacity() * size_of::<WindowFile>()
+            + specs
+                .iter()
+                .map(|ids| std::mem::size_of_val(*ids))
+                .sum::<usize>();
+        for file in &mut files {
+            context.check_active()?;
+            if let Some(retention) = &retention {
+                if let IcebergSplitDeletes::Planned(view) = &mut file.deletes {
+                    view.retain_window_storage(retention.clone());
+                }
+                if let WindowChange::Visibility(IcebergSplitDeletes::Planned(view)) =
+                    &mut file.change
+                {
+                    view.retain_window_storage(retention.clone());
+                }
+            }
+            bytes += file.path.capacity()
+                + file.partition.capacity()
+                + file.offsets.capacity() * size_of::<i64>();
+        }
+        let backing = context.reserve_metadata_backing(bytes as u64)?;
+        Ok(Arc::new(Self {
+            files,
+            specs: specs.map(Box::from),
+            _backing: backing,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paths(&self) -> Vec<&str> {
+        self.files.iter().map(|file| file.path.as_str()).collect()
+    }
 }
 
 #[derive(Debug)]
 struct WindowCursor {
-    files: Arc<[WindowFile]>,
+    window: Arc<WindowFiles>,
     next: usize,
     current: Option<(FileRangeCursor, String)>,
     weights: IcebergSplitWeightParameters,
@@ -909,7 +987,7 @@ impl IcebergChangeWindowSplitEnumerator {
     }
 
     pub(crate) fn open(
-        files: Arc<[WindowFile]>,
+        files: Arc<WindowFiles>,
         options: IcebergSplitEnumeratorOptions,
     ) -> Result<Self, ConnectorError> {
         let weights = IcebergSplitWeightParameters::try_new(
@@ -919,8 +997,8 @@ impl IcebergChangeWindowSplitEnumerator {
             options.minimum_assigned_split_weight,
         )?;
         Ok(Self {
-            cursor: (!files.is_empty()).then_some(WindowCursor {
-                files,
+            cursor: (!files.files.is_empty()).then_some(WindowCursor {
+                window: files,
                 next: 0,
                 current: None,
                 weights,
@@ -949,7 +1027,7 @@ impl ConnectorSplitEnumerator for IcebergChangeWindowSplitEnumerator {
         let mut produced = Vec::new();
         let target = i64::try_from(cursor.weights.target_split_size).unwrap_or(i64::MAX);
         while produced.len() < max_size {
-            let file = &cursor.files[cursor.next];
+            let file = &cursor.window.files[cursor.next];
             let (ranges, affinity) = cursor.current.get_or_insert_with(|| {
                 (
                     FileRangeCursor::new(&file.offsets, file.size),
@@ -963,7 +1041,7 @@ impl ConnectorSplitEnumerator for IcebergChangeWindowSplitEnumerator {
             if ranges.is_finished() {
                 cursor.current = None;
                 cursor.next += 1;
-                if cursor.next == cursor.files.len() {
+                if cursor.next == cursor.window.files.len() {
                     self.cursor = None;
                     break;
                 }

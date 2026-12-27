@@ -38,6 +38,7 @@ pub(crate) use canonical_json::{
 pub use facts::*;
 pub use metrics::*;
 pub use partition_codec::*;
+pub(crate) use set_view::window::WindowDeletes;
 pub use set_view::*;
 
 /// Stable categories that the connector boundary maps to its own error contract.

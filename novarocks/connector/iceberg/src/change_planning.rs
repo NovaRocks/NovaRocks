@@ -186,17 +186,18 @@ pub(crate) fn finish_change_window(
     to: &[IcebergReadFile],
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
-    analyze_change_window(metadata, from, to, context, |_| Ok(()))
+    analyze_change_window(metadata, from, to, |file| file, context, |_| Ok(()))
 }
 
 /// Publish file decisions to the same consumer that freezes the window.
 /// Exhausting the optional impact budget never ends the comparison.
-pub(crate) fn analyze_change_window<'a>(
+pub(crate) fn analyze_change_window<'a, T>(
     metadata: &TableMetadata,
-    from: &'a [IcebergReadFile],
-    to: &'a [IcebergReadFile],
+    from: &'a [T],
+    to: &'a [T],
+    read: impl Fn(&T) -> &IcebergReadFile,
     context: &ConnectorRequestContext,
-    mut collect: impl FnMut(FileChange<'a, IcebergReadFile>) -> Result<(), ConnectorError>,
+    mut collect: impl FnMut(FileChange<'a, T>) -> Result<(), ConnectorError>,
 ) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
     check_active(context)?;
     let unpartitioned = metadata
@@ -214,7 +215,7 @@ pub(crate) fn analyze_change_window<'a>(
     compare_window_files(
         from,
         to,
-        |f| f,
+        &read,
         || check_active(context),
         |change| {
             has_difference = true;
@@ -223,6 +224,8 @@ pub(crate) fn analyze_change_window<'a>(
                     from: previous,
                     to: file,
                 } => {
+                    let previous = read(previous);
+                    let file = read(file);
                     let path = &file.path;
                     negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
                     file_partition(metadata, file)?;
@@ -244,6 +247,7 @@ pub(crate) fn analyze_change_window<'a>(
                 }
 
                 FileChange::Added(file) => {
+                    let file = read(file);
                     let record_count = required_record_count(file)?;
                     add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
                     collect_partition(
@@ -255,6 +259,7 @@ pub(crate) fn analyze_change_window<'a>(
                 }
 
                 FileChange::Removed(file) => {
+                    let file = read(file);
                     negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
                     let record_count = required_record_count(file)?;
                     add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;

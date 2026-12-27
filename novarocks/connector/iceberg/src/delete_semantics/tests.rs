@@ -854,6 +854,192 @@ fn statistics_change_required_members_not_logical_event_identity() {
     assert_eq!(pruned.cost().field_comparisons, 1);
 }
 
+fn assert_window_view(original: &LoadView, projected: &LoadView) {
+    assert!(Arc::ptr_eq(
+        original.logical().domain(),
+        projected.logical().domain()
+    ));
+    assert_eq!(
+        original.logical().lookup_cost(),
+        projected.logical().lookup_cost()
+    );
+    assert_eq!(
+        original.logical().member_count(),
+        projected.logical().member_count()
+    );
+    assert!(original.logical().same_applications(projected.logical()));
+    assert_eq!(original.decision(), projected.decision());
+    assert_eq!(original.cost(), projected.cost());
+    assert_eq!(
+        original.expanded_descriptor_bytes(17),
+        projected.expanded_descriptor_bytes(17)
+    );
+    assert!(
+        original
+            .members()
+            .map(|m| m.application())
+            .eq(projected.members().map(|m| m.application()))
+    );
+    assert!(projected.logical().data().metrics.fields().is_empty());
+    assert!(
+        projected
+            .logical()
+            .members()
+            .all(|m| m.metrics().fields().is_empty())
+    );
+}
+
+#[test]
+fn window_shares_frozen_suffixes_and_drops_wide_originals() {
+    let measure = |width: i32| {
+        let metrics = |lower| {
+            FileMetrics::new(
+                (1..=width)
+                    .map(|id| (id, long_metrics(lower, lower + 1, Some(0))))
+                    .collect(),
+            )
+        };
+        let index = index(
+            (1..=6)
+                .map(|seq| {
+                    with_metrics(
+                        &equality(&format!("e{seq}"), seq, 0, None),
+                        metrics(if seq % 2 == 0 { 8 } else { 1 }),
+                    )
+                })
+                .collect(),
+        );
+        let load = |path, sequence| {
+            let mut file = data(path, sequence, 0, None);
+            file.metrics = metrics(8);
+            index
+                .for_data(&file)
+                .unwrap()
+                .load_view(StatisticsPolicy::MetadataBudget {
+                    max_candidate_members: 6,
+                    max_field_comparisons: 6,
+                })
+        };
+        let first = load("first", 0);
+        let second = load("second", 3);
+        let original_bucket = Arc::downgrade(first.logical().equality()[0].bucket());
+        let original_delete = Arc::downgrade(first.logical().members().next().unwrap());
+        let mut window = WindowDeletes::default();
+        let a = window.project(&first);
+        let first_bytes = window.retained_bytes();
+        let duplicate = window.project(&first.clone());
+        assert!(std::ptr::eq(a.logical(), duplicate.logical()));
+        assert_eq!(window.retained_bytes(), first_bytes);
+        let b = window.project(&second);
+        assert_window_view(&first, &a);
+        assert_window_view(&second, &b);
+        assert_eq!((a.member_count(), b.member_count()), (3, 2));
+        assert_eq!(b.logical().equality()[0].start(), 3);
+        assert!(Arc::ptr_eq(
+            a.logical().equality()[0].bucket(),
+            b.logical().equality()[0].bucket()
+        ));
+        let bytes = window.retained_bytes();
+        assert_eq!(
+            bytes - first_bytes,
+            size_of::<DeleteSet>()
+                + size_of::<DataFileFact>()
+                + size_of::<BucketView>()
+                + "second".len()
+                + second.cost().retained_exclusion_bytes
+        );
+        drop((first, second, index));
+        assert!(original_bucket.upgrade().is_none());
+        assert!(original_delete.upgrade().is_none());
+        drop(window);
+        assert_eq!(
+            b.members().map(|m| m.address().path()).collect::<Vec<_>>(),
+            ["e4", "e6"]
+        );
+        bytes
+    };
+    assert_eq!(measure(1), measure(256));
+}
+
+#[test]
+fn window_storage_follows_the_last_projected_view_clone() {
+    struct Backing;
+    impl novarocks_connector_api::connector::ConnectorMetadataBacking for Backing {
+        fn try_grow(
+            &mut self,
+            _: u64,
+        ) -> std::result::Result<(), novarocks_connector_types::ConnectorError> {
+            panic!("the frozen window cannot grow")
+        }
+        fn release_destroyed(&mut self, _: u64) {
+            panic!("the frozen window is released as a whole")
+        }
+    }
+
+    let mut original = index(vec![equality("e", 3, 0, None)])
+        .for_data(&data("d", 1, 0, None))
+        .unwrap()
+        .load_view(StatisticsPolicy::Disabled);
+    let prior = Arc::new(Backing);
+    let prior_lifetime = Arc::downgrade(&prior);
+    original.retain_window_storage(prior);
+    let mut projected = WindowDeletes::default().project(&original);
+    drop(original);
+    assert!(prior_lifetime.upgrade().is_none());
+
+    let receipt = Arc::new(Backing);
+    let lifetime = Arc::downgrade(&receipt);
+    projected.retain_window_storage(receipt);
+    let split = projected.clone();
+    drop(projected);
+    assert!(lifetime.upgrade().is_some());
+    drop(split);
+    assert!(lifetime.upgrade().is_none());
+}
+
+#[test]
+fn window_keeps_position_and_vector_applications_under_their_original_domains() {
+    let metrics = FileMetrics::new(BTreeMap::from([(1, long_metrics(1, 2, Some(0)))]));
+    let position = fact(
+        "p",
+        3,
+        partition(1, Some(1)),
+        DeleteKind::Position {
+            exact_target: Some(Arc::from("d")),
+        },
+    );
+    let mut window = WindowDeletes::default();
+    let mut projected = Vec::new();
+    for (snapshot, delete) in [(20, position), (21, dv("v", "d", 3))] {
+        let index = DeleteCandidateIndex::try_new(
+            domain(snapshot),
+            DeleteObservation::from_normalized_recall([with_metrics(&delete, metrics.clone())])
+                .unwrap(),
+        )
+        .unwrap();
+        let original = index
+            .for_data(&data("d", 3, 1, Some(1)))
+            .unwrap()
+            .load_view(StatisticsPolicy::Disabled);
+        let view = window.project(&original);
+        assert_window_view(&original, &view);
+        projected.push(view);
+    }
+    assert!(matches!(
+        projected[0].logical().position(),
+        PositionSource::Files(_)
+    ));
+    assert!(matches!(
+        projected[1].logical().position(),
+        PositionSource::OneDv(_)
+    ));
+    assert!(
+        !projected[0]
+            .logical()
+            .same_applications(projected[1].logical())
+    );
+}
+
 #[test]
 fn statistics_policy_decides_from_metadata_before_member_iteration() {
     let facts = (0..100)

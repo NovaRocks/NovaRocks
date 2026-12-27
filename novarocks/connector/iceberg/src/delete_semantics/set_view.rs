@@ -19,8 +19,13 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::ConnectorMetadataBacking;
+
 use super::metrics::delete_may_match;
 use super::{BucketKind, CandidateLookupCost, DataFileFact, DeleteFact, FrozenBucket, ReadDomain};
+use crate::read_snapshot::owned_backing::ScanRetention;
+
+pub(super) mod window;
 
 #[derive(Clone, Debug)]
 pub struct BucketView {
@@ -267,8 +272,7 @@ impl DeleteSet {
             decision,
             cost,
             excluded_descriptor_variable_bytes,
-            _scan_retention: None,
-            _scan_index_retention: None,
+            storage: LoadStorage::None,
         }
     }
 }
@@ -359,6 +363,29 @@ impl Exclusions {
     }
 }
 
+/// Scan storage and the projected window have independent backing lifetimes.
+#[derive(Clone)]
+enum LoadStorage {
+    None,
+    Scan {
+        _view: Option<Arc<ScanRetention>>,
+        _index: Option<Arc<ScanRetention>>,
+    },
+    Window {
+        _receipt: Arc<dyn ConnectorMetadataBacking>,
+    },
+}
+
+impl std::fmt::Debug for LoadStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "None",
+            Self::Scan { .. } => "Scan",
+            Self::Window { .. } => "Window",
+        })
+    }
+}
+
 /// Required members for one file. Extra safely pruned members in its bucket
 /// may later be loaded by siblings, but must not affect the file's row result.
 #[derive(Clone, Debug)]
@@ -368,18 +395,24 @@ pub struct LoadView {
     decision: StatisticsDecision,
     cost: StatisticsCost,
     excluded_descriptor_variable_bytes: usize,
-    _scan_retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
-    _scan_index_retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+    storage: LoadStorage,
 }
 
 impl LoadView {
     pub(crate) fn retain_scan_storage(
         &mut self,
-        retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
-        index: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+        retention: Option<Arc<ScanRetention>>,
+        index: Option<Arc<ScanRetention>>,
     ) {
-        self._scan_retention = retention;
-        self._scan_index_retention = index;
+        self.storage = LoadStorage::Scan {
+            _view: retention,
+            _index: index,
+        };
+    }
+
+    /// Splits may retain a projected view after the last window cursor closes.
+    pub(crate) fn retain_window_storage(&mut self, receipt: Arc<dyn ConnectorMetadataBacking>) {
+        self.storage = LoadStorage::Window { _receipt: receipt };
     }
     pub fn logical(&self) -> &DeleteSet {
         &self.logical

@@ -47,6 +47,25 @@ pub struct FrozenBucket {
 }
 
 impl FrozenBucket {
+    /// Preserve the original order and descriptor lengths. Every suffix and
+    /// every precomputed exclusion refers to positions in this exact order.
+    pub(super) fn for_window(
+        &self,
+        project: impl FnMut(&Arc<DeleteFact>) -> Arc<DeleteFact>,
+    ) -> Self {
+        Self {
+            kind: self.kind.clone(),
+            members: self.members.iter().map(project).collect(),
+            descriptor_variable_prefix: self.descriptor_variable_prefix.clone(),
+        }
+    }
+
+    pub(super) fn window_storage_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(size_of_val(self.members.as_ref()))
+            .saturating_add(size_of_val(self.descriptor_variable_prefix.as_ref()))
+    }
+
     fn new(kind: BucketKind, mut members: Vec<Arc<DeleteFact>>) -> Arc<Self> {
         members.sort_by(|a, b| {
             a.sequence()

@@ -69,6 +69,7 @@ mod nested_size;
 pub(crate) mod owned_backing;
 pub(crate) mod rewrite_entries;
 pub(crate) mod scoped_capture;
+pub(crate) mod window;
 use manifest_jobs::{
     EncodedManifest, MIN_PARALLEL_MANIFESTS, ManifestJobs, ManifestRecords, ObservationInputs,
     ObservedData,
@@ -719,8 +720,24 @@ pub(crate) async fn make_scoped_read_snapshot(
             }
             domain.clone()
         }
-        SnapshotReadKind::ChangeWindow { schema, .. } => {
-            mint_read_domain(metadata, snapshot_id, schema)?
+        SnapshotReadKind::ChangeWindow {
+            domains,
+            current_from,
+        } => {
+            let [from, to] = window::WindowRead {
+                table: &table,
+                context: Some(&context),
+                original: Some((&io, &capture)),
+            }
+            .observe(domains.clone(), *current_from)
+            .await?;
+            return Ok(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
+                window_from: Some(from),
+                files: to.files,
+                referenced_specs: to.specs,
+                rewrite_entries: None,
+                _retention_guard: original.retention_guard(),
+            });
         }
         _ => {
             let schema = snapshot.schema(metadata).map_err(|e| e.to_string())?;
@@ -736,22 +753,9 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     let mut rewrite_entries =
         matches!(kind, SnapshotReadKind::Rewrite).then(rewrite_entries::RewriteEntries::default);
-    let mut historical_equality_key = None;
-    let purpose = if matches!(
-        kind,
-        SnapshotReadKind::ChangeWindow {
-            current_from: true,
-            ..
-        }
-    ) {
-        ReadPurpose::CurrentWindowFrom(&mut historical_equality_key)
-    } else {
-        ReadPurpose::Ordinary
-    };
     let files = match kind {
-        SnapshotReadKind::ChangeWindow { .. } | SnapshotReadKind::PreparedSource { .. } => {
-            // Preserve the original full endpoint projection and delete
-            // applicability. Both endpoints use the SAME To schema above.
+        SnapshotReadKind::ChangeWindow { .. } => unreachable!("window returned above"),
+        SnapshotReadKind::PreparedSource { .. } => {
             observe_read_files_original::<DataFile>(
                 &table,
                 domain,
@@ -764,7 +768,7 @@ pub(crate) async fn make_scoped_read_snapshot(
                 },
                 None,
                 None,
-                purpose,
+                ReadPurpose::Ordinary,
             )
             .await?
         }
@@ -788,7 +792,7 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     Ok(
         crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
-            historical_equality_key,
+            window_from: None,
             files,
             referenced_specs,
             rewrite_entries,
@@ -839,7 +843,6 @@ const CONFLICTING_MANIFEST_REFERENCE: &str =
 
 enum ReadPurpose<'a> {
     Ordinary,
-    CurrentWindowFrom(&'a mut Option<i32>),
     MvContentTarget,
     ManifestStatistics(&'a [&'a str]),
     ScanCandidates {
@@ -1159,17 +1162,6 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
     .await?;
     let scan_candidates = matches!(purpose, ReadPurpose::ScanCandidates { .. });
     let mv_content_target = matches!(purpose, ReadPurpose::MvContentTarget);
-    let (historical_delete_schema, missing_key) = match purpose {
-        ReadPurpose::CurrentWindowFrom(missing) => (
-            Some(
-                snapshot
-                    .schema(metadata)
-                    .map_err(|error| error.to_string())?,
-            ),
-            Some(missing),
-        ),
-        _ => (None, None),
-    };
     let inputs = Arc::new(ObservationInputs {
         table: table.clone(),
         snapshot_id,
@@ -1179,7 +1171,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
         partition_types,
         governed: governed_scan.cloned(),
         mv_content_target,
-        historical_delete_schema,
+        historical_delete_schema: None,
     });
     let parallel = parallel.filter(|_| selected.len() >= MIN_PARALLEL_MANIFESTS);
     let manifests = if let Some((jobs, context)) = parallel {
@@ -1264,7 +1256,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
         domain,
         delete_manifests,
         observed_backing,
-        inputs.historical_delete_schema.as_deref().zip(missing_key),
+        None,
         observe_active,
     )?;
 
