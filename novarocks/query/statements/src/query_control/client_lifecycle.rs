@@ -738,16 +738,18 @@ impl ObservationTimes {
                 .monotonic
                 .saturating_duration_since(start.monotonic)
         };
+        // WITH SESSION authorization can finish the statement before submission.
+        let admission = query
+            .registration
+            .admission()
+            .filter(|observation| observation.admission.was_submitted());
         Self {
-            admission: query.registration.admission().cloned(),
+            admission: admission.cloned(),
             registered_at: query.created.monotonic,
             queued: elapsed(query.created, times.admitted),
-            resource_group_wait: query
-                .registration
-                .admission()
-                .map_or(Duration::ZERO, |admission| {
-                    admission.admission.wait_duration(now.monotonic.into())
-                }),
+            resource_group_wait: admission.map_or(Duration::ZERO, |observation| {
+                observation.admission.wait_duration(now.monotonic.into())
+            }),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),

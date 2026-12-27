@@ -98,6 +98,12 @@ impl StatementAdmission {
         self.group
     }
 
+    /// A request either enters the queue or receives an immediate grant or refusal.
+    /// Selecting a group during preparation produces neither event.
+    pub fn was_submitted(&self) -> bool {
+        self.events.queued_at.get().is_some() || self.events.decision.get().is_some()
+    }
+
     pub fn queued_at(&self) -> Option<Instant> {
         self.events.queued_at.get().copied()
     }
