@@ -23,6 +23,8 @@ under the License.
 
 把一批源记录与 V3 目标表按条件匹配，更新、删除或插入。
 
+来源应用读取策略。目标有行过滤或列掩码时返回 `NOT_SUPPORTED`。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
+
 ## 语法
 
 ```text

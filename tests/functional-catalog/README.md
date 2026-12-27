@@ -191,6 +191,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 **System secondary**
 
 - `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 
@@ -256,6 +257,7 @@ View definition, replacement, resolution, and removal
 
 - `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 **System secondary**
 
@@ -501,6 +503,15 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `sql-case:filter/test_scan_predicate_expr_reuse`
 - `sql-case:filter/wide_predicate_terms`
 
+**System primary**
+
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `iceberg.ddl`
 
 Iceberg namespace and table definition and property management
@@ -528,6 +539,7 @@ Iceberg namespace and table definition and property management
 **System secondary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `iceberg.defaults`
 
@@ -559,6 +571,10 @@ Iceberg column defaults and their application to existing and new rows
 **System primary**
 
 - `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `iceberg.delete`
 
@@ -592,6 +608,10 @@ Applying already-published delete records during scans belongs to iceberg.delete
 - `sql-case:iceberg-dml/rwm18_metadata_delete_transforms`
 - `sql-case:iceberg-dml/rwm18_read_absorption`
 - `sql-case:iceberg-dml/sqlx2_delete_unsupported_predicate_rejected`
+
+**System primary**
+
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `iceberg.delete-read`
 
@@ -666,11 +686,13 @@ Iceberg insert, update, merge, and write-side value adaptation
 **System primary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 **System secondary**
 
 - `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
@@ -742,6 +764,10 @@ Iceberg metadata projections and snapshot or manifest inspection
 - `sql-case:iceberg/iceberg_snapshot_summary_totals`
 - `sql-case:iceberg/novarocks_full_metadata_depth64`
 - `sql-case:iceberg/novarocks_history_future_partition_source`
+
+**System primary**
+
+- `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 **System secondary**
 
@@ -857,6 +883,7 @@ Iceberg scan results, lineage, and data decoding
 
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 ### `iceberg.refs`
@@ -877,6 +904,7 @@ Iceberg branches, tags, and historical snapshot resolution
 **System secondary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `iceberg.rest`
 
@@ -1067,6 +1095,7 @@ Materialized view definition eligibility and explicit capability rejection
 
 - `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.aggregate`
 
@@ -1092,6 +1121,8 @@ Incremental aggregate state, repair, and refresh continuation
 **System secondary**
 
 - `system-scenario:auth-g3/mv-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-state` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.lifecycle`
 
@@ -1149,6 +1180,11 @@ Materialized view visibility, publication conflicts, and verification
 **System secondary**
 
 - `system-scenario:auth-g3/mv-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-state` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.recovery`
 
@@ -1167,6 +1203,7 @@ Materialized view reconstruction and recovery after interrupted or lost state
 
 **System primary**
 
+- `system-scenario:auth-g4/policy-state` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:mv/content-deployment-budget` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/lake-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/name-grace-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
@@ -1278,6 +1315,8 @@ Materialized view refresh strategies and incremental result maintenance
 **System primary**
 
 - `system-scenario:auth-g3/mv-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:mv/concurrent-external-refresh` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/content-late-landing` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/content-unknown-publication` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
@@ -1286,6 +1325,7 @@ Materialized view refresh strategies and incremental result maintenance
 **System secondary**
 
 - `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
@@ -1319,6 +1359,7 @@ Query substitution using materialized views and rewrite eligibility
 
 **System primary**
 
+- `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:mv/rewrite-final-target-binding` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:mv/rewrite-index-partial-discovery` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/partial.rs)
@@ -1329,6 +1370,7 @@ Query substitution using materialized views and rewrite eligibility
 
 - `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.storage`
 
@@ -1367,6 +1409,7 @@ Materialized view storage identities, layout, and result read contracts
 **System primary**
 
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/role-local-rest-mv` · [definition](../system-test-runner/src/scenarios/role_local_rest_mv.rs)
 - `system-scenario:mv/document-consistent-read` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
 - `system-scenario:mv/document-expiry-channel` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
@@ -1379,6 +1422,7 @@ Materialized view storage identities, layout, and result read contracts
 **System secondary**
 
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `object-storage`
 
@@ -1599,6 +1643,11 @@ Output expression binding, naming, and row projection
 - `sql-case:project/project_projection_and_limit_counts`
 - `sql-case:project/trino_output_column_naming`
 
+**System secondary**
+
+- `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `query.admission`
 
 Query concurrency, capacity, and Work admission
@@ -1764,6 +1813,7 @@ Native role settings, directories, and startup readiness
 **System primary**
 
 - `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:deployment/example-role-directories` · [definition](../system-test-runner/src/scenarios/example_role_directories.rs)
 - `system-scenario:deployment/role-directories-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories.rs)
 - `system-scenario:deployment/role-startup-sigterm` · [definition](../system-test-runner/src/scenarios/role_startup.rs)
@@ -2096,6 +2146,7 @@ SQL prepared-statement binding and parameter execution
 
 - `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `sql.session`
 
@@ -2214,6 +2265,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 **System secondary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `subquery`
 
@@ -2225,6 +2277,12 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
+
+**System secondary**
+
+- `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `table-function`
 
@@ -2249,6 +2307,7 @@ Table function binding, output rows, and use as a relation
 
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 **System secondary**
 
@@ -2283,6 +2342,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/expiry-concurrency` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 
 ### `task.lifecycle`
@@ -2374,6 +2434,8 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `trino.protocol`
 
@@ -2400,6 +2462,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)

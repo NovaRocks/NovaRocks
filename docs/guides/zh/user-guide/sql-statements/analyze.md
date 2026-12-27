@@ -23,6 +23,8 @@ under the License.
 
 收集并发布表统计。
 
+采集覆盖原表。行过滤和列掩码会影响 SHOW STATS 展示的估计。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
+
 ## 语法
 
 ```text

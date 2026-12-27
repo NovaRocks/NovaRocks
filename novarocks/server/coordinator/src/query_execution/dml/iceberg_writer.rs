@@ -40,6 +40,75 @@ use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql_parser::ast::Query;
 use novarocks_sql_parser::{SYNTHETIC, ast, build};
 
+/// Description and execution bind the same target names and hidden declarations.
+pub(crate) fn insert_policy(
+    state: &DmlExecutionKernel,
+    target: &ResolvedTableTarget,
+    write_target: &crate::connector::write_target::ConnectorWriteTargetBinding,
+    execution: &QueryExecutionContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    target_ref: &str,
+    mut policies: novarocks_sql::compiler::RelationPolicyFacts,
+    table_bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+    columns: Vec<String>,
+) -> Result<
+    Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
+    crate::dml::error::DmlExecutionError,
+> {
+    Ok(if policies.filters.is_empty() {
+        None
+    } else {
+        let relation = novarocks_catalog_types::naming::TableIdentity::new(
+            &target.catalog,
+            &target.namespace,
+            &target.table,
+        );
+        let control =
+            crate::query_execution::planning::sql_compile_control_from_execution(execution);
+        let candidates = policies.catalog_candidates(&relation, &control)?;
+        if !candidates.is_empty() {
+            policies.qualifications = table_bindings.observe_catalog_qualifications(
+                &candidates,
+                state.catalog_application().map(Arc::as_ref),
+            )?;
+        }
+        let metadata = write_target.metadata();
+        let mut hidden = Vec::new();
+        for (ordinal, column) in metadata.schema().fields().iter().enumerate() {
+            if metadata
+                .planning_facts
+                .column_facts()
+                .get(ordinal)
+                .is_some_and(|fact| {
+                    fact.visibility()
+                        == novarocks_connector_types::ConnectorTableColumnVisibility::Hidden
+                        || fact.role()
+                            == novarocks_connector_types::ConnectorTableColumnRole::RowLineageSystem
+                })
+            {
+                let ty = metadata
+                    .execution_schema()
+                    .binding(ordinal)
+                    .ok_or("Missing hidden INSERT column type")?;
+                hidden.push((column.name().clone(), ty.clone()));
+            }
+        }
+        let caller = crate::query_execution::completion_facts::caller_access(
+            connector_context,
+            state.connector_control_host().access_control(),
+        )?
+        .subject;
+        Some(Arc::new(novarocks_sql::compiler::SqlInsertPolicy {
+            relation,
+            caller,
+            hidden,
+            facts: policies,
+            branch: (target_ref != "main").then(|| target_ref.to_owned()),
+            columns,
+        }))
+    })
+}
+
 /// Resolve and prepare the original INSERT through direct asynchronous
 /// Connector I/O. The admitted action retains its InitialComputationReservation;
 /// this entry neither reserves the old coordinator nor compiles a plan.
@@ -74,6 +143,16 @@ pub(crate) async fn prepare_iceberg_write_async(
     .map_err(|error| error.to_string())?;
     let write_target =
         crate::connector::write_target::ConnectorWriteTargetBinding::new(metadata, planning_pin);
+    use super::target_policy::{self, Operation};
+    let policies = target_policy::select(
+        state,
+        target,
+        &write_target,
+        &execution,
+        connector_context,
+        Operation::Insert,
+    )
+    .await?;
     let write_lease = write_target.derive_write_lease()?;
     let intent = ConnectorWriteIntent::Append;
     // The same closed SQL author admits the original connector input before
@@ -124,6 +203,20 @@ pub(crate) async fn prepare_iceberg_write_async(
         .map_err(|error| format!("begin connector write session: {error}"))?;
     let (sql_write_input, table_bindings) =
         bind_iceberg_session_write_input(target, &write_target, &write_session)?;
+    let insert_policy = insert_policy(
+        state,
+        target,
+        &write_target,
+        &execution,
+        connector_context,
+        target_ref,
+        policies,
+        &table_bindings,
+        sql_write_input
+            .write_field_declarations()
+            .map(|(name, _, _)| name.to_owned())
+            .collect(),
+    )?;
     // Preserve the original RefHead observation and branch validation order.
     // The write session retains its connector-sealed base independently.
     let facts = crate::connector::metadata_read_reference_facts_with_planning_pin_async(
@@ -152,6 +245,7 @@ pub(crate) async fn prepare_iceberg_write_async(
         target,
         query,
         sql_write_input,
+        insert_policy,
         table_bindings,
         Some(execution),
         connector_context,
@@ -201,6 +295,7 @@ fn finish_iceberg_prepared_write(
     target: &ResolvedTableTarget,
     query: Query,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
+    insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     execution: Option<QueryExecutionContext>,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -210,6 +305,7 @@ fn finish_iceberg_prepared_write(
         state: state.clone(),
         target: target.clone(),
         query: Arc::new(query),
+        insert_policy,
         sql_write_input,
         table_bindings,
         execution,
@@ -308,6 +404,7 @@ impl PreparedIcebergWrite {
             &self.semantic_binding.target.namespace,
             Arc::clone(&self.semantic_binding.query),
             self.semantic_binding.sql_write_input.clone(),
+            self.semantic_binding.insert_policy.clone(),
             Arc::clone(&self.semantic_binding.table_bindings),
             query_options,
             novarocks_sql::compiler::RootDistributionRequirement::Any,
@@ -330,6 +427,7 @@ impl PreparedIcebergWrite {
 /// intentionally contains no fragments, splits, writer cohorts,
 /// Runtime-filter layout, schedule, bundle, or request.
 struct FrozenIcebergWriteSemanticBinding {
+    insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     state: DmlExecutionKernel,
     target: ResolvedTableTarget,
     query: Arc<Query>,

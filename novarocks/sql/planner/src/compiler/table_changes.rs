@@ -386,8 +386,13 @@ fn bind_arguments(
     Ok(args.map(|arg| arg.expect("all parameters are present")))
 }
 
+pub(super) enum CallSource<'a> {
+    Query(&'a ast::Query),
+    Policy(&'a ast::Expr, &'a TableIdentity, &'a super::CheckSubject),
+}
+
 pub(super) fn prepare_calls(
-    query: &ast::Query,
+    source: CallSource<'_>,
     current_catalog: Option<&str>,
     current_database: &str,
     parameters: Option<&SqlPreparedParameters>,
@@ -502,19 +507,29 @@ pub(super) fn prepare_calls(
     }
     let settings =
         view.map(|(definition, subject)| subject.argument_settings(definition, input.semantics));
+    let (stored_view, subject) = match &source {
+        CallSource::Query(_) => (
+            view.map(|(definition, _)| &definition.identity),
+            view.map(|(_, subject)| subject.clone()).unwrap_or_default(),
+        ),
+        CallSource::Policy(_, relation, subject) => (Some(*relation), (*subject).clone()),
+    };
     let mut discovery = Discovery {
         current_catalog,
         current_database,
         parameters,
-        stored_view: view.map(|(definition, _)| &definition.identity),
-        subject: view.map(|(_, subject)| subject.clone()).unwrap_or_default(),
+        stored_view,
+        subject,
         semantics: settings.as_ref().unwrap_or(input.semantics),
         input,
         next_id: first_id,
         needs: Vec::new(),
         error: None,
     };
-    discovery.visit_query(query);
+    match source {
+        CallSource::Query(query) => discovery.visit_query(query),
+        CallSource::Policy(expr, ..) => discovery.visit_expr(expr),
+    }
     match discovery.error {
         Some(error) => Err(error),
         None => Ok(discovery.needs.into_boxed_slice()),

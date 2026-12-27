@@ -153,12 +153,66 @@ const COLUMNS: [(&str, DataType); 7] = [
     ("high_value", DataType::Utf8),
 ];
 
+/// The connector's integer row count belongs only to stored evidence.
+/// A projected estimate can be fractional or unknown.
+pub(super) enum DisplayStatistics {
+    Stored(TableStatisticsSummary),
+    Projected(novarocks_sql::compiler::SqlOutputEstimates),
+}
+
+type NumericOutput = ColumnOutput<(Kind, f64)>;
+
+impl DisplayStatistics {
+    fn row_count(&self) -> Option<f64> {
+        match self {
+            Self::Stored(summary) => Some(summary.row_count as f64),
+            Self::Projected(output) => output.row_count,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Stored(summary) => summary.columns.len(),
+            Self::Projected(output) => output.columns.len(),
+        }
+    }
+
+    fn column(&self, row: usize) -> (&str, NumericOutput) {
+        match self {
+            Self::Stored(summary) => {
+                let column = &summary.columns[row];
+                let output = normalize_with(summary.row_count, column, |kind, value| {
+                    Ok::<_, std::convert::Infallible>(Some((kind, value)))
+                })
+                .expect("normalization of numeric facts is infallible");
+                (&column.name, output)
+            }
+            Self::Projected(output) => {
+                let column = &output.columns[row];
+                if output.row_count == Some(0.) || column.ndv == Some(0.) {
+                    return (&column.name, ColumnOutput::zero());
+                }
+                let bound = |n| (column.column_type, n);
+                (
+                    &column.name,
+                    ColumnOutput {
+                        data_size: column.data_size,
+                        ndv: column.ndv,
+                        nulls: column.null_fraction,
+                        low: column.bounds.map(|(low, _)| bound(low)),
+                        high: column.bounds.map(|(_, high)| bound(high)),
+                    },
+                )
+            }
+        }
+    }
+}
+
 pub(super) fn render_local(
     producer: LocalResultProducer,
-    summary: &TableStatisticsSummary,
+    summary: &DisplayStatistics,
 ) -> Result<OwnedLocalResult, QueryServiceError> {
     let rows = summary
-        .columns
         .len()
         .checked_add(1)
         .ok_or_else(|| contract("SHOW STATS row count overflows"))?;
@@ -183,13 +237,10 @@ pub(super) fn render_local(
         DoubleColumn::new(&producer, rows)?,
         DoubleColumn::new(&producer, rows)?,
     ];
-    for (row, column) in summary.columns.iter().enumerate() {
+    for row in 0..summary.len() {
         producer.check()?;
-        let output = normalize_with(summary.row_count, column, |kind, value| {
-            Ok::<_, std::convert::Infallible>(Some((kind, value)))
-        })
-        .expect("normalization of numeric facts is infallible");
-        columns[0].push(&producer, Some(&column.name))?;
+        let (name, output) = summary.column(row);
+        columns[0].push(&producer, Some(name))?;
         for (column, value) in
             doubles
                 .iter_mut()
@@ -211,10 +262,9 @@ pub(super) fn render_local(
     for column in &mut columns {
         column.push(&producer, None)?;
     }
-    for (column, value) in
-        doubles
-            .iter_mut()
-            .zip([None, None, None, Some(summary.row_count as f64)])
+    for (column, value) in doubles
+        .iter_mut()
+        .zip([None, None, None, summary.row_count()])
     {
         column.push(&producer, last, value)?;
     }

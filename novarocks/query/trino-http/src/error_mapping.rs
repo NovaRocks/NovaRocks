@@ -163,6 +163,8 @@ enum Code {
     MissingSchemaName,
     TypeMismatch,
     FunctionNotAggregate,
+    InvalidRowFilter,
+    InvalidColumnMask,
     ExpressionNotScalar,
     ExpressionNotInDistinct,
     NestedWindow,
@@ -277,6 +279,8 @@ impl Code {
             MissingSchemaName => (57, "MISSING_SCHEMA_NAME", "USER_ERROR"),
             TypeMismatch => (58, "TYPE_MISMATCH", "USER_ERROR"),
             FunctionNotAggregate => (72, "FUNCTION_NOT_AGGREGATE", "USER_ERROR"),
+            InvalidRowFilter => (84, "INVALID_ROW_FILTER", "USER_ERROR"),
+            InvalidColumnMask => (85, "INVALID_COLUMN_MASK", "USER_ERROR"),
             ExpressionNotScalar => (74, "EXPRESSION_NOT_SCALAR", "USER_ERROR"),
             ExpressionNotInDistinct => (69, "EXPRESSION_NOT_IN_DISTINCT", "USER_ERROR"),
             NestedWindow => (68, "NESTED_WINDOW", "USER_ERROR"),
@@ -973,6 +977,13 @@ fn is_legacy_interval_key_collision(input: &ExecutionFailureInput) -> bool {
 }
 
 fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage<'_> {
+    if input.fact().reason()
+        == novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION
+    {
+        return PublicMessage::Borrowed(
+            novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_MESSAGE,
+        );
+    }
     if is_legacy_interval_key_collision(input) {
         return PublicMessage::Borrowed(
             "Interval map keys collide at millisecond precision; use a client supporting PARAMETRIC_INTERVAL",
@@ -1053,6 +1064,10 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     };
     use novarocks_execution_types::failure::sql_reason::OPTIMIZER_TIMEOUT;
     match (fact.class(), fact.reason()) {
+        (
+            FailureClass::Data,
+            novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
+        ) => return Code::PermissionDenied,
         (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
         (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,
         (FailureClass::Data, JSON_VALUE_RESULT_ERROR) => return Code::JsonValueResult,
@@ -1176,6 +1191,8 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.admit.expression_not_constant" => ExpressionNotConstant,
         "sql.admit.invalid_parameter_usage" => InvalidParameterUsage,
         "sql.analyze.function_not_aggregate" => FunctionNotAggregate,
+        "sql.analyze.invalid_row_filter" => InvalidRowFilter,
+        "sql.analyze.invalid_column_mask" => InvalidColumnMask,
         "sql.analyze.expression_not_scalar" => ExpressionNotScalar,
         "sql.analyze.expression_not_in_distinct" => ExpressionNotInDistinct,
         "sql.analyze.nested_window" => NestedWindow,

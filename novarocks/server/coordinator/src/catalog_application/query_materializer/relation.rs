@@ -135,9 +135,18 @@ impl CatalogServiceMaterializer<'_> {
                 let observed = if retained.is_some() {
                     retained
                 } else if self.bindings.require_catalog_observation_allowed().is_ok() {
-                    observe_mv_storage_candidate(&view, context.clone(), Some(io))
-                        .await
-                        .map_err(MvApplicationError::from_compile)?
+                    let mut candidate =
+                        observe_mv_storage_candidate(&view, context.clone(), Some(io))
+                            .await
+                            .map_err(MvApplicationError::from_compile)?;
+                    if let Some(value) = &candidate
+                        && !crate::mv::domain::policy_sources::policy_sources_current(
+                            value.current.servable_publication(), controls, &context, Some(io),
+                        ).await.map_err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::connector_error)?
+                    {
+                        candidate = None;
+                    }
+                    candidate
                 } else {
                     None
                 };

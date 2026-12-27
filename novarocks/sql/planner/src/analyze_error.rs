@@ -100,6 +100,16 @@ const FUNCTION_NOT_AGGREGATE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const INVALID_ROW_FILTER: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_row_filter"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_COLUMN_MASK: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_column_mask"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const EXPRESSION_NOT_SCALAR: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.expression_not_scalar"),
     phase: ErrorPhase::Analyze,
@@ -309,6 +319,8 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     AMBIGUOUS_NAME,
     TYPE_MISMATCH,
     FUNCTION_NOT_AGGREGATE,
+    INVALID_ROW_FILTER,
+    INVALID_COLUMN_MASK,
     EXPRESSION_NOT_SCALAR,
     EXPRESSION_NOT_IN_DISTINCT,
     NESTED_WINDOW,
@@ -362,6 +374,8 @@ pub enum AnalyzeErrorKind {
     AmbiguousName,
     TypeMismatch,
     FunctionNotAggregate,
+    InvalidRowFilter,
+    InvalidColumnMask,
     ExpressionNotScalar,
     ExpressionNotInDistinct,
     NestedWindow,
@@ -423,6 +437,8 @@ impl AnalyzeErrorKind {
             Self::AmbiguousName => AMBIGUOUS_NAME,
             Self::TypeMismatch => TYPE_MISMATCH,
             Self::FunctionNotAggregate => FUNCTION_NOT_AGGREGATE,
+            Self::InvalidRowFilter => INVALID_ROW_FILTER,
+            Self::InvalidColumnMask => INVALID_COLUMN_MASK,
             Self::ExpressionNotScalar => EXPRESSION_NOT_SCALAR,
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
             Self::NestedWindow => NESTED_WINDOW,
@@ -530,9 +546,46 @@ pub struct AnalyzeError {
     control: Option<novarocks_scalar_types::CompileControlError>,
     source: Option<novarocks_failure_types::SharedFailureCause>,
     view_cause: Option<Box<StoredDefinitionCause>>,
+    policy: bool,
 }
 
 impl AnalyzeError {
+    pub(crate) fn at_policy_reference(
+        mut self,
+        relation: &str,
+        column: Option<&str>,
+        span: Span,
+    ) -> Self {
+        if self.control.is_some() || self.source.is_some() {
+            return self;
+        }
+        if !self.policy {
+            self.message = match column {
+                Some(name) => format!(
+                    "Invalid column mask for '{relation}.{name}': {}",
+                    self.message
+                ),
+                None => format!("Invalid row filter for '{relation}': {}", self.message),
+            };
+        }
+        self.policy = true;
+        self.source_sql = None;
+        self.span = (!span.is_empty()).then_some(span);
+        self
+    }
+    pub fn is_policy_error(&self) -> bool {
+        self.policy
+    }
+
+    pub fn invalid_policy(mask: bool, message: impl Into<String>, span: Span) -> Self {
+        let kind = if mask {
+            AnalyzeErrorKind::InvalidColumnMask
+        } else {
+            AnalyzeErrorKind::InvalidRowFilter
+        };
+        Self::at(kind, message, span)
+    }
+
     pub(crate) fn at(kind: AnalyzeErrorKind, message: impl Into<String>, span: Span) -> Self {
         Self::at_optional(kind, message, Some(span))
     }
@@ -546,6 +599,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -869,6 +923,7 @@ impl AnalyzeError {
             control: None,
             source: Some(source),
             view_cause: None,
+            policy: false,
         }
     }
     pub fn source_failure(&self) -> Option<&novarocks_failure_types::SharedFailureCause> {
@@ -937,6 +992,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -961,6 +1017,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -975,6 +1032,7 @@ impl AnalyzeError {
             control: Some(error),
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -1005,6 +1063,7 @@ impl AnalyzeError {
                     control: None,
                     source: Some(source),
                     view_cause: None,
+                    policy: false,
                 }
             }
             novarocks_functions::FunctionBindingError::ValueType(
@@ -1030,6 +1089,7 @@ impl AnalyzeError {
                     control: None,
                     source: None,
                     view_cause: None,
+                    policy: false,
                 }
             }
             error @ novarocks_functions::FunctionBindingError::OperatorNotFound => Self {
@@ -1040,6 +1100,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error @ (novarocks_functions::FunctionBindingError::UnknownFunction
             | novarocks_functions::FunctionBindingError::HiddenFunction
@@ -1059,6 +1120,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error => Self::internal(error.to_string()),
         }

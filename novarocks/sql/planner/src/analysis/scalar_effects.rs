@@ -242,7 +242,7 @@ pub(crate) fn call_effects(
     call: StaticScalarCallEffects,
     function: &novarocks_scalar_types::FunctionId,
 ) -> ScalarEffects {
-    let has_internal_assertion = function.as_str() == crate::functions::ASSERT_TRUE_ID;
+    let has_internal_assertion = crate::functions::is_assertion(function.as_str());
     ScalarEffects {
         expression: call.own_effects,
         has_internal_assertion,

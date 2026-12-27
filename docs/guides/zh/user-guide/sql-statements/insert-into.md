@@ -23,6 +23,8 @@ under the License.
 
 向已有表追加行。需要用查询建立新表时，参见 [CREATE TABLE AS](create-table-as.md)。
 
+补齐默认值和转换类型后，每行都必须通过目标的行过滤。任何一行得到 FALSE 或 NULL 时整句报 `PERMISSION_DENIED`。目标有列掩码，或过滤需要尚未生成的目标隐藏值时，返回 `NOT_SUPPORTED`。INSERT SELECT 的来源按读取策略处理。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
+
 ## 语法
 
 ```text

@@ -378,7 +378,9 @@ impl super::AnalyzerContext<'_> {
                 }
                 None => source,
             };
-            let column_id = if let ExprKind::ColumnRef { column_id, .. } = &value.kind {
+            let column_id = if assignments.insert_policy.is_none()
+                && let ExprKind::ColumnRef { column_id, .. } = &value.kind
+            {
                 *column_id
             } else {
                 let id = self.alloc_column_id(None, field.name.clone(), value.value_type.clone());
@@ -400,7 +402,7 @@ impl super::AnalyzerContext<'_> {
                 output_column_id: column_id,
             });
         }
-        Ok(ResolvedQuery {
+        let assigned = ResolvedQuery {
             body: QueryBody::Select(ResolvedSelect {
                 from: Some(Relation::Subquery {
                     query: novarocks_sql_parser::ast::AstBox::new(query),
@@ -422,7 +424,11 @@ impl super::AnalyzerContext<'_> {
             offset: None,
             output_columns,
             local_cte_ids: Vec::new(),
-        })
+        };
+        if let Some(policy) = &assignments.insert_policy {
+            return self.assert_insert_rows(assigned, policy);
+        }
+        Ok(assigned)
     }
 }
 

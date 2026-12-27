@@ -534,14 +534,22 @@ pub(crate) async fn plan_private_aggregate_refresh(
     } else {
         None
     };
-    let inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
+    let mut inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
         .map_err(RefreshError::user)?;
+    if let Some(policies) = sources.policies() {
+        inputs.set_policy_sources(policies.sources.clone(), policies.freshness);
+    }
     let same_source_endpoints = baseline.from.as_deref() == Some(inputs.inputs());
     let predecessor = baseline.from.as_deref();
     let source_baseline =
         with_source_baseline(input.result_baseline.clone(), binding, predecessor)?;
     let mut incremental_source_bytes = None;
-    let mut write = if input.force_source || replace_state_layout || baseline.from.is_none() {
+    let mut write = if input.force_source
+        || input.observed_current.publication_policy_applied()
+        || candidate.policy_requires_full
+        || replace_state_layout
+        || baseline.from.is_none()
+    {
         AggregateStateWrite::Complete
     } else if same_source_endpoints {
         AggregateStateWrite::None

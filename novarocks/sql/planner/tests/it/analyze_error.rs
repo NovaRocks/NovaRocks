@@ -48,6 +48,8 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.ambiguous_name",
             "sql.analyze.type_mismatch",
             "sql.analyze.function_not_aggregate",
+            "sql.analyze.invalid_row_filter",
+            "sql.analyze.invalid_column_mask",
             "sql.analyze.expression_not_scalar",
             "sql.analyze.expression_not_in_distinct",
             "sql.analyze.nested_window",

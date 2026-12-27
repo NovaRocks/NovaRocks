@@ -56,10 +56,10 @@ use crate::planning::dml::DmlStatisticsEvidence;
 // Design: ADR-0374 (docs/adr/ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md)
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
-    // A query can use all seven fixed phases: initial catalog, read authorization,
+    // Eight fixed phases: initial catalog, relation policies, read authorization,
     // table changes, sequence arguments, MV discovery, statistics, and connector inputs.
     // Catalog follow-ups that discover new dependencies are counted separately.
-    max_rounds: 7,
+    max_rounds: 8,
     max_distinct_needs: 4096,
 };
 
@@ -131,6 +131,7 @@ pub enum CatalogLookupTarget {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogRelationNeed {
+    pub(super) policy: Option<Box<super::RelationPolicyRequest>>,
     id: CompileNeedId,
     relation: TableIdentity,
     target: CatalogLookupTarget,
@@ -162,6 +163,10 @@ impl CatalogTableSelection {
 }
 
 impl CatalogRelationNeed {
+    pub fn policy_request(&self) -> Option<&super::RelationPolicyRequest> {
+        self.policy.as_deref()
+    }
+
     pub fn try_new(
         id: CompileNeedId,
         relation: TableIdentity,
@@ -175,6 +180,7 @@ impl CatalogRelationNeed {
             local_view_shadow: false,
             definition_context: false,
             allow_fresh_mv_storage: false,
+            policy: None,
             selection: None,
             quoted_metadata_binding: None,
         })
@@ -267,6 +273,7 @@ impl CatalogRelationNeed {
                     selection: self.selection.clone(),
                     quoted_metadata_binding: None,
                     view_qualifications: None,
+                    policy_caller: None,
                     view_owner: None,
                     selected_snapshot: None,
                     outcome: CatalogRelationOutcome::SelectionRefused(Box::new(error)),
@@ -1287,6 +1294,7 @@ pub enum CatalogRelationMissingKind {
 
 #[derive(Debug)]
 pub enum CatalogRelationOutcome {
+    Policies(Box<super::RelationPolicyFacts>),
     SystemTable(
         Result<
             std::sync::Arc<crate::system_table::SystemTableDeclaration>,
@@ -1309,6 +1317,7 @@ pub enum CatalogTimeTravelResolution {
 
 #[derive(Debug)]
 pub struct CatalogRelationFact {
+    pub(super) policy_caller: Option<novarocks_access_control::AccessSubject>,
     id: CompileNeedId,
     relation: TableIdentity,
     target: CatalogLookupTarget,
@@ -1323,6 +1332,28 @@ pub struct CatalogRelationFact {
 }
 
 impl CatalogRelationFact {
+    /// Catalog-only consumers (e.g. checking candidate lineage) do not bind data policies.
+    pub fn request_read_policies(&mut self, caller: novarocks_access_control::AccessSubject) {
+        self.policy_caller = Some(caller);
+    }
+
+    pub fn policies(need: &CatalogRelationNeed, facts: super::RelationPolicyFacts) -> Self {
+        Self {
+            id: need.id,
+            relation: need.relation.clone(),
+            target: need.target,
+            local_view_shadow: false,
+            definition_context: false,
+            selection: None,
+            quoted_metadata_binding: None,
+            view_qualifications: None,
+            policy_caller: None,
+            view_owner: None,
+            selected_snapshot: None,
+            outcome: CatalogRelationOutcome::Policies(Box::new(facts)),
+        }
+    }
+
     pub const fn is_definition_context(&self) -> bool {
         self.definition_context
     }
@@ -1356,6 +1387,7 @@ impl CatalogRelationFact {
             selection: None,
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            policy_caller: None,
             view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::SystemTable(declaration),
@@ -1391,6 +1423,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            policy_caller: None,
             view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::SelectionRefused(error.clone()),
@@ -1500,6 +1533,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            policy_caller: None,
             view_owner: None,
             selected_snapshot,
             outcome: CatalogRelationOutcome::Resolved(Box::new(table)),
@@ -1539,6 +1573,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            policy_caller: None,
             view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::View(definition),
@@ -1576,6 +1611,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            policy_caller: None,
             view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::Missing { kind, reason },
@@ -3410,13 +3446,19 @@ fn validate_fact_semantics(
                             need.target,
                             need.local_view_shadow,
                             need.definition_context,
+                            need.policy.is_some(),
                         ),
                     )
                 })
                 .collect::<BTreeMap<_, _>>();
             for fact in facts.iter() {
-                let (expected_relation, expected_target, expected_shadow, expected_definition) =
-                    expected[&fact.id];
+                let (
+                    expected_relation,
+                    expected_target,
+                    expected_shadow,
+                    expected_definition,
+                    expects_policy,
+                ) = expected[&fact.id];
                 if expected_relation != &fact.relation {
                     return Err(CompletionProtocolError::CatalogRelationMismatch {
                         id: fact.id,
@@ -3427,6 +3469,8 @@ fn validate_fact_semantics(
                 if expected_target != fact.target
                     || expected_shadow != fact.local_view_shadow
                     || expected_definition != fact.definition_context
+                    || expects_policy
+                        != matches!(fact.outcome(), CatalogRelationOutcome::Policies(_))
                 {
                     return Err(CompletionProtocolError::CatalogLookupTargetMismatch {
                         id: fact.id,

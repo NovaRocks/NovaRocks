@@ -82,6 +82,8 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("EXPRESSION_NOT_IN_DISTINCT", 69, "USER_ERROR"),
     ("NESTED_WINDOW", 68, "USER_ERROR"),
     ("NULL_TREATMENT_NOT_ALLOWED", 83, "USER_ERROR"),
+    ("INVALID_ROW_FILTER", 84, "USER_ERROR"),
+    ("INVALID_COLUMN_MASK", 85, "USER_ERROR"),
     ("EXPRESSION_NOT_AGGREGATE", 73, "USER_ERROR"),
     ("MISSING_ORDER_BY", 65, "USER_ERROR"),
     ("MISSING_OVER", 66, "USER_ERROR"),
@@ -237,6 +239,8 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.expression_not_constant" => "EXPRESSION_NOT_CONSTANT",
         "sql.admit.invalid_parameter_usage" => "INVALID_PARAMETER_USAGE",
         "sql.analyze.function_not_aggregate" => "FUNCTION_NOT_AGGREGATE",
+        "sql.analyze.invalid_row_filter" => "INVALID_ROW_FILTER",
+        "sql.analyze.invalid_column_mask" => "INVALID_COLUMN_MASK",
         "sql.analyze.expression_not_scalar" => "EXPRESSION_NOT_SCALAR",
         "sql.analyze.expression_not_in_distinct" => "EXPRESSION_NOT_IN_DISTINCT",
         "sql.analyze.nested_window" => "NESTED_WINDOW",
@@ -2709,4 +2713,26 @@ fn cluster_memory_errors_preserve_limit_kind_and_cumulative_effects() {
         assert!(result.message.contains("KnownCommitted do_not_retry=true"));
         assert!(!result.message.contains("Please try again"));
     }
+}
+
+#[test]
+fn insert_policy_failure_does_not_depend_on_remote_detail() {
+    let fact = FailureFact::new(
+        FailureClass::Data,
+        novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
+    );
+    let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
+        fact,
+        SafeDetail::truncating("worker detail"),
+        ExecutionFailureSite::Coordinator,
+    ));
+    let wire = query_error(TrinoErrorSource::Execution {
+        error: &error,
+        sql: "INSERT INTO orders VALUES (1)",
+    });
+    assert_wire(&wire, "PERMISSION_DENIED");
+    assert_eq!(
+        wire.message,
+        "Access Denied: Cannot insert row that does not match a row filter"
+    );
 }

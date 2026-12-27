@@ -171,11 +171,7 @@ pub(crate) fn preflight_result_storage_layout(
         .map(crate::catalog_application::statement::connector_column)
         .collect::<Result<Vec<_>, _>>()
         .map_err(invalid)?;
-    let declarations = plan
-        .stateless_output_declarations()
-        .iter()
-        .map(|output| output.value_type().clone())
-        .collect();
+    let declarations = plan.storage_output_types()?;
     let sort_columns = if replace_properties {
         Some(
             plan.storage
