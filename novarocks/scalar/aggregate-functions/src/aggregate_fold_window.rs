@@ -14,8 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Fold retained segments in their original order. Only final values
-//! survive setup. DISTINCT keys and scratch are released with the fold.
+//! Fold retained segments in their original order. A cursor preserves
+//! DISTINCT keys across appends and clears them with the state on rebuild.
 
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::ArrayRef;
@@ -101,7 +101,69 @@ struct Partition<K: FoldWindow> {
     closed: bool,
 }
 
+struct RunningFold<K: FoldWindow> {
+    kernel: Arc<K>,
+    state: K::State,
+}
+
+impl<K: FoldWindow> WindowAccumulator for RunningFold<K> {
+    fn reset(
+        &mut self,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), WindowEvaluationFailure> {
+        observed(control, |work, _| self.kernel.reset(&mut self.state, work))?;
+        Ok(())
+    }
+    fn add(
+        &mut self,
+        input: &dyn WindowInputView,
+        position: usize,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), WindowEvaluationFailure> {
+        super::aggregate_window_adapter::stream::with_update(
+            self.kernel.as_ref(),
+            input,
+            position,
+            control,
+            |update| self.kernel.update_row(&mut self.state, update, 0, control),
+        )?;
+        Ok(())
+    }
+    fn finish(
+        &mut self,
+        _: WindowRow,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<WindowRowResult, WindowEvaluationFailure> {
+        let value = self.kernel.output(&self.state);
+        let array = observed(control, |work, _| {
+            self.kernel.emit_window(std::iter::once(value), work)
+        })?;
+        Ok(WindowRowResult::Value(array))
+    }
+}
+
 impl<K: FoldWindow> PreparedWindowKernel for Window<K> {
+    fn start_stream(
+        self: Arc<Self>,
+        _: WindowInvocationContext,
+        class: WindowClass,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        let state = self
+            .kernel
+            .create_state_with_allocator(Some(host.clone()), control)?;
+        Ok(super::aggregate_window_adapter::stream::Fold::boxed(
+            RunningFold {
+                kernel: self.kernel.clone(),
+                state,
+            },
+            self.as_ref(),
+            class,
+            host,
+        )?)
+    }
+
     fn access(&self) -> novarocks_functions::WindowAccess {
         use novarocks_functions::WindowAccess;
         WindowAccess::Frame

@@ -40,6 +40,8 @@ use novarocks_functions::{
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::{fmt, sync::Arc};
 
+mod stream;
+
 pub(super) struct TrackedByWindow {
     aggregate: Arc<ByKernel>,
     contract: Arc<WindowCallContract>,
@@ -224,6 +226,16 @@ impl ByPartition<'_> {
     }
 }
 impl PreparedWindowKernel for TrackedByWindow {
+    fn start_stream(
+        self: Arc<Self>,
+        context: WindowInvocationContext,
+        _: WindowClass,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        stream::start(self, context, host, control)
+    }
+
     fn finalization(&self) -> novarocks_functions::WindowFinalization {
         novarocks_functions::WindowFinalization::Reusable
     }
@@ -351,7 +363,7 @@ impl TrackedByWindow {
                                 row,
                                 &mut ScalarWork::new(Some(row_work)),
                             ) {
-                                Ok(()) => Ok(()),
+                                Ok(_) => Ok(()),
                                 // This is already an unmaskable whole computation.
                                 // Preserve its source and the actual window invocation
                                 // facts under the original pre-granted diagnostic lease.

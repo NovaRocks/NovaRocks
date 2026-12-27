@@ -1957,3 +1957,6 @@ fn tracked_array_rejects_one_unrepresentable_nested_list_during_setup() {
     assert_eq!(actual.failure_fact(), expected.failure_fact());
     assert_eq!(host.live(), 0);
 }
+
+#[path = "aggregate_window_adapter/stream_tests.rs"]
+mod stream_tests;

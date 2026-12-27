@@ -104,7 +104,7 @@ impl ByKernel {
         input: &SelectedAggregateUpdateInput<'a, 'a>,
         ordinal: usize,
         work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<bool, KernelFailure> {
         let row = input
             .selection()
             .row(ordinal)
@@ -117,7 +117,7 @@ impl ByKernel {
         if value_row >= values.array().len() || key_row >= keys.array().len() {
             return Err(internal("max_by/min_by selected address is out of bounds"));
         }
-        state.update_from_arrays(
+        state.update_candidate(
             self.direction,
             values.array(),
             value_row,
@@ -219,6 +219,7 @@ impl PreparedAggregateKernel for ByKernel {
         }
         let result = observed(control, |work| {
             self.update_row_scalar(state, input, ordinal, &mut ScalarWork::new(Some(work)))
+                .map(|_| ())
         });
         if result.is_err() {
             state.latch_failure();

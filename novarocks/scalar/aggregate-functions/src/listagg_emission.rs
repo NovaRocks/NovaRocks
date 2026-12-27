@@ -190,16 +190,9 @@ fn emit_arguments<'a, A: ScalarStateAllocator>(
     let Some(options) = rows.next().transpose()? else {
         return Ok(None);
     };
-    work.step()?;
-    if options.filler.len() > MAX_FILLER_BYTES {
-        return Err(KernelFailure::from_domain(ListaggDataFailure::Filler(
-            options.filler.len(),
-        )));
-    }
+    validate(options, work)?;
     let mut seen = HashSet::with_hasher_in(DefaultHashBuilder::default(), allocator.clone());
-    let mut output_bytes = 0usize;
-    let mut emitted = 0usize;
-    let mut omitted = 0usize;
+    let mut emission = Emission::default();
     for row in std::iter::once(Ok(options)).chain(rows) {
         work.step()?;
         let args = row?;
@@ -215,48 +208,165 @@ fn emit_arguments<'a, A: ScalarStateAllocator>(
             seen.insert(args);
             work.flush()?;
         }
-        let separator = if emitted == 0 { "" } else { options.separator };
-        let needed = separator.len().saturating_add(args.value.len());
-        if omitted > 0 || needed > MAX_OUTPUT_BYTES - output_bytes {
+        if !emission.add(options, args.value, work, &mut write)? {
+            break;
+        }
+    }
+    emission.finish(options, work, write).map(Some)
+}
+
+fn validate(options: Arguments<'_>, work: &mut ScalarWork<'_, '_>) -> Result<(), KernelFailure> {
+    work.step()?;
+    if options.filler.len() > MAX_FILLER_BYTES {
+        return Err(KernelFailure::from_domain(ListaggDataFailure::Filler(
+            options.filler.len(),
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Emission {
+    output_bytes: usize,
+    emitted: usize,
+    omitted: usize,
+}
+impl Emission {
+    /// Return whether a later contribution can affect this result.
+    fn add(
+        &mut self,
+        options: Arguments<'_>,
+        value: &str,
+        work: &mut ScalarWork<'_, '_>,
+        mut write: impl FnMut(&str, &mut ScalarWork<'_, '_>) -> Result<(), KernelFailure>,
+    ) -> Result<bool, KernelFailure> {
+        let separator = if self.emitted == 0 {
+            ""
+        } else {
+            options.separator
+        };
+        let needed = separator.len().saturating_add(value.len());
+        if self.omitted > 0 || needed > MAX_OUTPUT_BYTES - self.output_bytes {
             if options.overflow_error {
                 return Err(KernelFailure::from_domain(ListaggDataFailure::Overflow));
             }
-            omitted += 1;
-            if !options.show_count {
-                break;
-            }
-            continue;
+            self.omitted += 1;
+            return Ok(options.show_count);
         }
         write(separator, work)?;
-        write(args.value, work)?;
-        output_bytes += needed;
-        emitted += 1;
+        write(value, work)?;
+        self.output_bytes += needed;
+        self.emitted += 1;
+        Ok(true)
     }
 
-    if omitted > 0 {
-        if emitted > 0 {
-            write(options.separator, work)?;
-            output_bytes += options.separator.len();
+    fn finish(
+        &self,
+        options: Arguments<'_>,
+        work: &mut ScalarWork<'_, '_>,
+        mut write: impl FnMut(&str, &mut ScalarWork<'_, '_>) -> Result<(), KernelFailure>,
+    ) -> Result<usize, KernelFailure> {
+        let Self {
+            emitted,
+            omitted,
+            mut output_bytes,
+        } = *self;
+        if omitted > 0 {
+            if emitted > 0 {
+                write(options.separator, work)?;
+                output_bytes += options.separator.len();
+            }
+            write(options.filler, work)?;
+            output_bytes += options.filler.len();
+            if options.show_count {
+                use std::io::Write;
+                let mut number = [0u8; 3 * std::mem::size_of::<usize>()];
+                let mut output = &mut number[..];
+                write!(output, "{omitted}").map_err(|_| {
+                    invalid("LISTAGG omitted row count exceeds its decimal representation")
+                })?;
+                let used = 3 * std::mem::size_of::<usize>() - output.len();
+                let count = std::str::from_utf8(&number[..used])
+                    .map_err(|_| invalid("LISTAGG omitted row count has invalid UTF-8"))?;
+                write("(", work)?;
+                write(count, work)?;
+                write(")", work)?;
+                output_bytes += used + 2;
+            }
         }
-        write(options.filler, work)?;
-        output_bytes += options.filler.len();
-        if options.show_count {
-            use std::io::Write;
-            let mut number = [0u8; 3 * std::mem::size_of::<usize>()];
-            let mut output = &mut number[..];
-            write!(output, "{omitted}").map_err(|_| {
-                invalid("LISTAGG omitted row count exceeds its decimal representation")
-            })?;
-            let used = 3 * std::mem::size_of::<usize>() - output.len();
-            let count = std::str::from_utf8(&number[..used])
-                .map_err(|_| invalid("LISTAGG omitted row count has invalid UTF-8"))?;
-            write("(", work)?;
-            write(count, work)?;
-            write(")", work)?;
-            output_bytes += used + 2;
+        Ok(output_bytes)
+    }
+}
+
+// Keep only the first contributing row's options and the emitted prefix.
+// The truncation tail belongs to one result and never to the next prefix.
+pub(crate) struct WindowListagg<A: ScalarStateAllocator> {
+    options: Option<[(ArrayRef, usize); 5]>,
+    emission: Emission,
+    bytes: ScalarVec<u8, A>,
+    complete: bool,
+}
+
+impl<A: ScalarStateAllocator> WindowListagg<A> {
+    pub(crate) fn new(allocator: A) -> Self {
+        Self {
+            options: None,
+            emission: Emission::default(),
+            bytes: ScalarVec::new_in(allocator),
+            complete: false,
         }
     }
-    Ok(Some(output_bytes))
+    pub(crate) fn reset(&mut self) {
+        self.options = None;
+        self.emission = Emission::default();
+        self.bytes.clear();
+        self.complete = false;
+    }
+    pub(crate) fn add(
+        &mut self,
+        columns: [(&ArrayRef, usize); 5],
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<(), KernelFailure> {
+        if self.complete {
+            return Ok(());
+        }
+        work.step()?;
+        let Some(args) = Arguments::from_columns(columns)? else {
+            return Ok(());
+        };
+        let options = if let Some(first) = &self.options {
+            Arguments::from_columns(first.each_ref().map(|(array, row)| (array, *row)))?
+                .expect("non-null LISTAGG options")
+        } else {
+            validate(args, work)?;
+            self.options = Some(columns.map(|(array, row)| (array.clone(), row)));
+            args
+        };
+        self.bytes.truncate(self.emission.output_bytes);
+        self.complete = !self
+            .emission
+            .add(options, args.value, work, |piece, work| {
+                append(&mut self.bytes, piece, work)
+            })?;
+        Ok(())
+    }
+    pub(crate) fn result(
+        &mut self,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<Option<&str>, KernelFailure> {
+        let Some(first) = &self.options else {
+            return Ok(None);
+        };
+        let options = Arguments::from_columns(first.each_ref().map(|(array, row)| (array, *row)))?
+            .expect("non-null LISTAGG options");
+        self.bytes.truncate(self.emission.output_bytes);
+        self.emission.finish(options, work, |piece, work| {
+            append(&mut self.bytes, piece, work)
+        })?;
+        Ok(Some(std::str::from_utf8(&self.bytes).map_err(|_| {
+            invalid("LISTAGG has invalid UTF-8 output")
+        })?))
+    }
 }
 
 fn append<A: ScalarStateAllocator>(

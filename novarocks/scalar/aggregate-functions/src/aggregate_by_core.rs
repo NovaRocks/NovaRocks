@@ -70,7 +70,7 @@ impl<A: ScalarStateAllocator> ByState<A> {
         key: TrackedAggScalarValue<A>,
         value: Option<TrackedAggScalarValue<A>>,
         work: &mut ScalarWork<'_, '_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<bool, KernelFailure> {
         let should_update = match self.key.as_ref() {
             None => true,
             Some(current) => {
@@ -96,7 +96,7 @@ impl<A: ScalarStateAllocator> ByState<A> {
             self.value = value;
             self.retained = retained;
         }
-        Ok(())
+        Ok(should_update)
     }
     pub fn update_from_arrays(
         &mut self,
@@ -107,9 +107,22 @@ impl<A: ScalarStateAllocator> ByState<A> {
         key_row: usize,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
+        self.update_candidate(direction, values, value_row, keys, key_row, work)
+            .map(|_| ())
+    }
+    /// Whether the current position won, including candidates with NULL values.
+    pub(crate) fn update_candidate(
+        &mut self,
+        direction: ByDirection,
+        values: &ArrayRef,
+        value_row: usize,
+        keys: &ArrayRef,
+        key_row: usize,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<bool, KernelFailure> {
         let key = scalar::tracked_scalar_from_array(keys, key_row, &self.allocator, work)?;
         let Some(key) = key else {
-            return Ok(());
+            return Ok(false);
         };
         // Preserve the original candidate allocation even for a losing key.
         let value = scalar::tracked_scalar_from_array(values, value_row, &self.allocator, work)?;
@@ -131,6 +144,7 @@ impl<A: ScalarStateAllocator> ByState<A> {
             ));
         }
         self.admit_candidate(direction, key, value, work)
+            .map(|_| ())
     }
     /// Empty states remain NULL Binary rows; no alternate empty byte encoding.
     pub fn serialize<B: ByEncodeBuffer>(
