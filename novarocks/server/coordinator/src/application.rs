@@ -32,7 +32,6 @@ pub(crate) fn trace_shutdown_stage(stage: &'static str) {
 pub(crate) mod workload_progress;
 use workload_progress::CoordinatorWorkloadDeadlineSupervisor;
 
-use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::api::QueryExecutionClient;
@@ -46,13 +45,14 @@ use novarocks_query::coordination::{
 #[cfg(test)]
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_query::cpu::{CoordinatorCpuExecutorOwner, DispatchExecutor, DispatchExecutorOwner};
+use novarocks_query::internal_result_cpu::InternalResultCpu;
 use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
-use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_execution_types::QueryProcessNamespace;
+use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 
 use crate::coordination::install::Process as ExecutionProcess;
@@ -60,7 +60,6 @@ use crate::query_execution::backend_execution_adapter::{
     CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
     CoordinatorLogicalExecutionBackendPort,
 };
-use crate::query_execution::logical_execution::LogicalExecutionLauncher;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_catalog::prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
@@ -72,6 +71,7 @@ use novarocks_coordination::topology::{ClusterWorkerOpenConfig, CoordinatorNodeM
 use novarocks_query::lifecycle_diagnostics::{
     CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
 };
+use novarocks_query::logical_execution::LogicalExecutionLauncher;
 use novarocks_query::query_reaper::QueryReaper;
 use novarocks_query::workload_lifecycle::{
     CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
@@ -1979,7 +1979,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
 
-    use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+    use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
     use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 
     use super::{
@@ -2001,7 +2001,7 @@ mod tests {
             dispatch,
         )
         .unwrap();
-        let mut cpu = crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
+        let mut cpu = novarocks_query::internal_result_cpu::InternalResultCpuOwner::try_new(
             profile.inputs().cpu_capacity(),
             &mut workload,
         )

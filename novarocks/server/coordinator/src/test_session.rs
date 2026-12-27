@@ -99,11 +99,11 @@ impl CoordinatorTestSessionConfig {
             None
         } else {
             Some(Arc::new(
-                crate::mv::test_controls::MvTestControls::from_grants(mv_grants)?,
+                novarocks_mv::test_controls::MvTestControls::from_grants(mv_grants)?,
             ))
         };
         let maintenance =
-            crate::table_maintenance::test_controls::MaintenanceTestControls::from_grants(
+            novarocks_table_maintenance::statement::test_controls::MaintenanceTestControls::from_grants(
                 scope.grants_for("table-maintenance"),
             )?;
         let rpc_controls = Arc::new(
@@ -241,9 +241,9 @@ impl CoordinatorTestSessionConfig {
 pub(crate) struct CoordinatorTestSession {
     pub(crate) memory_probes: Option<novarocks_dev_controls::memory::ProbeControl>,
     role: RoleSessionOwner,
-    pub(crate) mv: Option<Arc<crate::mv::test_controls::MvTestControls>>,
+    pub(crate) mv: Option<Arc<novarocks_mv::test_controls::MvTestControls>>,
     pub(crate) maintenance:
-        Option<Arc<crate::table_maintenance::test_controls::MaintenanceTestControls>>,
+        Option<Arc<novarocks_table_maintenance::statement::test_controls::MaintenanceTestControls>>,
     pub(crate) rpc_controls: Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
     pub(crate) observation:
         Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,

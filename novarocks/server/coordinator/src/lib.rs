@@ -42,8 +42,10 @@ mod catalog_application;
 mod catalog_prune;
 pub(crate) mod connector;
 pub(crate) mod coordination;
+#[cfg(test)]
 use novarocks_table_write::dml;
 pub(crate) mod metrics;
+#[cfg(test)]
 use novarocks_mv as mv;
 mod rpc;
 
@@ -60,9 +62,10 @@ pub use server::{
     shutdown_coordinator_application_to_convergence, start_coordinator_management_server,
 };
 
+#[cfg(test)]
 pub(crate) use novarocks_statistics as statistics;
 pub(crate) mod system_tables;
-pub(crate) use novarocks_table_maintenance::statement as table_maintenance;
+
 pub(crate) mod task_execution;
 pub(crate) mod topology;
 
@@ -82,7 +85,3 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 
 #[cfg(test)]
 pub(crate) mod fixtures;
-
-/// Exercise the FE's actual encoders in cross-role component tests.
-#[cfg(any(test, novarocks_dev_controls))]
-pub mod test_encoding;

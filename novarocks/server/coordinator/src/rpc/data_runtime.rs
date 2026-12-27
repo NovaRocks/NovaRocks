@@ -6,8 +6,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Handle;
 
-use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_coordinator_rpc::apply_send_owner::{ApplySendOwner, ApplySendPort};
+use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_rpc_trust::RpcClientTransport;
 
 use novarocks_coordinator_rpc::data_runtime::{DialOwner, WorkerCalls};

@@ -15,12 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub(crate) use novarocks_table_maintenance::kernel::{
-    MaintenanceExecutionKernel, MaintenanceRewriteRuntime,
-};
-
-pub use novarocks_table_write::kernel::{DmlExecutionKernel, DmlPlanningServices};
-
 pub use novarocks_catalog::session_catalog::SessionCatalogResolver;
 #[cfg(test)]
 mod session_catalog_tests {

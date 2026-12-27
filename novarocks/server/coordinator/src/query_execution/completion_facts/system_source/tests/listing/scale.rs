@@ -27,7 +27,8 @@ use novarocks_sql::compiler::*;
 use std::collections::BTreeMap;
 
 async fn freeze_listing(rows: usize, padding_bytes: usize) {
-    let (registry, expected_names) = crate::test_encoding::listing_for_test(rows, padding_bytes);
+    let (registry, expected_names) =
+        novarocks_query::system_tables::listing_fixture::listing_for_test(rows, padding_bytes);
     let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
     let fixture = Fixture::new_in(
         &connector,

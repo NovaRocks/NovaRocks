@@ -109,7 +109,7 @@ impl WriteFacts for InstalledWriteFacts {
             .encode_write(
                 dispatcher,
                 work,
-                crate::dml::error::DmlExecutionError::Compilation,
+                novarocks_table_write::dml::error::DmlExecutionError::Compilation,
             )
             .await
     }

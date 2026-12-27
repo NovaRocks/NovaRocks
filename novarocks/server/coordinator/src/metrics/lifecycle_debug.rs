@@ -1,6 +1,6 @@
 //! Read-only projection of the original query convergence facts.
 
-use crate::query_execution::runtime_filter_terminal_rollup::{
+use novarocks_coordination::diagnostics::rollup::{
     RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetry,
     RuntimeFilterParticipantTerminalTelemetryValue, RuntimeFilterTerminalTotals,
     RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
@@ -448,13 +448,13 @@ fn runtime_filter_available_totals_debug(
 #[cfg(test)]
 mod tests {
     use super::lifecycle_convergence_debug_snapshot;
-    use crate::query_execution::runtime_filter_terminal_rollup::{
+    use novarocks_coordination::diagnostics::rollup::*;
+    use novarocks_coordination::diagnostics::rollup::{
         RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetry,
         RuntimeFilterParticipantTerminalTelemetryValue, RuntimeFilterTerminalParticipant,
         RuntimeFilterTerminalRollup, RuntimeFilterTerminalTotals,
         RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
     };
-    use novarocks_coordination::diagnostics::rollup::*;
     use novarocks_execution_types::QueryId;
     use novarocks_proto::novarocks as proto;
     use novarocks_query::lifecycle_diagnostics::{

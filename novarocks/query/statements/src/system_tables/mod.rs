@@ -66,3 +66,6 @@ pub use source::{
 
 #[cfg(any(test, feature = "test-support"))]
 pub use metadata_type::MetadataTypeName;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod listing_fixture;

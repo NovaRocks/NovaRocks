@@ -41,7 +41,6 @@ novarocks-execution.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-observation-markers.workspace = true
-novarocks-plan-codec.workspace = true
 novarocks-query-results.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-result-types.workspace = true
@@ -69,6 +68,7 @@ sha2.workspace = true
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
+novarocks-plan-codec.workspace = true
 novarocks-query = { workspace = true,features=["test-support"] }
 novarocks-table-write = { workspace = true,features=["test-support"] }
 novarocks-iceberg = {workspace = true,features=["rest-test-catalog"]}

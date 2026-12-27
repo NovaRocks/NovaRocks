@@ -25,26 +25,34 @@ pub(crate) mod backend_execution_adapter;
 
 pub(crate) mod completion_facts;
 
+#[cfg(test)]
 pub(crate) mod connector_read_facts;
 
 #[cfg(test)]
 mod dependency_artifact_records;
 #[cfg(test)]
 mod dependency_artifact_storage;
+#[cfg(test)]
 pub use novarocks_table_write::execution as dml;
 #[cfg(test)]
 pub(crate) mod internal_consumer;
+#[cfg(test)]
 pub(crate) use novarocks_query::internal_result_cpu;
+#[cfg(test)]
 pub mod kernels;
 
 #[cfg(test)]
 mod lifecycle_plan;
 
+#[cfg(test)]
 pub(crate) mod logical_execution;
+#[cfg(test)]
 pub use novarocks_mv::execution as mv_assembly;
+#[cfg(test)]
 pub use novarocks_mv::execution::write as mv_write;
 #[cfg(test)]
 pub(crate) use novarocks_query::preparation::logical_execution_test_profile;
+#[cfg(test)]
 pub use novarocks_table_maintenance::execution as maintenance;
 
 #[cfg(test)]
@@ -59,8 +67,7 @@ pub(crate) mod physical_encoding;
 #[cfg(test)]
 mod planning;
 
-pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_terminal_rollup;
-
+#[cfg(test)]
 pub(crate) mod split_assignment;
 #[cfg(test)]
 pub(crate) mod split_assignment_round;

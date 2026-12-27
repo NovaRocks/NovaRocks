@@ -20,7 +20,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_coordinator::test_encoding;
+mod test_encoding;
 use novarocks_physical_plan as p;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_scalar_types::{FunctionValueType, SemanticParameters, ValueTypeStorageLifetime};

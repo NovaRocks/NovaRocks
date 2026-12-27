@@ -11,17 +11,22 @@ workspace = true
 doctest = false
 
 [features]
-test-support = ["novarocks-catalog/test-support", "novarocks-query/test-support"]
+test-support = [
+    "novarocks-catalog/test-support",
+    "novarocks-query/test-support",
+    "dep:novarocks-resource-api",
+    "dep:novarocks-cluster-types",
+]
 
 [dependencies]
+novarocks-resource-api = { workspace = true, optional = true }
+novarocks-cluster-types = { workspace = true, optional = true }
 arrow.workspace = true
-async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 novarocks-access-control.workspace = true
 novarocks-catalog.workspace = true
 novarocks-catalog-types.workspace = true
-novarocks-cluster-types.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-coordination.workspace = true
@@ -32,7 +37,6 @@ novarocks-functions.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-query.workspace = true
 novarocks-query-results.workspace = true
-novarocks-resource-api.workspace = true
 novarocks-result-render.workspace = true
 novarocks-result-types.workspace = true
 novarocks-rpc-codec.workspace = true
@@ -46,6 +50,8 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+novarocks-cluster-types.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-access-control-testkit.workspace = true
 novarocks-catalog = { workspace = true, features = ["test-support"] }
 novarocks-plan-codec.workspace = true

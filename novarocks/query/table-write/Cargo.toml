@@ -11,15 +11,21 @@ workspace = true
 doctest = false
 
 [features]
-test-support = ["novarocks-catalog/test-support", "novarocks-query/test-support"]
+test-support = [
+    "novarocks-catalog/test-support",
+    "novarocks-query/test-support",
+    "dep:novarocks-resource-api",
+    "dep:futures",
+]
 
 [dependencies]
+novarocks-resource-api = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
 chrono.workspace = true
 recursive.workspace = true
 novarocks-query-admission.workspace = true
 async-trait.workspace = true
-novarocks-access-control.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-sql.workspace = true
@@ -27,7 +33,6 @@ novarocks-sql-parser.workspace = true
 novarocks-user-error.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-physical-plan.workspace = true
-novarocks-expression-types.workspace = true
 hex.workspace = true
 arrow.workspace = true
 prometheus.workspace = true
@@ -35,7 +40,6 @@ once_cell.workspace = true
 tracing.workspace = true
 sha2.workspace = true
 bytes.workspace = true
-futures.workspace = true
 novarocks-attempt.workspace = true
 novarocks-catalog.workspace = true
 novarocks-connector-api.workspace = true
@@ -46,7 +50,6 @@ novarocks-execution-types.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-query.workspace = true
 novarocks-query-results.workspace = true
-novarocks-resource-api.workspace = true
 novarocks-result-types.workspace = true
 novarocks-rpc-codec.workspace = true
 novarocks-scalar-types.workspace = true
@@ -54,6 +57,10 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-access-control.workspace = true
+novarocks-expression-types.workspace = true
+futures.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-access-control-testkit.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-cluster-types.workspace = true

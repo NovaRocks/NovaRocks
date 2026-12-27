@@ -21,5 +21,5 @@ pub(crate) use novarocks_coordination::runtime::release::{Release, ResourceExit}
 pub(crate) type ReleaseInputs =
     novarocks_coordination::runtime::release::ReleaseInputs<crate::coordination::Coordinator>;
 pub(crate) type BackendOriginals = novarocks_query::coordination::release::BackendOriginals<
-    novarocks_proto::novarocks::RuntimeFilterContribution,
+    <novarocks_coordinator_rpc::creation_header::RpcActivationEncoding as novarocks_coordination::header::ActivationEncoding>::Contribution,
 >;

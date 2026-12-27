@@ -15,30 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_coordinator_rpc::query_options::encode_query_options;
-use novarocks_query::preparation::contract::ResolvedQueryOptions;
-use novarocks_query::preparation::frozen::FragmentArtifact;
-
-pub fn mv_write_options_for_test(limit: Option<i64>) -> novarocks_proto::novarocks::QueryOptions {
-    let frozen = novarocks_mv::actions::mv_write_query_options(limit);
-    let prepared = ResolvedQueryOptions::from_upstream(Some(frozen));
-    encode_query_options(prepared.runtime_options())
-}
-
-pub fn freeze_fragment_for_test(
-    package: &novarocks_physical_plan::FragmentPackage,
-    carrier: &novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> bytes::Bytes {
-    let artifact = FragmentArtifact::freeze_package(package, &Default::default(), carrier, control)
-        .expect("encode fragment for receiver");
-    artifact.content().bytes().clone()
-}
-
+use crate::system_tables::{SystemTableRegistration, SystemTableRegistry, SystemTableScope};
 use arrow::datatypes::DataType;
-use novarocks_query::system_tables::{
-    SystemTableRegistration, SystemTableRegistry, SystemTableScope,
-};
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::system_table::{SystemTableBinding, SystemTableColumn};
 use std::sync::Arc;

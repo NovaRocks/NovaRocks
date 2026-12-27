@@ -116,7 +116,7 @@ pub(crate) fn product_command_router(
     iceberg_ref: IcebergRefCommandExecutor,
     statistics: StatisticsCommandExecutor,
     executor: DispatchExecutor,
-    connector_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+    connector_io: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
     policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
 ) -> ProductCommandRouter {
     ProductCommandRouter::new(
@@ -178,7 +178,8 @@ mod tests {
                 novarocks_query::preparation::contract::DistributedQueryError::from_execution(
                     input.clone(),
                 );
-            let failure = crate::dml::error::DmlExecutionError::from(error).into_dml_error(None);
+            let failure = novarocks_table_write::dml::error::DmlExecutionError::from(error)
+                .into_dml_error(None);
             let service =
                 routed_execution_service_error(dml_result::<()>(Err(failure)).unwrap_err());
             assert_eq!(service.execution_failure(), Some(&input));
@@ -195,7 +196,7 @@ mod tests {
         let target =
             LakePublicationTarget::try_new("ice".into(), "db".into(), Some("orders".into()), None)
                 .unwrap();
-        let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
+        let mut attempt = novarocks_table_write::dml::attempt::DmlPublicationAttempt::new(
             novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             target,
@@ -210,9 +211,10 @@ mod tests {
             ),
         ] {
             let expected = original.failure_fact();
-            let failure = crate::dml::error::DmlExecutionError::from_encode(original)
-                .into_dml_error(None)
-                .with_publication_terminal(terminal.clone());
+            let failure =
+                novarocks_table_write::dml::error::DmlExecutionError::from_encode(original)
+                    .into_dml_error(None)
+                    .with_publication_terminal(terminal.clone());
             let service =
                 routed_execution_service_error(dml_result::<()>(Err(failure)).unwrap_err());
             assert_eq!(service.execution_failure().unwrap().fact(), expected);
@@ -231,8 +233,8 @@ mod tests {
             "change-stream router".into(),
         );
         let expected = original.failure_fact();
-        let failure =
-            crate::dml::error::DmlExecutionError::from_encode(original).into_dml_error(None);
+        let failure = novarocks_table_write::dml::error::DmlExecutionError::from_encode(original)
+            .into_dml_error(None);
         let service = routed_execution_service_error(dml_result::<()>(Err(failure)).unwrap_err());
         assert_eq!(service.execution_failure().unwrap().fact(), expected);
         let Some(novarocks_scalar_types::CompileControlError::Source(source)) =
@@ -530,7 +532,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
+        let mut attempt = novarocks_table_write::dml::attempt::DmlPublicationAttempt::new(
             novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::Write,
             target,
@@ -539,7 +541,7 @@ mod tests {
         attempt.terminal_initial_uncommitted().unwrap();
         let terminal = attempt.terminal().unwrap().clone();
         let control = novarocks_scalar_types::CompileControlError::ResourceExhausted;
-        let error = crate::dml::error::DmlExecutionError::from_distributed(
+        let error = novarocks_table_write::dml::error::DmlExecutionError::from_distributed(
             novarocks_query::preparation::contract::DistributedQueryError::from_execution(
                 input.clone(),
             ),
@@ -608,7 +610,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
+        let mut attempt = novarocks_table_write::dml::attempt::DmlPublicationAttempt::new(
             novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             target,
@@ -622,7 +624,7 @@ mod tests {
         ] {
             let expected = raw.failure_fact();
             let cause = CompileControlError::from_domain(raw);
-            let error = crate::dml::error::DmlError::compile_control(cause.clone())
+            let error = novarocks_table_write::dml::error::DmlError::compile_control(cause.clone())
                 .with_publication_terminal(terminal.clone());
             let result = dml_result::<()>(Err(error));
             let Err(RoutedExecutionError::Execution {
@@ -1271,11 +1273,11 @@ mod maintenance_failure_cause_tests {
 
     #[test]
     fn optimizer_timeout_keeps_its_complete_text_on_every_statement_path() {
-        use crate::dml::error::DmlExecutionError;
-        use crate::mv::command::mv_application_command_error;
-        use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError;
+        use novarocks_mv::command::mv_application_command_error;
+        use novarocks_mv::execution::refresh_preparation::async_facts::PreparationError;
         use novarocks_query::execution_error::optimizer_timeout_message;
         use novarocks_sql::compiler::SqlCompileError;
+        use novarocks_table_write::dml::error::DmlExecutionError;
 
         let (cause, text) = crate::fixtures::facts::optimizer_timeout();
         let compile = || SqlCompileError::CompilationSource(cause.clone());
@@ -1351,9 +1353,9 @@ mod mv_guard_application_cause_tests {
             .downcast_ref::<SharedFailureCause>()
             .unwrap()
             .clone();
-        let original = crate::mv::domain::application::connector_application_error(connector);
-        let failure =
-            crate::dml::error::DmlExecutionError::from(original.clone()).into_dml_error(None);
+        let original = novarocks_mv::domain::application::connector_application_error(connector);
+        let failure = novarocks_table_write::dml::error::DmlExecutionError::from(original.clone())
+            .into_dml_error(None);
         let routed = dml_result::<()>(Err(failure));
         let service = selected_execution_or_worker_fallback(
             routed.map(|_| StatementResult::Ok),
@@ -1369,11 +1371,11 @@ mod mv_guard_application_cause_tests {
 
     #[test]
     fn dml_guard_plain_policy_message_stays_plain() {
-        let original = crate::mv::domain::application::application_error(
+        let original = novarocks_mv::domain::application::application_error(
             "table is a materialized view; use its MV command",
         );
-        let failure =
-            crate::dml::error::DmlExecutionError::from(original.clone()).into_dml_error(None);
+        let failure = novarocks_table_write::dml::error::DmlExecutionError::from(original.clone())
+            .into_dml_error(None);
         let service = routed_execution_service_error(dml_result::<()>(Err(failure)).unwrap_err());
         assert_eq!(service, original);
         assert!(service.failure_cause().is_none());

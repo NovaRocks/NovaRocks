@@ -15,13 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen Task graphs, Backend intents and jobs for one logical execution.
-//!
-//! The writer in `crate::coordination` drives both protocol cores and orders
-//! their effects. Jobs here perform I/O and return facts to that writer.
-//! The enclosing supervisor retains the original joins and node cleanup
-//! requests so it can finish outstanding work if the writer fails.
-//!
+//! Install the coordinator's wire services for Query and the execution host.
 // Design: ADR-0370 (docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
