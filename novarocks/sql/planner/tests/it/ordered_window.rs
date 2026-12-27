@@ -312,6 +312,38 @@ fn partitioned_join_reads_the_original_char_window_key() {
 }
 
 #[test]
+fn a_global_window_over_a_single_ordered_stream_keeps_the_task_domain() {
+    let source = novarocks_sql_testkit::try_sql_source_with_dop_in(
+        installed![Window, Aggregate, Numeric, Conversion],
+        "SELECT rank() OVER (ORDER BY a)
+         FROM (SELECT a FROM fixture.source ORDER BY a LIMIT 100) s",
+        &[Field::new("a", DataType::Int64, true)],
+        Default::default(),
+        novarocks_sql_testkit::fixture_optimizer_settings(),
+        4,
+    )
+    .unwrap();
+    let fragment = source
+        .plan()
+        .fragments()
+        .values()
+        .find(|f| {
+            f.nodes()
+                .values()
+                .any(|n| matches!(n.kind, NodeKind::Window(_)))
+        })
+        .unwrap();
+    assert_eq!(fragment.dop_domain().select(1).unwrap(), 1);
+    assert_eq!(fragment.dop_domain().select(4).unwrap(), 4);
+    assert!(
+        !fragment
+            .nodes()
+            .values()
+            .any(|n| matches!(n.kind, NodeKind::LocalExchange(_) | NodeKind::Sort { .. }))
+    );
+}
+
+#[test]
 fn final_topn_to_window_keeps_instance_placement_and_routes_only_for_parallel_consumption() {
     for requested in [1, 4] {
         let source = novarocks_sql_testkit::try_sql_source_with_dop_in(

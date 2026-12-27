@@ -9295,7 +9295,13 @@ impl<'a> ContractLoweringVisitor<'a> {
     ) -> Result<LoweredNode, ContractLoweringError> {
         use crate::planner::physical::LocalExchange;
         use novarocks_physical_plan::LocalExchange as Action;
-        self.window_widths.insert(child.fragment, local.width);
+        // An unpartitioned consumer above a real single stream does not
+        // constrain the Task. A singleton placement alone is insufficient.
+        if !local.effective_keys.is_empty()
+            || child.properties.local != novarocks_physical_plan::LocalLayout::Single
+        {
+            self.window_widths.insert(child.fragment, local.width);
+        }
         if let Some(exchange) = &local.exchange {
             let action = match exchange {
                 LocalExchange::Gather => Action::Gather,
