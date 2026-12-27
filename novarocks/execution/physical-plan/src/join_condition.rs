@@ -225,7 +225,7 @@ pub fn join_partition_keys_interchangeable(
         && algorithm.supports_partition_value_type(right)
 }
 
-// Design: ADR-0415 (docs/adr/ADR-0415-bind-partition-keys-before-costing-pruned-joins.md)
+// Design: ADR-0420 (docs/adr/ADR-0420-bind-partition-keys-before-costing-pruned-joins.md)
 /// Check the FE's optional replacement without choosing a replacement here.
 /// Private-key eligibility is known only to the planner. Both initial validation
 /// and final property derivation must preserve its decision to omit a guarantee.

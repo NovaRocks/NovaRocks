@@ -1,5 +1,5 @@
 ---
-id: ADR-0415
+id: ADR-0420
 title: "Bind partition keys before costing pruned joins"
 domain: [sql-compiler]
 status: active

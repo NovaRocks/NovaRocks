@@ -40,7 +40,7 @@ pub(crate) struct PartitionKeyBinding {
     pub columns: [ColumnId; 2],
 }
 
-// Design: ADR-0415 (docs/adr/ADR-0415-bind-partition-keys-before-costing-pruned-joins.md)
+// Design: ADR-0420 (docs/adr/ADR-0420-bind-partition-keys-before-costing-pruned-joins.md)
 /// Each child already satisfied its own request (including any equivalent
 /// column proof). Pair the requests first: a delivered operand need not occur
 /// in the original condition at all.
