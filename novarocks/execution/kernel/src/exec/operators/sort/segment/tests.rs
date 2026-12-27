@@ -103,3 +103,98 @@ fn first_wide_key_is_accepted_even_when_the_segment_target_is_smaller() {
     );
     assert!(!run.fits(&Encoded::default(), policy));
 }
+
+#[test]
+fn resumed_tuple_writes_each_field_once_across_a_segment_boundary() {
+    use crate::exec::operators::{compiled_expression::RuntimeKernelControl, sort::keys::OrderKey};
+    use crate::runtime::runtime_state::RuntimeErrorState;
+    use arrow::datatypes::DataType;
+    use novarocks_scalar_types::FunctionValueType;
+    use novarocks_value_arrays::ordered::Order;
+
+    let source = source(2);
+    let error = Arc::new(RuntimeErrorState::default());
+    let control = RuntimeKernelControl::new(error.clone());
+    let key = OrderKey::new(
+        0,
+        &FunctionValueType::new(DataType::Int32, true),
+        Order {
+            descending: false,
+            nulls_first: false,
+        },
+        &error,
+    )
+    .unwrap();
+    let keys = [key.clone(), key];
+    let mut encoder = Encoder::default();
+    let mut first = Segment::default();
+    let policy = ScanOutputPolicy {
+        max_rows: NonZeroU32::new(8).unwrap(),
+        soft_target_new_column_bytes: 1,
+    };
+    for row in 0..2 {
+        for field in 0..2 {
+            let mut checks = EvaluationCheckpoints::new(&control);
+            let columns = keys
+                .iter()
+                .map(|k| k.bind(source.columns(), &mut checks).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                encoder
+                    .encode(&columns, 1, &mut checks, &mut StepWork::default(), 1)
+                    .unwrap(),
+                field == 1
+            );
+            checks.finish().unwrap();
+            assert_eq!(encoder.field, field + 1);
+        }
+        assert_eq!(encoder.key.partition, encoder.key.order);
+        assert!(!encoder.key.order.is_empty());
+        if !first.fits(&encoder.key, policy) {
+            assert_eq!(row, 1);
+            first = Segment::default();
+            let mut checks = EvaluationCheckpoints::new(&control);
+            let columns = keys
+                .iter()
+                .map(|k| k.bind(source.columns(), &mut checks).unwrap())
+                .collect::<Vec<_>>();
+            let mut work = StepWork::default();
+            assert!(
+                encoder
+                    .encode(&columns, 1, &mut checks, &mut work, 1)
+                    .unwrap()
+            );
+            assert_eq!(work.visits(), 0);
+        }
+        assert!(
+            first
+                .append(
+                    Address {
+                        source: source.clone(),
+                        row
+                    },
+                    &encoder.key,
+                    &mut Growth::default(),
+                    &mut GrowthGate::default()
+                )
+                .unwrap()
+        );
+        encoder.advance();
+    }
+    let mut partial = Encoder::default();
+    let mut checks = EvaluationCheckpoints::new(&control);
+    let columns = keys
+        .iter()
+        .map(|k| k.bind(source.columns(), &mut checks).unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        !partial
+            .encode(&columns, 1, &mut checks, &mut StepWork::default(), 1)
+            .unwrap()
+    );
+    error.set_error(KernelFailure::Cancelled);
+    assert!(control.checkpoint_execution().is_err());
+    assert!(partial.key.order.is_empty());
+    drop(first);
+    assert_eq!(Arc::strong_count(&source), 1);
+}
