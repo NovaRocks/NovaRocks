@@ -869,24 +869,26 @@ impl AggregateResolver {
                 ));
             }
         }
-        // A digest may be selected as a payload, but has no key relation,
-        // even when nested inside an otherwise orderable row or array.
-        let key_index = match name {
-            "min" | "max" | "map_agg" => Some(0),
+        // Extrema need ordering even for nested leaves. The payload of
+        // min_by/max_by and equality keys such as COLOR have no such requirement.
+        let order_key = match name {
+            "min" | "max" => Some(0),
             "min_by" | "max_by" => Some(1),
             _ => None,
         };
-        if key_index
-            .and_then(|i| arguments.value_type(i))
-            .and_then(|v| v.value_type().non_comparable_leaf())
-            .is_some()
+        if let Some(key) = order_key.and_then(|i| arguments.value_type(i))
+            && !novarocks_functions::position_order::is_orderable_type(
+                key.value_type(),
+                &mut || work.step(),
+            )?
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
-        if matches!(name, "min" | "max")
+        if name == "map_agg"
             && arguments
                 .value_type(0)
-                .is_some_and(|value| value.logical_type() == ValueLogicalType::Json)
+                .and_then(|v| v.value_type().non_comparable_leaf())
+                .is_some()
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }

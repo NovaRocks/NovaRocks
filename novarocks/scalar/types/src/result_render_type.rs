@@ -108,6 +108,8 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
         (R::Json, _) | (_, ValueKind::Nominal(ValueLogicalType::Json)) => false,
         (R::Uuid, ValueKind::Nominal(ValueLogicalType::Uuid)) => true,
         (R::Uuid, _) | (_, ValueKind::Nominal(ValueLogicalType::Uuid)) => false,
+        (R::Color, ValueKind::Nominal(ValueLogicalType::Color)) => true,
+        (R::Color, _) | (_, ValueKind::Nominal(ValueLogicalType::Color)) => false,
         (R::Number, ValueKind::Nominal(ValueLogicalType::Number)) => true,
         (R::Number, _) | (_, ValueKind::Nominal(ValueLogicalType::Number)) => false,
         (R::HyperLogLog, ValueKind::Nominal(ValueLogicalType::HyperLogLog))
@@ -186,7 +188,7 @@ fn render_carrier_matches(
         | (R::Boolean, D::Boolean)
         | (R::SignedInteger(8), D::Int8)
         | (R::SignedInteger(16), D::Int16)
-        | (R::SignedInteger(32), D::Int32)
+        | (R::SignedInteger(32) | R::Color, D::Int32)
         | (R::SignedInteger(64), D::Int64)
         | (R::UnsignedInteger(8), D::UInt8)
         | (R::UnsignedInteger(16), D::UInt16)

@@ -346,7 +346,7 @@ mod runtime;
 pub use runtime::boolean_rows;
 mod values;
 
-pub use fixed::{LargeInt, ScalarPrimitive, Uuid};
+pub use fixed::{Color, LargeInt, ScalarPrimitive, Uuid};
 pub use values::{
     Value, ValueRef, ValueWriter, Variadic, VariadicBytes, VariadicText, VariadicValues,
 };

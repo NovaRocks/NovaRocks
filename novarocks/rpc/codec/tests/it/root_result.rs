@@ -98,9 +98,10 @@ fn hyperloglog_round_trips_without_opaque_metadata() {
 }
 
 #[test]
-fn qdigest_and_tdigest_round_trip_distinct_render_domains() {
+fn nominal_types_round_trip_distinct_render_domains() {
     use wire::RenderTypeKind as K;
     for (render, kind) in [
+        (RenderType::Color, K::Color),
         (RenderType::QDigestBigint, K::QDigestBigint),
         (RenderType::QDigestReal, K::QDigestReal),
         (RenderType::QDigestDouble, K::QDigestDouble),

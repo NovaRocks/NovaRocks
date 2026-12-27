@@ -32,7 +32,7 @@ pub use presented_number::encode_element_number;
 mod frame;
 pub use frame::VERSION;
 pub(crate) use number::{FixedText, java_real_decimal, number_digits, write_scalar_text};
-pub use number::{java_double_decimal, write_scalar_cast};
+pub use number::{java_double_decimal, java_double_text, write_scalar_cast};
 pub use render::{TextCursor, TextEvent, format};
 
 use crate::KernelFailure;

@@ -1237,7 +1237,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
         | (N::Boolean, DataType::Boolean)
         | (N::SignedInteger(8), DataType::Int8)
         | (N::SignedInteger(16), DataType::Int16)
-        | (N::SignedInteger(32), DataType::Int32)
+        | (N::SignedInteger(32) | N::Color, DataType::Int32)
         | (N::SignedInteger(64), DataType::Int64)
         | (N::UnsignedInteger(8), DataType::UInt8)
         | (N::UnsignedInteger(16), DataType::UInt16)

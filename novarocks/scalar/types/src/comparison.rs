@@ -103,6 +103,7 @@ fn key_leaf_in_relation(
         ValueKind::Nominal(ValueLogicalType::LargeInt | ValueLogicalType::Uuid) => {
             KeyLeaf::FixedBytes
         }
+        ValueKind::Nominal(ValueLogicalType::Color) => KeyLeaf::Signed,
         ValueKind::Nominal(ValueLogicalType::Number) => KeyLeaf::Number,
         ValueKind::Nominal(ValueLogicalType::Json) if admits_json => KeyLeaf::Json,
         ValueKind::Nominal(ValueLogicalType::Json) => return Err(UnsupportedKeyType::Json),
@@ -139,6 +140,10 @@ pub fn is_orderable_observed<E>(
         observe: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<bool, E> {
         observe(1)?;
+        // COLOR supports equality on its signed key, but has no SQL ordering.
+        if matches!(ty.kind(), ValueKind::Nominal(ValueLogicalType::Color)) {
+            return Ok(false);
+        }
         match key_leaf(ty) {
             Ok(Some(_)) => return Ok(true),
             Err(_) => return Ok(false),
@@ -552,6 +557,32 @@ mod tests {
         assert!(order.supports_value_type(&FunctionValueType::new(DataType::Binary, true)));
         assert!(!order.supports_value_type(&digest));
         assert!(!is_orderable_observed(&array, |_| Ok::<_, ()>(())).unwrap());
+    }
+
+    #[test]
+    fn color_equality_does_not_grant_ordering_to_nested_declarations() {
+        use super::*;
+        use crate::{FunctionValueType, ValueTypeStorageLifetime};
+
+        let color = FunctionValueType::try_with_logical_type(
+            DataType::Int32,
+            true,
+            ValueLogicalType::Color,
+        )
+        .unwrap();
+        let list = ValueTypeRef::try_new(
+            ValueKind::List(color.value_type().clone()),
+            false,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        for ty in [color.value_type(), &list] {
+            assert_eq!(
+                KeyRelation::Equal.validate_type_observed(ty, |_| Ok::<_, ()>(())),
+                Ok(Ok(()))
+            );
+            assert!(!is_orderable_observed(ty, |_| Ok::<_, ()>(())).unwrap());
+        }
     }
 
     #[test]
