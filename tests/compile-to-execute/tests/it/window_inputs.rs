@@ -31,6 +31,7 @@ use novarocks_execution::{
     },
     runtime::layout_probe::LayoutProbe,
 };
+use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 
 use novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
@@ -111,7 +112,7 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         &program,
         node,
         batch,
-        &Int64Array::from(vec![14; 3]),
+        &[&Int64Array::from(vec![14; 3])],
         Some((&source, project, input)),
         None,
     );
@@ -138,7 +139,7 @@ fn reduce_agg_window_recovers_a_null_slice_before_output() {
 }
 
 fn check_reduce_window(sql: &str, expected: &dyn arrow::array::Array) {
-    exercise_reduce(sql, expected, 3, None);
+    exercise_reduce(sql, &[1, 2, 3], &[expected], 3, None);
 }
 
 #[test]
@@ -156,7 +157,13 @@ fn reduce_agg_window_resumes_the_original_callback_on_single_row_pages() {
             "SELECT reduce_agg(k,BIGINT '0',(s,v)->10*s+v,(a,b)->a/0)
                          OVER (ORDER BY k {frame}) FROM fixture.source"
         );
-        exercise_reduce(&sql, &Int64Array::from(values.to_vec()), calls, None);
+        exercise_reduce(
+            &sql,
+            &[1, 2, 3],
+            &[&Int64Array::from(values.to_vec())],
+            calls,
+            None,
+        );
     }
 }
 
@@ -174,17 +181,98 @@ fn reduce_agg_window_reports_the_contributing_row_and_the_output_frame() {
             "SELECT reduce_agg(k,BIGINT '0',(s,v)->IF(v=3, s/(v-v),10*s+v),(a,b)->a)
                          OVER (ORDER BY k {frame}) FROM fixture.source"
         );
-        exercise_reduce(&sql, &Int64Array::from(values), 3, Some(output));
+        exercise_reduce(
+            &sql,
+            &[1, 2, 3, 4],
+            &[&Int64Array::from(values)],
+            3,
+            Some(CallbackFailure {
+                output,
+                class: FailureClass::Data,
+                at_update: true,
+            }),
+        );
     }
+}
+
+#[derive(Clone, Copy)]
+struct CallbackFailure {
+    output: usize,
+    class: FailureClass,
+    at_update: bool,
+}
+
+#[test]
+fn reduce_agg_window_observes_a_null_update_at_the_original_operation() {
+    use arrow::array::StringViewArray;
+    let primitive =
+        "SELECT reduce_agg(k,BIGINT '0',(s,v)->IF(v=3,CAST(NULL AS BIGINT),10*s+v),(a,b)->a)
+                  OVER (ORDER BY k ROWS UNBOUNDED PRECEDING) FROM fixture.source";
+    let strings = "SELECT reduce_agg(k,CAST('init' AS VARCHAR),
+                   (s,v)->IF(v=3,CAST(NULL AS VARCHAR),IF(s IS NULL,'ok',s)),(a,b)->a)
+                   OVER (ORDER BY k ROWS UNBOUNDED PRECEDING) FROM fixture.source";
+    let failure = CallbackFailure {
+        output: 2,
+        class: FailureClass::Invariant,
+        at_update: true,
+    };
+    exercise_reduce(
+        primitive,
+        &[1, 2, 3, 4],
+        &[&Int64Array::from(vec![1, 12])],
+        3,
+        Some(failure),
+    );
+    exercise_reduce(
+        strings,
+        &[1, 2, 3, 4],
+        &[&StringViewArray::from(vec!["init"; 2])],
+        3,
+        Some(CallbackFailure {
+            at_update: false,
+            ..failure
+        }),
+    );
+    // A slice can recover before the first finish when the whole frame is known.
+    exercise_reduce(
+        &strings.replace(
+            "ROWS UNBOUNDED PRECEDING",
+            "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+        ),
+        &[1, 2, 3, 4],
+        &[&StringViewArray::from(vec!["ok"; 4])],
+        4,
+        None,
+    );
+}
+
+#[test]
+fn reduce_agg_windows_keep_separate_bodies_and_restart_each_partition() {
+    let sql = "SELECT reduce_agg(k,BIGINT '0',(s,v)->10*s+v,(a,b)->a) OVER w,
+                    reduce_agg(k,BIGINT '0',(s,v)->100*s+v,(a,b)->a) OVER w
+             FROM fixture.source WINDOW w AS (PARTITION BY k ROWS UNBOUNDED PRECEDING)";
+    exercise_reduce(
+        sql,
+        &[1, 1, 2, 2],
+        &[
+            &Int64Array::from(vec![1, 11, 2, 22]),
+            &Int64Array::from(vec![1, 101, 2, 202]),
+        ],
+        8,
+        None,
+    );
 }
 
 fn exercise_reduce(
     sql: &str,
-    expected: &dyn arrow::array::Array,
+    keys: &[i64],
+    expected: &[&dyn arrow::array::Array],
     calls: usize,
-    fail_at: Option<usize>,
+    fail_at: Option<CallbackFailure>,
 ) {
-    let source = novarocks_sql_testkit::sql_source_in(
+    // Use normal folding so the typed initial state is a bound constant.
+    // The separate shift test exercises a computed upstream input.
+    let source = novarocks_sql_testkit::sql_source_with_folding_in(
         crate::fixtures::product_functions(),
         sql,
         DataType::Int64,
@@ -200,16 +288,15 @@ fn exercise_reduce(
             else {
                 continue;
             };
-            assert!(functions[0].function_order_by.is_empty());
-            assert_eq!(functions[0].callbacks.len(), 2);
+            assert_eq!(functions.len(), expected.len());
+            for function in functions {
+                assert!(function.function_order_by.is_empty());
+                assert_eq!(function.callbacks.len(), 2);
+            }
             let layout = program.graph().nodes()[input.index()].output_layout();
             let batch = RecordBatch::try_new(
                 layout.schema().clone(),
-                vec![Arc::new(Int64Array::from(if fail_at.is_some() {
-                    vec![1, 2, 3, 4]
-                } else {
-                    vec![1, 2, 3]
-                }))],
+                vec![Arc::new(Int64Array::from(keys.to_vec()))],
             )
             .unwrap();
             check_window_input(
@@ -230,13 +317,13 @@ fn check_window_input(
     program: &Arc<novarocks_local_program::LocalProgram>,
     node: ProgramNodeId,
     batch: RecordBatch,
-    expected: &dyn arrow::array::Array,
+    expected: &[&dyn arrow::array::Array],
     producer: Option<(
         &Arc<novarocks_local_program::LocalProgram>,
         ProgramNodeId,
         ProgramNodeId,
     )>,
-    callbacks: Option<(usize, Option<usize>)>,
+    callbacks: Option<(usize, Option<CallbackFailure>)>,
 ) {
     let ProgramNodeKind::Analytic { input, .. } = program.graph().nodes()[node.index()].kind()
     else {
@@ -308,8 +395,8 @@ fn check_window_input(
         operator.bind_runtime_state(&state).unwrap();
         let mut processor = factory.test_driver(operator.as_mut());
         factory.take_test_callback_counts();
-        let output = if let Some((_, Some(position))) = callbacks {
-            use novarocks_failure_types::{FailureClass, FailureProjection};
+        let output = if let Some((_, Some(fault))) = callbacks {
+            let position = fault.output;
             let part = |offset| {
                 Chunk::try_new_with_chunk_schema(
                     input.record_batch().slice(offset, 2),
@@ -320,7 +407,7 @@ fn check_window_input(
             let output = processor.input_and_collect(part(0)).unwrap();
             assert_eq!(output.len(), position);
             let failure = processor.input_and_collect(part(2)).unwrap_err();
-            assert_eq!(failure.failure_fact().class(), FailureClass::Data);
+            assert_eq!(failure.failure_fact().class(), fault.class);
             let site = failure
                 .window_site()
                 .expect("expression failure belongs to a frame");
@@ -328,8 +415,10 @@ fn check_window_input(
             assert_eq!(site.row.position, position);
             let raw = site.row.frame.raw();
             assert_eq!((raw.start, raw.end), (0, 3));
-            let source = site.contribution.unwrap();
-            assert_eq!((source.batch, source.row), (1, 0));
+            assert_eq!(
+                site.contribution.map(|source| (source.batch, source.row)),
+                fault.at_update.then_some((1, 0))
+            );
             assert!(failure.same_occurrence(&processor.signal_eos().unwrap_err()));
             output
         } else {
@@ -344,13 +433,15 @@ fn check_window_input(
         let mut offset = 0;
         for chunk in output {
             assert_eq!(chunk.len(), 1);
-            let values = chunk.columns().last().unwrap();
-            assert_eq!(
-                values.as_ref(),
-                expected.slice(offset, values.len()).as_ref()
-            );
-            offset += values.len();
+            let start = chunk.columns().len() - expected.len();
+            for (values, expected) in chunk.columns()[start..].iter().zip(expected) {
+                assert_eq!(
+                    values.as_ref(),
+                    expected.slice(offset, values.len()).as_ref()
+                );
+            }
+            offset += chunk.len();
         }
-        assert_eq!(offset, expected.len());
+        assert!(expected.iter().all(|values| values.len() == offset));
     }
 }
