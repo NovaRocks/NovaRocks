@@ -376,7 +376,7 @@ fn exercise(frame: Frame, limit: u64, should_exceed: bool) -> u64 {
         assert_eq!(generated, BATCHES);
         let held = query.accounted_bytes();
         let last = progress.last.lock().unwrap().take().unwrap();
-        assert!(last.len() > 0);
+        assert!(!last.is_empty());
         drop(last);
         eprintln!(
             "Window {frame:?} held={held} released={}",

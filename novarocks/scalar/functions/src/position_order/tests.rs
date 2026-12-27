@@ -65,7 +65,7 @@ fn window_position_merge_resumes_each_write_including_copy_back() {
             assert_eq!(charged, i);
         }
         assert_eq!(positions, expected);
-        assert_eq!(cursor.primary_source, passes % 2 == 0);
+        assert_eq!(cursor.primary_source, passes.is_multiple_of(2));
         assert_eq!(cursor.write, if cursor.primary_source { 0 } else { n });
     }
 }
