@@ -31,7 +31,8 @@ use novarocks_dev_controls::{
 };
 use novarocks_functions::{MAX_UNOBSERVED_KERNEL_WORK, RegexpPhase};
 use novarocks_observation_markers::{
-    ObservationAction, REGEXP_COMPILE_BEFORE_FLUSH, REGEXP_COMPILE_FLUSH_REFUSED,
+    ObservationAction, REGEXP_BACKTRACK_BEFORE_FLUSH, REGEXP_BACKTRACK_FLUSH_REFUSED,
+    REGEXP_BACKTRACK_STOPPED, REGEXP_COMPILE_BEFORE_FLUSH, REGEXP_COMPILE_FLUSH_REFUSED,
     REGEXP_COMPILE_STOPPED, REGEXP_SEARCH_BEFORE_FLUSH, REGEXP_SEARCH_FLUSH_REFUSED,
     REGEXP_SEARCH_STOPPED, TASK_PREPARED_DOP, TASK_TERMINAL_RETAINED,
 };
@@ -66,7 +67,7 @@ struct RegexpCase {
 // and the batch memo cold.
 // A search that reaches the long tail of the split has already emitted its
 // first field into the open row. No other row can reach the client.
-const REGEXP_CASES: [RegexpCase; 5] = [
+const REGEXP_CASES: [RegexpCase; 9] = [
     RegexpCase {
         name: "regexp",
         sql: REGEXP_CANCELLATION_QUERY,
@@ -97,6 +98,32 @@ const REGEXP_CASES: [RegexpCase; 5] = [
         phase: RegexpPhase::Search,
         start: "first-long-field,".len(),
     },
+    // A lookahead forces the extended compiler. The counted alternatives
+    // produce bounded failures even if the test hold is not installed.
+    RegexpCase {
+        name: "like-joni-compile",
+        sql: "SELECT regexp_like(CAST(i AS varchar), rpad('(?=1)', 1024, CAST(i AS varchar))) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Compile,
+        start: 0,
+    },
+    RegexpCase {
+        name: "split-joni-compile",
+        sql: "SELECT regexp_split(CAST(i AS varchar), rpad('(?=1)', 1024, CAST(i AS varchar))) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Compile,
+        start: 0,
+    },
+    RegexpCase {
+        name: "like-backtrack",
+        sql: "SELECT regexp_like(rpad('', 16, CAST(i AS varchar)), CASE WHEN i = 1 THEN '(?:1|11){1,16}z' ELSE 'z' END) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Backtrack,
+        start: 0,
+    },
+    RegexpCase {
+        name: "split-backtrack",
+        sql: "SELECT regexp_split(rpad('first-long-field,', 33, CAST(i AS varchar)), CASE WHEN i = 1 THEN ',|(?:1|11){1,16}z' ELSE 'z' END) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Backtrack,
+        start: 0,
+    },
 ];
 
 fn regexp_markers(phase: RegexpPhase) -> (&'static str, &'static str, &'static str) {
@@ -110,6 +137,11 @@ fn regexp_markers(phase: RegexpPhase) -> (&'static str, &'static str, &'static s
             REGEXP_SEARCH_BEFORE_FLUSH,
             REGEXP_SEARCH_FLUSH_REFUSED,
             REGEXP_SEARCH_STOPPED,
+        ),
+        RegexpPhase::Backtrack => (
+            REGEXP_BACKTRACK_BEFORE_FLUSH,
+            REGEXP_BACKTRACK_FLUSH_REFUSED,
+            REGEXP_BACKTRACK_STOPPED,
         ),
     }
 }
@@ -169,7 +201,7 @@ impl Scenario for ObservationFamilies {
         let mut schedule = MemorySchedule::default();
         let regexp_points = REGEXP_CASES.map(|case| match case.phase {
             RegexpPhase::Compile => MemoryPoint::BeforeCompileFlush,
-            RegexpPhase::Search => MemoryPoint::BeforeSearchFlush,
+            RegexpPhase::Search | RegexpPhase::Backtrack => MemoryPoint::BeforeSearchFlush,
         });
         for (index, point) in std::iter::once(MemoryPoint::AcceptedRoot)
             .chain(regexp_points)
@@ -532,6 +564,7 @@ fn cancel_active(
             let field = match phase {
                 RegexpPhase::Compile => "assembled_nodes",
                 RegexpPhase::Search => "search_offset",
+                RegexpPhase::Backtrack => "restored_choices",
             };
             record[field] = offset.into();
             record["stop_offset"] = stop_offset.into();

@@ -25,11 +25,11 @@ mod data;
 
 const RANGES: &[u8] = include_bytes!("unicode_ranges.bin");
 
-#[derive(Clone, Copy)]
-pub(super) struct Property(u32, u32);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Property(u32, u32);
 
 impl Property {
-    pub(super) fn contains(self, ch: char) -> bool {
+    pub fn contains(self, ch: char) -> bool {
         let code = u32::from(ch);
         let mut lower = self.0;
         let mut upper = self.0 + self.1;
@@ -54,7 +54,7 @@ fn read_code(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes.try_into().expect("generated Unicode range"))
 }
 
-pub(super) fn decimal(ch: char) -> Option<u32> {
+pub(crate) fn decimal(ch: char) -> Option<u32> {
     // The reference numeric scanner classifies Unicode decimal characters
     // and subtracts the ASCII zero code point from the original scalar.
     data::DIGIT
@@ -62,11 +62,11 @@ pub(super) fn decimal(ch: char) -> Option<u32> {
         .then(|| u32::from(ch) - u32::from('0'))
 }
 
-pub(super) fn word(ch: char) -> bool {
+pub fn word(ch: char) -> bool {
     data::WORD.contains(ch)
 }
 
-pub(super) fn property(name: &str) -> Option<Property> {
+pub fn property(name: &str) -> Option<Property> {
     // JCodings parses at most 40 ASCII characters and compares ignoring case.
     if name.len() > 40 || !name.is_ascii() {
         return None;
@@ -84,14 +84,14 @@ pub(super) fn property(name: &str) -> Option<Property> {
 
 // The release uses up to three Unicode scalars in one full case mapping.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct Fold(pub(super) u8, pub(super) [u32; 3]);
+pub struct Fold(u8, [u32; 3]);
 
 impl Fold {
-    pub(super) fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self(0, [0; 3])
     }
 
-    pub(super) fn extend(&mut self, other: Self) -> bool {
+    pub fn extend(&mut self, other: Self) -> bool {
         let start = usize::from(self.0);
         let end = start + usize::from(other.0);
         let Some(result) = self.1.get_mut(start..end) else {
@@ -102,12 +102,12 @@ impl Fold {
         true
     }
 
-    pub(super) fn codes(&self) -> &[u32] {
+    pub fn codes(&self) -> &[u32] {
         &self.1[..usize::from(self.0)]
     }
 }
 
-pub(super) fn fold(ch: char) -> Fold {
+pub fn fold(ch: char) -> Fold {
     let code = u32::from(ch);
     match data::FOLDS.binary_search_by_key(&code, |(source, _)| *source) {
         Ok(ordinal) => data::FOLDS[ordinal].1,
@@ -115,7 +115,7 @@ pub(super) fn fold(ch: char) -> Fold {
     }
 }
 
-pub(super) fn equivalents(folded: Fold) -> impl Iterator<Item = char> {
+pub fn equivalents(folded: Fold) -> impl Iterator<Item = char> {
     let canonical = match folded.0.cmp(&1) {
         Ordering::Equal => char::from_u32(folded.1[0]),
         _ => None,
@@ -130,4 +130,19 @@ pub(super) fn equivalents(folded: Fold) -> impl Iterator<Item = char> {
             .copied()
             .map(|source| char::from_u32(source).expect("generated Unicode simple case mapping")),
     )
+}
+
+pub fn digit(ch: char) -> bool {
+    data::DIGIT.contains(ch)
+}
+
+/// The inverse table is ordered by length, then by folded scalar sequence.
+/// Skip simple mappings without a full scan for each character class.
+pub fn multi_case_folds() -> impl Iterator<Item = char> {
+    let first = data::UNFOLDS.partition_point(|(fold, _)| fold.0 == 1);
+    data::UNFOLDS[first..].iter().flat_map(|(_, sources)| {
+        sources
+            .iter()
+            .map(|&ch| char::from_u32(ch).expect("generated case fold source"))
+    })
 }

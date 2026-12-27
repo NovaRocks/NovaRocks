@@ -17,6 +17,8 @@
 
 //! Ordered search over the admitted F10 program.
 
+pub(super) mod joni;
+
 use super::program::{Program, State};
 use super::{NO_CAPTURE, Slots, copy_slots, init, reserve};
 use allocator_api2::vec::Vec as HostVec;
@@ -309,13 +311,16 @@ impl RegexpMatch<'_, '_> {
     }
 
     pub(super) fn next_start(&self, source: &str) -> Option<usize> {
-        let span = self.span();
-        if !span.is_empty() {
-            return Some(span.end);
-        }
-        source[span.end..]
-            .chars()
-            .next()
-            .map(|ch| span.end + ch.len_utf8())
+        next_match_start(self.span(), source)
     }
+}
+
+pub(super) fn next_match_start(span: Range<usize>, source: &str) -> Option<usize> {
+    if !span.is_empty() {
+        return Some(span.end);
+    }
+    source[span.end..]
+        .chars()
+        .next()
+        .map(|ch| span.end + ch.len_utf8())
 }

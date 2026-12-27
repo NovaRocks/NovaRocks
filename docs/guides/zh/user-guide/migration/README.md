@@ -69,7 +69,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 
 ### `regexp_like`
 
-本版可用它检查是否包含匹配。计数量词和行尾锚点 `$` 暂不支持。沿[模式与错误分类](../functions/strings.md#先分清函数名模式和参数错误)区分查找与整串校验。涉及前后查找或反向引用时先核对被消费的字符，无法证明等价时保留在源端。
+本版可直接用 `regexp_like(code,'^[a-z]+[0-9]{3}$')` 检查不含换行的订单号。需要在分隔处保留字符时，可以用 `regexp_split('ab','(?=b)')` 得到两段 a 和 b。迁移提取、替换、计数和定位时，另行核对[各函数的模式与错误分类](../functions/strings.md#先分清函数名模式和参数错误)。
 
 用[销售月报的两端对照](monthly-report.md)从第 5 笔坏金额和第 6 笔跨月订单定位差异。
 

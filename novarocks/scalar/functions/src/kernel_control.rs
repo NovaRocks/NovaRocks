@@ -260,11 +260,13 @@ impl KernelEvaluationControl for CompileKernelControl<'_> {
 pub const MAX_UNOBSERVED_KERNEL_WORK: u32 = 256;
 
 /// The offset counts assembled pattern nodes during compilation and source
-/// bytes during a search. Neither observation grants a second work budget.
+/// bytes during linear search. Backtrack counts restored choices within one
+/// find, independent of the byte cursor. All share the original work budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegexpPhase {
     Compile,
     Search,
+    Backtrack,
 }
 
 /// Runtime-owned interruption/work control, independent of statement semantic
