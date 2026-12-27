@@ -66,6 +66,9 @@ pub const INVALID_QDIGEST: FailureReason =
 /// A QDigest rank was outside [0, 1], including NaN.
 pub const INVALID_QDIGEST_QUANTILE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(66).unwrap());
+/// A public SetDigest value cannot be decoded.
+pub const INVALID_SETDIGEST: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(70).unwrap());
 /// A public TDigest value cannot be decoded.
 pub const INVALID_TDIGEST: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(67).unwrap());

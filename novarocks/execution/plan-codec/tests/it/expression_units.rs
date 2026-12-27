@@ -173,6 +173,7 @@ fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
     let real = make_type(ValueKind::Nominal(ValueLogicalType::QDigestReal));
     let double = make_type(ValueKind::Nominal(ValueLogicalType::QDigestDouble));
     let tdigest = make_type(ValueKind::Nominal(ValueLogicalType::TDigest));
+    let setdigest = make_type(ValueKind::Nominal(ValueLogicalType::SetDigest));
     let mut packets = std::collections::HashSet::new();
     for (ty, other) in [
         (&hll, &binary),
@@ -181,6 +182,7 @@ fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
         (&real, &bigint),
         (&double, &real),
         (&tdigest, &double),
+        (&setdigest, &tdigest),
     ] {
         let array = BinaryArray::from(vec![&[2u8, 12, 0, 0][..]]);
         let constant = p::ConstantPool::try_new(

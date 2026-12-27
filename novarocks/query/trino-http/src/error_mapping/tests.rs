@@ -109,6 +109,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("NO_NODES_AVAILABLE", 65541, "INTERNAL_ERROR"),
     ("REMOTE_TASK_ERROR", 65542, "INTERNAL_ERROR"),
     ("SERVER_SHUTTING_DOWN", 65545, "INTERNAL_ERROR"),
+    ("FUNCTION_IMPLEMENTATION_MISSING", 65546, "INTERNAL_ERROR"),
     ("SERVER_STARTING_UP", 65548, "INTERNAL_ERROR"),
     ("OPTIMIZER_TIMEOUT", 65556, "INTERNAL_ERROR"),
     ("REMOTE_HOST_GONE", 65558, "INTERNAL_ERROR"),
@@ -274,6 +275,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.invalid_table_procedure_argument" => "INVALID_PROCEDURE_ARGUMENT",
         "sql.admit.duplicate_table_procedure_argument" => "DUPLICATE_PROPERTY",
         "sql.analyze.too_many_arguments" => "TOO_MANY_ARGUMENTS",
+        "sql.analyze.function_implementation_missing" => "FUNCTION_IMPLEMENTATION_MISSING",
         "sql.analyze.invalid_query_shape" | "query.execution.invalid_data" => "GENERIC_USER_ERROR",
         "query.execution.merge_target_row_multiple_matches"
         | "query.execution.update_target_row_multiple_matches" => {

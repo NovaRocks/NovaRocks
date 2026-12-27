@@ -1257,6 +1257,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
             | N::QDigestReal
             | N::QDigestDouble
             | N::TDigest
+            | N::SetDigest
             | N::Opaque(_),
             DataType::Binary,
         )
