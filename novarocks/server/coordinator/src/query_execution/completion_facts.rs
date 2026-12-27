@@ -48,6 +48,7 @@ pub(crate) type CompletionFactOwners = novarocks_catalog::completion_facts::Comp
 pub(crate) type StatementFactScope = novarocks_catalog::completion_facts::StatementFactScope<
     novarocks_mv::rewrite_index::RewriteIndex,
 >;
+#[cfg(test)]
 pub(crate) use novarocks_mv::catalog_views::CoordinatorCatalogFacts;
 #[cfg(test)]
 pub(crate) type CoordinatorStatisticsFacts =

@@ -19,8 +19,7 @@
 pub mod system_source;
 mod table_changes;
 use novarocks_query::{
-    completion_custody::CoordinatorCompletionCustody,
-    planning_cpu::{self, CoordinatorPlanningCpuSource},
+    completion_custody::CoordinatorCompletionCustody, planning_cpu::CoordinatorPlanningCpuSource,
 };
 use std::sync::Arc;
 
@@ -29,12 +28,12 @@ use async_trait::async_trait;
 use novarocks_connector_api::connector::{
     ConnectorRequestContext, MvStorageObservationPort, read_stack::ConnectorSession,
 };
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+
 use novarocks_query::preparation::{
     CatalogFactPort, ConnectorReadFactPort, MaterializedViewFactPort, QueryCompletionFactSource,
     StatisticsFactPort, TableSequenceArgumentFactPort,
 };
-use novarocks_query::preparation::{CompilationAccess, ConnectorCreatorMode};
+
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationNeed, MaterializedViewFact, MaterializedViewNeed,
     SqlCompileError, StatisticsFact, StatisticsNeed, TableSequenceArgumentFact,
@@ -89,8 +88,7 @@ type QueryTableBindingStore<V> = novarocks_query::preparation::bindings::Binding
 #[derive(Clone)]
 pub struct CompletionFactOwners<V: CatalogViews> {
     apply_operations_bytes: usize,
-    #[cfg(any(test, feature = "test-support"))]
-    pub catalog_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    catalog_requests: novarocks_query::read_catalog::ReadRequests,
     view_service: Arc<dyn novarocks_query::view::ViewService>,
     pub system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
     runtime_metadata: Option<Arc<novarocks_query::system_tables::CoordinatorRuntimeMetadata>>,
@@ -172,8 +170,7 @@ impl<V: CatalogViews> CompletionFactOwners<V> {
             statistics,
             materialized_views,
             required_constants,
-            #[cfg(any(test, feature = "test-support"))]
-            catalog_requests: None,
+            catalog_requests: novarocks_query::read_catalog::ReadRequests::new(),
             mv_storage_observation,
             view_read_functions: None,
             dispatch_executor,
@@ -184,145 +181,8 @@ impl<V: CatalogViews> CompletionFactOwners<V> {
 
 pub use novarocks_query::preparation::SystemTableSourcePolicy;
 
-/// What one statement adds to those owners.
-///
-/// The binding store is the statement's own: every fact about a relation is
-/// answered against the bindings that statement was admitted under, never
-/// against whatever the catalog holds at the moment the question is asked.
-#[derive(Clone)]
-pub struct StatementFactScope<V: CatalogViews> {
-    pub access: CompilationAccess<QueryTableBindingStore<V>>,
-    system_table_sources: SystemTableSourcePolicy,
-    ordinary_query_reads: bool,
-    pub statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
-    pub planning: Option<StatementPlanningInputs>,
-    #[cfg(novarocks_dev_controls)]
-    pub rewrite_observation: Option<Arc<dyn planning_cpu::ReadRewriteInput>>,
-    pub query_local_overlays: Vec<crate::query_materializer::QueryLocalTableOverlay>,
-}
-
-#[derive(Clone)]
-pub struct StatementPlanningInputs {
-    cancellation: novarocks_query::cancellation::QueryCancellationView,
-    pub batch_target_rows: usize,
-    pub control: novarocks_sql::compiler::SqlCompileControl,
-    pub cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-}
-impl<V: CatalogViews> StatementFactScope<V> {
-    pub fn with_ordinary_query_reads(mut self, ordinary_query_reads: bool) -> Self {
-        self.ordinary_query_reads = ordinary_query_reads;
-        self
-    }
-
-    pub fn with_statement_time(
-        mut self,
-        time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
-    ) -> Self {
-        self.statement_start = time.map(|environment| environment.start);
-        self
-    }
-
-    pub fn binding_only(
-        view_owners: &novarocks_query::admitted_query_context::ViewOwners,
-        bindings: Arc<QueryTableBindingStore<V>>,
-        connector_context: ConnectorRequestContext,
-        current_catalog: Option<&str>,
-        work_scope: &novarocks_query::cancellation::deadlines::StatementContext,
-        capacity: QueryResultCapacityBinding,
-    ) -> Result<Self, novarocks_query::statement_error::StatementError> {
-        CompilationAccess::new(
-            ConnectorCreatorMode::BindingOnly,
-            view_owners,
-            bindings,
-            connector_context,
-            current_catalog,
-            work_scope,
-            capacity,
-        )
-        .map(Self::from_access)
-    }
-    pub fn from_access(access: CompilationAccess<QueryTableBindingStore<V>>) -> Self {
-        Self {
-            access,
-            ordinary_query_reads: false,
-            statement_start: None,
-            system_table_sources: SystemTableSourcePolicy::Query,
-            planning: None,
-            #[cfg(novarocks_dev_controls)]
-            rewrite_observation: None,
-            query_local_overlays: Vec::new(),
-        }
-    }
-    #[cfg(novarocks_dev_controls)]
-    pub fn with_rewrite_observation(
-        mut self,
-        observer: Option<Arc<dyn planning_cpu::ReadRewriteInput>>,
-    ) -> Self {
-        self.rewrite_observation = observer;
-        self
-    }
-    pub fn governed_read_io(
-        view_owners: &novarocks_query::admitted_query_context::ViewOwners,
-        bindings: Arc<QueryTableBindingStore<V>>,
-        connector_context: ConnectorRequestContext,
-        current_catalog: Option<&str>,
-        work_scope: &novarocks_query::cancellation::deadlines::StatementContext,
-        capacity: QueryResultCapacityBinding,
-    ) -> Result<Self, novarocks_query::statement_error::StatementError> {
-        CompilationAccess::new(
-            ConnectorCreatorMode::GovernedReadIo,
-            view_owners,
-            bindings,
-            connector_context,
-            current_catalog,
-            work_scope,
-            capacity,
-        )
-        .map(Self::from_access)
-    }
-    pub fn with_snapshot_planning_owned(
-        mut self,
-        control: novarocks_sql::compiler::SqlCompileControl,
-        cancellation: novarocks_query::cancellation::QueryCancellationView,
-    ) -> Self {
-        self.planning = Some(StatementPlanningInputs {
-            cancellation,
-            batch_target_rows: novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
-                .max_rows
-                .get() as usize,
-            control,
-            cpu: None,
-        });
-        self
-    }
-    pub fn with_snapshot_planning(
-        mut self,
-        control: novarocks_sql::compiler::SqlCompileControl,
-        cancellation: novarocks_query::cancellation::QueryCancellationView,
-        cpu: Arc<CoordinatorPlanningCpuSource>,
-    ) -> Self {
-        self.planning = Some(StatementPlanningInputs {
-            cancellation,
-            batch_target_rows: novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
-                .max_rows
-                .get() as usize,
-            control,
-            cpu: Some(cpu),
-        });
-        self
-    }
-    pub fn with_system_table_source_policy(mut self, policy: SystemTableSourcePolicy) -> Self {
-        self.system_table_sources = policy;
-        self
-    }
-    pub fn with_query_local_overlays(
-        mut self,
-        overlays: Vec<crate::query_materializer::QueryLocalTableOverlay>,
-    ) -> Self {
-        self.query_local_overlays = overlays;
-        self
-    }
-}
+use novarocks_query::read_catalog::{StatementFactScope as Scope, StatementPlanningInputs};
+pub type StatementFactScope<V> = Scope<QueryTableBindingStore<V>>;
 
 /// Answers relation lookups from the coordinator catalog.
 pub struct CoordinatorCatalogFacts<V: CatalogViews> {
@@ -348,8 +208,10 @@ impl<V: CatalogViews> CoordinatorCatalogFacts<V> {
             resolving: tokio::sync::Mutex::const_new(()),
         }
     }
-
-    pub async fn resolve_table_changes(
+}
+#[async_trait]
+impl<V: CatalogViews> novarocks_query::read_catalog::LogicalCatalog for CoordinatorCatalogFacts<V> {
+    async fn resolve_table_changes(
         &self,
         session: ConnectorSession,
         needs: &[novarocks_sql::compiler::TableChangesNeed],
@@ -407,10 +269,7 @@ impl<V: CatalogViews> CatalogFactPort for CoordinatorCatalogFacts<V> {
         &self,
         needs: &[CatalogRelationNeed],
     ) -> Result<Vec<CatalogRelationFact>, novarocks_sql::compiler::SqlCompileError> {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(count) = &self.owners.catalog_requests {
-            count.fetch_add(needs.len(), std::sync::atomic::Ordering::SeqCst);
-        }
+        self.owners.catalog_requests.observe(needs.len());
         let _round = self.resolving.lock().await;
         if self.scope.system_table_sources == SystemTableSourcePolicy::Mutation
             && needs.iter().any(|need| {
@@ -578,7 +437,7 @@ pub fn statement_fact_source<A, V: CatalogViews>(
     connector_reads: Arc<dyn ConnectorReadFactPort<Access = A>>,
     system_tables: Arc<dyn novarocks_query::preparation::SystemTableSnapshotFactPort>,
 ) -> QueryCompletionFactSource<A> {
-    let table_sequence = Arc::new(CoordinatorTableSequenceFacts {
+    let table_sequence = Arc::new(CoordinatorTableSequenceFacts::<V> {
         interpreter: Arc::clone(&owners.required_constants),
         scope: scope.clone(),
     });
@@ -595,3 +454,5 @@ pub fn statement_fact_source<A, V: CatalogViews>(
     )
     .with_table_sequence(table_sequence)
 }
+
+mod original;

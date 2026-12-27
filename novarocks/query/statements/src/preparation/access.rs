@@ -31,7 +31,7 @@ pub enum ConnectorCreatorMode {
 
 /// Keep the original view owners, connector access and capacity alongside
 /// the bindings. Clones share the same observations and result window.
-pub struct CompilationAccess<B> {
+pub struct CompilationAccess<B: ?Sized> {
     view_owners: ViewOwners,
     bindings: Arc<B>,
     connector_context: ConnectorRequestContext,
@@ -40,7 +40,7 @@ pub struct CompilationAccess<B> {
     creator_mode: ConnectorCreatorMode,
 }
 
-impl<B> Clone for CompilationAccess<B> {
+impl<B: ?Sized> Clone for CompilationAccess<B> {
     fn clone(&self) -> Self {
         Self {
             view_owners: self.view_owners.clone(),
@@ -53,7 +53,7 @@ impl<B> Clone for CompilationAccess<B> {
     }
 }
 
-impl<B> CompilationAccess<B> {
+impl<B: ?Sized> CompilationAccess<B> {
     pub fn new(
         creator_mode: ConnectorCreatorMode,
         view_owners: &ViewOwners,
@@ -113,6 +113,19 @@ impl<C: super::bindings::CatalogBindings> CompilationAccess<super::bindings::Bin
         CompilationAccess {
             bindings: Arc::new(self.bindings.with_storage(storage)),
             view_owners: self.view_owners,
+            connector_context: self.connector_context,
+            current_catalog: self.current_catalog,
+            capacity: self.capacity,
+            creator_mode: self.creator_mode,
+        }
+    }
+}
+
+impl CompilationAccess<dyn crate::read_catalog::OriginalCatalog> {
+    pub(crate) fn into_original<B>(self, bindings: Arc<B>) -> CompilationAccess<B> {
+        CompilationAccess {
+            view_owners: self.view_owners,
+            bindings,
             connector_context: self.connector_context,
             current_catalog: self.current_catalog,
             capacity: self.capacity,

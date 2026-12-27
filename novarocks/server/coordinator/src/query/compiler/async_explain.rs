@@ -89,19 +89,13 @@ impl CoordinatorQueryCompiler {
                 .await;
         }
         if logical_only {
-            use novarocks_query::preparation::CatalogFactPort;
             let control =
                 observe_plan_timing(sql_compile_control_from_execution(execution), ports.timing);
-            let bindings = match QueryTableBindingStore::try_new() {
-                Ok(bindings) => Arc::new(bindings),
+            let bindings = match self.open_bindings() {
+                Ok(bindings) => bindings,
                 Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
             };
-            if let Some(application) = self.query.catalog_application().cloned() {
-                let bindings = Arc::clone(&bindings);
-                planning_cpu.install_catalog_qualification_source(move |candidates| {
-                    bindings.observe_catalog_qualifications(candidates, Some(application.as_ref()))
-                });
-            }
+            bindings.install_qualification_source(planning_cpu);
             let mut logical = match planning_cpu
                 .logical_catalog_for_input(
                     execution.sql_statement_input(Box::new(query), true),
@@ -119,32 +113,28 @@ impl CoordinatorQueryCompiler {
                 Err(error) => return Ok(Err(CoordinatorQueryCompilerError::from_compile(error))),
             };
             let catalog: Result<_, CoordinatorQueryCompilerError> = async {
-                let scope =
-                    crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
-                        execution.view_owners(),
-                        bindings,
-                        connector_context.clone(),
-                        current_catalog,
-                        scope,
-                        execution.result_capacity().cloned().ok_or_else(|| {
-                            CoordinatorQueryCompilerError::Engine(
-                                "logical EXPLAIN requires the admitted result capacity".to_owned(),
-                            )
-                        })?,
+                let scope = novarocks_query::read_catalog::ReadScope::governed_read_io(
+                    execution.view_owners(),
+                    bindings,
+                    connector_context.clone(),
+                    current_catalog,
+                    scope,
+                    execution.result_capacity().cloned().ok_or_else(|| {
+                        CoordinatorQueryCompilerError::Engine(
+                            "logical EXPLAIN requires the admitted result capacity".to_owned(),
+                        )
+                    })?,
+                )
+                .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
+                let catalog = scope
+                    .with_statement_time(execution.sql_semantics().statement_time())
+                    .with_query_local_overlays(ports.query_local_overlays)
+                    .with_snapshot_planning(
+                        sql_compile_control_from_execution(execution),
+                        execution.cancellation().clone(),
+                        Arc::clone(planning_cpu),
                     )
-                    .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
-                let catalog =
-                    crate::query_execution::completion_facts::CoordinatorCatalogFacts::new(
-                        self.completion_fact_owners(),
-                        scope
-                            .with_statement_time(execution.sql_semantics().statement_time())
-                            .with_query_local_overlays(ports.query_local_overlays)
-                            .with_snapshot_planning(
-                                sql_compile_control_from_execution(execution),
-                                execution.cancellation().clone(),
-                                Arc::clone(planning_cpu),
-                            ),
-                    );
+                    .logical();
                 Ok(catalog)
             }
             .await;
@@ -284,8 +274,8 @@ impl CoordinatorQueryCompiler {
             query_local_overlays,
             ..
         } = ports;
-        let bindings = match QueryTableBindingStore::try_new() {
-            Ok(bindings) => Arc::new(bindings),
+        let bindings = match self.open_bindings() {
+            Ok(bindings) => bindings,
             Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
         };
         let request: Result<
@@ -293,10 +283,9 @@ impl CoordinatorQueryCompiler {
             CoordinatorQueryCompilerError,
         > = (|| {
             let connector_context = connector_planning_context.request();
-            crate::query_execution::completion_facts::install_coordinator_fact_source(
+            novarocks_query::read_catalog::install_read(
                 connector_source,
-                self.completion_fact_owners(),
-                crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                novarocks_query::read_catalog::ReadScope::governed_read_io(
                     execution.view_owners(),
                     Arc::clone(&bindings),
                     connector_context.clone(),
@@ -348,14 +337,9 @@ impl CoordinatorQueryCompiler {
             Err(error) => return Ok(Err(error)),
         };
         let control = request.control().clone();
-        if let Some(application) = self.query.catalog_application().cloned() {
-            let bindings = Arc::clone(&bindings);
-            planning_cpu.install_catalog_qualification_source(move |candidates| {
-                bindings.observe_catalog_qualifications(candidates, Some(application.as_ref()))
-            });
-        }
+        bindings.install_qualification_source(planning_cpu);
         let Some(authorized) = connector_source
-            .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
+            .bind_in(request, scope, planning_cpu.as_ref(), bindings.as_ref())
             .await?
         else {
             return Ok(Err(bind_error(connector_source)));
@@ -367,7 +351,13 @@ impl CoordinatorQueryCompiler {
         };
         plan_within_limit(execution.cancellation(), &control, async {
             connector_source
-                .plan_in(authorized, workers, scope, planning_cpu.as_ref(), &bindings)
+                .plan_in(
+                    authorized,
+                    workers,
+                    scope,
+                    planning_cpu.as_ref(),
+                    bindings.as_ref(),
+                )
                 .await?;
             if let Some(error) = connector_source.completed_error() {
                 return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
@@ -413,8 +403,8 @@ impl CoordinatorQueryCompiler {
             timing,
             ..
         } = ports;
-        let bindings = match QueryTableBindingStore::try_new() {
-            Ok(bindings) => Arc::new(bindings),
+        let bindings = match self.open_bindings() {
+            Ok(bindings) => bindings,
             Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
         };
         let request: Result<
@@ -424,10 +414,9 @@ impl CoordinatorQueryCompiler {
             ),
             CoordinatorQueryCompilerError,
         > = (|| {
-            crate::query_execution::completion_facts::install_coordinator_fact_source(
+            novarocks_query::read_catalog::install_read(
                 connector_source,
-                self.completion_fact_owners(),
-                crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                novarocks_query::read_catalog::ReadScope::governed_read_io(
                     execution.view_owners(),
                     Arc::clone(&bindings),
                     connector_planning_context.request().clone(),
@@ -485,14 +474,9 @@ impl CoordinatorQueryCompiler {
             Err(error) => return Ok(Err(error)),
         };
         let encoding_control = request.control().clone();
-        if let Some(application) = self.query.catalog_application().cloned() {
-            let bindings = Arc::clone(&bindings);
-            planning_cpu.install_catalog_qualification_source(move |candidates| {
-                bindings.observe_catalog_qualifications(candidates, Some(application.as_ref()))
-            });
-        }
+        bindings.install_qualification_source(planning_cpu);
         let Some(authorized) = connector_source
-            .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
+            .bind_in(request, scope, planning_cpu.as_ref(), bindings.as_ref())
             .await?
         else {
             return Ok(Err(bind_error(connector_source)));
@@ -504,7 +488,13 @@ impl CoordinatorQueryCompiler {
         let planning_started_at = std::time::Instant::now();
         plan_within_limit(execution.cancellation(), &encoding_control, async {
             connector_source
-                .plan_in(authorized, workers, scope, planning_cpu.as_ref(), &bindings)
+                .plan_in(
+                    authorized,
+                    workers,
+                    scope,
+                    planning_cpu.as_ref(),
+                    bindings.as_ref(),
+                )
                 .await?;
             if let Some(error) = connector_source.completed_error() {
                 return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
@@ -521,7 +511,7 @@ impl CoordinatorQueryCompiler {
                         version,
                         options: query_options,
                         family,
-                        carrier: self.query.static_plan_carrier().clone(),
+                        carrier: self.carrier.clone(),
                         control: encoding_control.clone(),
                         #[cfg(novarocks_dev_controls)]
                         rewrite: None,

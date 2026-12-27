@@ -15,30 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::sync::Arc;
-
 #[cfg(test)]
 use novarocks_execution_types::query_options::QueryOptions;
-
-use crate::catalog_application::query_catalog::QueryCatalogService;
-
-use crate::catalog_application::query_catalog::{CatalogServiceSource, catalog_service_snapshot};
-use crate::query_execution::kernels as domain;
-
-impl CatalogServiceSource for domain::QueryPreparationKernel {
-    fn catalog_service(&self) -> &Arc<QueryCatalogService> {
-        self.catalog_service()
-    }
-}
-
-/// Freeze the catalog source for one Coordinator-admitted query.  The returned
-/// value is owned by the caller so the paired materializer can borrow the
-/// same snapshot throughout parse, compile, and post-compile preparation.
-pub fn query_catalog_service_snapshot(
-    query_kernel: &domain::QueryPreparationKernel,
-) -> QueryCatalogService {
-    catalog_service_snapshot(query_kernel)
-}
 
 #[cfg(test)]
 pub(crate) use novarocks_catalog::test_support::TestConnectorControlRegistry;

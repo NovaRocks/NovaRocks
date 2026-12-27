@@ -10,8 +10,7 @@ use crate::query::read_action::{
 use crate::query::session_property_computation::QuerySessionPropertyCpuInput;
 use crate::query::statement_computation::statement_work_error;
 use crate::query_execution::completion_facts::{
-    CompletionFactOwners, CoordinatorCompletionCustody, CoordinatorPlanningCpuSource,
-    StatementFactScope, install_coordinator_fact_source,
+    CoordinatorCompletionCustody, CoordinatorPlanningCpuSource,
 };
 use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array, Int64Array, StringArray},
@@ -277,13 +276,13 @@ async fn prepare_description(
 /// catalog or analysis failure.
 pub(super) async fn capture_catalog_facts(
     catalog: &CoordinatorCompletionCustody,
-    owners: CompletionFactOwners,
-    scope: StatementFactScope,
+
+    scope: novarocks_query::read_catalog::ReadScope,
     session: novarocks_connector_api::connector::read_stack::ConnectorSession,
     property_inputs: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     mut preparation: SqlCapturedCatalogPreparation,
 ) -> Result<Result<SqlCapturedCatalogPreparation, SqlCompileError>, String> {
-    install_coordinator_fact_source(catalog, owners, scope, session, property_inputs)?;
+    novarocks_query::read_catalog::install_read(catalog, scope, session, property_inputs)?;
     while !preparation.needs().is_empty() {
         let continued = match catalog.resolve_catalog_relations(preparation.needs()).await {
             Ok(facts) => preparation.continue_catalog(facts.into_boxed_slice()),
@@ -577,10 +576,7 @@ async fn run_description(
         };
         property_inputs = Arc::new(properties);
     }
-    let bindings = Arc::new(
-        crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
-            .map_err(internal_error)?,
-    );
+    let bindings = job.compiler.open_bindings().map_err(internal_error)?;
     let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
         &query,
         sql_session.current_catalog.as_deref(),
@@ -588,10 +584,7 @@ async fn run_description(
         &control,
     )
     .map_err(sql_error)?;
-    let qualifications = job
-        .compiler
-        .describe_catalog_qualifications(&bindings, &candidates)
-        .map_err(sql_error)?;
+    let qualifications = bindings.qualify(&candidates).map_err(sql_error)?;
     let mut preparation = SqlCapturedCatalogPreparation::try_new_description(
         query,
         &job.parameters,
@@ -608,8 +601,7 @@ async fn run_description(
     }
     let mut preparation = capture_catalog_facts(
         catalog,
-        job.compiler.completion_fact_owners(),
-        StatementFactScope::governed_read_io(
+        novarocks_query::read_catalog::ReadScope::governed_read_io(
             execution.view_owners(),
             Arc::clone(&bindings),
             connector.clone(),

@@ -116,11 +116,6 @@ impl QueryCompilerPorts {
 
 /// Build the closed query-preparation capability from query-domain leaf ports.
 pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompiler {
-    let query = domain::QueryPreparationKernel::new(
-        Arc::clone(&ports.catalog_service),
-        ports.catalog_application.clone(),
-        ports.static_plan_carrier,
-    );
     let owners = crate::query_execution::completion_facts::CompletionFactOwners::new(
         ports.apply_operations_bytes,
         ports.catalog_service,
@@ -143,8 +138,8 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
     .with_mv_view_functions(Arc::clone(&ports.functions), ports.constant_policy);
     CoordinatorQueryCompiler::new(
         ports.functions,
-        query,
-        owners,
+        ports.static_plan_carrier,
+        Arc::new(owners),
         #[cfg(novarocks_dev_controls)]
         ports.mv_rewrite.controls.clone(),
         ports.constant_policy,

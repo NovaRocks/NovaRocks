@@ -744,8 +744,6 @@ async fn capture_view_definition(
     source: &str,
     custody: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
 ) -> Result<novarocks_sql::compiler::SqlCapturedCatalogPreparation, RoutedExecutionError> {
-    use crate::query_execution::completion_facts::StatementFactScope;
-
     let internal = |error: String| RoutedExecutionError::Application(internal_error(error));
     let failed = |error: novarocks_sql::compiler::SqlCompileError| {
         product_command_error(CommandError::from(error).with_analysis_source(source))
@@ -758,12 +756,9 @@ async fn capture_view_definition(
         .ok_or_else(|| internal("CREATE VIEW has no admitted result capacity".into()))?;
     let control =
         novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
-    let bindings = Arc::new(
-        crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
-            .map_err(internal)?,
-    );
+    let bindings = compiler.open_bindings().map_err(internal)?;
     bindings
-        .capture_local_views(|| Ok(pending.local_views().clone()))
+        .capture_local_views(pending.local_views().clone())
         .map_err(failed)?;
     let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
         pending.query(),
@@ -772,16 +767,14 @@ async fn capture_view_definition(
         &control,
     )
     .map_err(failed)?;
-    let qualifications = compiler
-        .describe_catalog_qualifications(&bindings, &candidates)
-        .map_err(failed)?;
+    let qualifications = bindings.qualify(&candidates).map_err(failed)?;
     let mut preparation = pending
         .capture_definition(control.clone(), qualifications)
         .map_err(failed)?;
     if semantics.has_default_computation_semantics() {
         preparation = preparation.allow_fresh_mv_storage();
     }
-    let scope = StatementFactScope::binding_only(
+    let scope = novarocks_query::read_catalog::ReadScope::binding_only(
         execution.view_owners(),
         Arc::clone(&bindings),
         connector.clone(),
@@ -796,7 +789,6 @@ async fn capture_view_definition(
     .with_snapshot_planning_owned(control, execution.cancellation().clone());
     let preparation = prepared_description::capture_catalog_facts(
         custody,
-        compiler.completion_fact_owners(),
         scope,
         novarocks_query::preparation::request::connector_session(connector).map_err(internal)?,
         Arc::clone(execution.session_property_inputs()),
@@ -2274,7 +2266,7 @@ async fn queued_missing_table_does_not_reach_the_catalog_until_granted() {
         async |mut service, workload, request| {
             service.topology = super::tests::ready_statement_topology();
             let catalog = Arc::new(AtomicUsize::new(0));
-            service.query_compiler.catalog_requests = Some(catalog.clone());
+            service.query_compiler.catalog_requests.count = Some(catalog.clone());
             let open = || {
                 service
                     .open_coordinator_statement_session(request(&service.query_control, "root"))

@@ -73,6 +73,7 @@ pub(crate) use novarocks_table_write::write_result;
 #[cfg(test)]
 pub(crate) use novarocks_table_write::write_session;
 
+#[cfg(test)]
 pub mod compiler;
 #[cfg(test)]
 mod tests;

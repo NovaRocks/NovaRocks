@@ -232,85 +232,7 @@ pub struct CatalogServiceMaterializer<'a, M> {
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
 }
 
-/// One application-owned relation overlay for a generated query.
-///
-/// The overlay is a binding factory, not a planner table definition: generated rewrite and MV
-/// reads must supply their frozen connector facts to the request-local store
-/// before SQL sees the resulting tokenized table.  Keeping the factory here
-/// prevents a synthetic relation from leaking into the shared catalog.
-#[derive(Clone)]
-pub struct QueryLocalTableOverlay {
-    catalog: String,
-    namespace: String,
-    table: String,
-    mutation_target: Option<(String, Option<String>)>,
-    key: QueryTableBindingKey,
-    materialize:
-        Arc<dyn Fn(SqlTableBindingId) -> Result<QueryTableBinding, String> + Send + Sync + 'static>,
-}
-
-impl QueryLocalTableOverlay {
-    /// Every generated relation retains its canonical catalog identity.
-    /// Identical namespace and table names in different catalogs do not alias.
-    pub fn for_catalog(
-        catalog: impl Into<String>,
-        namespace: impl Into<String>,
-        table: impl Into<String>,
-        key: QueryTableBindingKey,
-        materialize: impl Fn(SqlTableBindingId) -> Result<QueryTableBinding, String>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self {
-            catalog: catalog.into(),
-            namespace: namespace.into(),
-            table: table.into(),
-            mutation_target: None,
-            key,
-            materialize: Arc::new(materialize),
-        }
-    }
-
-    /// The signed match lookup may isolate the target under a generated name
-    /// and replace the branch selector with a snapshot. Retain its SQL identity.
-    pub fn with_mutation_target(mut self, table: &str, branch: Option<String>) -> Self {
-        self.mutation_target = Some((table.to_owned(), branch));
-        self
-    }
-
-    pub fn mutation_access(
-        &self,
-        read: &novarocks_sql::compiler::AccessRecord,
-    ) -> Option<novarocks_sql::compiler::AccessRecord> {
-        let (target, branch) = self.mutation_target.as_ref()?;
-        let fields = read.relation()?;
-        if read.span != novarocks_sql_parser::SYNTHETIC
-            || fields.relation.catalog != self.catalog
-            || fields.relation.namespace != self.namespace
-            || fields.relation.table != self.table
-        {
-            return None;
-        }
-        let mut original = fields.clone();
-        original.relation.table.clone_from(target);
-        original.branch.clone_from(branch);
-        Some(novarocks_sql::compiler::AccessRecord {
-            target: novarocks_sql::compiler::AccessTarget::Relation(original),
-            context: read.context.clone(),
-            span: read.span,
-        })
-    }
-
-    fn key(&self) -> (String, String, String) {
-        (
-            self.catalog.to_lowercase(),
-            self.namespace.to_ascii_lowercase(),
-            self.table.to_ascii_lowercase(),
-        )
-    }
-}
-
+pub use novarocks_query::read_catalog::QueryLocalTableOverlay;
 /// Borrow the original statement scope for one round of relation observations.
 /// The caller keeps its serialization guard across all recursive view reads.
 pub struct RelationInputs<'a, M> {
@@ -389,7 +311,7 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
 
             query_local_overlays: overlays
                 .into_iter()
-                .map(|overlay| (overlay.key(), overlay))
+                .map(|overlay| (overlay.lookup_key(), overlay))
                 .collect(),
         }
     }

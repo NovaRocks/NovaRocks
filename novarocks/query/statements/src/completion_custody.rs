@@ -22,11 +22,7 @@
 use crate::{
     connector_read_facts::CoordinatorConnectorReadFacts,
     planning_cpu::{CoordinatorPlanningCpuSource, CoordinatorQueryCompilerError},
-    preparation::{
-        QueryCompletionFactSource,
-        attempt_access::FrozenConnectorReadAccess,
-        bindings::{BindingScope, CatalogBindings},
-    },
+    preparation::{QueryCompletionFactSource, attempt_access::FrozenConnectorReadAccess},
     sql::{
         catalog::SessionCatalogService,
         session::registry::{SessionPropertyInputs, SessionPropertyRegistry},
@@ -339,7 +335,7 @@ impl CoordinatorCompletionCustody {
         request: novarocks_sql::compiler::SqlFinalPlanCompileRequest,
         scope: &crate::cancellation::deadlines::StatementContext,
         cpu: &dyn crate::preparation::SqlCompletionCpuPort,
-        bindings: &BindingScope<impl CatalogBindings, impl Default>,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
     ) -> Result<Option<AuthorizedCompletion>, StatementBackendHealthFailure> {
         let driver = FinalPlanCompletionDriver::new(self.installed_facts());
         let mut loan = self.borrow_access();
@@ -367,7 +363,7 @@ impl CoordinatorCompletionCustody {
         workers: novarocks_sql::compiler::OptimizerWorkerCount,
         scope: &crate::cancellation::deadlines::StatementContext,
         cpu: &dyn crate::preparation::SqlCompletionCpuPort,
-        bindings: &BindingScope<impl CatalogBindings, impl Default>,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
     ) -> Result<(), StatementBackendHealthFailure> {
         let driver = FinalPlanCompletionDriver::new(self.installed_facts());
         let loan = self.borrow_access();
@@ -418,7 +414,7 @@ impl CoordinatorCompletionCustody {
             crate::preparation::CompletedPhysicalPlanCandidate,
             crate::preparation::FinalPlanCompletionError,
         >,
-        bindings: &BindingScope<impl CatalogBindings, impl Default>,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
     ) -> Result<(), StatementBackendHealthFailure> {
         bindings.seal_catalog_observations().await;
         let taken = loan

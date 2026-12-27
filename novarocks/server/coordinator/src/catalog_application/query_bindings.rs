@@ -17,4 +17,5 @@
 
 #[cfg(test)]
 pub use novarocks_catalog::query_bindings::register_row_mutation_current;
+#[cfg(test)]
 pub use novarocks_mv::bindings::QueryTableBindingStore;

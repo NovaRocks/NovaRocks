@@ -82,3 +82,5 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 pub mod table_exists_source;
 
 pub mod completion_facts;
+
+pub mod session_catalog;

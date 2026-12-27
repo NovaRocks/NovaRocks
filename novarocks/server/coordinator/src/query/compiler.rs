@@ -19,11 +19,7 @@
 
 use std::sync::Arc;
 
-use crate::catalog_application::query_bindings::QueryTableBindingStore;
-use crate::query_execution::compiler::query_catalog_service_snapshot;
 use crate::query_execution::completion::PreparedQueryOperation;
-use crate::query_execution::completion_facts::CompletionFactOwners;
-use crate::query_execution::kernels::QueryPreparationKernel;
 use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorPlanningContext};
 use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_physical_plan::PipelineDopDomain;
@@ -32,8 +28,10 @@ use novarocks_query::api::StatementBackendHealthFailure;
 pub(crate) use novarocks_query::planning_cpu::{
     CoordinatorQueryCompilerError, CoordinatorQueryPurpose,
 };
+use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::preparation::planning::sql_compile_control_from_execution;
 use novarocks_query::preparation::request::connector_request_context_for_execution;
+use novarocks_query::read_catalog::{OriginalCatalog, ReadCatalog, ReadRequests};
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
 };
@@ -43,13 +41,12 @@ use novarocks_sql_parser::ast::Query;
 
 #[derive(Clone)]
 pub(crate) struct CoordinatorQueryCompiler {
-    #[cfg(test)]
-    pub(super) catalog_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    pub(super) catalog_requests: ReadRequests,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
-    query: QueryPreparationKernel,
-    owners: CompletionFactOwners,
+    carrier: CompiledPackageCarrier,
+    owners: Arc<dyn ReadCatalog>,
     #[cfg(novarocks_dev_controls)]
     rewrite_controls: Option<Arc<crate::mv::test_controls::MvTestControls>>,
 }
@@ -163,8 +160,8 @@ impl CoordinatorQueryCompiler {
 
     pub(crate) fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        query: QueryPreparationKernel,
-        owners: CompletionFactOwners,
+        carrier: CompiledPackageCarrier,
+        owners: Arc<dyn ReadCatalog>,
         #[cfg(novarocks_dev_controls)] rewrite_controls: Option<
             Arc<crate::mv::test_controls::MvTestControls>,
         >,
@@ -175,12 +172,11 @@ impl CoordinatorQueryCompiler {
             functions,
             sealed_functions,
             constant_policy,
-            query,
+            carrier,
             owners,
             #[cfg(novarocks_dev_controls)]
             rewrite_controls,
-            #[cfg(test)]
-            catalog_requests: None,
+            catalog_requests: ReadRequests::new(),
         }
     }
 
@@ -224,7 +220,7 @@ impl CoordinatorQueryCompiler {
             control,
             scope,
             window,
-            catalog: Arc::clone(self.query.catalog_service().local()),
+            catalog: Arc::clone(self.owners.local()),
             functions: self.functions.clone(),
             policy: self.constant_policy,
         }
@@ -274,7 +270,7 @@ impl CoordinatorQueryCompiler {
             control,
             scope,
             window,
-            catalog: Arc::clone(self.query.catalog_service().local()),
+            catalog: Arc::clone(self.owners.local()),
             functions: self.functions.clone(),
             policy: self.constant_policy,
         }
@@ -300,37 +296,9 @@ impl CoordinatorQueryCompiler {
         )
     }
 
-    pub(super) fn describe_catalog_qualifications(
-        &self,
-        bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
-        candidates: &[novarocks_connector_types::CatalogName],
-    ) -> Result<
-        novarocks_sql::compiler::CatalogQualifications,
-        novarocks_sql::compiler::SqlCompileError,
-    > {
-        bindings.observe_catalog_qualifications(
-            candidates,
-            self.query.catalog_application().map(Arc::as_ref),
-        )
+    pub(super) fn open_bindings(&self) -> Result<Arc<dyn OriginalCatalog>, String> {
+        self.owners.open(self.catalog_requests.clone())
     }
-
-    /// The owners in this process that can answer what completing a statement
-    /// asks, and the lane their synchronous calls are admitted through.
-    pub(super) fn completion_fact_owners(
-        &self,
-    ) -> crate::query_execution::completion_facts::CompletionFactOwners {
-        let owners = self
-            .owners
-            .with_catalog_snapshot(query_catalog_service_snapshot(&self.query));
-        #[cfg(test)]
-        let owners = {
-            let mut observed = owners;
-            observed.catalog_requests = self.catalog_requests.clone();
-            observed
-        };
-        owners
-    }
-
     /// Freeze the same per-instance driver width that request construction
     /// will resolve from these query options. Backend count governs placement.
     fn pipeline_dop_domain(
