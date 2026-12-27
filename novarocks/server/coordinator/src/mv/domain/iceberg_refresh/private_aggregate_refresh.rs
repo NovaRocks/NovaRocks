@@ -766,6 +766,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         }
         scan_costs = Some((costs.delta, costs.complete));
         partition_scan_bytes = costs.partition;
+        let state_table = exact_state.identity();
         tracing::debug!(catalog = %state_table.catalog_name.as_str(), table = %state_table.table,
             delta_scan_bytes = ?costs.delta, complete_scan_bytes = ?costs.complete, partition_scan_bytes = ?costs.partition,
             partition_replace = partition_replace.is_some(), append_only = ?append_only.as_ref().map(|plan| plan.kind),
