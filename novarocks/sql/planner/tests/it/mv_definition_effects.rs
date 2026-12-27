@@ -575,3 +575,275 @@ fn mv_session_scalar_checks_the_statement_execution_view() {
         );
     }
 }
+
+fn policy_table(
+    ids: &mut novarocks_sql::binding::SqlTableBindingAllocator,
+    name: &str,
+    nullable: bool,
+    selector: novarocks_connector_types::ConnectorReadSelector,
+) -> ResolvedAnalyzerTable {
+    use novarocks_connector_types::ConnectorTablePlanningFacts;
+    use novarocks_sql::planning::catalog::{
+        ConnectorReadTableFacts, materialize_connector_read_table,
+    };
+    let columns = ["amount", "region"].map(|name| novarocks_catalog_types::schema::ColumnDef {
+        name: name.into(),
+        data_type: DataType::Int64,
+        nullable,
+        write_default: None,
+        logical_type: None,
+    });
+    materialize_connector_read_table(ConnectorReadTableFacts {
+        catalog: "iceberg".into(),
+        namespace: DATABASE.into(),
+        table: name.into(),
+        columns: columns.to_vec(),
+        iceberg_row_lineage_metadata_columns: vec![],
+        schema: Arc::new(arrow::datatypes::Schema::new(
+            columns
+                .iter()
+                .map(|c| arrow::datatypes::Field::new(&c.name, DataType::Int64, nullable))
+                .collect::<Vec<_>>(),
+        )),
+        binding: ids.allocate().unwrap(),
+        selector,
+        planning_facts: ConnectorTablePlanningFacts::empty(),
+    })
+    .unwrap()
+    .into_resolved_table()
+}
+
+#[test]
+fn nullable_storage_is_preserved_when_read_through_the_public_mv_name() {
+    use novarocks_sql::compiler::{CatalogRelationFact, SqlCapturedCatalogPreparation};
+    use novarocks_sql::planning::catalog::project_public_mv_storage;
+    let mut ids = novarocks_sql::binding::SqlTableBindingAllocator::new_unique().unwrap();
+    let storage = policy_table(
+        &mut ids,
+        "mv_storage",
+        true,
+        novarocks_connector_types::ConnectorReadSelector::SnapshotId(7),
+    );
+    let projection = project_public_mv_storage(
+        storage,
+        &TableIdentity::new("iceberg", DATABASE, "public_mv"),
+        &[SqlViewColumn {
+            name: "total".into(),
+            value_type: FunctionValueType::new(DataType::Int64, false),
+        }],
+        &["amount".to_owned()],
+        7,
+    )
+    .unwrap();
+    let sql = "SELECT total FROM iceberg.fixture.public_mv";
+    let step = SqlCapturedCatalogPreparation::try_new(
+        *parse_query(sql),
+        Some("iceberg"),
+        DATABASE,
+        SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    let fact = CatalogRelationFact::resolved(&step.needs()[0], projection).unwrap();
+    let catalog = step
+        .continue_catalog(Box::from([fact]))
+        .unwrap()
+        .capture(&[])
+        .unwrap();
+    let read = analyze(
+        crate::fixtures::without_builtins(),
+        sql,
+        catalog.provider(),
+        SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    assert!(
+        read.analysis_facts().output_columns[0]
+            .value_type
+            .nullable()
+    );
+}
+
+#[test]
+fn materialized_view_policy_effects_do_not_change_definition_lineage() {
+    use novarocks_connector_types::{ConnectorIdentity, ConnectorReadSelector};
+    use novarocks_sql::compiler::{
+        CatalogRelationFact, RelationPolicyFacts, SelectedPolicy, SqlCapturedCatalogPreparation,
+        analyze_mv_policy_input,
+    };
+    let caller = ConnectorIdentity::new("alice", vec![]).unwrap();
+    let reader = ConnectorIdentity::new("policy_reader", vec![]).unwrap();
+    let sql = "SELECT amount FROM iceberg.fixture.orders";
+    let authors = installed![Numeric, Temporal, Conversion, Value];
+    let mut ids = novarocks_sql::binding::SqlTableBindingAllocator::new_unique().unwrap();
+    let table = policy_table(&mut ids, "orders", false, ConnectorReadSelector::Current);
+    let groups = policy_table(&mut ids, "permitted", false, ConnectorReadSelector::Current);
+    let overlay = policy_table(
+        &mut ids,
+        "orders",
+        false,
+        ConnectorReadSelector::SnapshotId(7),
+    );
+    for (filter, volatile, subquery) in [
+        ("region IS NOT NULL AND random() IS NOT NULL", true, false),
+        (
+            "region IS NOT NULL AND CURRENT_DATE IS NOT NULL",
+            false,
+            false,
+        ),
+        (
+            "region IS NOT NULL AND CURRENT_USER IS NOT NULL",
+            false,
+            false,
+        ),
+        (
+            "region IS NOT NULL AND EXISTS (SELECT 1 FROM permitted)",
+            false,
+            true,
+        ),
+    ] {
+        let subject = CheckSubject::Explicit(caller.clone());
+        let step = SqlCapturedCatalogPreparation::try_new(
+            *parse_query(sql),
+            Some("iceberg"),
+            DATABASE,
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+        .with_policy_subject(subject.clone());
+        let mut table_fact =
+            CatalogRelationFact::resolved(&step.needs()[0], table.clone()).unwrap();
+        table_fact.request_read_policies(caller.clone());
+        let step = step.continue_catalog(Box::from([table_fact])).unwrap();
+        let fact = CatalogRelationFact::policies(
+            &step.needs()[0],
+            RelationPolicyFacts {
+                filters: vec![SelectedPolicy {
+                    sql: filter.into(),
+                    subject: Some(reader.clone()),
+                }],
+                masks: [(
+                    "amount".into(),
+                    SelectedPolicy {
+                        sql: "NULL".into(),
+                        subject: None,
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
+        );
+        let mut step = step.continue_catalog(Box::from([fact])).unwrap();
+        while !step.needs().is_empty() {
+            let [need] = step.needs() else {
+                panic!("expected one policy subquery")
+            };
+            assert_eq!(need.relation().table, "permitted");
+            let answer = if need.policy_request().is_some() {
+                CatalogRelationFact::policies(need, Default::default())
+            } else {
+                let mut answer = CatalogRelationFact::resolved(need, groups.clone()).unwrap();
+                answer.request_read_policies(caller.clone());
+                answer
+            };
+            step = step.continue_catalog(Box::from([answer])).unwrap();
+        }
+        let declaration = step.capture_definition().unwrap();
+        let mut execution = step.capture(&[]).unwrap();
+        execution.set_policy_time(Some(StatementTimeEnvironment {
+            locale: novarocks_scalar_types::TemporalLocale::English,
+            start: StatementStartUtc::try_new(1_704_067_200, 0).unwrap(),
+            zone: TimeZoneKey::parse("UTC").unwrap(),
+        }));
+        let context = SqlMvRefreshAnalysisContext {
+            query: parse_query(sql),
+            current_database: DATABASE.into(),
+            catalog: &declaration,
+            functions: authors.metadata(),
+            sealed_functions: authors.clone(),
+            constant_policy: sql_fixture_constant_policy(),
+            control: SqlCompileControl::unbounded(),
+            subject,
+        };
+        let policy = analyze_mv_policy_input(SqlMvRefreshAnalysisContext {
+            query: parse_query(sql),
+            current_database: DATABASE.into(),
+            catalog: &execution,
+            functions: authors.metadata(),
+            sealed_functions: authors.clone(),
+            constant_policy: sql_fixture_constant_policy(),
+            control: SqlCompileControl::unbounded(),
+            subject: context.subject.clone(),
+        })
+        .unwrap();
+        assert_eq!(policy.non_deterministic, volatile, "{filter}");
+        assert_eq!(policy.simple_scan, !subquery);
+        if subquery {
+            assert_eq!(
+                policy.bindings,
+                [novarocks_sql::planning::catalog::table_binding_id(&groups)]
+            );
+        } else {
+            assert!(policy.bindings.is_empty());
+        }
+        for (who, column) in [(&caller, "amount"), (&reader, "region")] {
+            assert!(policy.access.iter().any(|record| {
+                record.context.subject == CheckSubject::Explicit(who.clone())
+                    && record
+                        .relation()
+                        .is_some_and(|r| r.columns.iter().eq([column]))
+            }));
+        }
+        // Activation reparses generated SQL with new offsets and a query-local
+        // binding. Its guard still reads the original column as policy_reader.
+        let generated = "SELECT q.amount FROM (SELECT amount FROM iceberg.fixture.orders) AS q";
+        let generated_step = SqlCapturedCatalogPreparation::try_new(
+            *parse_query(generated),
+            Some("iceberg"),
+            DATABASE,
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        let generated_fact =
+            CatalogRelationFact::resolved(&generated_step.needs()[0], overlay.clone()).unwrap();
+        let mut catalog = generated_step
+            .continue_catalog(Box::from([generated_fact]))
+            .unwrap()
+            .capture(&[])
+            .unwrap();
+        catalog.inherit_policies(&execution).unwrap();
+        let generated_policy = analyze_mv_policy_input(SqlMvRefreshAnalysisContext {
+            query: parse_query(generated),
+            current_database: DATABASE.into(),
+            catalog: &catalog,
+            functions: authors.metadata(),
+            sealed_functions: authors.clone(),
+            constant_policy: sql_fixture_constant_policy(),
+            control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
+        })
+        .unwrap();
+        assert_eq!(generated_policy.non_deterministic, volatile);
+        assert_eq!(generated_policy.bindings, policy.bindings);
+        assert!(generated_policy.access.iter().any(|record| {
+            record.context.subject == CheckSubject::Explicit(reader.clone())
+                && record
+                    .relation()
+                    .is_some_and(|r| r.columns.iter().eq(["region"]))
+        }));
+        let declaration = analyze_mv_refresh_input(context).unwrap();
+        assert!(
+            !declaration.refresh_input.analysis_facts().output_columns[0]
+                .value_type
+                .nullable()
+        );
+        assert_eq!(
+            declaration
+                .refresh_input
+                .create_persistence_facts()
+                .unwrap()
+                .relation_occurrences()
+                .len(),
+            1
+        );
+    }
+}

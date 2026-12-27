@@ -112,7 +112,7 @@ pub(crate) struct OwnedStorage {
 impl OwnedStorage {
     pub(crate) async fn resolve(
         planning: ConnectorControlPlanningPin,
-        public: ConnectorViewIdentity,
+        public: ConnectorCurrentView,
         context: ConnectorRequestContext,
         procedure: TableProcedureKind,
         activity: MvActivityPermit,
@@ -129,7 +129,7 @@ impl OwnedStorage {
             planning,
             context,
             activity,
-            public,
+            public: public.identity,
             procedure,
             original,
         })
@@ -149,9 +149,10 @@ impl OwnedStorage {
         &self,
         target: &OwnedTarget,
     ) -> Result<(Option<ConnectorMvStorageScope>, Option<i64>)> {
+        let public = maintenance_view(&self.planning, &self.public, self.context.clone()).await?;
         let (current, location) = observe(
             &self.planning,
-            &self.public,
+            &public,
             self.context.clone(),
             self.procedure,
             &self.activity.registration(),
@@ -236,14 +237,12 @@ impl Ownership {
     }
 }
 
-async fn observe(
+pub(crate) async fn maintenance_view(
     planning: &ConnectorControlPlanningPin,
     public: &ConnectorViewIdentity,
     context: ConnectorRequestContext,
-    procedure: TableProcedureKind,
-    activity: &MvActivityRegistration,
-) -> Result<(Ownership, Option<ConnectorStorageLocation>)> {
-    let public = observe_public_view(planning, public.clone(), context.clone(), None)
+) -> Result<ConnectorCurrentView> {
+    let public = observe_public_view(planning, public.clone(), context, None)
         .await?
         .filter(|view| matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }))
         .ok_or_else(|| {
@@ -257,11 +256,21 @@ async fn observe(
                 ),
             )
         })?;
+    Ok(public)
+}
+
+async fn observe(
+    planning: &ConnectorControlPlanningPin,
+    public: &ConnectorCurrentView,
+    context: ConnectorRequestContext,
+    procedure: TableProcedureKind,
+    activity: &MvActivityRegistration,
+) -> Result<(Ownership, Option<ConnectorStorageLocation>)> {
     let location = (procedure == TableProcedureKind::RemoveOrphanFiles)
-        .then(|| view_location(&public))
+        .then(|| view_location(public))
         .transpose()?;
     let NamedViewStorage::Managed { documents, .. } =
-        observe_storage_ownership(planning, &public, context.clone()).await?
+        observe_storage_ownership(planning, public, context.clone()).await?
     else {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -269,7 +278,7 @@ async fn observe(
         )
         .into());
     };
-    let (result, state) = owned_tables(planning, &public, &documents, context, activity).await?;
+    let (result, state) = owned_tables(planning, public, &documents, context, activity).await?;
     // The current binding format only represents active state. A suspended
     // state remains owned and participates in both cleanup procedures.
     let state_active = state.is_some();

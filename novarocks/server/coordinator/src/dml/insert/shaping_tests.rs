@@ -1038,3 +1038,28 @@ fn literal_values_shaping_preserves_outer_row_span_and_single_struct_cell() {
     );
     assert_eq!(named, before);
 }
+
+#[test]
+fn insert_row_filter_input_includes_the_default_and_every_source_row_in_writer_order() {
+    let mut region = column("region_id", DataType::Int32);
+    region.write_default = Some(ColumnDefault::Int32(7));
+    let columns = [region, column("id", DataType::Int32)];
+    let query = shape_insert_source(
+        &parse_query("VALUES (1), (2)"),
+        &["id".into()],
+        &columns,
+        &columns,
+    )
+    .unwrap()
+    .unwrap();
+    let rows = rows(&query);
+    assert_eq!(rows.len(), 2);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), 2);
+        assert_eq!(number_text(cast_input(row[0], "INT")), "7");
+        assert_eq!(
+            number_text(cast_input(row[1], "INT")),
+            (index + 1).to_string()
+        );
+    }
+}

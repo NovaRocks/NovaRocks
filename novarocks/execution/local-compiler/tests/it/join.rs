@@ -16,7 +16,7 @@
 // under the License.
 
 //! Join lowering: orientation normalization with kind mirroring, per-use
-//! lexical sources, the canonical join output with its selection Project,
+//! lexical sources, direct hash results and nested-loop selection,
 //! and explicit refusals. Fixtures are authored with the real physical
 //! builder and published as checked packages.
 
@@ -30,6 +30,7 @@ use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
+    JoinOutputSource::{Build, Mark, Probe},
     JoinType, LocalOperatorOrigin, LocalProgram, NestedLoopJoinType, ProgramChannelLayoutRole,
     ProgramChannelSite, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
 };
@@ -99,6 +100,8 @@ enum Output {
     Natural,
     /// `[right.w (or its NULL extension), left.k]`.
     Permuted,
+    Empty,
+    Repeated,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -340,6 +343,8 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
     let output = match case.output {
         Output::Natural => left_out.iter().chain(&right_out).copied().collect(),
         Output::Permuted => vec![right_out[1], left_out[0]],
+        Output::Empty => vec![],
+        Output::Repeated => vec![left_out[1], right_out[0], left_out[1]],
     };
     let null_extended = output
         .iter()
@@ -619,7 +624,7 @@ fn hash(kind: JoinKind, build_side: JoinSide) -> Family {
 }
 
 #[test]
-fn inner_join_with_right_build_keeps_orientation_and_publishes_canonical_output() {
+fn inner_join_with_right_build_keeps_orientation_and_binds_fresh_result_slots() {
     let source = fixture(Case {
         family: hash(JoinKind::Inner, JoinSide::Right),
         residual: Residual::Separate,
@@ -634,6 +639,7 @@ fn inner_join_with_right_build_keeps_orientation_and_publishes_canonical_output(
         left_layout,
         right_layout,
         join_scope_layout,
+        output_sources,
         condition,
         runtime_filters,
         ..
@@ -650,7 +656,10 @@ fn inner_join_with_right_build_keeps_orientation_and_publishes_canonical_output(
     // The scope is the probe slots followed by the build slots, unchanged.
     let scope = [left_layout.slots(), right_layout.slots()].concat();
     assert_eq!(join_scope_layout.slots(), scope.as_slice());
-    // The canonical output is the physical output: no selection Project.
+    assert_eq!(
+        output_sources.as_ref(),
+        [Probe(0), Probe(1), Build(0), Build(1)]
+    );
     assert_eq!(program.graph().root(), join);
     let output = program.graph().nodes()[join.index()].output_layout();
     assert_eq!(output.slots().len(), 4);
@@ -741,6 +750,7 @@ fn left_build_right_semi_and_anti_mirror_to_probe_preserving_left_kinds() {
             join_type,
             left_layout,
             right_layout,
+            output_sources,
             ..
         } = kind
         else {
@@ -769,11 +779,13 @@ fn left_build_right_semi_and_anti_mirror_to_probe_preserving_left_kinds() {
                 (left_layout.slots()[1], layout(join, Role::JoinScope, 1)),
             ]
         );
-        // Semi and anti publish exactly the probe side, which is their
-        // physical output; the outer and inner kinds reorder through a
-        // selection Project.
-        let selection = matches!(physical, JoinKind::RightOuter | JoinKind::Inner);
-        assert_eq!(program.graph().root() != join, selection, "{physical:?}");
+        assert_eq!(program.graph().root(), join);
+        let expected = if matches!(physical, JoinKind::RightSemi | JoinKind::RightAnti) {
+            vec![Probe(0), Probe(1)]
+        } else {
+            vec![Build(0), Build(1), Probe(0), Probe(1)]
+        };
+        assert_eq!(output_sources.as_ref(), expected);
         let _ = &source.right;
     }
 }
@@ -791,6 +803,7 @@ fn mirrored_right_outer_permutation_keeps_source_and_nullable_target_ordinals() 
         left,
         right,
         join_type,
+        output_sources,
         runtime_filters,
         ..
     } = kind
@@ -801,39 +814,12 @@ fn mirrored_right_outer_permutation_keeps_source_and_nullable_target_ordinals() 
     assert_eq!(*left, local_of(&program, RIGHT));
     assert_eq!(*right, local_of(&program, LEFT));
     assert!(runtime_filters.is_empty());
-    let canonical = program.graph().nodes()[join.index()].output_layout();
-    assert_eq!(
-        canonical
-            .schema()
-            .fields()
-            .iter()
-            .map(|field| field.is_nullable())
-            .collect::<Vec<_>>(),
-        [false, false, true, true]
-    );
-    let root = program.graph().root();
-    let selection = &program.graph().nodes()[root.index()];
-    let ProgramNodeKind::Project {
-        input,
-        is_subordinate,
-        ..
-    } = selection.kind()
-    else {
-        panic!("physical output needs a selection Project")
-    };
-    assert_eq!((*input, *is_subordinate), (join, true));
-    // Physical [source.w, target.k] maps to canonical [probe.w, extended-build.k].
-    for (expression, ordinal) in [(0u32, 1u32), (1, 2)] {
-        assert_eq!(
-            slot_sources(&program, site(root, JoinField::Project { expression })),
-            vec![(
-                canonical.slots()[ordinal as usize],
-                layout(join, ProgramChannelLayoutRole::NodeOutput, ordinal)
-            )]
-        );
-    }
-    assert!(!selection.output_layout().schema().field(0).is_nullable());
-    assert!(selection.output_layout().schema().field(1).is_nullable());
+    assert_eq!(program.graph().root(), join);
+    assert_eq!(output_sources.as_ref(), [Probe(1), Build(0)]);
+    let output = program.graph().nodes()[join.index()].output_layout();
+    assert_eq!(output.slots().len(), 2);
+    assert!(!output.schema().field(0).is_nullable());
+    assert!(output.schema().field(1).is_nullable());
 }
 
 #[test]
@@ -885,7 +871,7 @@ fn one_definition_shared_by_key_and_residual_keeps_a_source_per_use() {
 }
 
 #[test]
-fn permuted_outer_output_selects_canonical_ordinals_and_null_extensions() {
+fn permuted_outer_output_binds_nullable_build_and_probe_directly() {
     let source = fixture(Case {
         family: hash(JoinKind::LeftOuter, JoinSide::Right),
         residual: Residual::None,
@@ -893,13 +879,73 @@ fn permuted_outer_output_selects_canonical_ordinals_and_null_extensions() {
     });
     let program = compile(&source.package);
     let (join, kind) = join_node(&program);
-    assert!(matches!(
-        kind,
-        ProgramNodeKind::Join {
-            join_type: JoinType::LeftOuter,
+    let ProgramNodeKind::Join {
+        join_type,
+        output_sources,
+        ..
+    } = kind
+    else {
+        unreachable!()
+    };
+    assert_eq!(*join_type, JoinType::LeftOuter);
+    assert_eq!(output_sources.as_ref(), [Build(1), Probe(0)]);
+    assert_eq!(program.graph().root(), join);
+    let output = program.graph().nodes()[join.index()].output_layout();
+    assert_eq!(output.slots().len(), 2);
+    assert_eq!(output.schema().field(0).name(), "join_0");
+    assert!(output.schema().field(0).is_nullable());
+    assert!(!output.schema().field(1).is_nullable());
+}
+
+#[test]
+fn output_occurrences_are_independent_of_the_hash_condition_scope() {
+    for (output, expected) in [
+        (Output::Repeated, vec![Probe(1), Build(0), Probe(1)]),
+        (Output::Empty, vec![]),
+    ] {
+        let source = fixture(Case {
+            family: hash(JoinKind::Inner, JoinSide::Right),
+            residual: Residual::Separate,
+            output,
+        });
+        let program = compile(&source.package);
+        let (join, kind) = join_node(&program);
+        let ProgramNodeKind::Join {
+            output_sources,
+            join_scope_layout,
             ..
+        } = kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(program.graph().root(), join);
+        assert_eq!(output_sources.as_ref(), expected);
+        assert_eq!(join_scope_layout.slots().len(), 4);
+        assert_eq!(
+            slot_sources(&program, site(join, JoinField::Residual)).len(),
+            2
+        );
+        let slots = program.graph().nodes()[join.index()]
+            .output_layout()
+            .slots();
+        assert_eq!(slots.len(), expected.len());
+        if output == Output::Repeated {
+            assert_ne!(slots[0], slots[2]);
         }
-    ));
+    }
+}
+
+#[test]
+fn nested_loop_permutation_selects_canonical_ordinals_and_null_extensions() {
+    let source = fixture(Case {
+        family: Family::NestLoop {
+            kind: JoinKind::LeftOuter,
+        },
+        residual: Residual::Separate,
+        output: Output::Permuted,
+    });
+    let program = compile(&source.package);
+    let (join, _) = join_node(&program);
     let canonical = program.graph().nodes()[join.index()].output_layout();
     // Probe fields keep their types; build fields are NULL-extended.
     let nullable = canonical
@@ -1159,12 +1205,16 @@ fn build_preserving_hash_kinds_keep_frozen_output_types_in_both_orientations() {
                 join_type,
                 left_layout,
                 right_layout,
+                output_sources,
                 ..
             } = kind
             else {
                 unreachable!()
             };
             assert_eq!(*join_type, expected);
+            if matches!(expected, JoinType::RightSemi | JoinType::RightAnti) {
+                assert_eq!(output_sources.as_ref(), [Build(0), Build(1)]);
+            }
             let root = &program.graph().nodes()[program.graph().root().index()];
             let actual = root.output_layout().schema();
             assert_eq!(actual.fields().len(), source.output.len());
@@ -1192,12 +1242,14 @@ fn hash_left_mark_lowers_canonical_keys_and_nullable_mark_without_build_output()
         join_type,
         condition,
         left_layout,
+        output_sources,
         ..
     } = kind
     else {
         panic!("mark remains a hash join")
     };
     assert_eq!(*join_type, JoinType::LeftMark);
+    assert_eq!(output_sources.as_ref(), [Probe(0), Probe(1), Mark]);
     assert!(condition.is_null_aware());
     assert_eq!(condition.keys().len(), 1);
     assert!(condition.scope_keys().is_empty());

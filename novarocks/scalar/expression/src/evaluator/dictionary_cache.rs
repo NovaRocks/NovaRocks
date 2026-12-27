@@ -208,7 +208,7 @@ impl DictionaryCache {
         source: Weak<dyn Array>,
         source_len: usize,
         batch: &Weak<()>,
-        rows: &[usize],
+        rows: impl ExactSizeIterator<Item = usize>,
         mut source_key: impl FnMut(usize) -> Result<Option<usize>, KernelFailure>,
         may_freeze_current_demand: bool,
         work: &mut Work<'_, '_, impl Sized>,
@@ -221,7 +221,7 @@ impl DictionaryCache {
             return Ok(None);
         }
         let mut has_key = false;
-        for &row in rows {
+        for row in rows {
             let key = source_key(row)?;
             has_key |= key.is_some();
             demand.push(DemandRow {
@@ -723,8 +723,8 @@ impl Observation {
 }
 
 impl Probe {
-    pub(super) fn borrow_complete_keys(&mut self, keys: &Int32Array, rows: &[usize]) {
-        if keys.len() == rows.len() && rows.iter().copied().eq(0..rows.len()) {
+    pub(super) fn borrow_complete_keys(&mut self, keys: &Int32Array, rows: &super::Positions) {
+        if keys.len() == rows.len() && matches!(rows, super::Positions::All(_)) {
             self.borrowed_keys = Some(keys.clone());
         }
     }
@@ -1833,7 +1833,7 @@ mod tests {
                     origin.clone(),
                     3,
                     &Arc::downgrade(&batch),
-                    &[0, 1],
+                    [0, 1].into_iter(),
                     |row| Ok(Some(keys[row])),
                     false,
                     &mut work,
@@ -1917,7 +1917,7 @@ mod tests {
                     Arc::downgrade(&source),
                     1,
                     &Arc::downgrade(&first),
-                    &[0],
+                    [0].into_iter(),
                     |_| Ok(Some(0)),
                     true,
                     &mut work,
@@ -1938,7 +1938,7 @@ mod tests {
                     Arc::downgrade(&source),
                     1,
                     &Arc::downgrade(&batch),
-                    &rows,
+                    rows.iter().copied(),
                     |_| Ok(Some(0)),
                     true,
                     &mut work,
@@ -2045,7 +2045,7 @@ mod tests {
                         Arc::downgrade(&source),
                         source.len(),
                         &Arc::downgrade(batch),
-                        &[0, 1],
+                        [0, 1].into_iter(),
                         |_| Ok(Some(source.len() - 1)),
                         false,
                         &mut work,
@@ -2066,7 +2066,7 @@ mod tests {
                         Arc::downgrade(&different_source),
                         1,
                         &Arc::downgrade(batch),
-                        &[0],
+                        [0].into_iter(),
                         |_| Ok(Some(0)),
                         false,
                         &mut work,
@@ -2108,7 +2108,7 @@ mod tests {
                 origin.clone(),
                 source_len,
                 &Arc::downgrade(&first),
-                &rows,
+                rows.iter().copied(),
                 key,
                 true,
                 &mut work,
@@ -2121,7 +2121,7 @@ mod tests {
                 origin,
                 source_len,
                 &Arc::downgrade(&second),
-                &rows,
+                rows.iter().copied(),
                 key,
                 true,
                 &mut work,
@@ -2161,7 +2161,7 @@ mod tests {
                     origin.clone(),
                     2,
                     &Arc::downgrade(batch),
-                    &[0, 1],
+                    [0, 1].into_iter(),
                     |row| Ok(Some(1 - row)),
                     true,
                     &mut work,
@@ -2189,7 +2189,7 @@ mod tests {
                     origin.clone(),
                     2,
                     &Arc::downgrade(&third),
-                    &[0],
+                    [0].into_iter(),
                     |_| panic!("declined workspace must not prepare a key mapping"),
                     true,
                     &mut work,
@@ -2206,7 +2206,7 @@ mod tests {
                 origin,
                 2,
                 &Arc::downgrade(&third),
-                &[0, 1, 2, 3],
+                [0, 1, 2, 3].into_iter(),
                 |row| Ok(keys[row]),
                 true,
                 &mut work,
@@ -2307,7 +2307,7 @@ mod tests {
                     weak.clone(),
                     3,
                     &Arc::downgrade(&first),
-                    &[0, 1],
+                    [0, 1].into_iter(),
                     |row| Ok(Some(row)),
                     false,
                     &mut work,
@@ -2324,7 +2324,7 @@ mod tests {
                 weak.clone(),
                 3,
                 &Arc::downgrade(&second),
-                &[0, 1, 2, 3],
+                [0, 1, 2, 3].into_iter(),
                 |row| Ok(Some(keys[row])),
                 false,
                 &mut work,
@@ -2362,7 +2362,7 @@ mod tests {
                 weak,
                 3,
                 &Arc::downgrade(&third),
-                &[0, 1, 2],
+                [0, 1, 2].into_iter(),
                 |row| Ok(Some(row)),
                 false,
                 &mut work,

@@ -303,6 +303,7 @@ fn type_name_to_sql_type(data_type: &ast::TypeName) -> Result<SqlType, LiteralFa
         },
         "hyperloglog" if generic.arguments.is_empty() => Ok(SqlType::HyperLogLog),
         "tdigest" if generic.arguments.is_empty() => Ok(SqlType::TDigest),
+        "setdigest" if generic.arguments.is_empty() => Ok(SqlType::SetDigest),
         "jsonpath" if generic.arguments.is_empty() => Ok(SqlType::JsonPath),
         "number" if generic.arguments.is_empty() => Ok(SqlType::Number),
         "varbinary" | "binary" => Ok(SqlType::Binary),
@@ -583,6 +584,7 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         SqlType::QDigestReal => Ok(DataType::Binary),
         SqlType::QDigestDouble => Ok(DataType::Binary),
         SqlType::TDigest => Ok(DataType::Binary),
+        SqlType::SetDigest => Ok(DataType::Binary),
         SqlType::Json | SqlType::JsonPath | SqlType::Number => Ok(DataType::LargeBinary),
         SqlType::Binary => Ok(DataType::BinaryView),
         SqlType::Object | SqlType::Percentile => Ok(DataType::Binary),
@@ -639,6 +641,7 @@ fn sql_type_to_arrow_field(
         SqlType::QDigestReal => Some(ValueLogicalType::QDigestReal),
         SqlType::QDigestDouble => Some(ValueLogicalType::QDigestDouble),
         SqlType::TDigest => Some(ValueLogicalType::TDigest),
+        SqlType::SetDigest => Some(ValueLogicalType::SetDigest),
         _ => None,
     };
     if let Some(domain) = domain {

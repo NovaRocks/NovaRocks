@@ -117,6 +117,7 @@
 | [`cardinality`](collections.md#cardinality) | scalar | `HyperLogLog` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `array(T)` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `map(K,V)` | `bigint` |
+| [`cardinality`](collections.md#cardinality) | scalar | `setdigest` | `bigint` |
 | [`cbrt`](math.md#cbrt) | scalar | `double` | `double` |
 | [`ceil`](math.md#ceil) | scalar | `bigint` | `bigint` |
 | [`ceil`](math.md#ceil) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
@@ -282,6 +283,7 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`hamming_distance`](strings.md#hamming_distance) | scalar | `varchar(x), varchar(y)` | `bigint` |
+| [`hash_counts`](statistics.md#hash_counts) | scalar | `setdigest` | `map(bigint,smallint)` |
 | [`histogram`](aggregate.md#histogram) | aggregate | `T` | `map(T,bigint)` |
 | [`hmac_md5`](binary.md#hmac_md5) | scalar | `varbinary, varbinary` | `varbinary` |
 | [`hmac_sha1`](binary.md#hmac_sha1) | scalar | `varbinary, varbinary` | `varbinary` |
@@ -301,6 +303,7 @@
 | [`if`](../sql-language/predicates.md#if) | scalar | `boolean, T, T` | `T` |
 | [`ifnull`](../sql-language/predicates.md#ifnull) | scalar | `T, T` | `T` |
 | [`infinity`](math.md#infinity) | scalar | — | `double` |
+| [`intersection_cardinality`](statistics.md#intersection_cardinality) | scalar | `setdigest, setdigest` | `bigint` |
 | [`inverse_beta_cdf`](math.md#inverse_beta_cdf) | scalar | `double, double, double` | `double` |
 | [`inverse_normal_cdf`](math.md#inverse_normal_cdf) | scalar | `double, double, double` | `double` |
 | [`is_finite`](math.md#is_finite) | scalar | `double` | `boolean` |
@@ -318,6 +321,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`jaccard_index`](statistics.md#jaccard_index) | scalar | `setdigest, setdigest` | `double` |
 | [`json_array_contains`](json.md#json_array_contains) | scalar | `json, bigint` | `boolean` |
 | [`json_array_contains`](json.md#json_array_contains) | scalar | `json, boolean` | `boolean` |
 | [`json_array_contains`](json.md#json_array_contains) | scalar | `json, double` | `boolean` |
@@ -398,6 +402,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`make_set_digest`](statistics.md#make_set_digest) | aggregate | `T` | `setdigest` |
 | [`map`](collections.md#map) | scalar | — | `map(unknown,unknown)` |
 | [`map`](collections.md#map) | scalar | `array(K), array(V)` | `map(K,V)` |
 | [`map_agg`](aggregate.md#map_agg) | aggregate | `K, V` | `map(K,V)` |
@@ -416,6 +421,7 @@
 | [`merge`](statistics.md#merge) | aggregate | `HyperLogLog` | `HyperLogLog` |
 | [`merge`](statistics.md#merge) | aggregate | `qdigest(V)` | `qdigest(V)` |
 | [`merge`](statistics.md#merge) | aggregate | `tdigest` | `tdigest` |
+| [`merge_set_digest`](statistics.md#merge_set_digest) | aggregate | `setdigest` | `setdigest` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `interval day to second` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p)` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p) with time zone` | `bigint` |

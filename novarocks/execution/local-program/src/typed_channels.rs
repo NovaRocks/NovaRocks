@@ -959,6 +959,40 @@ impl ChannelValidation<'_> {
                             )?;
                         }
                     }
+                    if let ProgramNodeKind::Join {
+                        output_sources,
+                        join_type,
+                        ..
+                    } = node.kind()
+                    {
+                        use crate::{JoinOutputSource, JoinType};
+                        for (ordinal, source) in output_sources.iter().enumerate() {
+                            work.step()?;
+                            let (input, index, extended) = match *source {
+                                JoinOutputSource::Probe(index) => (
+                                    *left,
+                                    index,
+                                    matches!(join_type, JoinType::RightOuter | JoinType::FullOuter),
+                                ),
+                                JoinOutputSource::Build(index) => (
+                                    *right,
+                                    index,
+                                    matches!(join_type, JoinType::LeftOuter | JoinType::FullOuter),
+                                ),
+                                JoinOutputSource::Mark if *join_type == JoinType::LeftMark => {
+                                    continue;
+                                }
+                                JoinOutputSource::Mark => {
+                                    return Err(ProgramChannelTypeError::WrongKind);
+                                }
+                            };
+                            let target = self.output(node_id, ordinal)?;
+                            if extended && !target.nullable() {
+                                return Err(ProgramChannelTypeError::TypeMismatch);
+                            }
+                            same_value(self.output(input, index)?, target, extended, work)?;
+                        }
+                    }
                 }
                 _ => {}
             }

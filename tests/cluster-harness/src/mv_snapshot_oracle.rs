@@ -18,6 +18,7 @@
 //! Independent REST wire oracle for Iceberg materialized-view publications.
 
 use anyhow::{Context, Result, ensure};
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -126,12 +127,83 @@ pub struct CompactPublication {
     pub id: [u8; 16],
     pub state_snapshot: Option<i64>,
     pub rows: u64,
+    pub policy_sources: Vec<SourceState>,
+    pub policy_freshness: u32,
+}
+
+// Read the private extension independently of product DTOs.
+#[derive(Clone, PartialEq, Message)]
+struct PolicyFacts {
+    #[prost(message, repeated, tag = "1")]
+    sources: Vec<PolicySource>,
+    #[prost(uint32, tag = "2")]
+    freshness: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PolicySource {
+    #[prost(string, tag = "1")]
+    catalog: String,
+    #[prost(string, repeated, tag = "2")]
+    namespace: Vec<String>,
+    #[prost(string, tag = "3")]
+    name: String,
+    #[prost(bytes = "vec", tag = "4")]
+    uuid: Vec<u8>,
+    #[prost(message, optional, tag = "5")]
+    table: Option<PolicyTable>,
+    #[prost(sint32, optional, tag = "6")]
+    version: Option<i32>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PolicyTable {
+    #[prost(sint64, optional, tag = "1")]
+    snapshot_id: Option<i64>,
+    #[prost(string, optional, tag = "2")]
+    reference: Option<String>,
+}
+
+impl PolicySource {
+    fn read(self) -> Result<SourceState> {
+        let Self {
+            catalog,
+            namespace,
+            name,
+            uuid,
+            table,
+            version,
+        } = self;
+        ensure!(
+            !catalog.is_empty() && !name.is_empty(),
+            "missing policy source"
+        );
+        let uuid = uuid::Uuid::from_slice(&uuid)?.to_string();
+        Ok(match (table, version) {
+            (Some(table), None) => SourceState::Table {
+                catalog,
+                namespace,
+                name,
+                uuid,
+                snapshot_id: table.snapshot_id,
+                reference: table.reference,
+            },
+            (None, Some(version_id)) if version_id > 0 => SourceState::View {
+                catalog,
+                namespace,
+                name,
+                uuid,
+                version_id,
+            },
+            _ => anyhow::bail!("invalid P policy source version"),
+        })
+    }
 }
 
 pub fn compact_publication(payload: &[u8], aggregate: bool) -> Result<CompactPublication> {
-    let (tag, length) = if aggregate { (4, 33) } else { (3, 25) };
+    let (tag, length) = if aggregate { (6, 33) } else { (5, 25) };
     ensure!(
-        payload.len() == length && payload[0] == tag,
+        payload.len() > length && payload[0] == tag,
         "compact P does not match its referenced binding layout"
     );
     let id = payload[1..17].try_into()?;
@@ -142,11 +214,23 @@ pub fn compact_publication(payload: &[u8], aggregate: bool) -> Result<CompactPub
     } else {
         None
     };
-    let rows = u64::from_be_bytes(payload[length - 8..].try_into()?);
+    let rows = u64::from_be_bytes(payload[length - 8..length].try_into()?);
+    let extension = &payload[length..];
+    let policy = PolicyFacts::decode(extension)?;
+    ensure!(
+        (1..=3).contains(&policy.freshness) && policy.encode_to_vec() == extension,
+        "invalid or non-canonical P policy facts"
+    );
     Ok(CompactPublication {
         id,
         state_snapshot,
         rows,
+        policy_sources: policy
+            .sources
+            .into_iter()
+            .map(PolicySource::read)
+            .collect::<Result<_>>()?,
+        policy_freshness: policy.freshness,
     })
 }
 
@@ -174,6 +258,32 @@ pub fn definition_revision(digests: [&[u8]; 3], reset: Option<[u8; 16]>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_policy_sources_are_separate_from_the_standard_watermarks() {
+        let mut payload = vec![5];
+        payload.extend([0x11; 16]);
+        payload.extend(7_u64.to_be_bytes());
+        // c.n.t at snapshot 12 of main, then c.n.v version 3.
+        payload.extend(b"\x0a\x25\x0a\x01c\x12\x01n\x1a\x01t\x22\x10");
+        payload.extend([0xaa; 16]);
+        payload.extend(b"\x2a\x08\x08\x18\x12\x04main");
+        payload.extend(b"\x0a\x1d\x0a\x01c\x12\x01n\x1a\x01v\x22\x10");
+        payload.extend([0xbb; 16]);
+        payload.extend([0x30, 6, 0x10, 2]);
+        let p = compact_publication(&payload, false).unwrap();
+        assert_eq!(p.policy_freshness, 2);
+        assert_eq!(p.rows, 7);
+        assert!(matches!(
+            &p.policy_sources[..],
+            [
+                SourceState::Table { snapshot_id: Some(12), reference: Some(branch), .. },
+                SourceState::View { version_id: 3, .. }
+            ] if branch == "main"
+        ));
+        payload.pop();
+        assert!(compact_publication(&payload, false).is_err());
+    }
 
     #[test]
     fn preserves_current_and_fixed_source_selections_and_empty_snapshot() {

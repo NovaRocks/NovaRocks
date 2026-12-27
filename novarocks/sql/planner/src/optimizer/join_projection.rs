@@ -223,7 +223,7 @@ pub(crate) enum InputStep {
 
 /// Compute the layers of one input and apply its conditions as early as their
 /// columns allow. `columns` are the ones the input still produces, `needed`
-/// the ones read above it. Everything else ends at the first projection.
+/// the ones read above it. A term's operands only have to reach its filter.
 pub(crate) fn input_steps(
     arena: &mut ScalarArena,
     columns: Vec<OutputColumn>,
@@ -238,17 +238,23 @@ pub(crate) fn input_steps(
     };
     let levels = Levels::new(&layers);
     let mut due = vec![Vec::new(); layers.len() + 1];
-    let mut live = needed.clone();
+    let mut filter_inputs = vec![HashSet::new(); layers.len() + 1];
     for condition in conditions {
         let read = reads(arena, condition);
-        let level = read.iter().map(|&column| levels.of(column)).max();
-        due[level.unwrap_or(0)].push(condition);
-        live.extend(read);
+        let level = read
+            .iter()
+            .map(|&column| levels.of(column))
+            .max()
+            .unwrap_or(0);
+        due[level].push(condition);
+        filter_inputs[level].extend(read);
     }
 
-    // From the top down, what the layers above still read.
+    // From the top down, what the layers and filters above still read.
+    let mut live = needed.clone();
     let mut kept = Vec::with_capacity(layers.len());
-    for mut layer in layers.into_iter().rev() {
+    for (index, mut layer) in layers.into_iter().enumerate().rev() {
+        live.extend(filter_inputs[index + 1].iter().copied());
         layer.retain(|item| live.contains(&item.output_column_id));
         let after = live.clone();
         for item in &layer {
@@ -269,10 +275,7 @@ pub(crate) fn input_steps(
     let mut available = columns;
     for (layer, after) in kept.into_iter().rev() {
         if !layer.is_empty() {
-            let mut seen = HashSet::new();
-            available.retain(|column| {
-                after.contains(&column.column_id) && seen.insert(column.column_id)
-            });
+            available.retain(|column| after.contains(&column.column_id));
             let mut items = Vec::with_capacity(available.len() + layer.len());
             for column in &available {
                 items.push(project_item_for_column(arena, column, control)?);
@@ -287,6 +290,19 @@ pub(crate) fn input_steps(
             steps.push(InputStep::Project(items));
         }
         filter(&mut steps);
+    }
+    // Even an input without a computed layer may have predicate-only
+    // columns. Select after its final filter and before any exchange.
+    if available
+        .iter()
+        .any(|column| !needed.contains(&column.column_id))
+    {
+        let items = available
+            .iter()
+            .filter(|column| needed.contains(&column.column_id))
+            .map(|column| project_item_for_column(arena, column, control))
+            .collect::<Result<_, _>>()?;
+        steps.push(InputStep::Project(items));
     }
     Ok(steps)
 }

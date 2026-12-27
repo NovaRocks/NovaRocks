@@ -105,6 +105,7 @@ fn qdigest_and_tdigest_round_trip_distinct_render_domains() {
         (RenderType::QDigestReal, K::QDigestReal),
         (RenderType::QDigestDouble, K::QDigestDouble),
         (RenderType::TDigest, K::TDigest),
+        (RenderType::SetDigest, K::SetDigest),
     ] {
         let schema = scalar_and_list(render);
         let encoded = root_result::encode_client_schema(&schema).encode_to_vec();

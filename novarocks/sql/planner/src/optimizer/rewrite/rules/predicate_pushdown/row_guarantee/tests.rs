@@ -114,6 +114,7 @@ fn join(
 ) -> OptExpr {
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type,
             condition,

@@ -115,6 +115,8 @@ impl Fixture {
         binding.occurrences[0].complete_name_mapping = Some(Bytes::from_static(b"old map"));
         let inputs = endpoints(&binding, 10);
         let publication = KeyedPublicationDocument {
+            policy_sources: Vec::new(),
+            policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::Comparable,
             refresh_state: Some(fixture_refresh_state(&binding, &inputs, 1, 42)),
             publication_prepared_at_ms: 42,
             publication_id: PublicationIdentity::try_new(vec![0x11; 16]).unwrap(),
@@ -410,6 +412,29 @@ fn inconsistent_occurrences_in_the_exact_state_binding_are_reported() {
                 true,
             )
             .is_err()
+    );
+}
+
+#[test]
+fn leading_policy_state_is_recomputed_even_when_both_callers_have_the_same_mark() {
+    let fixture = Fixture::new(6, 11, AggregateStateUpdate::Complete);
+    let mut restricted = fixture.binding.clone();
+    restricted.view.as_mut().unwrap().policy_applied = true;
+    for (previous, next) in [
+        (&restricted, &restricted),
+        (&fixture.binding, &restricted),
+        (&restricted, &fixture.binding),
+    ] {
+        let mut baseline = fixture.observe().unwrap();
+        baseline.latest.as_mut().unwrap().binding = identity(previous);
+        baseline
+            .require_view_generation(identity(next), next, false, 1, Some(1), false)
+            .unwrap();
+        assert_requires_complete(&baseline);
+    }
+    assert_eq!(
+        fixture.baseline().from,
+        Some(endpoints(&fixture.binding, 11))
     );
 }
 

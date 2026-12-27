@@ -48,22 +48,6 @@ use novarocks_sql::semantic::ObjectName;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncateCommand {
     pub target_parts: Vec<String>,
-    pub target: TruncateTarget,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TruncateTarget {
-    Main,
-    WholeBranch(String),
-}
-
-impl TruncateTarget {
-    fn ref_name(&self) -> &str {
-        match self {
-            Self::Main => "main",
-            Self::WholeBranch(name) => name,
-        }
-    }
 }
 
 pub struct PlanTruncateRequest {
@@ -207,12 +191,6 @@ impl TruncateEngine for DmlExecutionKernel {
         &self,
         request: PlanTruncateRequest,
     ) -> Result<PreparedTruncate, TruncatePlanError> {
-        if request.command.target.ref_name().is_empty() {
-            return Err(TruncatePlanError::KnownUncommitted(TruncateFailure {
-                kind: TruncateFailureKind::InvalidRequest,
-                message: "TRUNCATE target ref must not be empty".to_string(),
-            }));
-        }
         let target = crate::catalog_application::resolver::resolve_existing_table_target(
             self,
             &ObjectName {
@@ -260,10 +238,7 @@ impl TruncateEngine for DmlExecutionKernel {
                 namespace: target.namespace.clone().into(),
                 table: target.table.clone().into(),
             },
-            match &request.command.target {
-                TruncateTarget::Main => DataMutationIntent::TruncateMain,
-                TruncateTarget::WholeBranch(name) => DataMutationIntent::truncate(name.as_str()),
-            },
+            DataMutationIntent::TruncateMain,
             connector_context,
         )
         .map_err(project_plan_error)?;
@@ -271,7 +246,7 @@ impl TruncateEngine for DmlExecutionKernel {
             catalog: target.catalog,
             namespace: target.namespace,
             table: target.table,
-            target_ref: request.command.target.ref_name().to_owned(),
+            target_ref: "main".to_owned(),
         };
         Ok(PreparedTruncate {
             facts,

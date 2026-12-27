@@ -621,7 +621,7 @@ fn change_event_expand_output_columns_are_declared_schema() {
         children: vec![child],
     });
 
-    let derived = derive_output_columns(&memo, expand_group);
+    let derived = derive_output_columns(&memo, expand_group).unwrap();
     assert_eq!(
         derived
             .iter()
@@ -1830,6 +1830,7 @@ fn every_inner_join_operator_gets_the_same_estimate() {
     let logical = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition,
@@ -2005,6 +2006,7 @@ fn logical_join_stats_use_shared_cardinality_estimator_for_condition() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2084,6 +2086,7 @@ fn logical_join_condition_merges_key_equivalence_and_caps_payload_ndv() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2170,6 +2173,7 @@ fn logical_join_applies_only_residual_non_equi_selectivity() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2290,6 +2294,7 @@ fn logical_join_reversed_condition_merges_key_equivalence() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2375,6 +2380,7 @@ fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
@@ -2444,6 +2450,7 @@ fn logical_join_unknown_key_ndv_does_not_collapse_real_side_to_one() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2525,6 +2532,7 @@ fn p4_self_join_same_name_columns_keep_distinct_statistics() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -3876,6 +3884,7 @@ fn pick_representative_ffewerconj_prefers_fewer_join_conjuncts() {
     let group = memo.new_group(MExpr {
         id: id0,
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(two_conjuncts),
@@ -3888,6 +3897,7 @@ fn pick_representative_ffewerconj_prefers_fewer_join_conjuncts() {
         MExpr {
             id: id1,
             op: Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: None,
                 naa_author: None,
                 join_type: JoinKind::Inner,
                 condition: Some(one_conjunct),

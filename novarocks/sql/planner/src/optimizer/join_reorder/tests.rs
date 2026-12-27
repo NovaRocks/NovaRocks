@@ -775,3 +775,139 @@ fn exploration_adds_the_mirror_of_every_split_of_a_wide_star() {
     // The written tree adds its own intermediate groups.
     assert!(directed >= 2 * splits, "{directed}");
 }
+
+/// A root selection after logical pruning, including repeated occurrences.
+fn select_join(mut plan: OptExpr, ids: &[u32]) -> OptExpr {
+    let Operator::LogicalScan(output) = scan(ids).op else {
+        unreachable!()
+    };
+    let Operator::LogicalJoin(join) = &mut plan.op else {
+        unreachable!()
+    };
+    join.output_columns = Some(output.columns.into());
+    plan
+}
+
+#[test]
+fn every_split_publishes_only_live_columns_and_visible_equalities() {
+    // A.k=B.k=C.k. D reads B.t. Once A,B,C meet, A.k is spent, but the
+    // transitive equality between B.k and C.k still holds in every split.
+    let data = Tables::default()
+        .with([101], &[[Some(1)], [Some(1)]])
+        .with([201, 202], &[[Some(1), Some(7)], [Some(1), Some(8)]])
+        .with([301], &[[Some(1)], [None]])
+        .with([401], &[[Some(7)]]);
+    for mut order in permutations(&[1, 2, 3]) {
+        order.push(4);
+        let mut arena = ScalarArena::new();
+        let scans = [
+            (1, scan(&[101])),
+            (2, scan(&[201, 202])),
+            (3, scan(&[301])),
+            (4, scan(&[401])),
+        ]
+        .into();
+        let keys = [(101, 201), (201, 301), (101, 301), (202, 401)];
+        let plan = left_deep(&mut arena, &order, |column| column / 100, &scans, &keys);
+        let plan = select_join(plan, &[301, 201, 301]);
+        let (mut memo, root) = memo_of(arena, &plan);
+        known_rows(&mut memo, 10.);
+        let first = memo.groups.len();
+        reorder(&mut memo, root, 8);
+        let root_props = props(&memo, root);
+        assert_eq!(root_props.row_layout, [id(301), id(201), id(301)]);
+        let stats = root_props.statistics();
+        assert_eq!(stats.column_statistics.len(), 2);
+        assert!(stats.compute_size() > stats.compute_size_for_columns(&[id(201), id(301)]));
+        let abc = (first..memo.groups.len())
+            .find(|&g| members(&memo, g) == 0b0111)
+            .unwrap();
+        let visible = props(&memo, abc);
+        let expected: Vec<_> = order
+            .iter()
+            .flat_map(|table| match table {
+                2 => vec![id(201), id(202)],
+                3 => vec![id(301)],
+                _ => vec![],
+            })
+            .collect();
+        assert_eq!(visible.row_layout, expected);
+        assert!(!visible.column_statistics.contains_key(&id(101)));
+        let joins = joins_of(&memo, abc);
+        assert_eq!(joins.len(), 3);
+        for expr in joins {
+            let Operator::LogicalJoin(join) = &expr.op else {
+                unreachable!()
+            };
+            assert_eq!(
+                join.output_columns.as_deref(),
+                Some(visible.output_columns.as_slice())
+            );
+            let derive = |expr: &MExpr| {
+                logical_props::derive_for_expr(
+                    expr,
+                    &memo,
+                    visible.output_columns.clone(),
+                    visible.statistics(),
+                )
+                .equivalence_classes
+            };
+            let classes = derive(expr);
+            let class = classes.class_containing(id(201)).unwrap();
+            assert!(class.contains(id(301)));
+            assert!(!class.contains(id(101)));
+
+            // Where B and C first meet, their equivalence depends on the
+            // current comparison and on both sides supplying matched rows.
+            if expr.children.iter().any(|&g| members(&memo, g) == 0b0110) {
+                continue;
+            }
+            for (join_type, condition) in [
+                (JoinKind::Cross, None),
+                (JoinKind::LeftOuter, join.condition),
+                (JoinKind::RightOuter, join.condition),
+            ] {
+                let mut changed = expr.clone();
+                changed.op = Operator::LogicalJoin(LogicalJoinOp {
+                    join_type,
+                    condition,
+                    ..join.clone()
+                });
+                assert!(
+                    !derive(&changed)
+                        .class_containing(id(201))
+                        .is_some_and(|class| class.contains(id(301)))
+                );
+            }
+        }
+        let result = data.run_group(&memo, root, &mut HashMap::new());
+        let row = Row::from([(id(201), Some(1)), (id(301), Some(1))]);
+        assert_eq!(result, vec![row; 2]);
+    }
+}
+
+#[test]
+fn late_filter_inputs_end_before_the_empty_root_layout() {
+    let mut arena = ScalarArena::new();
+    let first = equal(&mut arena, 1, 2);
+    let ab = join(&mut arena, scan(&[1, 4]), scan(&[2]), &[first]);
+    let key = equal(&mut arena, 2, 3);
+    let late = shifted(&mut arena, 4, 5, 52);
+    let plan = select_join(join(&mut arena, ab, scan(&[3, 5]), &[key, late]), &[]);
+    let (mut memo, root) = memo_of(arena, &plan);
+    known_rows(&mut memo, 10.);
+    reorder(&mut memo, root, 8);
+    let project = &memo.groups[root].logical_exprs[1];
+    assert!(matches!(&project.op, Operator::LogicalProject(p) if p.items.is_empty()));
+    let filter = &memo.groups[project.children[0]].logical_exprs[0];
+    assert!(matches!(&filter.op, Operator::LogicalFilter(f) if f.predicate == late));
+    assert_eq!(props(&memo, filter.children[0]).row_layout, [id(4), id(5)]);
+    let data = Tables::default()
+        .with([1, 4], &[[Some(1), Some(3)], [Some(1), Some(4)]])
+        .with([2], &[[Some(1)], [Some(1)]])
+        .with([3, 5], &[[Some(1), Some(55)]]);
+    assert_eq!(
+        data.run_group(&memo, root, &mut HashMap::new()),
+        vec![Row::new(); 2]
+    );
+}

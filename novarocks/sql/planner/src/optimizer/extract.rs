@@ -50,7 +50,7 @@ pub(crate) fn extract_best(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
-    extract_group(memo, root_group, required, winners, control, false)
+    extract_group(memo, root_group, required, winners, control)
 }
 
 fn extract_group(
@@ -59,7 +59,6 @@ fn extract_group(
     required: &PhysicalPropertySet,
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
-    join_key_project: bool,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
     control.checkpoint(CompilePhase::Validate, 0)?;
     let cache_key = (root_group, required.clone());
@@ -124,20 +123,7 @@ fn extract_group(
     let mut children = Vec::with_capacity(expr.children.len());
     for (i, &child_group_id) in expr.children.iter().enumerate() {
         let child_req = child_reqs[i].clone();
-        let projects_keys = matches!(&expr.op, Operator::PhysicalHashJoin(join)
-        if join.condition.keys().iter().any(|key| match i {
-            0 => key.facts.private_left.is_some(),
-            1 => key.facts.private_right.is_some(),
-            _ => false,
-        }));
-        let child_node = extract_group(
-            memo,
-            child_group_id,
-            &child_req,
-            winners,
-            control,
-            projects_keys,
-        )?;
+        let child_node = extract_group(memo, child_group_id, &child_req, winners, control)?;
         children.push(child_node);
     }
 
@@ -145,27 +131,6 @@ fn extract_group(
         Operator::PhysicalCTEAnchor(op) => Operator::PhysicalCTEAnchor(op.clone()),
         other => other.clone(),
     };
-    if join_key_project {
-        // Join implementation appends private keys to a pass-through of the
-        // logical input. Only the winner knows which input columns survived
-        // pruning. Never discard a key expression or repair a user projection.
-        let (Operator::PhysicalProject(project), [input]) = (&mut op, children.as_slice()) else {
-            return Err(
-                "Private hash keys require a projection on the original join input"
-                    .to_owned()
-                    .into(),
-            );
-        };
-        let produced = input
-            .output_columns
-            .iter()
-            .map(|column| column.column_id)
-            .collect::<std::collections::HashSet<_>>();
-        project.items.retain(|item| {
-            !matches!(memo.scalars.node(item.expr), ScalarNode::ColumnRef(id)
-                if *id == item.output_column_id && !produced.contains(id))
-        });
-    }
     let join_distribution = if matches!(op, Operator::PhysicalHashJoin(_)) {
         crate::optimizer::derive::hash_join::join_execution_distribution_for_alternative(
             &winner.alt_kind,
@@ -284,19 +249,11 @@ fn output_columns_for_physical_expr(
             project_output_columns(project, scalars, &group_output_columns, children)
         }
         Operator::PhysicalHashJoin(join) => {
-            let mut output = join_output_columns(join.join_type, children)?;
-            let private_keys = join
-                .condition
-                .keys()
-                .iter()
-                .flat_map(|key| key.facts.private_columns())
-                .collect::<std::collections::HashSet<_>>();
-            if !private_keys.is_empty() {
-                output.retain(|column| !private_keys.contains(&column.column_id));
-            }
-            Ok(output)
+            join_output_columns(join.join_type, children, &group_output_columns)
         }
-        Operator::PhysicalNestLoopJoin(join) => join_output_columns(join.join_type, children),
+        Operator::PhysicalNestLoopJoin(join) => {
+            join_output_columns(join.join_type, children, &group_output_columns)
+        }
         // An operator that emits its input unchanged emits exactly what its
         // child produces, which is not the same list as the logical group's:
         // the group describes the columns the group has, while a scan under
@@ -329,6 +286,7 @@ fn passthrough_output_columns(
 fn join_output_columns(
     join_type: crate::analysis::JoinKind,
     children: &[OptimizedOperatorNode],
+    requested: &[OutputColumn],
 ) -> Result<Vec<OutputColumn>, String> {
     let [left, right] = children else {
         return Err(format!(
@@ -336,49 +294,35 @@ fn join_output_columns(
             children.len()
         ));
     };
-    Ok(match join_type {
-        crate::analysis::JoinKind::LeftMark { .. } => {
-            let mut output = left.output_columns.clone();
-            output.push(join_type.mark_output().expect("mark output"));
-            output
-        }
-        crate::analysis::JoinKind::LeftSemi
-        | crate::analysis::JoinKind::LeftAnti
-        | crate::analysis::JoinKind::NullAwareLeftAnti => left.output_columns.clone(),
-        crate::analysis::JoinKind::RightSemi | crate::analysis::JoinKind::RightAnti => {
-            right.output_columns.clone()
-        }
-        crate::analysis::JoinKind::Inner | crate::analysis::JoinKind::Cross => {
-            let mut columns = left.output_columns.clone();
-            columns.extend(right.output_columns.clone());
-            columns
-        }
-        crate::analysis::JoinKind::LeftOuter => {
-            let mut columns = left.output_columns.clone();
-            columns.extend(nullable_output_columns(right.output_columns.clone()));
-            columns
-        }
-        crate::analysis::JoinKind::RightOuter => {
-            let mut columns = nullable_output_columns(left.output_columns.clone());
-            columns.extend(right.output_columns.clone());
-            columns
-        }
-        crate::analysis::JoinKind::FullOuter => {
-            let mut columns = nullable_output_columns(left.output_columns.clone());
-            columns.extend(nullable_output_columns(right.output_columns.clone()));
-            columns
-        }
-    })
-}
-
-fn nullable_output_columns(mut columns: Vec<OutputColumn>) -> Vec<OutputColumn> {
-    for column in &mut columns {
-        column.value_type = column
-            .value_type
-            .with_nullable(true)
-            .expect("validated root NULL contract");
+    if matches!(join_type, crate::analysis::JoinKind::LeftMark { .. }) {
+        return Ok(super::stats::widen_for_join_kind(
+            join_type,
+            left.output_columns.clone(),
+            vec![],
+        ));
     }
-    columns
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The group owns the order. Bind each occurrence to its actual producer
+    // after null extension, even when search has commuted the inputs.
+    let available = super::stats::widen_for_join_kind(
+        join_type,
+        left.output_columns.clone(),
+        right.output_columns.clone(),
+    );
+    let mut by_id = HashMap::new();
+    for column in available.into_iter().rev() {
+        by_id
+            .entry(column.column_id)
+            .or_insert_with(Vec::new)
+            .push(column);
+    }
+    requested.iter().enumerate().map(|(ordinal, column)| {
+        by_id.get_mut(&column.column_id).and_then(Vec::pop).ok_or_else(|| format!(
+            "optimizer join output occurrence {ordinal} for ColumnId({}) has no producer", column.column_id.0
+        ))
+    }).collect()
 }
 
 fn project_output_columns(
@@ -446,8 +390,8 @@ fn same_value_metadata(left: &OutputColumn, right: &OutputColumn) -> bool {
         && left.is_internal == right.is_internal
 }
 
-/// Match whole comparisons in request order, then bind them to the layouts
-/// delivered by the two children. Only the extracted copy is mutated.
+/// Apply the exact comparison order and actual operands priced in search.
+/// Only the extracted copy is mutated.
 fn bind_partitioned_keys(
     arena: &mut ScalarArena,
     keys: &mut [PhysicalHashJoinEqCondition],
@@ -457,42 +401,14 @@ fn bind_partitioned_keys(
 ) -> Result<(), SqlCompileError> {
     use super::derive::scalar_expr_to_column_id;
 
-    fn columns(
-        props: &[PhysicalPropertySet],
-        side: usize,
-        count: usize,
-    ) -> Result<&[crate::column_id::ColumnId], String> {
-        props
-            .get(side)
-            .and_then(|prop| prop.distribution.hash_cols())
-            .filter(|cols| cols.len() == count)
-            .ok_or_else(|| format!("Partitioned join input {side} requires {count} hash keys"))
-    }
-    let left = columns(&winner.child_props, 0, keys.len())?;
-    let right = columns(&winner.child_props, 1, keys.len())?;
-    let delivered = [
-        columns(&winner.child_outputs, 0, keys.len())?,
-        columns(&winner.child_outputs, 1, keys.len())?,
-    ];
-    for (i, (&l, &r)) in left.iter().zip(right).enumerate() {
+    let original = keys.to_vec();
+    for (i, key) in keys.iter_mut().enumerate() {
         control.checkpoint(CompilePhase::Validate, 1)?;
-        let offset = keys[i..]
-            .iter()
-            .position(|key| {
-                scalar_expr_to_column_id(arena, key.left) == Some(l)
-                    && scalar_expr_to_column_id(arena, key.right) == Some(r)
-            })
-            .ok_or_else(|| {
-                format!("No unused join comparison for partition key {i} ({l:?}, {r:?})")
-            })?;
-        keys.swap(i, i + offset);
-        let key = &mut keys[i];
-        for (side, (operand, requested)) in [(&mut key.left, l), (&mut key.right, r)]
-            .into_iter()
-            .enumerate()
-        {
-            let id = delivered[side][i];
-            if id == requested {
+        let binding = &winner.partition_keys[i];
+        *key = original[binding.comparison].clone();
+        for (side, operand) in [&mut key.left, &mut key.right].into_iter().enumerate() {
+            let id = binding.columns[side];
+            if scalar_expr_to_column_id(arena, *operand) == Some(id) {
                 continue;
             }
             let column = children[side]

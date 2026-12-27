@@ -182,10 +182,12 @@ pub(crate) fn derive_output_for_alternative(
     scalars: &ScalarArena,
     children_outputs: &[&PhysicalPropertySet],
     alt_kind: &PropertyAlternativeKind,
+    visible: &[ColumnId],
+    bindings: &[hash_join::PartitionKeyBinding],
 ) -> PhysicalPropertySet {
     match op {
         Operator::PhysicalHashJoin(o) => {
-            o.derive_output_for_alternative(scalars, children_outputs, alt_kind)
+            o.derive_output_for_alternative(scalars, children_outputs, alt_kind, visible, bindings)
         }
         _ => derive_output(op, scalars, children_outputs),
     }

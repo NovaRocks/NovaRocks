@@ -557,34 +557,27 @@ fn evaluate_selection(
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
     let batch = novarocks_expression::EvaluationBatch::new(input);
-    evaluate_batch_selection(
-        instance, site, &batch, selection, activation, false, control,
-    )
-    .map(|(array, _)| array)
-}
-
-fn evaluate_batch_selection(
-    instance: &mut CompiledExpressionInstance,
-    site: ProgramRootRef,
-    batch: &novarocks_expression::EvaluationBatch<'_>,
-    selection: Selection<'_>,
-    activation: novarocks_functions::ScalarInvocationActivation,
-    allow_dictionary: bool,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<(ArrayRef, Option<usize>)> {
     // Required callers supply their actual row-demand policy. Direct Frame
     // callers may activate an empty invocation (e.g. the original IF else).
     let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
     let invocation = ScalarInvocationScope::new(selection, selection);
-    let result = if allow_dictionary {
-        instance.evaluate_projection_on_batch(batch, invocation, activation, control, &mut scope)
-    } else {
-        instance
-            .evaluate_on_batch(batch, invocation, activation, control, &mut scope)
-            .map(novarocks_expression::EvaluatedProjection::Ordinary)
-    }
-    .map_err(ExecutionFailure::from)
-    .map_err(|cause| control.project_required_failure(cause))?;
+    let result = instance
+        .evaluate_on_batch(&batch, invocation, activation, control, &mut scope)
+        .map(novarocks_expression::EvaluatedProjection::Ordinary);
+    finish_projection(result, site, control).map(|(array, _)| array)
+}
+
+fn finish_projection(
+    result: Result<
+        novarocks_expression::EvaluatedProjection<'_>,
+        novarocks_expression::ExprEvaluationFailure<std::convert::Infallible>,
+    >,
+    site: ProgramRootRef,
+    control: &RuntimeKernelControl,
+) -> ExecutionResult<(ArrayRef, Option<usize>)> {
+    let result = result
+        .map_err(ExecutionFailure::from)
+        .map_err(|cause| control.project_required_failure(cause))?;
     let result = match result {
         novarocks_expression::EvaluatedProjection::Dictionary(array) => return Ok((array, None)),
         novarocks_expression::EvaluatedProjection::ForwardedDictionary { ordinal, array } => {
@@ -896,19 +889,65 @@ struct ProjectOperator {
     output: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    instances: Option<Vec<CompiledExpressionInstance>>,
+    instances: Option<Vec<novarocks_expression::ProjectRoot>>,
+}
+
+/// Only the bound ordinary Project can lend its prepared child this way.
+struct ProjectChild<'a>(&'a Chunk);
+
+impl novarocks_expression::ProjectSource for ProjectChild<'_> {
+    fn batch(&self) -> &RecordBatch {
+        self.0.record_batch()
+    }
+    fn storage(&self) -> &dyn novarocks_expression::InputSourceStorage {
+        self.0
+    }
+    fn binding(&self, ordinal: usize) -> &novarocks_scalar_types::TypedValueBinding {
+        self.0.chunk_schema().slots()[ordinal].typed_binding()
+    }
+}
+
+impl ProjectOperator {
+    fn prepare_roots(&mut self) -> ExecutionResult<()> {
+        if self.instances.is_some() {
+            return Ok(());
+        }
+        let mut roots = Vec::with_capacity(self.sites.len());
+        for site in &self.sites {
+            let program = self.program.unit(site.unit).ok_or_else(|| {
+                KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                    "compiled expression unit is absent",
+                ))
+            })?;
+            roots.push(
+                novarocks_expression::ProjectRoot::try_new(
+                    Arc::clone(program),
+                    site.root,
+                    &self.control,
+                    self.control.allocator(),
+                )
+                .map_err(|cause| self.control.project_required_failure(cause.into()))?,
+            );
+        }
+        self.instances = Some(roots);
+        Ok(())
+    }
+
+    fn has_bound_child(&self) -> bool {
+        let nodes = self.program.graph().nodes();
+        matches!(nodes[self.layout_node.index()].kind(), ProgramNodeKind::Project { input, .. }
+            if nodes[input.index()].output_layout().is_typed())
+    }
 }
 #[cfg(test)]
 pub(crate) fn project_chunk_with_source_observer(
     program: Arc<LocalProgram>,
+    node: ProgramNodeId,
     chunk: Chunk,
     observer: Arc<InputAdapterObserver>,
 ) -> ExecutionResult<Chunk> {
-    let factory = ProjectOperatorFactory::try_new(
-        program,
-        ProgramNodeId::new(3),
-        Arc::new(RuntimeErrorState::default()),
-    )?;
+    let factory =
+        ProjectOperatorFactory::try_new(program, node, Arc::new(RuntimeErrorState::default()))?;
     let mut operator = ProjectOperator {
         name: factory.name,
         program: factory.program,
@@ -931,12 +970,7 @@ pub(crate) fn project_chunk_with_source_observer(
     )?);
     operator.prepare()?;
     assert!(operator.final_identity_slots.is_none());
-    instances(
-        &mut operator.instances,
-        &operator.program,
-        &operator.sites,
-        &operator.control,
-    )?;
+    operator.prepare_roots()?;
     operator.control.observe_input_adapter(observer);
     let control = RuntimeErrorState::default();
     let mut turn = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
@@ -1125,23 +1159,16 @@ impl TransformKernel for ProjectOperator {
             }
             return Ok(StepResult::new(Some(projected), NextStep::NeedInput, rows));
         }
-        instances(
-            &mut self.instances,
-            &self.program,
-            &self.sites,
-            &self.control,
-        )?;
+        self.prepare_roots()?;
+        let bound = chunk.chunk_schema().is_typed() && self.has_bound_child();
         let instances = self.instances.as_mut().expect("instances were created");
         let mut columns = project_reserve(self.sites.len(), owner.as_ref())?;
-        let batch = novarocks_expression::EvaluationBatch::new(chunk_evaluation_input(
-            &chunk,
-            &self.control,
-        ));
-        let selection = Selection::all(chunk.len());
-        let activation = if selection.is_empty() {
-            novarocks_functions::ScalarInvocationActivation::ValidateOnly
+        let input = chunk_evaluation_input(&chunk, &self.control);
+        let child = ProjectChild(&chunk);
+        let batch = if bound {
+            novarocks_expression::ProjectBatch::new(&child)
         } else {
-            novarocks_functions::ScalarInvocationActivation::Activated
+            novarocks_expression::ProjectBatch::independent(input)
         };
         let mut encodings = project_reserve(self.sites.len(), owner.as_ref())?;
         for ((instance, site), slot) in instances.iter_mut().zip(&self.sites).zip(output.slots()) {
@@ -1151,13 +1178,11 @@ impl TransformKernel for ProjectOperator {
                     | arrow::datatypes::DataType::LargeUtf8
                     | arrow::datatypes::DataType::Utf8View
             );
-            let (column, original_dictionary) = evaluate_batch_selection(
-                instance,
+            let mut scope =
+                crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(&self.control);
+            let (column, original_dictionary) = finish_projection(
+                instance.evaluate(&batch, dictionary, &self.control, &mut scope),
                 *site,
-                &batch,
-                selection,
-                activation,
-                dictionary,
                 &self.control,
             )?;
             // A checked exact Slot keeps the original keys and encoding

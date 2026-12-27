@@ -1,0 +1,19 @@
+-- query 4
+-- types	bigint
+copies
+508
+
+-- query 5
+-- types	bigint
+copies
+508
+
+-- query 6
+-- types	bigint	bigint	bigint	bigint
+copies	smallest	largest	combined
+254	31	32	8066
+
+-- query 7
+-- types	bigint	bigint	bigint	bigint
+copies	smallest	largest	combined
+256	31	50	8166

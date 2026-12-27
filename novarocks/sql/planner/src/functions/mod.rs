@@ -53,13 +53,26 @@ pub(crate) use novarocks_functions::FunctionVolatility;
 
 pub(crate) const ASSERT_TRUE_ID: &str = "builtin.scalar/assert_true/v1";
 
+pub(crate) const ASSERT_INSERT_ROW_ID: &str = "builtin.scalar/assert_insert_row/v1";
+pub(crate) fn is_assertion(id: &str) -> bool {
+    matches!(id, ASSERT_TRUE_ID | ASSERT_INSERT_ROW_ID)
+}
+
 pub(crate) fn bind_assert_true(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arguments: &[FunctionArgument],
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-    let function = novarocks_functions::FunctionId::try_new(ASSERT_TRUE_ID)
-        .expect("frozen assertion identity");
+    bind_assertion(catalog, ASSERT_TRUE_ID, arguments, control)
+}
+
+pub(crate) fn bind_assertion(
+    catalog: &dyn crate::compiler::SqlFunctionCatalog,
+    id: &'static str,
+    arguments: &[FunctionArgument],
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+    let function = novarocks_functions::FunctionId::try_new(id).expect("frozen assertion identity");
     catalog.resolve_trusted_scalar_binding(
         &function,
         FunctionBindingRequest {

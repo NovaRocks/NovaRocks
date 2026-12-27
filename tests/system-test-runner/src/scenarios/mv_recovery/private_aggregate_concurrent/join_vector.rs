@@ -416,7 +416,7 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
             .as_str()
             .context("missing durable B")?,
     )?;
-    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 5);
+    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 6);
     let bound = proto_fields(&version.bytes()?)?
         .into_iter()
         .filter(|(tag, _)| *tag == 3)

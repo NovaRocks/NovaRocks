@@ -139,9 +139,7 @@ fn tag(
         Operator::LogicalCTEAnchor(_) => tag_cte_anchor(expr, demand, parent_needed),
         Operator::LogicalCTEConsume(_) => tag_cte_consume(expr, parent_needed),
         Operator::LogicalCTEProduce(_) => tag_cte_produce(expr, demand, parent_needed),
-        Operator::LogicalWindow(_) => {
-            tag_window(expr, demand, parent_needed.filter(|_| demand.prune_windows))
-        }
+        Operator::LogicalWindow(_) => tag_window(expr, demand, parent_needed),
         Operator::LogicalRepeat(_) => tag_repeat(expr, demand, parent_needed),
         // Counts and routes use the complete content identity regardless of
         // the downstream writer projection.
@@ -383,6 +381,7 @@ fn tag_aggregate(
 
     let effective_parent_needed = parent_needed
         .as_ref()
+        .filter(|_| demand.prune_aggregates)
         .map(|needed| node.effective_required_outputs(needed));
     expr.required_output_columns = effective_parent_needed.clone();
 
@@ -392,7 +391,7 @@ fn tag_aggregate(
             required_inputs.extend(collect_column_ids(demand.arena, gb));
         }
         for (agg, state) in node.aggregates.iter().zip(&node.state_inputs) {
-            if !demand.prune_aggregates || needed.contains(&agg.output_column_id) {
+            if needed.contains(&agg.output_column_id) {
                 if let Some(column) = state {
                     required_inputs.insert(*column);
                     continue;
@@ -446,6 +445,9 @@ fn tag_window(
     let mut retains_call = false;
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut child = needed.clone();
+        if !demand.prune_windows {
+            child.extend(node.output_columns.iter().map(|column| column.column_id));
+        }
         for call in &node.window_exprs {
             if child.remove(&call.output_column_id) {
                 retains_call = true;

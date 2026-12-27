@@ -18,7 +18,10 @@
 //! CREATE pure preparation suspended only at the existing named I/O gate.
 use super::refresh_preparation::{
     async_facts::PreparationError,
-    async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog},
+    async_original::{
+        CapturePurpose, MvCatalogCaptureInput, MvCatalogCaptureQuery,
+        capture_catalog_with_source_history,
+    },
     io_gate::MvRefreshPreparationIo,
 };
 use crate::mv::domain::{
@@ -169,7 +172,7 @@ async fn prepare_create_inner(
     let control = crate::query_execution::planning::sql_compile_control_from_connector_request(
         &input.context,
     );
-    let captured = capture_catalog(
+    let captured = capture_catalog_with_source_history(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(canonical.clone())),
             ports: input.ports.clone(),
@@ -183,6 +186,7 @@ async fn prepare_create_inner(
             overlays: Vec::new(),
         },
         io,
+        CapturePurpose::Create,
     )
     .await?;
     // The caller becomes the owner. An MV definition has no session user, so the
@@ -195,7 +199,7 @@ async fn prepare_create_inner(
     let mut analysis =
         crate::mv::domain::analysis_adapter::analyze_mv_select_with_captured_catalog(
             input.current_catalog.as_deref(),
-            &captured.catalog,
+            captured.declaration.as_ref().unwrap_or(&captured.catalog),
             &input.current_database,
             &canonical,
             novarocks_sql::compiler::CheckSubject::Explicit(owner.clone()),
@@ -204,6 +208,17 @@ async fn prepare_create_inner(
             input.ports.constant_policy(),
             control.clone(),
         )?;
+    if captured.declaration.is_some() {
+        analysis.access = super::refresh_preparation::definition_access::policy_analysis(
+            &input.ports,
+            &captured.catalog,
+            &input.current_database,
+            &canonical,
+            owner.clone(),
+            &input.context,
+        )?
+        .access;
+    }
     io.check_definition_access(&input.ports, &analysis.access, &input.context)
         .await?;
     let persistence = analysis

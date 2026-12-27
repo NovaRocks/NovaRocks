@@ -1307,6 +1307,10 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
+    assert!(matches!(node.op, Operator::PhysicalProject(_)));
+    let restored = &node.output_columns;
+    let node = &node.children[0];
+    assert_eq!(node.output_columns.len(), restored.len() + 1);
 
     let Operator::PhysicalProject(cse_project) = &node.children[0].op else {
         panic!("expected inserted CSE project");
@@ -1333,7 +1337,7 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
     };
     assert_shared_comparison_input(&arena, *left, *right, cse_column);
     assert_eq!(
-        node.output_columns
+        restored
             .iter()
             .map(|column| column.name.as_str())
             .collect::<Vec<_>>(),
@@ -1405,6 +1409,10 @@ fn cse_inserted_project_freezes_explain_self_cost() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
+    assert!(matches!(node.op, Operator::PhysicalProject(_)));
+    let restored = &node.output_columns;
+    let node = &node.children[0];
+    assert_eq!(node.output_columns.len(), restored.len() + 1);
 
     let Operator::PhysicalProject(_) = &node.children[0].op else {
         panic!("expected inserted CSE project");
@@ -1473,6 +1481,10 @@ fn rewrite_filter_wraps_existing_project_when_predicate_refs_project_outputs() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
+    assert!(matches!(node.op, Operator::PhysicalProject(_)));
+    let restored = &node.output_columns;
+    let node = &node.children[0];
+    assert_eq!(node.output_columns.len(), restored.len() + 1);
 
     let Operator::PhysicalProject(outer_project) = &node.children[0].op else {
         panic!("expected outer CSE project");
@@ -1518,7 +1530,7 @@ fn rewrite_filter_wraps_existing_project_when_predicate_refs_project_outputs() {
     };
     assert_shared_comparison_input(&arena, *left, *right, cse_column);
     assert_eq!(
-        node.output_columns
+        restored
             .iter()
             .map(|column| column.name.as_str())
             .collect::<Vec<_>>(),
@@ -1935,6 +1947,10 @@ fn rewrite_sort_factors_items_and_analytic_partition_exprs() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
+    assert!(matches!(node.op, Operator::PhysicalProject(_)));
+    let restored = &node.output_columns;
+    let node = &node.children[0];
+    assert_eq!(node.output_columns.len(), restored.len() + 1);
 
     let Operator::PhysicalProject(cse_project) = &node.children[0].op else {
         panic!("expected inserted CSE project below sort");
@@ -1989,6 +2005,10 @@ fn rewrite_topn_factors_repeated_sort_items() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
+    assert!(matches!(node.op, Operator::PhysicalProject(_)));
+    let restored = &node.output_columns;
+    let node = &node.children[0];
+    assert_eq!(node.output_columns.len(), restored.len() + 1);
 
     let Operator::PhysicalProject(cse_project) = &node.children[0].op else {
         panic!("expected inserted CSE project below topn");
@@ -2088,6 +2108,49 @@ fn rewrite_window_factors_args_partition_and_order_by() {
         arena.node(spec.order_by[0].expr),
         ScalarNode::ColumnRef(column_id) if *column_id == cse_column
     ));
+}
+
+#[test]
+fn mark_join_releases_temporary_probe_columns_after_the_condition() {
+    let mut arena = ScalarArena::new();
+    let mut factory = ColumnRefFactory::new();
+    let probe = col(&mut arena, 101);
+    let build = col(&mut arena, 201);
+    let mask = int_lit(&mut arena, 2);
+    let upper = int_lit(&mut arena, 10);
+    let common = bit_and(&mut arena, probe, mask);
+    let first = lt(&mut arena, common, build);
+    let second = lt(&mut arena, common, upper);
+    let condition = and(&mut arena, first, second);
+    let mark = ColumnId(301);
+    let kind = JoinKind::LeftMark { mark };
+    let mut node = values_node(vec![output_column(101, "a"), kind.mark_output().unwrap()]);
+    node.op = Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+        join_type: kind,
+        condition: Some(condition),
+    });
+    node.children = vec![
+        values_node(vec![output_column(101, "a")]),
+        values_node(vec![output_column(201, "b")]),
+    ];
+    seed_factory_above_plan(&mut factory, &node);
+    let original = node.output_columns.clone();
+    super::rewrite_node(
+        &mut node,
+        &mut arena,
+        &mut factory,
+        &crate::optimizer::cost::CostOptions::default(),
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
+    assert!(matches!(node.op, Operator::PhysicalProject(_)));
+    assert_eq!(node.output_columns, original);
+    let join = &node.children[0];
+    assert!(matches!(join.op, Operator::PhysicalNestLoopJoin(_)));
+    assert_eq!(join.children[0].output_columns.len(), 2);
+    assert_eq!(&join.output_columns[..2], &join.children[0].output_columns);
+    assert_eq!(join.output_columns[2], kind.mark_output().unwrap());
+    assert!(super::available_output_ids(join).contains(&mark));
 }
 
 #[test]

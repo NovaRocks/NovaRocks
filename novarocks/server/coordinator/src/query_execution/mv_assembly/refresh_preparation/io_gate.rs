@@ -72,6 +72,12 @@ enum Request {
         request: KeyedDocumentObservationRequest,
         public: Arc<novarocks_connector_types::ConnectorCurrentView>,
     },
+    ReadPolicies {
+        needs: Vec<novarocks_sql::compiler::CatalogRelationNeed>,
+        source: IcebergMvCorePorts,
+        bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+        context: ConnectorRequestContext,
+    },
     CompleteViewOwners {
         facts: Vec<novarocks_sql::compiler::CatalogRelationFact>,
         groups: Arc<dyn novarocks_access_control::UserGroups>,
@@ -168,6 +174,7 @@ enum Request {
 enum Response {
     AwaitWorkers(Result<NonZeroU32, WorkerWaitError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
+    ReadPolicies(Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError>),
     CompleteViewOwners(Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError>),
     CheckAccess(Result<(), SqlCompileError>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
@@ -300,6 +307,7 @@ struct SourceWindowControl {
 }
 
 pub(crate) struct MvRefreshPreparationIo {
+    pub(super) statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
 activity:Option<MvActivityRegistration>,
     state: Mutex<Option<State>>,
     poisoned: AtomicBool,
@@ -372,6 +380,7 @@ impl MvRefreshPreparationIo {
     ) -> Self {
         Self {
             activity: None,
+            statement_time: None,
             state: Mutex::new(Some(State::Idle)),
             poisoned: AtomicBool::new(false),
             retired_originals: Mutex::new(Some(Vec::new())),
@@ -597,6 +606,34 @@ impl MvRefreshPreparationIo {
                         .await
                         .map_err(document_error);
                         Response::ObserveCurrent(Box::new(result))
+                    }
+                    Request::ReadPolicies {
+                        needs,
+                        source,
+                        bindings,
+                        context,
+                    } => {
+                        use crate::query_execution::completion_facts::{
+                            caller_access, policies::PolicyReader,
+                        };
+                        let result = async {
+                            let access = caller_access(&context, source.connector_control_host().access_control())?;
+                            let groups = source.connector_control_host().user_groups();
+                            let control = crate::query_execution::planning::sql_compile_control_from_connector_request(&context);
+                            PolicyReader {
+                                access: &access,
+                                groups: groups.as_ref(),
+                                identities: &services.view_owners,
+                                stop: context.stop(),
+                            }.resolve(|facts, request| {
+                                let candidates = facts.catalog_candidates(&request.relation, &control)?;
+                                if !candidates.is_empty() {
+                                    facts.qualifications = bindings.observe_catalog_qualifications(&candidates, source.catalog_application())?;
+                                }
+                                Ok(())
+                            }, &needs).await
+                        }.await;
+                        Response::ReadPolicies(result)
                     }
                     Request::CompleteViewOwners {
                         mut facts,
@@ -1066,6 +1103,32 @@ impl MvRefreshPreparationIo {
             State::Requested(_) => unreachable!(),
             State::Poisoned => panic!("MV I/O factory did not complete"),
         }
+    }
+
+    pub(crate) fn with_statement_time(
+        mut self,
+        time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
+    ) -> Self {
+        self.statement_time = time;
+        self
+    }
+    pub(super) async fn read_policies(
+        &self,
+        needs: &[novarocks_sql::compiler::CatalogRelationNeed],
+        input: &super::async_original::MvCatalogCaptureInput,
+    ) -> Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError> {
+        let Response::ReadPolicies(result) = self
+            .exchange(Request::ReadPolicies {
+                needs: needs.to_vec(),
+                source: input.ports.clone(),
+                bindings: input.bindings.clone(),
+                context: input.context.clone(),
+            })
+            .await
+        else {
+            panic!("MV policy response changed kind")
+        };
+        result
     }
 
     pub(super) async fn complete_view_owners(

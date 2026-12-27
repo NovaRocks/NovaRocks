@@ -74,7 +74,7 @@ enum InitialSourceSchema {
 /// The other names and access doubles used by the definition access tests.
 struct DefinitionAccessFixture {
     execution_mode: ViewExecutionMode,
-    policy: Arc<novarocks_access_control_testkit::TestPolicy>,
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
     groups: Arc<dyn novarocks_access_control::UserGroups>,
     previews: AtomicUsize,
 }
@@ -503,7 +503,7 @@ impl SourceFixture {
     pub(crate) fn with_access(
         stored_sql: Option<&str>,
         execution_mode: ViewExecutionMode,
-        policy: Arc<novarocks_access_control_testkit::TestPolicy>,
+        policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
         groups: Arc<dyn novarocks_access_control::UserGroups>,
     ) -> Arc<Self> {
         let mut source = Self::with_definition(false, stored_sql);

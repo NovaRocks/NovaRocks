@@ -33,7 +33,7 @@ use novarocks_query::{
 use novarocks_sql::compiler::{
     CatalogRelationFact, ExplainLevel, ExplainRenderBudget, SqlCompilation, SqlCompileControl,
     SqlCompileError, SqlCompileProgress, SqlCompletedPlan, SqlFactBatch,
-    SqlFinalPlanCompileRequest, SqlFunctionCatalog, SqlLogicalExplainCatalog,
+    SqlFinalPlanCompileRequest, SqlFunctionCatalog, SqlLogicalExplainCatalog, SqlOutputEstimates,
     SqlPlanningEnvironment, SqlSessionContext, TableChangesNeed,
 };
 use std::sync::{
@@ -336,6 +336,11 @@ enum PlanningCpuInput {
     },
     LogicalFinish(Box<LogicalFinishInput>),
     LogicalRender(Box<novarocks_sql::compiler::SqlBoundQuery>, ExplainLevel),
+    LogicalEstimates {
+        bound: Box<novarocks_sql::compiler::SqlBoundQuery>,
+        binding: novarocks_sql::binding::SqlTableBindingId,
+        summary: novarocks_connector_types::TableStatisticsSummary,
+    },
 }
 
 enum PlanningCpuOutput {
@@ -443,6 +448,7 @@ enum PlanningCpuOutput {
     LogicalCatalog(Box<Result<SqlLogicalExplainCatalog, SqlCompileError>>),
     LogicalBound(Box<Result<novarocks_sql::compiler::SqlBoundQuery, SqlCompileError>>),
     LogicalLines(Result<Vec<String>, SqlCompileError>),
+    LogicalEstimates(Result<SqlOutputEstimates, SqlCompileError>),
 }
 struct PlanningCpuBody {
     system_snapshot: Option<crate::system_tables::SystemTableCpuStaging>,
@@ -633,6 +639,11 @@ impl PlanningCpuOriginal {
             PlanningCpuInput::LogicalRender(bound, level) => {
                 PlanningCpuOutput::LogicalLines(bound.explain(level))
             }
+            PlanningCpuInput::LogicalEstimates {
+                bound,
+                binding,
+                summary,
+            } => PlanningCpuOutput::LogicalEstimates(bound.output_estimates(binding, &summary)),
             PlanningCpuInput::LogicalFinish(input) => {
                 let input = *input;
                 PlanningCpuOutput::LogicalBound(Box::new(input.logical.bind_with_table_arguments(
@@ -1745,6 +1756,23 @@ impl CoordinatorPlanningCpuSource {
         self.receive(|output| match output {
             PlanningCpuOutput::LogicalBound(result) => *result,
             _ => panic!("logical analysis returned another phase"),
+        })
+        .await
+    }
+    pub(crate) async fn logical_estimates(
+        &self,
+        bound: novarocks_sql::compiler::SqlBoundQuery,
+        binding: novarocks_sql::binding::SqlTableBindingId,
+        summary: novarocks_connector_types::TableStatisticsSummary,
+    ) -> Result<Result<SqlOutputEstimates, SqlCompileError>, StatementBackendHealthFailure> {
+        self.install(PlanningCpuInput::LogicalEstimates {
+            bound: Box::new(bound),
+            binding,
+            summary,
+        });
+        self.receive(|output| match output {
+            PlanningCpuOutput::LogicalEstimates(result) => result,
+            _ => panic!("logical estimates returned another phase"),
         })
         .await
     }

@@ -124,15 +124,15 @@ impl InRows {
     fn record_selected_equalities<E>(
         &mut self,
         equalities: &BooleanArray,
-        parents: &[usize],
+        parents: crate::Selection<'_>,
         observer: &mut dyn FnMut(InObservation) -> Result<(), E>,
     ) -> Result<(), InError<E>> {
-        if equalities.len() != parents.len() {
+        if equalities.len() != parents.len() || parents.batch_rows() != self.len {
             return Err(InError::Operation(contract(
                 "IN equality length differs from its selected rows",
             )));
         }
-        for (parent, result) in parents.iter().copied().zip(equalities.iter()) {
+        for (parent, result) in parents.iter().zip(equalities.iter()) {
             observe(observer, InObservation::Step)?;
             self.record_equality(parent, result)
                 .map_err(InError::Operation)?;
@@ -215,7 +215,7 @@ impl MembershipEqualities {
     pub fn apply_to_selected_observed<E>(
         &self,
         state: &mut InRows,
-        parents: &[usize],
+        parents: crate::Selection<'_>,
         observer: &mut dyn FnMut(InObservation) -> Result<(), E>,
     ) -> Result<(), InError<E>> {
         state.record_selected_equalities(&self.array, parents, observer)
@@ -737,13 +737,16 @@ impl MembershipComparison {
         &self,
         probe: &mut JsonProbeKeys,
         candidate: &ArrayRef,
-        parents: &[usize],
+        parents: crate::Selection<'_>,
         proven_constant: Option<(&ConstantValue, &mut JsonConstantKeyCache)>,
         host: Option<Arc<dyn AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
         observer: &mut dyn FnMut(InObservation) -> Result<(), E>,
     ) -> Result<MembershipEqualities, InError<E>> {
-        if !self.uses_json_keys() || (candidate.len() != parents.len() && candidate.len() != 1) {
+        if !self.uses_json_keys()
+            || parents.batch_rows() != probe.keys.len()
+            || (candidate.len() != parents.len() && candidate.len() != 1)
+        {
             return Err(InError::Operation(contract(
                 "IN JSON candidate differs from its selected membership comparison",
             )));
@@ -752,7 +755,7 @@ impl MembershipComparison {
         let control = KernelControlObservation::new(control);
         control.checkpoint(0).map_err(InError::Operation)?;
         let mut nullable = candidate.null_count() != 0;
-        for &parent in parents {
+        for parent in parents.iter() {
             observe(observer, InObservation::Step)?;
             let key = probe
                 .prepare_at(parent, &control)
@@ -794,7 +797,9 @@ impl MembershipComparison {
                     dynamic = json_key_at(candidate, row, &allocator, &control)?;
                     dynamic.as_ref()
                 };
-                let left = probe.keys[parents[row]].as_ref().and_then(Option::as_ref);
+                let left = probe.keys[parents.row(row).expect("comparison ordinal is selected")]
+                    .as_ref()
+                    .and_then(Option::as_ref);
                 match (left, right) {
                     (Some(left), Some(right)) => left.equals_observed(right, &control).map(Some),
                     _ => Ok(None),

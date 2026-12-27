@@ -200,6 +200,22 @@ pub(crate) async fn describe(
         ));
     }
     let write_target = crate::connector::write_target::ConnectorWriteTargetBinding::new(table, pin);
+    use crate::query_execution::dml::target_policy::{self, Operation};
+    let project = |error: crate::dml::error::DmlExecutionError| {
+        routed_execution_service_error(
+            dml_result::<()>(Err(error.into_dml_error(Some(&input.source)))).unwrap_err(),
+        )
+    };
+    let policies = target_policy::select(
+        kernel,
+        &target,
+        &write_target,
+        input.request.execution(),
+        &context,
+        Operation::Insert,
+    )
+    .await
+    .map_err(project)?;
     let write_lease = write_target.derive_write_lease().map_err(internal)?;
     let target_ref = match &input.reference {
         crate::dml::insert::InsertTargetRef::Main => "main",
@@ -237,8 +253,28 @@ pub(crate) async fn describe(
             .map_err(|cause| internal(cause.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), &input.control)
+    let mut assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), &input.control)
         .map_err(|cause| internal(cause.to_string()))?;
+    if !policies.filters.is_empty() {
+        let bindings =
+            crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
+                .map_err(internal)?;
+        if let Some(policy) = iceberg_writer::insert_policy(
+            kernel,
+            &target,
+            &write_target,
+            input.request.execution(),
+            &context,
+            target_ref,
+            policies,
+            &bindings,
+            fields.iter().map(|f| f.field().name().clone()).collect(),
+        )
+        .map_err(project)?
+        {
+            assignments.set_insert_policy(policy);
+        }
+    }
     Ok(PreparedInsertDescription { query, assignments })
 }
 

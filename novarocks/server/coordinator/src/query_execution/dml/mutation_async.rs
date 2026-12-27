@@ -44,6 +44,7 @@ pub(crate) enum PreparedMutationFacts {
 }
 
 pub(crate) async fn prepare_mutation_facts_async(
+    state: &crate::query_execution::kernels::DmlExecutionKernel,
     statement: &OwnedMutationStatement,
     target: &Target,
     target_ref: &str,
@@ -53,8 +54,15 @@ pub(crate) async fn prepare_mutation_facts_async(
     connector_context: &ConnectorRequestContext,
     operation_id: ConnectorWriteOperationId,
 ) -> Result<PreparedMutationFacts, crate::dml::error::DmlExecutionError> {
-    let binding =
-        load_authorized_mutation_target(statement, target, planning_pin, connector_context).await?;
+    let binding = load_authorized_mutation_target(
+        state,
+        &execution,
+        statement,
+        target,
+        planning_pin,
+        connector_context,
+    )
+    .await?;
     // The same pure signers own strategy, base, complete target types and
     // assignment/partition admission. No second preparation or lease is minted.
     match statement {
@@ -86,6 +94,8 @@ pub(crate) async fn prepare_mutation_facts_async(
 }
 
 pub(super) async fn load_authorized_mutation_target(
+    state: &crate::query_execution::kernels::DmlExecutionKernel,
+    execution: &QueryExecutionContext,
     statement: &OwnedMutationStatement,
     target: &Target,
     planning_pin: ConnectorControlPlanningPin,
@@ -107,6 +117,12 @@ pub(super) async fn load_authorized_mutation_target(
         binding.metadata(),
         connector_context.clone(),
     )?;
+    use crate::query_execution::dml::target_policy::{self, Operation};
+    let kind = match statement {
+        OwnedMutationStatement::Update(_) => Operation::Update,
+        OwnedMutationStatement::Merge(_) => Operation::Merge,
+    };
+    target_policy::select(state, target, &binding, execution, connector_context, kind).await?;
     Ok(binding)
 }
 

@@ -79,22 +79,19 @@ impl OwnedValue {
 pub(super) fn pattern_ordinals<K>(
     frame: &Frame<K>,
     work: &mut Work<'_, '_, impl Sized>,
-) -> Result<Option<Vec<usize>>, KernelFailure> {
+) -> Result<Option<Positions>, KernelFailure> {
     let source = frame
         .children
         .first()
         .ok_or_else(|| internal("missing ordered regexp source"))?;
-    let mut active = if frame._body_memory.is_some() {
-        super::super::mapped::buffer(frame.rows.len())?
-    } else {
-        Vec::new()
-    };
-    for (ordinal, &row) in frame.rows.iter().enumerate() {
+    let mut active = Positions::default();
+    for (ordinal, row) in frame.rows.iter().enumerate() {
         work.step()?;
         if matches!(source.value.selected_cell(ordinal, row)?, Cell::Value(..)) {
-            active.push(ordinal);
+            active.keep(ordinal, work)?;
         }
     }
+    active.finish_subset(frame.rows.len(), work)?;
     Ok((!active.is_empty()).then_some(active))
 }
 
@@ -104,7 +101,7 @@ impl TreeDriver<'_, '_> {
         prepared: &PreparedRegexp,
         arguments: &[ExpressionUseId],
         frame: &mut Frame,
-        rows: &[usize],
+        rows: &Positions,
         lambda: Option<&LambdaFrame<'_>>,
         instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
         work: &mut Work<'_, '_, R>,
@@ -127,7 +124,7 @@ impl TreeDriver<'_, '_> {
         let mut batch = prepared.start(Arc::clone(allocator), work.control)?;
         let mut pattern_index = 0;
         let mut errors = Vec::new();
-        for (ordinal, &row) in rows.iter().enumerate() {
+        for (ordinal, row) in rows.iter().enumerate() {
             work.flush()?;
             let source = match source.value.selected_cell(ordinal, row)? {
                 Cell::Value(array, index) => RegexpText::try_new(array, index)?,
@@ -140,7 +137,7 @@ impl TreeDriver<'_, '_> {
                 }
             };
             let pattern = pattern
-                .filter(|pattern| pattern.ordinals.get(pattern_index) == Some(&ordinal))
+                .filter(|pattern| pattern.ordinals.get(pattern_index) == Some(ordinal))
                 .ok_or_else(|| internal("missing ordered regexp pattern row"))?;
             let cell = pattern.value.selected_cell(pattern_index, row)?;
             pattern_index += 1;
@@ -229,7 +226,9 @@ impl TreeDriver<'_, '_> {
             .data_type();
         let original = self.needs_original.contains(&child);
         let domain = if original {
-            parent.domain.filtered(&[row], work.control)?
+            parent
+                .domain
+                .filtered(self.input, &Positions::Sparse(vec![row]), work.control)?
         } else {
             Arc::clone(&parent.domain)
         };
@@ -248,11 +247,11 @@ impl TreeDriver<'_, '_> {
             child,
             invocation.control,
             ty,
-            vec![row],
+            Positions::Sparse(vec![row]),
             domain,
             original,
             ScalarInvocationActivation::Activated,
-            Vec::new(),
+            Positions::default(),
             body_memory,
             work,
         )?;

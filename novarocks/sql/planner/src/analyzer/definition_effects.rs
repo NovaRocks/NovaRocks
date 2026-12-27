@@ -120,6 +120,7 @@ pub(super) struct DefinitionEffects {
     // Ordinary queries have no definition effects to collect. Analysis
     // descendants of a definition share its summary and scope transactions.
     summary: Option<Rc<RefCell<Summary>>>,
+    policy: bool,
     source: Option<Rc<ViewOrigin>>,
 }
 
@@ -134,11 +135,34 @@ impl DefinitionEffects {
         Self {
             summary: Some(Rc::new(RefCell::new(Summary::default()))),
             source: None,
+            policy: false,
         }
+    }
+
+    pub(super) fn policy() -> Self {
+        Self {
+            policy: true,
+            ..Self::materialized_view()
+        }
+    }
+
+    pub(super) fn for_policy_expression(&self) -> Self {
+        if self.policy {
+            self.clone()
+        } else {
+            Self::default()
+        }
+    }
+
+    pub(super) fn non_deterministic(&self) -> bool {
+        self.summary
+            .as_ref()
+            .is_some_and(|summary| summary.borrow().first[Dependency::Volatile as usize].is_some())
     }
 
     pub(super) fn in_view(&self, raw_sql: Arc<str>, reference: Span) -> Self {
         Self {
+            policy: self.policy,
             summary: self.summary.clone(),
             source: self.summary.as_ref().map(|_| {
                 Rc::new(ViewOrigin {
@@ -160,7 +184,9 @@ impl DefinitionEffects {
     }
 
     pub(super) fn admit_definition(&self) -> Result<(), AnalyzeError> {
-        if let Some(summary) = &self.summary {
+        if !self.policy
+            && let Some(summary) = &self.summary
+        {
             let summary = summary.borrow();
             if let Some(error) = summary.diagnostic(summary.first_rejection, self.source.as_deref())
             {
@@ -172,7 +198,7 @@ impl DefinitionEffects {
 
     /// A definition cannot read the session of whoever refreshes it.
     pub(super) fn observe_caller_session(&self, span: Span) -> Result<(), AnalyzeError> {
-        if self.summary.is_none() {
+        if self.policy || self.summary.is_none() {
             return Ok(());
         }
         Err(Dependency::CallerSession.rejection("", span))
@@ -290,6 +316,7 @@ impl<'a> BindingFinalizer<'a> {
             self.catalog.scalar_time_dependencies(&resolved)
         };
         if self.statement_time.is_none()
+            && !self.effects.policy
             && self.effects.summary.is_some()
             && let Some(dependency) = dependencies
                 .iter()
@@ -342,6 +369,7 @@ impl<'a> BindingFinalizer<'a> {
             self.effects.record(dependency, name, span);
         }
         if self.statement_time.is_none()
+            && !self.effects.policy
             && self.effects.summary.is_some()
             && let Some(dependency) = Dependency::from_environment_key(&keys[0])
         {

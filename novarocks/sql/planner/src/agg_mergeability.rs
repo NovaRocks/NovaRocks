@@ -62,6 +62,10 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
                 | NumericHistogram
                 | TDigestAgg
                 | MergeTDigest
+                // The constructor fixes the sample capacity. Merging external
+                // SetDigests truncates to the left capacity at each step, so
+                // regrouping that separate operation can change retained keys.
+                | MakeSetDigest
                 | Min
                 | Max
                 | Count
@@ -306,6 +310,7 @@ mod tests {
     #[test]
     fn order_insensitive_aggregates_split_only_after_order_pruning_and_without_distinct() {
         for name in [
+            "make_set_digest",
             "bitwise_and_agg",
             "bitwise_or_agg",
             "bitwise_xor_agg",

@@ -302,7 +302,7 @@ fn extract_project_output_columns_follow_project_items_not_stale_group_props() {
 }
 
 #[test]
-fn extract_join_output_columns_follow_children_not_stale_group_props() {
+fn extract_join_output_columns_bind_selected_occurrences_in_group_order() {
     let mut memo = Memo::new();
     let left_key_col = OutputColumn {
         column_id: ColumnId(1),
@@ -384,17 +384,7 @@ fn extract_join_output_columns_follow_children_not_stale_group_props() {
         children: vec![left, right],
     });
     memo.groups[root].logical_props = Some(crate::optimizer::memo::LogicalProperties::new(
-        vec![
-            left_key_col.clone(),
-            right_key_col.clone(),
-            OutputColumn {
-                column_id: ColumnId(15),
-                name: "__change_op".to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
-
-                is_internal: true,
-            },
-        ],
+        vec![right_key_col.clone(), action_col.clone()],
         0.0,
     ));
 
@@ -454,7 +444,7 @@ fn extract_join_output_columns_follow_children_not_stale_group_props() {
         .map(|column| column.column_id)
         .collect();
 
-    assert_eq!(ids, vec![ColumnId(1), ColumnId(14), ColumnId(2)]);
+    assert_eq!(ids, vec![ColumnId(2), ColumnId(14)]);
     assert_eq!(
         plan.output_columns
             .iter()
@@ -473,20 +463,28 @@ fn extract_join_output_columns_widen_outer_nullable_side() {
         physical_node_with_outputs(vec![right_col.clone()]),
     ];
 
-    let left_outer =
-        join_output_columns(JoinKind::LeftOuter, &children).expect("left outer outputs");
+    let requested = [left_col, right_col];
+    assert!(join_output_columns(JoinKind::LeftSemi, &children, &requested).is_err());
+    assert!(
+        join_output_columns(JoinKind::LeftOuter, &children, &[])
+            .unwrap()
+            .is_empty()
+    );
+
+    let left_outer = join_output_columns(JoinKind::LeftOuter, &children, &requested)
+        .expect("left outer outputs");
     assert_eq!(left_outer.len(), 2);
     assert!(!left_outer[0].value_type.nullable());
     assert!(left_outer[1].value_type.nullable());
 
-    let right_outer =
-        join_output_columns(JoinKind::RightOuter, &children).expect("right outer outputs");
+    let right_outer = join_output_columns(JoinKind::RightOuter, &children, &requested)
+        .expect("right outer outputs");
     assert_eq!(right_outer.len(), 2);
     assert!(right_outer[0].value_type.nullable());
     assert!(!right_outer[1].value_type.nullable());
 
-    let full_outer =
-        join_output_columns(JoinKind::FullOuter, &children).expect("full outer outputs");
+    let full_outer = join_output_columns(JoinKind::FullOuter, &children, &requested)
+        .expect("full outer outputs");
     assert_eq!(full_outer.len(), 2);
     assert!(full_outer[0].value_type.nullable());
     assert!(full_outer[1].value_type.nullable());
@@ -500,8 +498,12 @@ fn extract_join_output_columns_preserve_repeated_occurrences() {
         physical_node_with_outputs(vec![shared.clone()]),
     ];
 
-    let output = join_output_columns(JoinKind::Inner, &children)
-        .expect("join extraction must preserve both input occurrences");
+    let output = join_output_columns(
+        JoinKind::Inner,
+        &children,
+        &[shared.clone(), shared.clone()],
+    )
+    .expect("join extraction must preserve both input occurrences");
     assert_eq!(output.len(), 2);
     assert_eq!(output[0].column_id, shared.column_id);
     assert_eq!(output[1].column_id, shared.column_id);
@@ -551,6 +553,26 @@ fn install_empty_logical_props(memo: &mut Memo, groups: &[GroupId]) {
         memo.groups[group].logical_props =
             Some(crate::optimizer::memo::LogicalProperties::new(vec![], 0.0));
     }
+}
+
+fn choose_partition_keys(
+    arena: &ScalarArena,
+    keys: &[PhysicalHashJoinEqCondition],
+    winner: &mut Winner,
+) -> Result<(), SqlCompileError> {
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        crate::optimizer::test_optimizer_control(),
+        CompilePhase::Validate,
+    )?;
+    winner.partition_keys = crate::optimizer::derive::hash_join::partition_key_bindings(
+        arena,
+        keys,
+        &winner.child_props,
+        &winner.child_outputs,
+        &mut work,
+    )?;
+    work.finish()?;
+    Ok(())
 }
 
 fn make_hash_join_winner_with_shuffle_child_props_for_test() -> (
@@ -681,6 +703,15 @@ fn make_hash_join_winner_with_shuffle_child_props_for_test() -> (
         ),
     );
 
+    let Operator::PhysicalHashJoin(join) = &memo.groups[root].physical_exprs[0].op else {
+        unreachable!()
+    };
+    choose_partition_keys(
+        &memo.scalars,
+        join.condition.keys(),
+        winners.get_mut(&(root, required.clone())).unwrap(),
+    )
+    .unwrap();
     (memo, root, winners, required)
 }
 
@@ -1465,6 +1496,15 @@ fn extraction_binds_one_or_both_partition_keys_from_child_outputs() {
             winners.get_mut(&root_key).unwrap().child_outputs[side] = delivered;
         }
         winners.get_mut(&root_key).unwrap().output = winners[&root_key].child_outputs[0].clone();
+        let Operator::PhysicalHashJoin(join) = &memo.groups[root].physical_exprs[0].op else {
+            unreachable!()
+        };
+        choose_partition_keys(
+            &memo.scalars,
+            join.condition.keys(),
+            winners.get_mut(&root_key).unwrap(),
+        )
+        .unwrap();
         let plan = extract_best(
             &mut memo,
             root,
@@ -1545,6 +1585,7 @@ fn partition_keys_keep_comparison_facts_repeated_occurrences_and_private_columns
         }
         winner.child_props = vec![layout(left), layout(right)];
         winner.child_outputs = winner.child_props.clone();
+        choose_partition_keys(&memo.scalars, &keys, winner).unwrap();
         bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap();
         for (i, key) in keys.iter().enumerate() {
             let is_second = left[i] == 11;
@@ -1588,13 +1629,13 @@ fn extraction_reports_unmatched_comparisons_and_missing_replacements_at_the_key_
         physical_node_with_outputs(vec![output_column_for_test(20, "b", false)]),
     ];
     winner.child_outputs[0].distribution = DistributionSpec::shuffle_join([ColumnId(12)]);
+    choose_partition_keys(&memo.scalars, &keys, winner).unwrap();
     let control = crate::optimizer::test_optimizer_control();
     let err =
         bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap_err();
     assert!(err.to_string().contains("Partition key 0 column"));
     winner.child_props[0] = winner.child_outputs[0].clone();
-    let err =
-        bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap_err();
+    let err = choose_partition_keys(&memo.scalars, &keys, winner).unwrap_err();
     assert!(err.to_string().contains("comparison for partition key 0"));
 }
 
@@ -1644,7 +1685,6 @@ fn explicit_ordering_sorts_the_full_prefix_after_the_exchange() {
         &required,
         &winners,
         crate::optimizer::test_optimizer_control(),
-        false,
     )
     .unwrap();
     let Operator::PhysicalSort(op) = &sort.op else {

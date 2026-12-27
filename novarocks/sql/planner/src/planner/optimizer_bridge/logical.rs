@@ -244,6 +244,7 @@ fn to_optimizer_expr_unchecked(
             let left = to_optimizer_expr_unchecked(plan.left(), scalars, work)?;
             let right = to_optimizer_expr_unchecked(plan.right(), scalars, work)?;
             let op = Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: None,
                 naa_author: node
                     .naa_author
                     .as_deref()
