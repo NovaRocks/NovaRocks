@@ -128,11 +128,6 @@ impl CoordinatorQuerySession {
             query_text: raw,
             query_type,
         };
-        #[cfg(test)]
-        self.selected_queries
-            .lock()
-            .unwrap()
-            .push((criteria.query_text.to_owned(), criteria.query_type));
 
         let source = statement_source.sql().clone();
         let result = async {

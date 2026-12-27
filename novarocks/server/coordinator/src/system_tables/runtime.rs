@@ -361,7 +361,7 @@ async fn emit_query(
         .admission
         .as_ref()
         .filter(|_| request.requires(5))
-        .and_then(|admission| admission.admission.group());
+        .and_then(|admission| admission.group());
     batches
         .push_values(&[
             V::Utf8(row.query_id.as_str()),

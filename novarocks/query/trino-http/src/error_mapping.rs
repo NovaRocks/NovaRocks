@@ -213,6 +213,8 @@ enum Code {
     RemoteHostGone,
     CatalogNotAvailable,
     InsufficientResources,
+    QueryRejected,
+    InvalidResourceGroup,
     QueryQueueFull,
     ExceededTimeLimit,
     ExceededGlobalMemoryLimit,
@@ -342,6 +344,8 @@ impl Code {
                 "GENERIC_INSUFFICIENT_RESOURCES",
                 "INSUFFICIENT_RESOURCES",
             ),
+            QueryRejected => (31, "QUERY_REJECTED", "USER_ERROR"),
+            InvalidResourceGroup => (65561, "INVALID_RESOURCE_GROUP", "INTERNAL_ERROR"),
             QueryQueueFull => (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
             ExceededTimeLimit => (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES"),
             ExceededGlobalMemoryLimit => (
@@ -484,13 +488,12 @@ fn project_source(
         _ => (None, None),
     };
     if let Some(input) = input
-        && input.descriptor().descriptor.code.as_str()
-            == "query.execution.non_positive_query_priority"
+        && let Some(message) = novarocks_query::execution_error::admission_detail(input)
     {
         return project_message(
             query_id,
-            Code::GenericInternal,
-            PublicMessage::Borrowed("Query priority must be positive"),
+            execution_code(input),
+            PublicMessage::Borrowed(message),
             None,
             StatementExternalEffectDisposition::combine(original_effect, effect),
         );
@@ -1260,6 +1263,11 @@ fn user_code(code: &str) -> Option<Code> {
         | "query.execution.unknown_epoch_time_zone" => NotSupported,
         "sql.admit.kill_denied" => PermissionDenied,
         "sql.analyze.internal"
+        | "query.execution.missing_resource_group_capture"
+        | "query.execution.empty_resource_group_segment"
+        | "query.execution.resource_group_parent_has_waiters"
+        | "query.execution.resource_group_policy_conflict"
+        | "query.execution.invalid_resource_group_context"
         | "query.execution.non_positive_query_priority"
         | "query.execution.invariant"
         | "query.execution.unexpected"
@@ -1274,6 +1282,8 @@ fn user_code(code: &str) -> Option<Code> {
         "query.execution.exceeded_function_memory_limit" => ExceededFunctionMemoryLimit,
         "sql.analyze.too_many_arguments" => TooManyArguments,
         "query.execution.cancelled" => UserCanceled,
+        "query.execution.no_matching_resource_group" => QueryRejected,
+        "query.execution.invalid_resource_group" => InvalidResourceGroup,
         "query.execution.query_queue_full" => QueryQueueFull,
         "query.execution.deadline_exceeded" => ExceededTimeLimit,
         "query.execution.exceeded_global_memory_limit" => ExceededGlobalMemoryLimit,
