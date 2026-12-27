@@ -19,10 +19,8 @@
 
 use super::*;
 use crate::entry::StreamProgress;
-use novarocks_query::{
-    api::{QueryExecutionError, QueryResultStream},
-    session_outcome::governed_query_execution_error,
-};
+use novarocks_coordination::delivery::QueryResultStream;
+use novarocks_query::{api::QueryExecutionError, session_outcome::governed_query_execution_error};
 
 /// The delivery object must still be alive here. The original cancellation
 /// cell and the wire projection are observed together under the pipeline lock.

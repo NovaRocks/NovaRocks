@@ -17,7 +17,32 @@
 
 //! Controlled protocol prefixes and real jobs exercise the writer's decision boundaries.
 
-use super::*;
+use super::split_turn;
+use crate::coordination::{
+    Coordinator,
+    message::{Inbox, Message},
+};
+use novarocks_attempt::{
+    AttemptCore,
+    failure::HostFailureRef,
+    input::{AttemptInput, ExecutorFact},
+};
+use novarocks_coordination::runtime::testing::{
+    self, Failures, JobKey, Jobs, Running, StatementJob, job_failure, missing, notify_ready,
+};
+use novarocks_coordination::send::report::SendFailures;
+use novarocks_coordination::subscription::read_record::Reception;
+use novarocks_coordination_types::{
+    AttemptActionId, ExecutionFailureInput, MonotonicClock, MonotonicInstant,
+};
+use novarocks_logical_execution::input::LogicalInput;
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
+
+type Request = testing::Request<Coordinator>;
+type Work = testing::Work<Coordinator>;
 mod activation;
 #[path = "../../fixtures/attempt.rs"]
 mod attempt;

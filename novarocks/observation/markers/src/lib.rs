@@ -262,6 +262,7 @@ marker_registry! {
     TASK_FINAL_COUNTERS_OBSERVED => ("NOVAROCKS_TASK_FINAL_COUNTERS_OBSERVED", Task, Unconditional, ["backend", "execution_id", "stage", "task", "version"]),
     TASK_PREPARED_CLIENT_ROOT => ("NOVAROCKS_TASK_PREPARED_CLIENT_ROOT", Task, Observation(TaskProtocol), ["backend", "execution_id", "stage", "task"]),
     TASK_RPC_INTERVAL => ("NOVAROCKS_TASK_RPC_INTERVAL", Task, Observation(TaskProtocol), ["backend", "execution_id", "method", "start_ns", "end_ns"]),
+    SORT_SEGMENTS_RETAINED => ("NOVAROCKS_SORT_SEGMENTS_RETAINED", Task, Observation(TaskProtocol), ["execution_id", "rows", "segments", "task_key"]),
     TASK_PREPARED_DOP => ("NOVAROCKS_TASK_PREPARED_DOP", Task, Observation(TaskProtocol), ["backend", "dop", "execution_id", "stage", "task", "task_key"]),
     NODE_EXECUTION_RELEASE_APPLIED => ("NOVAROCKS_NODE_EXECUTION_RELEASE_APPLIED", NodeExecution, Observation(TaskProtocol), ["backend", "execution_id", "coordinator"]),
     NODE_EXECUTION_RUNTIME_FILTERS_SEALED => ("NOVAROCKS_NODE_EXECUTION_RUNTIME_FILTERS_SEALED", NodeExecution, Observation(TaskProtocol), ["backend", "execution_id", "coordinator", "runtime_filter"]),

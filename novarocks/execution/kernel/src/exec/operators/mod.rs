@@ -82,6 +82,7 @@ mod repeat_processor;
 mod result_sink;
 mod retained_views;
 mod root_result_sink;
+pub(super) mod row_gather;
 pub(crate) mod runtime_filter;
 pub mod scan;
 pub(crate) mod setop;
@@ -118,7 +119,9 @@ pub use setop::{UnionAllSinkOperatorFactory, UnionAllSourceOperatorFactory};
 #[cfg(novarocks_dev_controls)]
 pub use sort::creation::test_support as sort_test_support;
 #[cfg(novarocks_dev_controls)]
-pub use sort_execution_test_support::{run_funded_program_for_test, run_sort_for_test};
+pub use sort_execution_test_support::{
+    run_funded_program_for_test, run_sort_for_test, sort_retention_for_test,
+};
 pub use table_finish::TableFinishOperatorFactory;
 pub use table_writer::TableWriterOperatorFactory;
 pub use values_source::ValuesSourceFactory;

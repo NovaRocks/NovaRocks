@@ -159,9 +159,19 @@ fn close_fences_external_admission_before_stopping_every_unresolved_task() {
     assert_eq!(m.state(1), TaskState::Canceling);
     assert_eq!(m.state(2), TaskState::Canceling);
     m.now = at(50);
-    let late = m.command(abort());
-    expect(&late, OperationOutcome::NodeExecutionTerminalReceipt);
-    assert_eq!(late.len(), 1);
+    let Body::NodeExecution(original) = reply(&effects).body.as_ref() else {
+        panic!("release receipt")
+    };
+    for wire in [81, 82] {
+        let late = m.rpc(wire, 500, abort());
+        expect(&late, OperationOutcome::NodeExecutionTerminalReceipt);
+        assert_eq!(late.len(), 1);
+        assert_eq!(reply(&late).request.operation, operation(wire));
+        let Body::NodeExecution(replayed) = reply(&late).body.as_ref() else {
+            panic!("terminal receipt")
+        };
+        assert_eq!(replayed.receipt, original.receipt);
+    }
     assert_eq!(m.core.retention_origin().unwrap().expires_at(), at(120));
     assert_eq!(m.core.close(), Some(NodeExecutionClose::Release));
 }

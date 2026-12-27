@@ -301,11 +301,13 @@ impl StatisticsTableTarget {
             .await
     }
 
+    /// Only an authorized target can enter policy discovery. ANALYZE keeps
+    /// its independent whole-table authorization and collection contract.
     pub(super) async fn check_show_stats(
         &self,
         access: &StatementAccess,
         fields: &arrow::datatypes::Fields,
-    ) -> novarocks_access_control::AccessResult {
+    ) -> novarocks_access_control::AccessResult<bool> {
         let columns = sql_visible_columns(fields)
             .iter()
             .map(|field| field.name().clone())
@@ -317,7 +319,8 @@ impl StatisticsTableTarget {
                 None,
                 columns,
             )
-            .await
+            .await?;
+        access.policy.may_supply_policies(&self.catalog)
     }
 }
 

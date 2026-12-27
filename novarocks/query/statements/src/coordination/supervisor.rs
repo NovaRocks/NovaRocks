@@ -24,7 +24,8 @@
 //! Design: ADR-0198 (docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md).
 
 use super::LogicalExecutionExitObserver;
-use super::original_exit::OriginalLogicalExit;
+use super::feedback::{ReclaimerSlot, RoleRecovery, StatementFeedback};
+use novarocks_coordination::execution::OriginalLogicalExit;
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -32,7 +33,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::cancellation::deadlines::StatementContext;
 use novarocks_cluster_types::CoordinatorProcessId;
@@ -44,17 +45,13 @@ use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::api::logical_runtime::{
-    AcceptedExecution, LogicalInstallRefusal, LogicalRuntimeInstall,
-};
+use crate::api::logical_runtime::{LogicalInstallRefusal, LogicalRuntimeInstall};
 use crate::api::{
     LogicalExecutionBackendPort, QueryExecutionClient, QueryExecutionDriver, QueryExecutionError,
     QueryExecutionErrorKind, QueryExecutionFuture, QueryExecutionRequest,
     ReservedExecutionIdentity,
 };
 use crate::cpu::DispatchExecutor;
-use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
-use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 use super::{
     LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeRegistryError,
@@ -65,52 +62,9 @@ use novarocks_coordination_types::MonotonicClock;
 
 static NEXT_PROCESS_QUERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// Explicit process bounds used by the logical execution supervisor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LogicalExecutionSupervisorConfig {
-    pub(super) operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
-    pub(super) rows: LogicalExecutionRowsConfig,
-    pub(super) remote_cleanup_timeout: Duration,
-}
-
-/// Process-fixed bounds for every row-producing logical execution.
-///
-/// The carrier capacity is fixed by role composition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LogicalExecutionRowsConfig {
-    pub(super) delivery_capacity: NonZeroUsize,
-}
-
-impl LogicalExecutionRowsConfig {
-    pub const fn new(delivery_capacity: NonZeroUsize) -> Self {
-        Self { delivery_capacity }
-    }
-}
-
-impl LogicalExecutionSupervisorConfig {
-    /// Cleanup starts with its own full remote error budget. The client
-    /// counter window has its own clock. Every other observation of the
-    /// attempt ends with this same budget.
-    pub const fn new(
-        max_error_duration: Duration,
-        operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
-        rows: LogicalExecutionRowsConfig,
-    ) -> Self {
-        assert!(
-            !max_error_duration.is_zero(),
-            "remote error duration must be nonzero"
-        );
-        Self {
-            operation_wait_caps,
-            rows,
-            remote_cleanup_timeout: max_error_duration,
-        }
-    }
-
-    pub const fn remote_cleanup_timeout(self) -> Duration {
-        self.remote_cleanup_timeout
-    }
-}
+pub use novarocks_coordination::execution::{
+    LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LogicalExecutionSupervisorShutdownError {
@@ -145,6 +99,7 @@ impl std::error::Error for LogicalExecutionSupervisorShutdownError {}
 /// convergence.
 // Design: ADR-0198 (docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md)
 pub struct LogicalExecutionSupervisor {
+    reclaimer: ReclaimerSlot,
     shutdown: watch::Sender<bool>,
     join: Option<JoinHandle<()>>,
     original_root_failure: Option<tokio::task::JoinError>,
@@ -225,9 +180,10 @@ impl LogicalExecutionSupervisor {
         self.statements.install(service)?;
         if let Some(port) = reclaimer {
             assert!(
-                self.registry.recovery().port.set(port).is_ok(),
-                "one role reclaimer"
+                self.reclaimer.set(port.clone()).is_ok(),
+                "one statement reclaimer"
             );
+            self.registry.install_recovery(Arc::new(RoleRecovery(port)));
         }
         Ok(())
     }
@@ -269,7 +225,10 @@ impl LogicalExecutionSupervisor {
         let registry = LogicalExecutionRuntimeRegistry::new();
         let registry_handle = registry.handle();
         let query_ids = Arc::new(ProcessQueryIdAllocator::new(namespace));
+        let reclaimer = ReclaimerSlot::default();
         let driver = QueryExecutionDriverHandle {
+            reclaimer: reclaimer.clone(),
+
             dispatch,
             shutdown: shutdown_rx.clone(),
             query_ids,
@@ -296,6 +255,7 @@ impl LogicalExecutionSupervisor {
                 join: Some(join),
                 original_root_failure: None,
                 registry,
+                reclaimer,
                 statements,
                 shutdown_complete: false,
             },
@@ -365,6 +325,7 @@ impl LogicalExecutionSupervisor {
 }
 
 struct QueryExecutionDriverHandle {
+    reclaimer: ReclaimerSlot,
     dispatch: DispatchExecutor,
     shutdown: watch::Receiver<bool>,
     query_ids: Arc<ProcessQueryIdAllocator>,
@@ -413,7 +374,12 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         };
         let internal_cut = request.description().finish_boundary()
             == crate::preparation::ExecutionFinishBoundary::ComputationReady;
-        let source = OriginalLogicalExit::with_backend(request, Arc::clone(&self.backend));
+        let decision = StatementFeedback::bind(request.decision.as_ref(), &self.reclaimer);
+        let source = OriginalLogicalExit::with_backend(
+            request.into_execution(),
+            decision,
+            Arc::clone(&self.backend),
+        );
         Ok(OriginalLogicalStartInput {
             source,
             installer,
@@ -462,26 +428,26 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         })?;
         let cancellation = work.cancellation();
         let execution = self.query_ids.identity(original.reserved.as_ref())?;
-        let (accepted, materials) = oneshot::channel();
-        original
-            .installer
-            .accept(
-                execution,
-                AcceptedExecution {
-                    cancel: work.clone(),
-                    task: Box::pin(super::execution_task::run(materials)),
-                },
-            )
-            .map_err(acceptance_error)?;
+        let accepted = novarocks_coordination::execution::accept_execution(
+            original.installer.as_ref(),
+            execution,
+            work,
+        )
+        .map_err(acceptance_error)?;
         // The task is registered. From here on only it can end the execution.
         let original = input.take().expect("checked start source");
         let owner = owner.take().expect("checked work owner");
         let (reply, response) = oneshot::channel();
         let source = Arc::clone(&original.source);
-        let start = super::execution_task::ExecutionStart {
-            dispatch: self.dispatch.clone(),
+        let start = novarocks_coordination::execution::ExecutionStart {
+            dispatch: Box::new(super::placement_dispatch::PlacementDispatch {
+                executor: self.dispatch.clone(),
+                cancellation: cancellation.clone(),
+            }),
             source: original.source,
-            reply,
+            reply: novarocks_coordination::delivery::StartSink::new(move |started| {
+                let _ = reply.send(started.map(crate::api::ExecutionOutputObligation::from_start));
+            }),
             execution,
             coordinator_process_id: self.coordinator_process_id,
             config: self.config,
@@ -576,31 +542,9 @@ fn start_cancellation_error(reason: CancellationReason) -> QueryExecutionError {
     )
 }
 
-/// Project only the actual workload cancellation verdict, without inventing a Task phase.
-pub(super) fn cancellation_error(
-    reason: CancellationReason,
-    detail: &'static str,
-) -> QueryExecutionError {
-    let reason = match reason {
-        CancellationReason::ClusterMemory(_)
-        | CancellationReason::PlanningTimeExceeded { .. }
-        | CancellationReason::CoordinatorDrainDeadlineExceeded => {
-            return QueryExecutionError::from_execution(
-                crate::session_outcome::governed_cancellation_failure_input(reason),
-            );
-        }
-        CancellationReason::DeadlineExceeded => QueryFailureReason::DeadlineExceeded,
-        _ => QueryFailureReason::Cancelled,
-    };
-    QueryExecutionError::from_execution(ExecutionFailureInput::new(
-        reason.failure_fact(),
-        SafeDetail::truncating(detail),
-        ExecutionFailureSite::Coordinator,
-    ))
-}
-
-// Design: ADR-0092 (docs/adr/ADR-0092-process-scoped-query-execution-attribution.md)
-#[derive(Debug)]
+use novarocks_coordination::execution::cancellation_error;
+/// Input to the one background role factory. The original StatementContext is
+/// supplied separately; these aliases retain their existing runtime owners.
 struct ProcessQueryIdAllocator {
     namespace: QueryProcessNamespace,
     issuer: Arc<()>,
@@ -683,11 +627,9 @@ fn run_supervisor_owned(
         completed: false,
     };
     async move {
-        let mut service = Box::pin(run_supervisor(
-            registry,
+        let mut service = Box::pin(registry.supervise_until(
+            run_supervisor(turn_budget, shutdown, Arc::clone(&guard.statements)),
             turn_budget,
-            shutdown,
-            Arc::clone(&guard.statements),
         ));
         std::future::poll_fn(|cx| {
             match catch_unwind(AssertUnwindSafe(|| service.as_mut().poll(cx))) {
@@ -705,13 +647,11 @@ fn run_supervisor_owned(
 }
 
 async fn run_supervisor(
-    registry: LogicalExecutionRuntimeRegistryHandle,
     turn_budget: NonZeroUsize,
     mut shutdown: watch::Receiver<bool>,
     statements: Arc<crate::session_control::StatementProgressSlot>,
 ) {
     let mut stopping = false;
-    let mut original_exit_cursor = super::runtime_registry::OriginalExitCursor::default();
     let mut statement_cursor = crate::session_control::StatementProgressCursor::default();
     loop {
         if !stopping && (*shutdown.borrow() || shutdown.has_changed().is_err()) {
@@ -721,11 +661,11 @@ async fn run_supervisor(
 
         std::future::poll_fn(|cx| {
             let _ = statements.poll_turn(&mut statement_cursor, turn_budget, cx);
-            let _ = registry.poll_original_exit_turn(&mut original_exit_cursor, turn_budget, cx);
+
             Poll::Ready(())
         })
         .await;
-        if stopping && !registry.original_exit_pending() && !statements.has_sources() {
+        if stopping && !statements.has_sources() {
             break;
         }
 
@@ -734,10 +674,8 @@ async fn run_supervisor(
         tokio::select! {
             biased;
             _ = shutdown.changed(), if !stopping => {}
-            _ = registry.original_exit_changed() => {}
             _ = std::future::poll_fn(|cx| statements.poll_turn(&mut statement_cursor, turn_budget, cx)) => {}
-            _ = std::future::poll_fn(|cx| registry.poll_original_exit_turn(
-                &mut original_exit_cursor, turn_budget, cx)) => {}
+
         }
     }
 }
@@ -758,9 +696,6 @@ fn acceptance_error(refusal: LogicalInstallRefusal) -> QueryExecutionError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::execution_task::{
-        backend_open_error, backend_prepare_error, pre_install_cancellation_error,
-    };
     use super::{
         LogicalExecutionRowsConfig, LogicalExecutionSupervisor, LogicalExecutionSupervisorConfig,
         LogicalExecutionSupervisorShutdownError, ProcessQueryIdAllocator,
@@ -773,7 +708,7 @@ mod tests {
         StatementBackendHealthFailure,
     };
     use crate::cancellation::deadlines::{StatementContext, StatementService};
-    use crate::coordination::original_exit::OriginalLogicalExit;
+
     use crate::coordination::{
         LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeRegistryError,
     };
@@ -787,6 +722,11 @@ mod tests {
     };
     use crate::test_support::AdmittedQuery;
     use novarocks_cluster_types::CoordinatorProcessId;
+    use novarocks_coordination::execution::runtime_registry::fixture;
+    use novarocks_coordination::execution::{
+        backend_open_error, backend_prepare_error, pre_install_cancellation_error,
+    };
+
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryProcessNamespace};
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_query_admission::{AdmissionConfig, CancellationReason};

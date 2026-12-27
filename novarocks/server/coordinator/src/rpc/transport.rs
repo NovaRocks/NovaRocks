@@ -1,19 +1,17 @@
 //! FE ownership of observation hooks and conversion into topology inputs.
-use super::data_runtime::{CachedRpcChannel, CoordinatorDataRuntime, HeartbeatChannelGeneration};
+use super::data_runtime::CoordinatorDataRuntime;
 #[cfg(test)]
-pub(crate) use calls::AuthenticatedOperationTestGrpc;
+pub(crate) use calls::{AuthenticatedOperationTestGrpc, MemoryInfoError, get_memory_info};
 pub(crate) use calls::{
-    CatalogPruneSendOutcome, ChannelAcquisitionError, MemoryInfoError, apply_operations_max_bytes,
-    apply_response_limit, fetch_catalog_manifest_page, get_memory_info, prune_catalogs,
+    CatalogPruneSendOutcome, ChannelAcquisitionError, apply_operations_max_bytes,
+    apply_response_limit, prune_catalogs,
 };
-use novarocks_cluster_types::{NodeVersion, RpcEndpoint};
+#[cfg(test)]
+use novarocks_cluster_types::RpcEndpoint;
+
 use novarocks_coordinator_rpc::transport as calls;
 use novarocks_execution_types::WorkerProcessDescriptor as FrozenBackendDescriptor;
-use novarocks_query::api::HeartbeatOutcome;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,66 +85,6 @@ impl Client {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn control_rpc(&self) -> Option<&crate::test_session::control_rpc::ControlRpc> {
         self.control_rpc.as_deref()
-    }
-}
-#[derive(Debug)]
-pub(crate) struct LocalProbeFailure(pub(crate) String);
-
-pub(crate) struct HeartbeatReply {
-    pub(crate) outcome: Result<HeartbeatOutcome, LocalProbeFailure>,
-    pub(crate) channel: Option<CachedRpcChannel>,
-}
-
-impl From<HeartbeatOutcome> for HeartbeatReply {
-    fn from(outcome: HeartbeatOutcome) -> Self {
-        Self {
-            outcome: Ok(outcome),
-            channel: None,
-        }
-    }
-}
-
-pub(crate) async fn heartbeat(
-    data_runtime: &CoordinatorDataRuntime,
-    endpoint: RpcEndpoint,
-    generation: HeartbeatChannelGeneration,
-    timeout: Duration,
-    local_version: &NodeVersion,
-    require_catalog_manifest: bool,
-) -> HeartbeatReply {
-    let started = Instant::now();
-
-    let reply = calls::heartbeat(
-        data_runtime,
-        endpoint,
-        generation,
-        timeout,
-        local_version,
-        require_catalog_manifest,
-    )
-    .await;
-    crate::metrics::observe_worker_heartbeat_rtt(started.elapsed());
-    match reply {
-        Ok(calls::HeartbeatReply {
-            descriptor,
-            reported_state,
-            num_cores,
-            now_ms,
-            channel,
-        }) => HeartbeatReply {
-            outcome: Ok(HeartbeatOutcome::Ok {
-                descriptor,
-                reported_state,
-                num_cores,
-                now_ms,
-            }),
-            channel,
-        },
-        Err(calls::HeartbeatError::Failed(err)) => HeartbeatOutcome::Failed { err }.into(),
-        Err(calls::HeartbeatError::LocalInternal(error)) => HeartbeatReply {
-            outcome: Err(LocalProbeFailure(error)),
-            channel: None,
-        },
     }
 }
 #[cfg(test)]

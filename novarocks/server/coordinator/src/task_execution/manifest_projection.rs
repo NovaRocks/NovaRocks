@@ -17,74 +17,27 @@
 
 //! Frozen protocol facts and original payload ownership from one bound manifest.
 
-use super::{
-    creation::PricedTaskCreation,
-    error::TaskExecutionError,
-    graph::{TaskGraph, TaskPlanSource, build_task_graph_from_manifest},
-    members::FrozenMember,
-    protocol_facts::{AttemptProtocolFactsPublisher, AttemptProtocolFactsReceiver},
-    send::{CreationHeaderMaterialPreparation, FrozenSendRequests},
-};
 use crate::query_execution::artifact::TaskManifestBinding;
-use novarocks_attempt::{
-    config::{FrozenTransportLimits, TaskUpdateRetryPolicy},
-    ids::IdSeed,
-    start::{AttemptStart, FrozenAttemptPlan, PayloadRef},
+use novarocks_attempt::start::{AttemptStart, PayloadRef};
+use novarocks_coordination::activation::{
+    ActivationManifest, AttemptActivationInputs, AttemptPlanPolicy, BoundAttempt,
 };
-use novarocks_coordination_types::{
-    AttemptActivation, AttemptActivationIdentity, AttemptLifecyclePolicy, MonotonicInstant,
+use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::{
+    PlanSeal,
+    creation::PricedTaskCreation,
+    graph::{TaskGraph, TaskPlanSource, build_task_graph_from_manifest},
 };
+use novarocks_coordination::{header::CreationHeaderMaterialPreparation, members::FrozenMember};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::WorkerProcessDescriptor;
-use novarocks_query::api::{PlanSeal, WorkerProcessObservationPort};
 use novarocks_result_types::PerKind;
 use novarocks_rpc_codec::TransportBudget;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
     sync::Arc,
-    time::Duration,
 };
-
-/// Stateless codec arithmetic shared by the real core and protocol fixtures.
-pub(crate) fn price_task(
-    fields: novarocks_attempt::dispatch::TaskOperationFields<'_>,
-) -> Result<novarocks_attempt::start::OperationSize, novarocks_attempt::error::TaskExecutionError> {
-    use novarocks_attempt::{
-        dispatch::TaskOperationFields, effect::TaskDomainIntent, start::OperationSize,
-    };
-    use novarocks_rpc_codec::operation::wire_size::{self, UpdateFields};
-    let sizes = match fields {
-        TaskOperationFields::Update {
-            identity,
-            wait,
-            domain,
-        } => {
-            let fields = match domain {
-                TaskDomainIntent::SplitAssignment { queued_bytes, .. } => {
-                    UpdateFields::Split(*queued_bytes)
-                }
-                TaskDomainIntent::OpenExchangeEdges { edges } => UpdateFields::Open(edges),
-                TaskDomainIntent::CloseExchangeDestination { destinations } => {
-                    UpdateFields::Withdraw(destinations)
-                }
-                TaskDomainIntent::TaskDynamicFilter { version, payload } => {
-                    UpdateFields::Filter(*version, payload.queued_bytes)
-                }
-            };
-            wire_size::task_update_sizes(wait, identity, fields)
-        }
-        TaskOperationFields::Cancel(request) => wire_size::cancel(request, true)
-            .and_then(wire_size::batch_item)
-            .and_then(|item| Ok((item, wire_size::cancel_reply_bound()?))),
-    };
-    let (request, reply) = sizes.map_err(|_| {
-        novarocks_attempt::error::TaskExecutionError::Schedule(
-            "Task operation size overflow".into(),
-        )
-    })?;
-    Ok(OperationSize { request, reply })
-}
 
 /// Facts owned by the projected attempt across the handoff to the original QA drive.
 pub(crate) struct ManifestAttemptInputs {
@@ -106,7 +59,11 @@ impl ManifestAttemptInputs {
         plans: &mut dyn TaskPlanSource,
         transport: TransportBudget,
     ) -> Result<Self, TaskExecutionError> {
-        let graph = build_task_graph_from_manifest(manifest, plans, transport)?;
+        let graph = build_task_graph_from_manifest(
+            manifest.graph_inputs(),
+            plans,
+            &super::creation::CREATION,
+        )?;
         let writers = manifest
             .writer_cohorts()
             .map(|cohort| cohort.task())
@@ -133,11 +90,7 @@ impl ManifestAttemptInputs {
                     backend.process_id()
                 )));
             }
-            members.push(FrozenMember {
-                node_execution: node_execution.node_execution(),
-                endpoint: descriptor.endpoint().clone(),
-                observation: None,
-            });
+            members.push(FrozenMember::from_placement(node_execution));
             backends.push(descriptor.clone());
         }
         members.sort_unstable_by_key(|member| member.node_execution);
@@ -155,25 +108,12 @@ impl ManifestAttemptInputs {
         })
     }
 
-    pub(crate) fn bind_process_observations(
-        mut self,
-        port: &dyn WorkerProcessObservationPort,
-    ) -> Self {
-        for member in Arc::get_mut(&mut self.members).expect("unshared projected membership") {
-            member.observation = port.bind_process_at_endpoint(
-                member.node_execution.worker_process_id(),
-                &member.endpoint,
-            );
-        }
-        self
-    }
-
     /// Reserve the one public status and protocol-fact projections while the
     /// dormant owner still holds the same frozen Backend manifest. The active
     /// owner will bind their publishers to the original QA drive.
     pub(crate) fn prepare_publications(
         self,
-        prices: super::graph::CreationPrices,
+        prices: novarocks_coordination::graph::CreationPrices,
     ) -> Result<PreparedManifestAttempt, TaskExecutionError> {
         let (protocol, protocol_facts) = AttemptProtocolFactsPublisher::for_graph(
             self.plan,
@@ -185,6 +125,8 @@ impl ManifestAttemptInputs {
             inputs: self,
             prices,
             publications: ManifestPublications {
+                #[cfg(novarocks_dev_controls)]
+                usage_observation: None,
                 protocol,
                 protocol_facts: Some(protocol_facts),
                 unobserved_statement: None,
@@ -194,6 +136,8 @@ impl ManifestAttemptInputs {
 }
 
 pub(crate) struct ManifestPublications {
+    #[cfg(novarocks_dev_controls)]
+    pub(super) usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
     pub(in crate::task_execution) protocol: AttemptProtocolFactsPublisher,
     pub(crate) protocol_facts: Option<AttemptProtocolFactsReceiver>,
     pub(in crate::task_execution) unobserved_statement: Option<(
@@ -204,7 +148,7 @@ pub(crate) struct ManifestPublications {
 
 pub(crate) struct PreparedManifestAttempt {
     inputs: ManifestAttemptInputs,
-    prices: super::graph::CreationPrices,
+    prices: novarocks_coordination::graph::CreationPrices,
     pub(crate) publications: ManifestPublications,
 }
 
@@ -218,7 +162,7 @@ impl PreparedManifestAttempt {
         &mut self,
         observer: Option<crate::preparation_diagnostics::UsageObservation>,
     ) {
-        self.publications.protocol.usage_observation = observer;
+        self.publications.usage_observation = observer;
     }
 
     /// The attempt owns the per-Task baselines. They leave with its publisher
@@ -247,7 +191,7 @@ impl PreparedManifestAttempt {
                 .retention
                 .as_ref()
                 .ok_or(StatementExecutionError::RetentionCapacity)?;
-            let stages = graph.statement_stages();
+            let stages = super::statement_plan::statement_stages(graph);
             let bytes = StatementExecutionWriter::attempt_retention_bytes(
                 stages.len(),
                 stages
@@ -292,22 +236,6 @@ impl PreparedManifestAttempt {
     }
 }
 
-pub(crate) struct AttemptPlanPolicy {
-    pub(crate) retry: TaskUpdateRetryPolicy,
-    pub(crate) wait_caps: novarocks_execution_types::OperationWaitCaps,
-    pub(crate) max_error_duration: Duration,
-    pub(crate) statement_deadline: Option<MonotonicInstant>,
-}
-
-pub(crate) struct AttemptActivationInputs {
-    pub(crate) identity: AttemptActivationIdentity,
-    pub(crate) ids: IdSeed,
-    pub(crate) initial_now: MonotonicInstant,
-    pub(crate) lifecycle: AttemptLifecyclePolicy,
-    pub(crate) observe_dev_root: bool,
-    pub(crate) observe_lifecycle_diagnostics: bool,
-}
-
 pub(crate) struct AttemptManifestProjection {
     pub(crate) start: AttemptStart,
     pub(crate) members: Arc<[FrozenMember]>,
@@ -339,55 +267,25 @@ impl AttemptManifestProjection {
             backends,
             ..
         } = prepared.inputs;
-        let identity = activation.identity;
-        if identity.execution() != graph.execution_id() {
-            return Err(TaskExecutionError::Schedule(
-                "attempt projection differs from the original bound manifest".into(),
-            ));
+        let BoundAttempt {
+            start,
+            creations,
+            creation_header,
+        } = ActivationManifest {
+            graph,
+            prices: prepared.prices,
+            transport: novarocks_coordinator_rpc::pricing::transport_limits(transport),
+            writers,
+            summary_sources,
+            require_all_task_terminals,
         }
-        let mut next = *next_payload;
-        let (graph, creations) = graph.bind_payloads(&mut next, prepared.prices)?;
-        let (creation_header_material, creation_header) =
-            creation_header.take_material(&mut next)?;
-        let creation_header = Arc::new(creation_header);
-        let message_limits = transport.message_limits();
-        let response_field = |control| {
-            let method = crate::rpc::task_transport::wire::apply_method(control);
-            novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
-                crate::rpc::transport::apply_response_limit(message_limits, method),
-            )
-        };
-        let start = AttemptStart {
-            activation: AttemptActivation {
-                identity,
-                policy: activation.lifecycle,
-            },
-            plan: FrozenAttemptPlan {
-                graph,
-                writers,
-                summary_sources,
-                headers: creation_header_material,
-                transport: FrozenTransportLimits {
-                    ordinary_request_max_bytes: message_limits.request_max_bytes(false),
-                    ordinary_response_max_bytes: message_limits.response_max_bytes(false),
-                    control_request_max_bytes: message_limits.request_max_bytes(true),
-                    control_response_max_bytes: message_limits.response_max_bytes(true),
-                    ordinary_response_limit_field_bytes: response_field(false),
-                    control_response_limit_field_bytes: response_field(true),
-                },
-                retry: policy.retry,
-                dynamic_filters,
-                require_all_task_terminals,
-                wait_caps: policy.wait_caps,
-                statement_deadline: policy.statement_deadline,
-                max_error_duration: policy.max_error_duration,
-            },
-            ids: activation.ids,
-            initial_now: activation.initial_now,
-            observe_dev_root: activation.observe_dev_root,
-            observe_lifecycle_diagnostics: activation.observe_lifecycle_diagnostics,
-        };
-        *next_payload = next;
+        .bind(
+            creation_header,
+            activation,
+            policy,
+            dynamic_filters,
+            next_payload,
+        )?;
         Ok(Self {
             start,
             members,
@@ -398,3 +296,10 @@ impl AttemptManifestProjection {
         })
     }
 }
+
+use novarocks_coordination::error::TaskExecutionError;
+type AttemptProtocolFactsPublisher =
+    novarocks_coordination::protocol_facts::AttemptProtocolFactsPublisher<
+        novarocks_query::query_control::StatementExecutionWriter,
+    >;
+use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;

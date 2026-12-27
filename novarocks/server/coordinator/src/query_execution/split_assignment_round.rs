@@ -26,14 +26,14 @@ use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRef
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::attempt_initialization::DeferredRoundSplitSource;
-use crate::query_execution::split_assignment::{
-    AssignmentTarget, ScanNodeKey,
-    source::{FilterBindings, OwnedSource, RetiredSource, SourceCloseCause},
+use crate::query_execution::split_assignment::source::{
+    FilterBindings, OwnedSource, RetiredSource, SourceCloseCause,
 };
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor, ConnectorIoJob,
 };
+use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
 
 /// The admitted tasks that will read each connector scan node.
 ///

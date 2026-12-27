@@ -10,16 +10,16 @@ partially-supersedes:
     scope: "Rule 3 only for broadcast membership feedback to the coordinator. Backend artifact routing, coverage and wait eligibility remain active."
     link: "ADR-0391-derive-runtime-filter-completion-from-join-distribution.md"
 partially-superseded-by:
-  - id: ADR-0417
+  - id: ADR-0421
     scope: "Remote notification when an ordinary broadcast replica has no artifact. Single FE authority and whole Task feedback acknowledgement remain active."
-    link: "ADR-0417-collect-join-membership-by-task.md"
+    link: "ADR-0421-collect-join-membership-by-task.md"
 date: 2026-12-26
 provenance:
   - "discussion: 2026-12-26 runtime filter publishers, final reads and whole-response limits"
 code-anchors:
   - "novarocks/server/coordinator/src/runtime_filter/compiler.rs (compile_feedback_declaration)"
-  - "novarocks/worker/src/runtime_filter/domain/session.rs (FeedbackDelivery)"
-  - "novarocks/worker/src/coordination/dynamic_filters.rs (TaskDynamicFilters)"
+  - "novarocks/execution/worker/src/runtime_filter/domain/session.rs (FeedbackDelivery)"
+  - "novarocks/coordination/worker/src/coordination/dynamic_filters.rs (TaskDynamicFilters)"
   - "novarocks/coordination/attempt/src/execution/dynamic_feedback.rs (DynamicFeedback)"
   - "novarocks/server/coordinator/src/runtime_filter/feedback.rs (admit_task_feedback_from)"
   - "idl/novarocks/service.proto (FetchTaskDynamicFiltersResponse)"

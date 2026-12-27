@@ -30,120 +30,7 @@ use crate::optimizer::operator::{
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode, SortKey};
 
-pub(crate) fn opt_output_columns(
-    expr: &OptExpr,
-    arena: &ScalarArena,
-) -> Result<Vec<OutputColumn>, String> {
-    match &expr.op {
-        Operator::LogicalSystemTable(table) => Ok(table.columns.clone()),
-        Operator::LogicalScan(scan) => Ok(scan.columns.clone()),
-        Operator::LogicalProject(project) => Ok(project
-            .items
-            .iter()
-            .map(|item| OutputColumn {
-                column_id: item.output_column_id,
-                name: item.output_name.clone(),
-                value_type: arena.value_type(item.expr).clone(),
-
-                is_internal: false,
-            })
-            .collect()),
-        Operator::LogicalAggregate(aggregate) => Ok(aggregate.output_columns.clone()),
-        Operator::LogicalWindow(window) => Ok(window.output_columns.clone()),
-        Operator::LogicalUnion(union) => Ok(union.output_columns.clone()),
-        Operator::LogicalIntersect(intersect) => Ok(intersect.output_columns.clone()),
-        Operator::LogicalExcept(except) => Ok(except.output_columns.clone()),
-        Operator::LogicalValues(values) => Ok(values.columns.clone()),
-        Operator::LogicalTableFunction(table_fn) => {
-            let mut out = opt_output_columns(expr.unary_input(), arena)?;
-            out.extend(table_fn.output_columns.clone());
-            Ok(out)
-        }
-        Operator::LogicalGenerateSeries(series) => Ok(vec![OutputColumn {
-            column_id: series.output_column_id,
-            name: series.column_name.clone(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        }]),
-        Operator::LogicalCTEProduce(produce) => Ok(produce.output_columns.clone()),
-        Operator::LogicalCTEConsume(consume) => Ok(consume.output_columns.clone()),
-        Operator::LogicalFilter(_)
-        | Operator::LogicalSort(_)
-        | Operator::LogicalLimit(_)
-        | Operator::LogicalTopN(_)
-        | Operator::LogicalRepeat(_)
-        | Operator::LogicalAssertOneRow(_) => opt_output_columns(expr.unary_input(), arena),
-        Operator::LogicalJoin(join) => {
-            let left = opt_output_columns(expr.left(), arena)?;
-            let right = opt_output_columns(expr.right(), arena)?;
-            Ok(join_output_columns(join.join_type, left, right))
-        }
-        Operator::LogicalCTEAnchor(_) => opt_output_columns(expr.child(1), arena),
-        Operator::LogicalApply(apply) => {
-            let mut out = opt_output_columns(expr.left(), arena)?;
-            out.push(apply.output_column.clone());
-            Ok(out)
-        }
-        Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
-            opt_output_columns(expr.unary_input(), arena)
-        }
-        other if other.is_physical() => Err(format!(
-            "subquery rewrite received physical operator {:?}",
-            other
-        )),
-        other => Err(format!(
-            "subquery rewrite cannot derive output columns for {:?}",
-            other
-        )),
-    }
-}
-
-fn join_output_columns(
-    join_type: JoinKind,
-    left: Vec<OutputColumn>,
-    right: Vec<OutputColumn>,
-) -> Vec<OutputColumn> {
-    match join_type {
-        JoinKind::LeftMark { .. } => {
-            let mut output = left;
-            output.push(join_type.mark_output().expect("mark output"));
-            output
-        }
-        JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::NullAwareLeftAnti => left,
-        JoinKind::RightSemi | JoinKind::RightAnti => right,
-        JoinKind::LeftOuter => {
-            let mut out = left;
-            out.extend(make_nullable(right));
-            out
-        }
-        JoinKind::RightOuter => {
-            let mut out = make_nullable(left);
-            out.extend(right);
-            out
-        }
-        JoinKind::FullOuter => {
-            let mut out = make_nullable(left);
-            out.extend(make_nullable(right));
-            out
-        }
-        JoinKind::Inner | JoinKind::Cross => {
-            let mut out = left;
-            out.extend(right);
-            out
-        }
-    }
-}
-
-fn make_nullable(mut columns: Vec<OutputColumn>) -> Vec<OutputColumn> {
-    for column in &mut columns {
-        column.value_type = column
-            .value_type
-            .with_nullable(true)
-            .expect("validated root NULL contract");
-    }
-    columns
-}
+pub(crate) use crate::optimizer::rewrite::rules::utils::opt_output_columns;
 
 pub(super) fn column_ref(
     arena: &mut ScalarArena,
@@ -806,6 +693,7 @@ pub(super) fn join(
 ) -> OptExpr {
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type,
             condition,

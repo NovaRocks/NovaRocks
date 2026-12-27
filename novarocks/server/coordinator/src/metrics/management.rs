@@ -32,16 +32,14 @@ use novarocks_http_access::{
 };
 
 use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
-use crate::topology::{
-    CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshot, WorkerClusterSnapshotReader,
-    WorkerTopologyRow,
-};
+use crate::topology::{CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshotReader};
 use crate::workload_lifecycle::{
     CoordinatorCatalogServingSnapshot, CoordinatorDrainServingSnapshot, CoordinatorServingSnapshot,
     CoordinatorServingSnapshotReader, CoordinatorWorkloadServingSnapshot,
 };
 #[cfg(novarocks_dev_controls)]
 use axum::routing::post;
+use novarocks_coordination::topology::{WorkerClusterSnapshot, WorkerTopologyRow};
 use novarocks_query::serving_admission::CoordinatorServingState;
 
 use novarocks_memory::LocalMemoryManager;
@@ -591,14 +589,14 @@ mod tests {
         QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
     };
     use crate::topology::{
-        CoordinatorNodeIdentity, WorkerClusterSnapshot, WorkerClusterSnapshotReader,
-        WorkerManagementSnapshot,
+        CoordinatorNodeIdentity, WorkerClusterSnapshotReader, WorkerManagementSnapshot,
     };
     use crate::workload_lifecycle::{
         CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
         CoordinatorServingLifecycle,
     };
     use novarocks_cluster_types::NodeVersion;
+    use novarocks_coordination::topology::WorkerClusterSnapshot;
 
     struct EmptyConvergenceReader;
 
@@ -696,7 +694,9 @@ mod tests {
 
     #[test]
     fn management_backend_projection_preserves_original_typed_rows() {
-        let service = Arc::new(crate::topology::CoordinatorNodeManager::new_transient_for_test(1));
+        let service = Arc::new(
+            novarocks_coordination::topology::CoordinatorNodeManager::new_transient_for_test(1),
+        );
         let announcer = novarocks_cluster_types::testkit::worker_process_id();
         service
             .register_for_test("127.0.0.1:9071".parse().unwrap(), announcer)

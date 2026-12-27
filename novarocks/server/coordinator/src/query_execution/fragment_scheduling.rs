@@ -27,14 +27,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::artifact::FragmentId;
 use novarocks_connector_types::CatalogHandle;
-use novarocks_execution_types::ExchangeEdgeId;
-use novarocks_query::api::RuntimeSplitPlacement;
-use novarocks_query::api::{
+use novarocks_coordination::RuntimeSplitPlacement;
+use novarocks_coordination::{
     ExecutionSchedulingFacts, FragmentSchedulingFacts as QueryApplicationFragmentSchedulingFacts,
     PlanScanIdentity, PlanSeal, ScanSchedulingFacts,
     SchedulingEdgeFacts as QueryApplicationEdgeFacts,
     SchedulingStreamKind as QueryApplicationStreamKind,
 };
+use novarocks_execution_types::ExchangeEdgeId;
 
 /// How rows move across one fragment boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

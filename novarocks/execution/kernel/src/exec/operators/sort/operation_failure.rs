@@ -28,8 +28,6 @@ use std::num::{NonZeroU16, TryFromIntError};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Operation {
-    KeyColumn,
-    Lexsort,
     Take,
     Batch,
     Concat,

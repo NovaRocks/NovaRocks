@@ -21,7 +21,7 @@ use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use crate::query_execution::attempt_initialization::DeferredScopeBinding;
-use crate::query_execution::split_assignment::ScanNodeKey;
+use novarocks_coordination::split::ScanNodeKey;
 
 use super::install_encoder::{
     CoordinatorRuntimeFilterFeedbackDeclaration, CoordinatorRuntimeFilterFeedbackWaitEligibility,
@@ -100,13 +100,7 @@ pub(crate) enum RuntimeFilterFeedbackAdmission {
     IgnoredForeignQuery,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum InitialSplitFeedbackWait {
-    Pending,
-    Ready,
-    IneligibleCycle,
-}
-
+use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
 impl RuntimeFilterFeedbackState {
     pub(crate) fn empty(execution_id: QueryExecutionId) -> Self {
         Self {
@@ -619,7 +613,7 @@ impl ChannelState {
 
 /// Build a conservative predicate once, widening only at known representation
 /// boundaries. A malformed value or a mismatched binding is an admission error.
-// Design: ADR-0417 (docs/adr/ADR-0417-collect-join-membership-by-task.md)
+// Design: ADR-0421 (docs/adr/ADR-0421-collect-join-membership-by-task.md)
 fn connector_domain(
     feedback: &RuntimeFilterFeedbackDomain,
     ty: ConnectorValueType,

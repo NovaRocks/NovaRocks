@@ -63,7 +63,7 @@ def binding_documents(metadata):
     root = properties[ROOT]
     binding = json.loads(properties[DOCUMENT + root])
     assert binding["id"] == root
-    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 5}
+    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 6}
     refs = {ref["rel"]: ref["id"] for ref in binding["refs"]}
     assert set(refs) == {"interpretation", "mapping"}, refs
     referenced = {role: json.loads(properties[DOCUMENT + digest]) for role, digest in refs.items()}
@@ -82,8 +82,9 @@ def paired(capture_result, namespace, expected_rows):
     frame, root, payload = summary[PUBLICATION].split(".")
     assert frame == "2" and root == storage["properties"][ROOT]
     payload = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
-    assert len(payload) == 25 and payload[0] == 3, "Expected compact non-aggregate P"
-    assert int.from_bytes(payload[17:], "big") == expected_rows
+    assert len(payload) == 27 and payload[0] == 5, "Expected compact non-aggregate P"
+    assert int.from_bytes(payload[17:25], "big") == expected_rows
+    assert payload[25:] == b"\x10\x01"
     state = json.loads(summary[REFRESH_STATE])
     assert state["view-version-id"] == view["current-version-id"]
     assert state["refresh-start-timestamp-ms"] > 0
@@ -120,10 +121,10 @@ def corrupt(namespace_url, view, storage, namespace, evidence, damage, rows):
     if damage != "standard-only":
         summary[PUBLICATION] = parent["summary"][PUBLICATION]
     if damage == "truncated":
-        # Keep a canonical frame and the P3 version. Remove the last row-count byte.
+        # Keep a canonical frame but truncate the fixed row count after seven bytes.
         version, root, content = summary[PUBLICATION].split(".")
         payload = base64.urlsafe_b64decode(content + "=" * (-len(content) % 4))
-        short = base64.urlsafe_b64encode(payload[:-1]).decode("ascii").rstrip("=")
+        short = base64.urlsafe_b64encode(payload[:24]).decode("ascii").rstrip("=")
         summary[PUBLICATION] = f"{version}.{root}.{short}"
     elif damage == "wrong-source":
         state = json.loads(summary[REFRESH_STATE])

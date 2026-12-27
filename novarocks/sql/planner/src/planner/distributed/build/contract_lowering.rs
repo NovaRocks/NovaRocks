@@ -680,6 +680,7 @@ enum PendingRuntimeFilterBuild {
         key_ordinal: u32,
         build_side: ContractJoinSide,
         build_value: ValueId,
+        probe_column: ColumnId,
         probe_value: ValueId,
         null_semantics: RuntimeFilterNullSemantics,
     },
@@ -873,6 +874,7 @@ fn materialize_runtime_filter(
             build_value,
             probe_value,
             null_semantics,
+            ..
         } => {
             let producer_fragment = fragments
                 .get(fragment)
@@ -2189,11 +2191,23 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ),
                 }
             })?;
-            let value = lowered.columns.get(&column).copied().ok_or_else(|| {
-                ContractLoweringError::InvalidRuntimeFilter {
-                    id: intent.filter_id,
-                    detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
+            // A probe retained at its producing join applies to the input
+            // key, even when the join publishes no columns.
+            let value = match self.runtime_filter_builds.get(&intent.filter_id) {
+                Some(PendingRuntimeFilterBuild::Join {
+                    fragment,
+                    node,
+                    probe_column,
+                    probe_value,
+                    ..
+                }) if (*fragment, *node) == (lowered.fragment, lowered.node) => {
+                    (*probe_column == column).then_some(*probe_value)
                 }
+                _ => lowered.columns.get(&column).copied(),
+            }
+            .ok_or_else(|| ContractLoweringError::InvalidRuntimeFilter {
+                id: intent.filter_id,
+                detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
             })?;
             self.runtime_filter_probes
                 .entry(intent.filter_id)
@@ -5691,8 +5705,14 @@ impl<'a> ContractLoweringVisitor<'a> {
         } else {
             hash_join_output_distribution(kind, build_side, left, right)
         };
-        let output_distribution =
-            novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output);
+        let output_distribution = bind_join_distribution(
+            join,
+            output_distribution,
+            &output,
+            &columns,
+            &left_key_values,
+            &right_key_values,
+        )?;
         self.fragment_mut().add_join(
             node,
             [left.node, right.node],
@@ -5762,9 +5782,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                     &join.condition.keys()[intent.expr_order].left,
                 ),
             };
+            let probe_column = identity_column_ref(expected_probe_expr).ok_or_else(|| {
+                ContractLoweringError::InvalidRuntimeFilter {
+                    id: intent.filter_id,
+                    detail: "join probe key is not a direct column".to_string(),
+                }
+            })?;
             if identity_column_ref(&intent.build_expr) != identity_column_ref(expected_build_expr)
-                || identity_column_ref(&intent.probe_expr)
-                    != identity_column_ref(expected_probe_expr)
+                || identity_column_ref(&intent.probe_expr) != Some(probe_column)
             {
                 return Err(ContractLoweringError::InvalidRuntimeFilter {
                     id: intent.filter_id,
@@ -5777,6 +5802,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 key_ordinal,
                 build_side,
                 build_value,
+                probe_column,
                 probe_value,
                 null_semantics: match intent.null_semantics {
                     crate::planner::runtime_filter::contract::NullSemantics::NeverMatches => {
@@ -9190,7 +9216,16 @@ impl<'a> ContractLoweringVisitor<'a> {
         let order_by = self
             .lower_ordering(node, &first.order_by, &child.columns)?
             .expressions;
-        let mut output = child.output.to_vec();
+        // Window physically appends calls to its entire input port. A lower
+        // window can hide sort keys from SQL while a sort still carries them.
+        // Use that actual prefix for both the port and the call origins.
+        let mut output = self.fragments[&self.current_fragment]
+            .construction_node(child.node)
+            .ok_or(ContractLoweringError::IdentitySpaceExhausted("node"))?
+            .output
+            .columns
+            .to_vec();
+        let input_width = output.len();
         let mut columns = child.columns.clone();
         let mut window_calls = Vec::with_capacity(expressions.len());
         for (index, (expression, output_column)) in
@@ -9201,7 +9236,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output identity differs".to_string(),
                 });
             }
@@ -9209,7 +9244,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             if original_type != value_type(output_column) {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output type differs from its original function binding".into(),
                 });
             }
@@ -9223,7 +9258,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             if expression_type != published_value_type(&original_type, &expression_type) {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output type differs from its exact function binding"
                         .to_string(),
                 });
@@ -9232,12 +9267,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 expression_type,
                 ValueOrigin::NodeOutput {
                     node,
-                    output_ordinal: checked_ordinal("Window output", child.output.len() + index)?,
+                    output_ordinal: checked_ordinal("Window output", input_width + index)?,
                 },
             )?;
             insert_output_column(
                 "Window",
-                child.output.len() + index,
+                input_width + index,
                 output_column,
                 value,
                 &mut columns,
@@ -11388,6 +11423,73 @@ fn hash_join_required_inputs(
             ]))
         }
     }
+}
+
+/// A partition key can be renamed only by a comparison executed by this
+/// join. Keep the original partition space and every position, in order.
+fn bind_join_distribution(
+    join: &crate::planner::physical::PhysicalHashJoinNode,
+    mut inherited: Distribution,
+    output: &[ValueId],
+    columns: &BTreeMap<ColumnId, ValueId>,
+    left: &[Option<ValueId>],
+    right: &[Option<ValueId>],
+) -> Result<Distribution, ContractLoweringError> {
+    if join.join_type == crate::common::JoinKind::Inner
+        && let Distribution::Hash { keys, scheme } = &mut inherited
+    {
+        let (probe, build) = match join.build_side {
+            PhysicalHashJoinBuildSide::Right => (left, right),
+            PhysicalHashJoinBuildSide::Left => (right, left),
+        };
+        for key in keys.iter_mut() {
+            if output.contains(key) {
+                continue;
+            }
+            let replacement =
+                join.condition
+                    .keys()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, comparison)| {
+                        let candidate = build[i]?;
+                        (probe[i] == Some(*key)
+                            && output.contains(&candidate)
+                            && !comparison.facts.has_private_columns()
+                            && novarocks_physical_plan::join_partition_keys_interchangeable(
+                                scheme.definition.algorithm,
+                                comparison.match_relation,
+                                comparison.null_safe,
+                                &comparison.left.value_type,
+                                &comparison.right.value_type,
+                            ))
+                        .then_some(candidate)
+                    });
+            if let Some(replacement) = replacement {
+                *key = replacement;
+            }
+        }
+    }
+    let result = novarocks_physical_plan::retain_join_distribution_keys(inherited, output);
+    if let Some(promised) = &join.output_hash_keys {
+        let matches = match &result {
+            Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. } => {
+                keys.len() == promised.len()
+                    && promised
+                        .iter()
+                        .zip(keys.iter())
+                        .all(|(id, key)| columns.get(id) == Some(key))
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(ContractLoweringError::InvalidJoin {
+                node: "HashJoin",
+                detail: "bound join output does not deliver the selected hash key positions",
+            });
+        }
+    }
+    Ok(result)
 }
 
 fn hash_join_output_distribution(

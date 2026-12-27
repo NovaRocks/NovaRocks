@@ -30,16 +30,16 @@ use crate::exec::pipeline::{
     },
     step::{NextStep, StepResult},
 };
+use crate::runtime::task_control::{
+    AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal,
+};
 use crate::runtime::{
     observable::Observable,
     runtime_state::{RuntimeErrorState, RuntimeState},
     task::{ExecutionFailure, ExecutionResult},
     task_control::{TaskExecutionControl, TaskExecutionPort, test_support::Owner as TaskOwner},
 };
-use novarocks_execution_types::{
-    AbortCause, AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal,
-    TaskFailurePhase, TaskIdentity,
-};
+use novarocks_execution_types::{AbortCause, TaskFailurePhase, TaskIdentity};
 use std::{
     future::Future,
     mem::ManuallyDrop,

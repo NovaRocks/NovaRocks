@@ -71,6 +71,7 @@ fn mk_filter(predicate: ScalarId, child: OptExpr) -> OptExpr {
 fn mk_join(left: OptExpr, right: OptExpr) -> OptExpr {
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: None,

@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Ordered reception of node observation frames.
+//! Observe the reader's private ordering, pause, error and exit handoffs.
 
-pub(crate) mod failure;
-pub(crate) mod read_record;
-pub(crate) mod reader;
-
-#[cfg(test)]
-mod tests;
+mod failure;
+mod fixtures;
+mod frames;
+mod opening;
+mod wire_identity;

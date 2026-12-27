@@ -1574,7 +1574,7 @@ fn execution_quiescence_values(
 
 /// Fixed scalar projection only; no Root/Task source, alias or callback escapes.
 fn root_ownership_values(
-    snapshot: novarocks_worker::root_result_channel::RootOwnershipSnapshot,
+    snapshot: novarocks_worker::RootOwnershipSnapshot,
 ) -> [(&'static str, usize); 13] {
     [
         ("channels", snapshot.channels),

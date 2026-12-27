@@ -23,6 +23,7 @@ use crate::coordination::supervision::{
     tests::{Case, Retired, Rig},
 };
 use novarocks_attempt::input::{ObservationEvent, ObservationFact};
+use novarocks_coordination::delivery::ResultDelivery;
 use novarocks_coordination_types::{
     ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
     QueryExecutionErrorKind, QueryFailureReason,
@@ -30,7 +31,6 @@ use novarocks_coordination_types::{
 };
 use novarocks_execution_types::{SafeDetail, TaskState, failure::FailureProjection};
 use novarocks_logical_execution::{cancel::LogicalCancellationReason, input::LogicalInput};
-use novarocks_query::api::ResultDelivery;
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(8);

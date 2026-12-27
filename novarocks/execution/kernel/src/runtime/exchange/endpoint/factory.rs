@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use novarocks_execution_types::ExchangeStreamIdentity;
-use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts;
+use novarocks_execution_types::exchange_stream::ExchangeStreamFacts;
 use novarocks_memory::lane::LaneShards;
 
 use super::ExchangeReceiveEndpoint;

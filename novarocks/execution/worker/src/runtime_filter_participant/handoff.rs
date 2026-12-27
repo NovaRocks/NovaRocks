@@ -18,12 +18,12 @@
 //! A pre-authorized System test holds a complete Task result before local
 //! adoption or transfer. No registry, progress or transport lock is held.
 use super::*;
+use crate::runtime_filter::domain::MembershipHandoff;
 use crate::test_controls::RpcTestControls;
 use novarocks_dev_controls::QueryLifecycleFaultKind as Fault;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterProducerFailure, membership::MembershipCollector,
 };
-use novarocks_worker::runtime_filter::domain::MembershipHandoff;
 use std::sync::OnceLock;
 
 #[derive(Default)]

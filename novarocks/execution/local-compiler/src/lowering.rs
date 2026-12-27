@@ -472,8 +472,8 @@ fn lower_with_creation<
         channel_count = crate::writer::extra_channels(package, node)
             .and_then(|extra| channel_count.checked_add(extra))
             .ok_or(CompileControlError::ResourceExhausted)?;
-        // A join also owns its side and scope roles, and may publish its
-        // output through one selection Project of derived slot reads.
+        // Both join families own side and scope channels. Only nested
+        // loops can need a separate Project for output selection.
         if let Some((pieces, channels)) = crate::join::resource_bound(physical, node)? {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
@@ -678,7 +678,6 @@ fn lower_with_creation<
                 writers.insert(id);
             }
         }
-        // A join may lower to itself and a following selection Project.
         let join = matches!(
             node.kind,
             NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. }
@@ -1080,9 +1079,8 @@ fn lower_with_creation<
             )?;
             expressions.union_ids.insert(source, roots);
         }
-        // A join lowers to its join node and, when its physical output is not
-        // canonical, one selection Project whose slot reads were authored
-        // like a union normalizer's.
+        // Hash joins publish their selected slots directly. A nested loop
+        // can also publish a Project with derived slot reads.
         if let Some(join) = channels_plan.joins.get(&source) {
             let input = |child: NodeId| {
                 local_ids

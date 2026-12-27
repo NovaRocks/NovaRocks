@@ -5,9 +5,9 @@ pub(crate) use crate::query_execution::attempt_runtime_filter_facts::Coordinator
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
-use crate::query_execution::split_assignment::ScanNodeKey;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_coordination::split::ScanNodeKey;
 use novarocks_proto::novarocks as service;
 
 use super::model::{

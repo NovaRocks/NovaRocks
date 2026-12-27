@@ -202,6 +202,7 @@ struct ValueSizer<'a> {
     dictionary_values: Option<SelectedDictionaryValues>,
     plain: bool,
     borrowed_windows: bool,
+    physical_copy: bool,
 }
 
 impl<'a> RowSizer<'a> {
@@ -218,6 +219,7 @@ impl<'a> RowSizer<'a> {
                 dictionary_values: Some(HashSet::new()),
                 plain: false,
                 borrowed_windows,
+                physical_copy: false,
             },
         }
     }
@@ -321,12 +323,37 @@ pub(crate) fn output_row_bytes(
     row: usize,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<u128> {
+    measure_cell(array, output, row, control, false)
+}
+
+/// Unlike logical sizing, selection copies physical ranges hidden by NULLs.
+pub(crate) fn physical_row_bytes(
+    array: &ArrayRef,
+    row: usize,
+    offsets: &[usize],
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<u128> {
+    if matches!(array.data_type(), DataType::Utf8 | DataType::Binary) {
+        // The offset walk already measured this physical byte range.
+        return Ok(size_of::<i32>() as u128 + offsets[0] as u128);
+    }
+    measure_cell(array, array.data_type(), row, control, true)
+}
+
+fn measure_cell(
+    array: &ArrayRef,
+    output: &DataType,
+    row: usize,
+    control: &dyn KernelEvaluationControl,
+    physical_copy: bool,
+) -> ExecutionResult<u128> {
     let mut values = ValueSizer {
         checked: EvaluationCheckpoints::new(control),
         previous_dictionary_values: None,
         dictionary_values: None,
         plain: true,
-        borrowed_windows: false,
+        borrowed_windows: physical_copy,
+        physical_copy,
     };
     let size = values.array_row(array, output, row, true)?;
     values.checked.finish()?;
@@ -375,7 +402,7 @@ impl ValueSizer<'_> {
                         row,
                         live && array.is_valid(row),
                     )?;
-                    size = size.add(if array.is_valid(row) {
+                    size = size.add(if self.physical_copy || array.is_valid(row) {
                         child
                     } else {
                         child.extent_only()
@@ -393,7 +420,7 @@ impl ValueSizer<'_> {
                     usize::try_from(offsets[row]).map_err(|_| invalid_carrier())?
                         ..usize::try_from(offsets[row + 1]).map_err(|_| invalid_carrier())?,
                 )?;
-                BatchSize::plain(4).add(if array.is_valid(row) {
+                BatchSize::plain(4).add(if self.physical_copy || array.is_valid(row) {
                     child
                 } else {
                     child.extent_only()
@@ -409,7 +436,7 @@ impl ValueSizer<'_> {
                     usize::try_from(offsets[row]).map_err(|_| invalid_carrier())?
                         ..usize::try_from(offsets[row + 1]).map_err(|_| invalid_carrier())?,
                 )?;
-                BatchSize::plain(8).add(if array.is_valid(row) {
+                BatchSize::plain(8).add(if self.physical_copy || array.is_valid(row) {
                     child
                 } else {
                     child.extent_only()
@@ -425,7 +452,7 @@ impl ValueSizer<'_> {
                     live && array.is_valid(row),
                     start..start + width,
                 )?;
-                if array.is_valid(row) {
+                if self.physical_copy || array.is_valid(row) {
                     child
                 } else {
                     child.extent_only().add(BatchSize::plain(1))
@@ -450,7 +477,7 @@ impl ValueSizer<'_> {
                         live && array.is_valid(row),
                         range,
                     )?);
-                BatchSize::plain(4).add(if array.is_valid(row) {
+                BatchSize::plain(4).add(if self.physical_copy || array.is_valid(row) {
                     child
                 } else {
                     child.extent_only()
@@ -483,9 +510,18 @@ impl ValueSizer<'_> {
                 let layout = ByteLayout::from_data_type(other).ok_or_else(invalid_carrier)?;
                 let source = ByteSource::parse(array, layout, None).map_err(value_failure)?;
                 let bytes = source.value_len(row).map_err(value_failure)?.unwrap_or(0);
+                // Inline view bytes are already part of their 16-byte descriptor.
+                let bytes = if self.physical_copy
+                    && matches!(layout, ByteLayout::Utf8View | ByteLayout::BinaryView)
+                    && bytes <= 12
+                {
+                    0
+                } else {
+                    bytes
+                };
                 let mut size = BatchSize::plain(bytes).add(BatchSize::plain(byte_geometry(layout)));
                 if self.borrowed_windows && array.is_null(row) {
-                    size.extent += match other {
+                    let span = match other {
                         DataType::Utf8 => {
                             offset_span(downcast::<StringArray>(array)?.value_offsets(), row)
                         }
@@ -500,6 +536,10 @@ impl ValueSizer<'_> {
                         }
                         _ => Ok(0),
                     }? as u128;
+                    size.extent += span;
+                    if self.physical_copy {
+                        size.expanded += span;
+                    }
                 }
                 size
             }

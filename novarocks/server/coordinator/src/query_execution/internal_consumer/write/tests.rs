@@ -211,7 +211,7 @@ struct ActualWriteRun {
     >,
     receiving: Option<novarocks_query::api::ExecutionOutputObligation>,
     ready: Option<ReadyWriteComputation>,
-    token: Option<novarocks_query::api::ComputationReadyToken>,
+    token: Option<novarocks_coordination::delivery::ComputationReadyToken>,
     installed: Option<Arc<crate::task_execution::activation::ActivationSlot>>,
     cpu_owner: InternalResultCpuOwner,
     data: CoordinatorDataRuntime,
@@ -225,7 +225,7 @@ struct ActualWriteRun {
     publication_stop: novarocks_resource_api::stop::StopSource,
     requester: Option<novarocks_query::cancellation::deadlines::StatementContext>,
     stage_scope: novarocks_query::cancellation::deadlines::StatementContext,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
 }
 
 enum OriginalWriteReceipt {
@@ -1115,6 +1115,22 @@ async fn run_arrival_order_with_summary_source(
     cut: ControlCut,
     independent_summary_source: bool,
 ) {
+    use crate::fixtures::recipe::RecipeWriteProtocolRoles;
+    let roles = if independent_summary_source {
+        RecipeWriteProtocolRoles::IndependentSummarySource
+    } else {
+        RecipeWriteProtocolRoles::UpstreamWriters
+    };
+    run_write_roles(order, publish, cut, roles).await;
+}
+
+async fn run_write_roles(
+    order: &[CompletionEvent],
+    publish: bool,
+    cut: ControlCut,
+    roles: crate::fixtures::recipe::RecipeWriteProtocolRoles,
+) {
+    let independent_summary_source = !matches!(roles, RecipeWriteProtocolRoles::UpstreamWriters);
     use crate::fixtures::recipe::{
         OriginalRecipeContext, OriginalRecipeOperands, PreparedOriginalRecipeProcess,
         RecipeWriteProtocolRoles, install_original_recipe_with_initial,
@@ -1187,11 +1203,7 @@ async fn run_arrival_order_with_summary_source(
             [2, 3],
             novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
         )
-        .with_write_protocol_roles(if independent_summary_source {
-            RecipeWriteProtocolRoles::IndependentSummarySource
-        } else {
-            RecipeWriteProtocolRoles::UpstreamWriters
-        });
+        .with_write_protocol_roles(roles);
     let targets = [novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap()];
     let seed = WriteComputationSeed {
         contract: RootWriteDecodeContract::try_new(
@@ -1225,7 +1237,6 @@ async fn run_arrival_order_with_summary_source(
             fixture: &mut fixture,
             process: &process,
             data: &data,
-            clock: &clock,
             descriptor,
             client,
         },
@@ -1668,4 +1679,23 @@ async fn cluster_memory_during_write_after_end_refuses_publication_and_keeps_roo
         )
         .await;
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn decoded_root_and_writer_counts_wait_for_the_separate_verification_source() {
+    use crate::fixtures::recipe::RecipeWriteProtocolRoles;
+    // The fixture freezes the protocol roles separately from the record decoder.
+    // Each step observes both the original Ready reply and the session union.
+    run_write_roles(
+        &[
+            CompletionEvent::RootRows,
+            CompletionEvent::RootEnd,
+            CompletionEvent::WriterSuccess,
+            CompletionEvent::SummarySuccess,
+        ],
+        true,
+        ControlCut::Arrival,
+        RecipeWriteProtocolRoles::WriterCountsAndSeparateVerification,
+    )
+    .await;
 }

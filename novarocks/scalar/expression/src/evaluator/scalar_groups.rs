@@ -54,7 +54,7 @@ impl Groups {
     pub(super) fn plan(
         prepared: scalar_invocation::PreparedCall<'_>,
         children: &[Value<'_>],
-        active: &[usize],
+        active: novarocks_functions::Selection<'_>,
         selection: Selection<'_>,
         parent: Option<ParentRow<'_>>,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
@@ -104,7 +104,7 @@ impl Groups {
             };
             value.address(ordinal)
         };
-        for &ordinal in active {
+        for ordinal in active.iter() {
             let parent_row = parent_at(ordinal)?;
             let mut hasher = DefaultHasher::new();
             parent_row.hash(&mut hasher);
@@ -173,7 +173,7 @@ impl Groups {
         }
         let mut positions = mapped::buffer(active.len())?;
         positions.resize(active.len(), 0);
-        for (&ordinal, group) in active.iter().zip(group_of) {
+        for (ordinal, group) in active.iter().zip(group_of) {
             positions[offsets[group] + groups[group].count] = ordinal;
             groups[group].count += 1;
             work.step()?;
@@ -309,17 +309,17 @@ impl Operand<'_> {
 
 fn benefits_from_borrowing(
     value: &mapped::MappedValues,
-    active: &[usize],
+    active: novarocks_functions::Selection<'_>,
     parent_at: &dyn Fn(usize) -> Result<usize, KernelFailure>,
     allocator: Option<&Arc<dyn AggregateStateAllocator>>,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<bool, KernelFailure> {
     let mut seen = mapped::ScopedMap::<(usize, usize, usize), ()>::new();
     let grouping_bytes = size_of::<Group>() + size_of::<(usize, usize)>();
-    let first = value.address(active[0]);
+    let first = value.address(active.row(0).expect("at least two active rows"));
     let mut contiguous = first.is_some();
     let mut wide = false;
-    for (position, &ordinal) in active.iter().enumerate() {
+    for (position, ordinal) in active.iter().enumerate() {
         work.step()?;
         let address = value.address(ordinal);
         contiguous &= first
@@ -429,7 +429,7 @@ impl EqualMappedRows {
     pub(super) fn plan(
         prepared: scalar_invocation::PreparedCall<'_>,
         children: &[Value<'_>],
-        active: &[usize],
+        active: novarocks_functions::Selection<'_>,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Option<Self>, KernelFailure> {
@@ -460,7 +460,7 @@ impl EqualMappedRows {
             mapped::reserve(allocator, mapped::bytes::<Option<usize>>(active.len())?)?;
         let mut collisions = mapped::buffer::<Option<usize>>(active.len())?;
         let mut hashes = mapped::ScopedMap::<u64, usize>::new();
-        for &ordinal in active {
+        for ordinal in active.iter() {
             let mut hash = DefaultHasher::new();
             for child in children {
                 if let Value::Mapped(value) = child.uncontinued() {

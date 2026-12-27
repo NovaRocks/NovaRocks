@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::HostRejection;
 use novarocks_connector_api::connector::{
     ConnectorStorageResolver, CredentialLeaseDescriptor, ResolvedVendedS3Access,
     StorageAccessRequest,
@@ -33,7 +34,7 @@ use novarocks_execution_types::{CatalogManagementMode, CodecOwnedContent, TaskFa
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment;
 use novarocks_rpc_codec::domain::stored_message;
-use novarocks_worker::{DevMemoryCatalogDefinitions, HostRejection, StaticCatalogDefinitionError};
+use novarocks_worker::{DevMemoryCatalogDefinitions, StaticCatalogDefinitionError};
 
 pub(super) enum CatalogInstallation {
     #[cfg(test)]

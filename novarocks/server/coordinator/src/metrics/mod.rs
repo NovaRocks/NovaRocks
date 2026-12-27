@@ -281,9 +281,9 @@ pub(crate) fn record_worker_heartbeat(outcome: &'static str) {
 /// the stable metric names and label sets, so observability does not become a
 /// second membership authority.
 pub(crate) fn publish_worker_topology_metrics(
-    snapshot: crate::topology_metrics::WorkerTopologyMetricsSnapshot,
+    snapshot: novarocks_coordination::topology::WorkerTopologyMetricsSnapshot,
 ) {
-    let crate::topology_metrics::WorkerTopologyMetricsSnapshot {
+    let novarocks_coordination::topology::WorkerTopologyMetricsSnapshot {
         entries,
         identity_verified,
         reported_running,
@@ -657,16 +657,18 @@ mod tests {
 
     #[test]
     fn worker_topology_gauges_preserve_the_last_nonzero_coordinator_snapshot() {
-        publish_worker_topology_metrics(crate::topology_metrics::WorkerTopologyMetricsSnapshot {
-            entries: 11,
-            identity_verified: 6,
-            reported_running: 5,
-            reported_draining: 4,
-            endpoint_owned: 9,
-            endpoint_unowned: 2,
-            eligible: 5,
-            revision: 42,
-        });
+        publish_worker_topology_metrics(
+            novarocks_coordination::topology::WorkerTopologyMetricsSnapshot {
+                entries: 11,
+                identity_verified: 6,
+                reported_running: 5,
+                reported_draining: 4,
+                endpoint_owned: 9,
+                endpoint_unowned: 2,
+                eligible: 5,
+                revision: 42,
+            },
+        );
 
         let registry = coordinator_registry();
         let first = render_metrics(registry.as_ref()).expect("render first metrics snapshot");

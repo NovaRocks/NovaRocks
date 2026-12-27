@@ -1,0 +1,114 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Statement lifecycle and counter window observations.
+
+use super::ports::StatementObservation;
+use novarocks_attempt::{
+    failure::AttemptFailure,
+    port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody},
+};
+use novarocks_coordination_types::{AttemptActivationIdentity, AttemptConvergenceClosure};
+use novarocks_execution_types::QueryExecutionId;
+use std::sync::Arc;
+
+/// This wait belongs to the writer. It is dropped as soon as observations close.
+pub async fn counter_window(
+    execution: QueryExecutionId,
+    writer: Option<impl StatementObservation>,
+) {
+    if let Some(writer) = writer {
+        writer.counter_observation_closed(execution).await;
+    }
+}
+
+/// The original graph was registered but activation failed before issuing work.
+pub fn close_unstarted(execution: QueryExecutionId, writer: &impl StatementObservation) {
+    if let Err(detail) = writer.close_unstarted_attempt(execution) {
+        tracing::error!(?execution, %detail, "Unstarted statement graph observation conflicts");
+    }
+}
+
+/// Apply a refusal before handing the same failure to the logical core. Only
+/// an explicit rejection without custody proves the Task never started.
+pub fn record_create_rejection(
+    writer: Option<&impl StatementObservation>,
+    message: &AttemptToLogical<AttemptFailure>,
+) {
+    if let AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(failure)) = &message.body
+        && let Some(task) = failure.rejected_create_without_custody()
+        && let Some(writer) = writer
+        && let Err(error) = writer.reject_create(task)
+    {
+        tracing::error!(activation = ?message.activation, %error, "Original statement Create observation conflicts");
+    }
+}
+
+/// Keep only the pointers needed after the logical core accepts this message.
+pub struct ConvergenceObservation {
+    local: bool,
+    closure: Option<Arc<AttemptConvergenceClosure>>,
+}
+
+impl ConvergenceObservation {
+    pub fn prepare(message: &AttemptToLogical<AttemptFailure>) -> Option<Self> {
+        let AttemptToLogicalBody::ConvergenceProgress {
+            local_exited,
+            closure,
+        } = &message.body
+        else {
+            return None;
+        };
+        Some(Self {
+            local: *local_exited,
+            closure: closure.clone(),
+        })
+    }
+
+    /// Close the statement attempt and local observation, in that order,
+    /// before the writer can report the actual resource exit.
+    pub fn committed(
+        self,
+        writer: Option<&impl StatementObservation>,
+        activation: AttemptActivationIdentity,
+    ) {
+        let execution = activation.execution();
+        if let Some(AttemptConvergenceClosure::RemoteTrackingEnded {
+            exact_node_executions,
+            resolved,
+        }) = self.closure.as_deref()
+        {
+            let unconfirmed: Vec<_> = exact_node_executions
+                .iter()
+                .filter(|p| !resolved.contains_key(*p))
+                .collect();
+            tracing::warn!(?activation, ?unconfirmed, "Worker closure deadline expired");
+        }
+        if let Some(writer) = writer {
+            if let Some(closure) = self.closure
+                && let Err(error) = writer.close_attempt(execution, closure)
+            {
+                tracing::error!(?activation, %error, "Original statement convergence observation conflicts");
+            }
+            if self.local
+                && let Err(error) = writer.close_local_observation(execution)
+            {
+                tracing::error!(?activation, %error, "Original statement observation exit conflicts");
+            }
+        }
+    }
+}

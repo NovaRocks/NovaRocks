@@ -3478,6 +3478,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-coordination"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "bytes",
+ "futures",
+ "novarocks-attempt",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-coordination-runtime",
+ "novarocks-coordination-types",
+ "novarocks-dev-controls",
+ "novarocks-execution-types",
+ "novarocks-failure-types",
+ "novarocks-logical-execution",
+ "novarocks-memory",
+ "novarocks-observation-markers",
+ "novarocks-physical-plan",
+ "novarocks-process-stop",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-scalar-types",
+ "novarocks-statement-context",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "novarocks-coordination-runtime"
 version = "0.1.0"
 dependencies = [
@@ -3521,6 +3557,7 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-conversion-functions",
+ "novarocks-coordination",
  "novarocks-coordination-runtime",
  "novarocks-coordination-types",
  "novarocks-coordinator-rpc",
@@ -3596,11 +3633,15 @@ dependencies = [
  "futures",
  "h2",
  "loom",
+ "novarocks-attempt",
  "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-coordination",
  "novarocks-coordination-runtime",
  "novarocks-coordination-types",
  "novarocks-dev-controls",
  "novarocks-execution-types",
+ "novarocks-failure-types",
  "novarocks-proto",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -4330,6 +4371,7 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
+ "novarocks-coordination",
  "novarocks-coordination-types",
  "novarocks-dev-controls",
  "novarocks-execution-types",
@@ -4353,6 +4395,7 @@ dependencies = [
  "novarocks-sql",
  "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-statement-context",
  "novarocks-user-error",
  "novarocks-value-functions",
  "serde",
@@ -4540,6 +4583,7 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination",
  "novarocks-coordination-runtime",
  "novarocks-coordinator",
  "novarocks-coordinator-rpc",
@@ -4725,6 +4769,18 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-statement-context"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "novarocks-failure-types",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "tokio",
 ]
 
 [[package]]
@@ -4962,6 +5018,7 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination",
  "novarocks-execution-types",
  "novarocks-failure-types",
  "novarocks-http-access",
@@ -5036,28 +5093,18 @@ dependencies = [
 name = "novarocks-worker"
 version = "0.1.0"
 dependencies = [
- "arrow",
- "async-trait",
- "bytes",
  "futures",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-coordination-runtime",
- "novarocks-execution",
- "novarocks-execution-testkit",
  "novarocks-execution-types",
- "novarocks-functions",
- "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
  "novarocks-observation-markers",
  "novarocks-process-stop",
  "novarocks-resource-api",
- "novarocks-result-types",
- "novarocks-scalar-types",
  "novarocks-worker-decisions",
- "sha2 0.10.9",
  "tokio",
  "tracing",
 ]
@@ -5091,6 +5138,7 @@ dependencies = [
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-iceberg",
  "novarocks-local-compiler",

@@ -102,6 +102,9 @@ impl<'a> EvaluatedSourceLoan<'a> {
     /// Exact binary lookup in the caller-supplied ordered map, never a guess
     /// from contiguous rows, values, field names or buffer identity.
     pub fn physical_ordinal(self, logical_row: usize) -> Option<usize> {
+        if self.domain.is_all() {
+            return self.domain.row(logical_row);
+        }
         let mut low = 0;
         let mut high = self.domain.len();
         while low < high {

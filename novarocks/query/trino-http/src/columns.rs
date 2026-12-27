@@ -326,6 +326,7 @@ fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, Col
         N::QDigestReal => TypeInfo::QDigest("real"),
         N::QDigestDouble => TypeInfo::QDigest("double"),
         N::TDigest => plain("tdigest"),
+        N::SetDigest => plain("SetDigest"),
         N::Uuid => plain("uuid"),
         N::Date => plain("date"),
         N::Time { unit } | N::Timestamp { unit, .. } => {
@@ -880,7 +881,11 @@ mod tests {
     #[test]
     fn hyperloglog_and_tdigest_retain_their_names_and_signatures_at_every_depth() {
         use RenderType as N;
-        for (render, name) in [(N::HyperLogLog, "HyperLogLog"), (N::TDigest, "tdigest")] {
+        for (render, name) in [
+            (N::HyperLogLog, "HyperLogLog"),
+            (N::TDigest, "tdigest"),
+            (N::SetDigest, "SetDigest"),
+        ] {
             let types = vec![render.clone(), N::Binary, N::List(Box::new(field(render)))];
             let columns = columns(&schema(types, TrinoJsonFacts::default())).unwrap();
             let leaf = json!({"rawType": name, "arguments": []});

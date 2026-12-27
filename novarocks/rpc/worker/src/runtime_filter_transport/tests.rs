@@ -23,7 +23,7 @@ use novarocks_proto::filter::{
     RuntimeFilterEnvelopeResponse, RuntimeFilterRouteIdentity,
     runtime_filter_route_identity::Value,
 };
-use novarocks_worker::runtime_filter::domain::BackendAcceptStatus;
+use novarocks_worker_execution::runtime_filter::domain::BackendAcceptStatus;
 use novarocks_worker_execution::runtime_filter_sender::WorkerRuntimeFilterRetryPolicy;
 use std::future::Future;
 use std::sync::atomic::AtomicUsize;
@@ -94,12 +94,13 @@ impl WorkerRuntimeFilterEnvelopeUnaryClient for ScriptedClient {
 
 fn request() -> SinkRequest {
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-    use novarocks_worker::runtime_filter::domain::{
+    use novarocks_worker_execution::runtime_filter::domain::{
         BackendEnvelopeKind, BackendRouteEdgeId, BackendRouteEndpoint, BackendRoutePeer,
         BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge, BackendRoutingShard,
     };
     let fixture =
-        novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture::membership();
+        novarocks_worker_execution::runtime_filter::fixture::WorkerRuntimeFilterFixture::membership(
+        );
     let producer = fixture.producer_contract();
     let task = novarocks_cluster_types::UniqueId::new(18, 19);
     let source = BackendRouteRole::Producer(producer.binding_id());
@@ -372,7 +373,7 @@ fn full_completion_channel_stops(retry: bool) {
 #[test]
 fn scoped_sender_rejects_after_shutdown_and_waits_for_in_flight_rpc_drop() {
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery;
+    use novarocks_worker_execution::runtime_filter::participant::RuntimeFilterMemoryDelivery;
     use std::sync::mpsc as sync;
 
     struct PendingClient {

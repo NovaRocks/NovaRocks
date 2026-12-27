@@ -18,14 +18,44 @@
 //! Scripted Workers answer under a paused clock. Every expected row, instant
 //! and closure is written out by hand.
 
+#[path = "tests/ending.rs"]
 mod ending;
+#[path = "tests/reads.rs"]
 mod reads;
+#[path = "tests/retry.rs"]
 mod retry;
+#[path = "tests/snapshot.rs"]
 mod snapshot;
 
-use super::*;
+use futures::{FutureExt, future::BoxFuture};
+use novarocks_attempt::publication::{NodeFact, NodeInfo};
+use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+use novarocks_coordination::delivery::ComputationReadyToken;
+use novarocks_coordination::diagnostics::{
+    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead, TaskResultTransport,
+    collector::*,
+    profile::{
+        ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileDiagnosticSnapshot,
+        ProfileSplitDiagnostic, ProfileSplitDiagnosticMissing, ProfileTaskDiagnostic,
+    },
+    rollup::{RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable},
+};
+use novarocks_coordination_types::{CounterObservation, MonotonicClock};
+use novarocks_execution_types::{
+    FinalTaskInfo, FinalTaskInfoKey, NodeExecutionRef, OperationOutcome, QueryExecutionId,
+    TaskIdentity,
+};
+use novarocks_query::query_control::StatementDetailMissingReason;
+
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
+
 use crate::fixtures::statement::Details;
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
+use novarocks_coordination::diagnostics::TaskDetails;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant,
 };
@@ -208,7 +238,9 @@ impl Running {
             nodes: nodes.clone().into(),
             transport: workers.clone(),
             clock: Arc::new(PausedClock(origin)),
-            details: details.as_ref().map(|details| details.writer().clone()),
+            details: details
+                .as_ref()
+                .map(|details| Arc::new(details.writer().clone()) as Arc<dyn TaskDetails>),
             snapshot,
             rollup,
             split: split_source,
@@ -303,7 +335,9 @@ fn read(task: TaskIdentity) -> Reply<FinalTaskInfoRead> {
 
 fn node_read() -> Reply<FinalNodeExecutionInfoRead> {
     Ok(FinalNodeExecutionInfoRead::Available(
-        crate::fixtures::facts::fixture_runtime_filter_contribution(),
+        novarocks_coordinator_rpc::reads::terminal::contribution(
+            &crate::fixtures::facts::fixture_runtime_filter_contribution(),
+        ),
     ))
 }
 

@@ -19,12 +19,11 @@
 
 use super::*;
 use crate::worker_task_execution::tests::node_fixture::RpcNodePreparation;
+use crate::{PreparationWork, PreparedTask, TaskPreparer};
 use novarocks_execution_types::{root_lifetime::RootRetentionClose, root_result::RootReadOutcome};
 use novarocks_result_types::{FrozenRootOutput, RootOutputKind};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_worker::{
-    PreparationWork, PreparedTask, TaskIngressRetirement, TaskPreparer, TaskTerminalIntent,
-};
+use novarocks_worker::{TaskIngressRetirement, TaskTerminalIntent};
 use std::sync::mpsc;
 
 /// Run the test gate from the real compiler, after package decoding and
@@ -106,7 +105,7 @@ fn run_pair(query: i64, fail_second: bool) {
     let ports = tasks.map(RpcNodePreparation::new);
     let (entered, waiting) = mpsc::sync_channel(2);
     let mut release = Vec::new();
-    let wake = Arc::new(novarocks_worker::ThreadExitWake::default());
+    let wake = Arc::new(crate::ThreadExitWake::default());
     let mut joins = Vec::new();
     let started = Arc::new(Mutex::new(Vec::new()));
     for (i, task) in tasks.into_iter().enumerate() {

@@ -248,10 +248,10 @@ fn result_has_seven_typed_columns_and_a_last_summary_row() {
     .unwrap();
     let result = render_local(
         producer,
-        &TableStatisticsSummary {
+        &DisplayStatistics::Stored(TableStatisticsSummary {
             row_count: 3,
             columns: vec![value],
-        },
+        }),
     )
     .unwrap();
     assert_eq!(result.row_count(), 2);
@@ -352,5 +352,43 @@ fn all_null_without_ndv_preserves_unknown_distinct_count() {
             normalize(2, &column(kind, Some(2), Some(0), Some(8), None)).unwrap(),
             ColumnOutput::zero()
         );
+    }
+}
+
+#[test]
+fn projected_summary_preserves_unknowns_and_fractional_rows() {
+    use novarocks_sql::compiler::{SqlColumnEstimates, SqlOutputEstimates};
+    for count in [None, Some(0.75), Some(4.)] {
+        let display = DisplayStatistics::Projected(SqlOutputEstimates {
+            row_count: count,
+            columns: vec![
+                SqlColumnEstimates {
+                    name: "amount".into(),
+                    column_type: Kind::Integer,
+                    data_size: None,
+                    ndv: None,
+                    null_fraction: None,
+                    bounds: None,
+                },
+                SqlColumnEstimates {
+                    name: "id".into(),
+                    column_type: Kind::Integer,
+                    data_size: None,
+                    ndv: Some(1.),
+                    null_fraction: Some(0.),
+                    bounds: Some((2., 2.)),
+                },
+            ],
+        });
+        assert_eq!(display.row_count(), count);
+        let (name, masked) = display.column(0);
+        assert_eq!(name, "amount");
+        assert_eq!(
+            (masked.ndv, masked.nulls, masked.low, masked.high),
+            (None, None, None, None)
+        );
+        let (_, visible) = display.column(1);
+        assert_eq!(visible.low, Some((Kind::Integer, 2.)));
+        assert_eq!(visible.high, visible.low);
     }
 }

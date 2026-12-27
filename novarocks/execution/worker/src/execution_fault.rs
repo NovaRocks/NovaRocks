@@ -261,13 +261,24 @@ pub fn record_task_execution_failure(
     identity: TaskIdentity,
     scope: &RpcFaultClaim,
 ) -> novarocks_execution::runtime::task::ExecutionResult<()> {
-    scope.record_hit().map_err(|detail| {
-        novarocks_execution::runtime::task::ExecutionFailure::from_domain(
-            TaskExecutionFaultFailure::Evidence(
-                novarocks_execution_types::failure::BoundedDetail::truncating(&detail),
-            ),
-        )
-    })?;
+    record_execution_fault_hit(identity, scope).map_err(evidence_failure)
+}
+
+pub(crate) fn evidence_failure(
+    detail: novarocks_execution_types::failure::BoundedDetail,
+) -> novarocks_execution::runtime::task::ExecutionFailure {
+    novarocks_execution::runtime::task::ExecutionFailure::from_domain(
+        TaskExecutionFaultFailure::Evidence(detail),
+    )
+}
+
+pub fn record_execution_fault_hit(
+    identity: TaskIdentity,
+    scope: &RpcFaultClaim,
+) -> Result<(), novarocks_execution_types::failure::BoundedDetail> {
+    scope
+        .record_hit()
+        .map_err(|detail| novarocks_execution_types::failure::BoundedDetail::truncating(&detail))?;
     let execution = identity.query_execution_id();
     eprintln!(
         "{} execution_id={}:{}:{} stage={} task={} backend_index={} token={}",
@@ -431,7 +442,7 @@ pub fn hold_task_preparation(
 pub(crate) fn connector_reader_close_hold(
     controls: std::sync::Arc<RpcTestControls>,
     identity: TaskIdentity,
-) -> novarocks_worker::connector_scan_source::ReaderCloseHold {
+) -> crate::connector_scan_source::ReaderCloseHold {
     std::sync::Arc::new(move |plan_node, split_sequence| {
         let controls = std::sync::Arc::clone(&controls);
         Box::pin(async move {

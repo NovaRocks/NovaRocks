@@ -114,6 +114,10 @@ impl NodeExecutionCore {
             .filter(|(_, record)| !record.published.is_terminal())
             .map(|(&task, record)| (task, record.installed))
             .collect();
+        effects.push(Effect::AssignDeliverySource {
+            source: proposal.source.ok_or(CoreError::IllegalFact)?,
+            tasks: live.iter().map(|(task, _)| *task).collect(),
+        });
         if live.is_empty() {
             return self.abort(effects);
         }

@@ -377,6 +377,11 @@ mod tests;
 pub(super) fn published_state_for_test(
     applied: bool,
 ) -> Option<StatementExternalEffectDisposition> {
+    published_state_step(applied).effect()
+}
+
+#[cfg(test)]
+fn published_state_step(applied: bool) -> AggregatePhase {
     use super::publication_migration_tests::{
         publication_after_actual_call, published_outcome, skipped_publication_outcome,
     };
@@ -397,5 +402,5 @@ pub(super) fn published_state_for_test(
     state.publication = Some(publication);
     state.phase = Phase::PrepareResult(snapshot);
     assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
-    state.effect()
+    state
 }

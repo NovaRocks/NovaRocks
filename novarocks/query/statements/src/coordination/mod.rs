@@ -15,45 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod backend_active_custody;
-mod clock;
-mod execution_task;
-mod original_exit;
-mod placement;
-mod root_relay;
-mod runtime_registry;
-mod schedule;
+mod feedback;
+
+mod placement_dispatch;
+mod streamed_cut;
 mod supervisor;
 
-pub(crate) use backend_active_custody::*;
-pub use clock::ProcessMonotonicClock;
-pub use original_exit::{
-    LocalExecutionDisposition, LogicalActorExitPhase, LogicalExecutionExitObserver,
-    LogicalExecutionExitReceipt, LogicalExecutionExitView, LogicalOwnerFailureObservation,
-    RemoteExecutionDisposition,
+pub use novarocks_coordination::execution::runtime_registry::*;
+pub use novarocks_coordination::execution::{
+    LocalExecutionDisposition, LogicalActorExitPhase, LogicalExecutionExitView,
+    LogicalOwnerFailureObservation, ProcessMonotonicClock, RemoteExecutionDisposition, executor,
 };
-pub use root_relay::*;
-pub use runtime_registry::*;
-pub use schedule::*;
+pub use novarocks_coordination::execution::{
+    LogicalExecutionExitObserver, LogicalExecutionExitReceipt,
+};
+pub(crate) use streamed_cut::StatementProducerCut;
 pub use supervisor::*;
 
-/// Enforces a process owner's explicit-shutdown invariant from its `Drop`.
-///
-/// A process owner that reaches its destructor without an explicit shutdown
-/// has leaked the runtime it owns, and that is a defect worth failing on. The
-/// invariant is deliberately not enforced while the thread is already
-/// unwinding. A panic raised from a destructor during unwinding is not a
-/// second reported failure: Rust turns it into a non-unwinding panic and
-/// aborts the process, which in a test binary destroys every other test's
-/// result and buries the original panic that is the real diagnosis. An owner
-/// abandoned by an unwind was never given the chance to shut down, so the leak
-/// this would report is a consequence of that panic rather than independent
-/// evidence of a leak.
-pub(crate) fn assert_shutdown_complete(shutdown_complete: bool, owner: &str) {
-    assert!(
-        shutdown_complete || std::thread::panicking(),
-        "{owner} dropped without explicit shutdown"
-    );
-}
+use novarocks_coordination::execution::assert_shutdown_complete;
 
-pub mod executor;
+#[cfg(test)]
+mod client_failure_tests;
+#[cfg(test)]
+mod memory_tests;

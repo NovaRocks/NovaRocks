@@ -27,11 +27,11 @@ use crate::{FieldPath, ProtocolError};
 use bytes::Bytes;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::exchange_flow::ExchangeStreamIdentity;
-use novarocks_execution_types::failure::FailureFact;
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeBatchRange, ExchangeEnd,
     ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
+use novarocks_execution_types::failure::FailureFact;
 use novarocks_proto::novarocks as wire;
 use prost::Message;
 

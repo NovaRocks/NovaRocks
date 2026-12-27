@@ -1812,8 +1812,16 @@ fn derive_node_output_properties_from(
                     Distribution::Unconstrained
                 }
             };
-            output_distribution =
-                crate::retain_join_distribution_keys(output_distribution, &node.output.columns);
+            let Some(checked) =
+                crate::checked_join_output_distribution(fragment, node, output_distribution)
+            else {
+                errors.push(ValidationError::new(
+                    path,
+                    "hash join output key replacement is not justified by the bound comparisons",
+                ));
+                return Ok(None);
+            };
+            output_distribution = checked;
             if output_distribution == Distribution::Broadcast
                 && (inputs
                     .iter()

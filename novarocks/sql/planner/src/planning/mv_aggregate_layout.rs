@@ -239,7 +239,7 @@ pub fn build_sql_mv_aggregate_physical_layout(
             physical_columns.push(physical_column(
                 column.name.clone(),
                 sql_type,
-                column.value_type.nullable(),
+                true,
                 true,
                 false,
             ));

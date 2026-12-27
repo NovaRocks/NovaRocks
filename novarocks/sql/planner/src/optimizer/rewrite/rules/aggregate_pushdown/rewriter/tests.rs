@@ -119,6 +119,7 @@ fn join_opt(
     });
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: cond_id,

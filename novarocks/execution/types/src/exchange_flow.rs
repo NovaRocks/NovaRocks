@@ -23,7 +23,7 @@ use std::fmt;
 
 // Existing stream consumers use the same nonzero ordered-unit domain and
 // source-authored close disposition as the receiver receipt kernel.
-pub use crate::ordered_retained_stream::exchange::{
+pub use crate::exchange_stream::{
     ExchangeUnitCloseDisposition as ExchangeCloseDisposition,
     ExchangeUnitSequence as ExchangeFrameSequence,
 };
@@ -97,7 +97,7 @@ pub struct ExchangeStreamClose {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ordered_retained_stream::exchange::ExchangeReceiptError;
+    use crate::exchange_stream::ExchangeReceiptError;
 
     #[test]
     fn sequence_exhaustion_and_zero_input_are_not_wrapped() {

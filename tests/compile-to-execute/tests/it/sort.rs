@@ -229,14 +229,19 @@ fn system_relation_list_project_representation_keeps_declared_binding_through_so
             owner.as_ref(),
         )
         .unwrap();
-        assert_sorted_list_output(std::slice::from_ref(&actual), &declared, false);
+        assert_sorted_list_output(std::slice::from_ref(&actual), &declared, false, true);
         // Exercise the production final author, not just the constructor probe.
         let actual = run_name_sort(&chunks, factory.clone());
-        assert_sorted_list_output(&actual, &declared, false);
+        assert_sorted_list_output(&actual, &declared, false, false);
     }
 }
 
-fn assert_sorted_list_output(chunks: &[Chunk], declared: &ChunkSchemaRef, nullable_row: bool) {
+fn assert_sorted_list_output(
+    chunks: &[Chunk],
+    declared: &ChunkSchemaRef,
+    nullable_row: bool,
+    wide: bool,
+) {
     assert_sorted_rows(chunks, nullable_row);
     for actual in chunks {
         assert_eq!(
@@ -245,7 +250,7 @@ fn assert_sorted_list_output(chunks: &[Chunk], declared: &ChunkSchemaRef, nullab
         );
         assert_eq!(
             actual.record_batch().column(1).data_type(),
-            &DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)))
+            &DataType::List(Arc::new(Field::new("item", DataType::Utf8, wide)))
         );
     }
 }
@@ -300,7 +305,7 @@ fn sort_preserves_masked_child_nulls_and_rejects_live_required_nulls() {
             );
             assert_eq!(actual.record_batch().column(1).null_count(), 1);
             let sorted = run_name_sort(std::slice::from_ref(&input), factory.clone());
-            assert_sorted_list_output(&sorted, &declared, true);
+            assert_sorted_list_output(&sorted, &declared, true, false);
             assert_eq!(
                 sorted
                     .iter()
@@ -329,4 +334,38 @@ fn sort_preserves_masked_child_nulls_and_rejects_live_required_nulls() {
             }
         }
     }
+}
+
+#[test]
+fn alternating_list_carriers_produce_one_declared_page() {
+    let (source, exchanged, factory) = exchanged_source("interleaved list carriers");
+    let declared = source.chunk_schema_ref();
+    assert_ne!(
+        source.columns()[1].data_type(),
+        exchanged.columns()[1].data_type()
+    );
+    let output = run_name_sort(&[source, exchanged], factory);
+    assert_eq!(output.len(), 1);
+    let page = &output[0];
+    assert_eq!(
+        page.columns()[1].data_type(),
+        declared.slots()[1].data_type()
+    );
+    assert_eq!(
+        page.chunk_schema().slots()[1].typed_binding(),
+        declared.slots()[1].typed_binding()
+    );
+    let names = page.columns()[0]
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(
+        names.iter().collect::<Vec<_>>(),
+        [
+            Some("state_interval"),
+            Some("state_interval"),
+            Some("state_manual"),
+            Some("state_manual")
+        ]
+    );
 }

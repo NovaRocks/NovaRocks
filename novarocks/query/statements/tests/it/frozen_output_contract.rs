@@ -164,7 +164,7 @@ fn numeric_unary_public_transport_same_original_source_and_all_consumers() {
                 .fields()
                 .iter()
                 .map(|field| {
-                    novarocks_query::api::ResultField::new(
+                    novarocks_coordination::delivery::ResultField::new(
                         field.name(),
                         field.value_type().with_nullable(true).unwrap(),
                     )

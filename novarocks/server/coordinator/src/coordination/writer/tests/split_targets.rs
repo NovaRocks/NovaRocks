@@ -24,15 +24,15 @@ use crate::{
     rpc::task_transport::tests::Loopback,
     task_execution::{
         clock::ManualClock,
-        closing::ClosingRoster,
-        send::{
-            PreparedSendBatch, SendPayloads,
-            report::{SendReport, SendState},
-            tests::{bind, env, roster, shutdown},
-        },
+        send::tests::{bind, env, roster, shutdown},
     },
 };
 use novarocks_attempt::effect::DispatchBatch;
+use novarocks_coordination::closing::ClosingRoster;
+use novarocks_coordination::send::PreparedSendBatch;
+use novarocks_coordination::send::SendPayloads;
+use novarocks_coordination::send::report::SendReport;
+use novarocks_coordination::send::report::SendState;
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::{PlanNodeId, SplitProgress};
 use novarocks_proto::novarocks as proto;

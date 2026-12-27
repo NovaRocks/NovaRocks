@@ -398,6 +398,20 @@ fn bind_filtered(
     consumers: &[FilterConsumerAtExpr],
     layout: &StaticLayout,
 ) -> Result<Arc<dyn ScanSource>, CompiledScanBindingError> {
+    let scan_sources = novarocks_worker::TaskScanSourceIssuer::for_test(
+        runtime.execution_id(),
+        runtime.queues().key().task_key(),
+    );
+    bind_with_issuer(runtime, recipe, consumers, layout, scan_sources)
+}
+
+fn bind_with_issuer(
+    runtime: &ConnectorScanRuntime,
+    recipe: &ConnectorReadProgramRecipe,
+    consumers: &[FilterConsumerAtExpr],
+    layout: &StaticLayout,
+    scan_sources: novarocks_worker::TaskScanSourceIssuer,
+) -> Result<Arc<dyn ScanSource>, CompiledScanBindingError> {
     let options = QueryOptions::default();
     bind_compiled_scan(
         SCAN_NODE,
@@ -413,10 +427,7 @@ fn bind_filtered(
             #[cfg(novarocks_dev_controls)]
             reader_close_hold: None,
             runtime,
-            scan_sources: novarocks_worker::TaskScanSourceIssuer::for_test(
-                runtime.execution_id(),
-                runtime.queues().key().task_key(),
-            ),
+            scan_sources: crate::scan_sources::ScanSources::new(scan_sources),
             query_options: &options,
             stop: StopSource::new().view(),
             physical_input_bytes: Default::default(),
@@ -572,7 +583,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         .expect_err("the scan node is registered once");
     assert_eq!(
         duplicate,
-        novarocks_worker::read_attempt::ReadExecutionRegistrationError::Duplicate {
+        crate::read_attempt::ReadExecutionRegistrationError::Duplicate {
             plan_node_id: SCAN_NODE
         }
     );
@@ -581,9 +592,16 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
     assert_eq!(
         novarocks_execution_types::failure::FailureProjection::failure_fact(&early),
         novarocks_execution_types::failure::FailureProjection::failure_fact(
-            &novarocks_worker::ConnectorResourceBindingError::BeforeAdmission
+            &crate::ConnectorResourceBindingError::BeforeAdmission
         )
     );
+    install_task_memory(&runtime);
+    source
+        .bind()
+        .expect("a split-driven scan binds to its installed input");
+}
+
+fn install_task_memory(runtime: &ConnectorScanRuntime) {
     let manager = novarocks_memory::LocalMemoryManager::for_worker(8192, 0, 4096).unwrap();
     let execution = runtime.execution_id();
     let id = execution.query_id();
@@ -607,9 +625,55 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
     runtime
         .install_connector_resource_binding(&binding)
         .expect("admission installs the Task memory scope");
-    source
-        .bind()
-        .expect("a split-driven scan binds to its installed input");
+}
+
+#[test]
+fn a_scan_issuer_from_another_task_cannot_register_a_read_or_open_its_provider() {
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::failure::FailureProjection;
+    use std::sync::atomic::Ordering;
+
+    let fixture = test_support::connector_scan_runtime();
+    let probe = Arc::new(test_support::PendingReadProbe::default());
+    let read = test_support::installed_pending_read_execution(Arc::clone(&probe));
+    let runtime = ConnectorScanRuntime::new(
+        fixture.execution_id(),
+        Arc::new(move |catalog| {
+            assert_eq!(catalog, read.binding().catalog_handle());
+            Ok(read.clone())
+        }),
+        Arc::new(|_| panic!("a scan must not resolve a writer")),
+        fixture.queues(),
+        fixture.session(),
+        fixture.runtime_filter(),
+        Arc::default(),
+        fixture.storage_resolver(),
+        fixture.stream_host().clone(),
+    );
+    install_task_memory(&runtime);
+    let recipe = recipe(&frozen_read("fixture", TupleDomain::all(), vec![]));
+    let layout = layout();
+    let task = runtime.queues().key().task_key();
+    let other = novarocks_worker::TaskScanSourceIssuer::for_test(
+        runtime.execution_id(),
+        UniqueId::new(task.high(), task.low() ^ 1),
+    );
+    let error = bind_with_issuer(&runtime, &recipe, &[], &layout, other)
+        .err()
+        .expect("the issuer belongs to another Task on the same attempt");
+    assert_eq!(error.scan_node(), Some(SCAN_NODE));
+    assert_eq!(
+        error.failure_fact(),
+        ScanBindingContractFailure::WrongTask.failure_fact()
+    );
+    assert!(probe.identity.lock().unwrap().is_none());
+    assert_eq!(probe.opens.load(Ordering::Acquire), 0);
+
+    // Registration is exclusive. Only the issuer changes on this second bind.
+    let source = bind(&runtime, &recipe, &layout)
+        .expect("the rejected Task left the scan node unregistered");
+    source.bind().expect("the owning Task opens its provider");
+    assert!(probe.identity.lock().unwrap().is_some());
 }
 
 #[test]
@@ -1153,7 +1217,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
 // another fake registry. Refusal must preserve the first exact capability.
 #[test]
 fn duplicate_read_registration_keeps_the_original_capability() {
-    use novarocks_worker::read_attempt::{ReadExecutionRegistrationError, TaskReadBindingRegistry};
+    use crate::read_attempt::{ReadExecutionRegistrationError, TaskReadBindingRegistry};
     let context = TaskReadBindingRegistry::new();
     let first = test_support::installed_read_execution();
     let original = first.page_source_provider_factory();

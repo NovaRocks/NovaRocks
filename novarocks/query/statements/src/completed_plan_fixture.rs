@@ -27,18 +27,7 @@ use std::sync::Arc;
 
 use crate::cancellation::deadlines::{StatementContext, StatementService};
 use crate::test_support::AdmittedQuery;
-use arrow::datatypes::DataType;
-use novarocks_connector_types::{
-    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
-    ConnectorReadRelationPayload,
-};
-use novarocks_physical_plan::{
-    ConnectorColumnReference, ConnectorReadOccurrenceId, ConnectorReadReference, Distribution,
-    ExactInputVersion, FragmentBuilder, FragmentId, FragmentSink, MetadataRelation,
-    MetadataRelationKind, NodeKind, PhysicalProperties, PipelineDopDomain, PlanBuilder,
-    PlanVersionId, Relation, RelationField, RowMultiplicity, ValueOrigin, ValueType,
-};
+use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
@@ -106,115 +95,13 @@ pub(crate) fn plan_observed(sql: &str, observer: Arc<SqlRuleStatisticsObserver>)
 
 /// A validated internal program with no client rows or connector reads.
 pub(crate) fn completed_noop_plan(version: [u8; 16]) -> CompletedPlanWithAccess<()> {
-    let mut fragment = FragmentBuilder::new(FragmentId::new(0));
-    let root = fragment.reserve_node_id().expect("node id");
-    fragment
-        .add_values(root, Box::default(), Box::default())
-        .expect("empty values");
-    let fragment = fragment
-        .finish_definition(
-            root,
-            FragmentSink::Noop,
-            PipelineDopDomain {
-                min: 1,
-                max: 1,
-                requires_power_of_two: true,
-            },
-            novarocks_physical_plan::StagePlacementPolicy::Singleton,
-        )
-        .expect("no-op fragment");
-    let mut builder = PlanBuilder::new(PlanVersionId::try_new(version).expect("plan version"));
-    builder.add_fragment(fragment).expect("one fragment");
     let candidate = CompletedPhysicalPlanCandidate::for_program(
-        builder.finish().expect("plan"),
+        novarocks_coordination::execution::test_plan::noop(version),
         &novarocks_sql::compiler::SqlCompileControl::unbounded(),
     )
     .expect("validated program");
     CompletedPlanWithAccess::try_pair(candidate, FinalPlanRuntimeAccess::default())
         .expect("no connector reads")
-}
-
-/// A validated scan candidate for scan-work cover tests.
-pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPlanCandidate {
-    let connector_name = ConnectorName::parse("iceberg").expect("connector name");
-    let catalog_name = CatalogName::parse("fixture").expect("catalog name");
-    let catalog = CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([3; 32]));
-    let binding = ConnectorReadBinding::new(catalog.clone(), connector_name.clone());
-    let encoded = |category, byte| {
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(connector_name.clone(), catalog.clone(), category),
-            vec![byte].into(),
-        )
-    };
-    let field = ConnectorColumnReference {
-        column_payload: encoded(ConnectorCodecCategory::ReadColumn, 33),
-    };
-    let properties = PhysicalProperties {
-        distribution: Distribution::Unconstrained,
-        row_multiplicity: RowMultiplicity::SingleCopy,
-        ordering: Box::default(),
-    };
-    let relation = Relation::Metadata(MetadataRelation {
-        kind: MetadataRelationKind::try_new("iceberg.manifest.entries").expect("relation kind"),
-        read: ConnectorReadReference {
-            binding,
-            input_version: ExactInputVersion::try_new(vec![9]).expect("input version"),
-            relation: ConnectorReadRelationPayload::new(
-                ConnectorReadRelationKind::SystemTable,
-                encoded(ConnectorCodecCategory::ReadTable, 1),
-                encoded(ConnectorCodecCategory::ReadView, 2),
-            ),
-        },
-        selection_digest: [8; 32],
-        schema: Box::from([RelationField {
-            column: field.clone(),
-            ty: ValueType::new(DataType::Int64, false),
-        }]),
-        provided_properties: properties,
-        coverage_evidence: Box::from([4]),
-    });
-    let mut fragment = FragmentBuilder::new(FragmentId::new(1));
-    let root = fragment.reserve_node_id().expect("scan node id");
-    let value = fragment
-        .add_value(
-            ValueType::new(DataType::Int64, false),
-            ValueOrigin::ConnectorField {
-                scan_node: root,
-                field: field.clone(),
-            },
-        )
-        .expect("scan output");
-    fragment
-        .add_scan(
-            root,
-            NodeKind::Scan {
-                occurrence: ConnectorReadOccurrenceId::new(0),
-                relation: Box::new(relation),
-                connector_outputs: Box::from([(field, value)]),
-                residuals: Box::default(),
-            },
-            Box::from([value]),
-        )
-        .expect("scan node");
-    let fragment = fragment
-        .finish_definition(
-            root,
-            FragmentSink::Noop,
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
-            },
-            novarocks_physical_plan::StagePlacementPolicy::Singleton,
-        )
-        .expect("scan fragment");
-    let mut builder = PlanBuilder::new(PlanVersionId::try_new(version).expect("plan version"));
-    builder.add_fragment(fragment).expect("one fragment");
-    CompletedPhysicalPlanCandidate::for_program(
-        builder.finish().expect("scan plan"),
-        &novarocks_sql::compiler::SqlCompileControl::unbounded(),
-    )
-    .expect("validated scan candidate")
 }
 
 fn query_scope() -> (AdmittedQuery, StatementContext) {

@@ -3173,7 +3173,7 @@ impl DataStreamSinkOperator {
         let mut retained = ExchangeRetainedPayload::new(payload);
         if !retained.charge_send_buffer(&self.send_buffer) {
             return Err(crate::runtime::task::ExecutionFailure::from_domain(
-                novarocks_execution_types::ordered_retained_stream::StreamError::MetadataArithmetic,
+                novarocks_execution_types::stream::StreamError::MetadataArithmetic,
             ));
         }
         Ok(EncodedBatch::Ready(PendingPayload {

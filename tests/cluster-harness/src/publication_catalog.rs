@@ -2448,16 +2448,9 @@ fn aggregate_publication_observation(
     refresh_state: &str,
 ) -> Option<AggregatePublicationObservation> {
     let (binding, payload) = bound_record_payload(frame)?;
-    let mut bytes = [0_u8; 33];
-    if payload.len() != 44 {
-        return None;
-    }
-    let mut written = 0;
-    if !visit_base64url(payload, |byte| {
-        bytes[written] = byte;
-        written += 1;
-    })? || written != bytes.len()
-    {
+    // P includes a variable-length policy section after the row count.
+    let mut bytes = Vec::with_capacity(payload.len());
+    if !visit_base64url(payload, |byte| bytes.push(byte))? {
         return None;
     }
     let publication = compact_publication(&bytes, true).ok()?;
@@ -3110,7 +3103,7 @@ mod tests {
     #[test]
     fn aggregate_publication_trace_projects_the_compact_record_and_ordered_standard_sources() {
         let binding = "0".repeat(64);
-        let frame = format!("2.{binding}.BAMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAAC");
+        let frame = format!("2.{binding}.BgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACEAE");
         let refresh = r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[{"type":"table","catalog":"ice","namespace":["ns"],"name":"left","uuid":"00000001-0000-4000-8000-000000000000","snapshot-id":9,"ref":"main"},{"type":"table","catalog":"ice","namespace":["ns"],"name":"right","uuid":"00000002-0000-4000-8000-000000000000","snapshot-id":10,"ref":"main"}]}"#;
         let observed = aggregate_publication_observation(&frame, refresh).unwrap();
         assert_eq!(observed.binding, binding);
@@ -3130,7 +3123,7 @@ mod tests {
             reversed.ordered_inputs_sha256
         );
 
-        let nonaggregate = format!("2.{binding}.AwMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAg");
+        let nonaggregate = format!("2.{binding}.BQMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAhAB");
         assert!(aggregate_publication_observation(&nonaggregate, refresh).is_none());
         assert!(aggregate_publication_observation(&format!("{frame}="), refresh).is_none());
         assert!(aggregate_publication_observation(&frame, "{}").is_none());

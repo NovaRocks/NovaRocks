@@ -65,14 +65,15 @@ pub(super) fn retain_payload(
     let mut columns = funded_vec(work.owner, schema.slots().len())?;
     for (array, slot) in source.columns().iter().zip(schema.slots()) {
         check(work)?;
-        let dense = typed_gather::copy_payload_column(
+        let dense = crate::exec::operators::row_gather::copy_column(
             std::slice::from_ref(array),
             &choices,
             slot,
             work.owner,
             work.control,
+            typed_gather::gather_kernel,
         )
-        .map_err(typed_gather::JoinGatherError::into_execution)?;
+        .map_err(typed_gather::JoinGatherError::from)?;
         columns.push(dense);
     }
     compact_selected_views(

@@ -284,7 +284,7 @@ pub fn test_write_scan_runtime(
     execution_id: QueryExecutionId,
     task_key: UniqueId,
     execution: Arc<impl ConnectorWriteExecution + 'static>,
-) -> novarocks_worker::ConnectorScanRuntime {
+) -> crate::ConnectorScanRuntime {
     let binding = test_write_binding(execution);
     let expected = test_write_catalog_handle();
     let queues = novarocks_execution::connector::SplitQueueRegistry::new().open_attempt(
@@ -300,30 +300,26 @@ pub fn test_write_scan_runtime(
         std::time::SystemTime::UNIX_EPOCH,
     )
     .expect("session");
-    novarocks_worker::ConnectorScanRuntime::new(
+    crate::ConnectorScanRuntime::new(
         execution_id,
         Arc::new(|handle| {
-            Err(
-                novarocks_worker::CatalogExecutionAccessError::ReadUnavailable {
-                    catalog: handle.clone(),
-                },
-            )
+            Err(crate::CatalogExecutionAccessError::ReadUnavailable {
+                catalog: handle.clone(),
+            })
         }),
         Arc::new(move |handle| {
             if handle == &expected {
                 Ok(binding.clone())
             } else {
-                Err(
-                    novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                        catalog: handle.clone(),
-                    },
-                )
+                Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+                    catalog: handle.clone(),
+                })
             }
         }),
         queues,
         session,
         Arc::new(|| Ok(None)),
-        Arc::new(novarocks_worker::read_attempt::TaskReadBindingRegistry::new()),
+        Arc::new(crate::read_attempt::TaskReadBindingRegistry::new()),
         Arc::new(NoVendedStorage),
         crate::execution_test_support::test_scan_stream_host(),
     )

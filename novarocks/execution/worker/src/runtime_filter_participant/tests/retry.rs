@@ -18,9 +18,9 @@
 //! Observe the private participant transition independently of a successful
 //! RPC or a released waiter. Use the actual producer dedupe path for replay.
 use super::*;
+use crate::runtime_filter::domain::BackendAcceptStatus;
 use crate::test_controls::testkit::{Controlled, bind_statement, controlled, end_fixture};
 use novarocks_dev_controls::{QueryLifecycleFaultKind, rpc_binding::fault_binding_path};
-use novarocks_worker::runtime_filter::domain::BackendAcceptStatus;
 
 const KIND: QueryLifecycleFaultKind =
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous;

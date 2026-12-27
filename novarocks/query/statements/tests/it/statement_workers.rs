@@ -25,11 +25,11 @@ use std::{
 
 use futures::{FutureExt, poll};
 use novarocks_config_value::parse_duration;
+use novarocks_coordination::{
+    WorkerTopologyError, WorkerTopologyPort, WorkerTopologyService, WorkerTopologySnapshot,
+    WorkerTopologyValidationError,
+};
 use novarocks_query::{
-    api::{
-        WorkerTopologyError, WorkerTopologyPort, WorkerTopologyService, WorkerTopologySnapshot,
-        WorkerTopologyValidationError,
-    },
     cancellation::{QueryCancellationReason, QueryCancellationSource},
     session_error::{QueryServiceError, QueryServiceErrorKind},
     statement_workers::{

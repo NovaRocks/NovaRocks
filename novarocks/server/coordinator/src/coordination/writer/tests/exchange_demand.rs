@@ -22,10 +22,7 @@ use crate::{
     rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
     task_execution::{
         clock::ManualClock,
-        send::{
-            FrozenSendRequests, PreparedSendBatch, SendPayloads,
-            tests::{bind, env, roster, shutdown},
-        },
+        send::tests::{bind, env, roster, shutdown},
         tests::start,
     },
 };
@@ -34,6 +31,9 @@ use novarocks_attempt::{
     effect::{DispatchBatch, EffectBody},
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, OperationSize, PayloadRef},
 };
+use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::send::PreparedSendBatch;
+use novarocks_coordination::send::SendPayloads;
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionRef, StageId, TaskDomainUpdate,

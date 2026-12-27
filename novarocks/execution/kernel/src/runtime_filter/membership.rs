@@ -425,7 +425,7 @@ enum State {
 /// The Driver passes this owned domain to its Task. Each merge consumes the
 /// incoming domain, so an accepted partition can never be mistaken for an
 /// empty input simply because its keys are being merged outside the lock.
-// Design: ADR-0417 (docs/adr/ADR-0417-collect-join-membership-by-task.md)
+// Design: ADR-0421 (docs/adr/ADR-0421-collect-join-membership-by-task.md)
 #[derive(Debug)]
 pub struct MembershipCollector {
     schema: RuntimeFilterMembershipSchema,

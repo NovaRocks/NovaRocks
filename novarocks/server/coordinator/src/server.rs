@@ -47,7 +47,7 @@ use crate::{
         CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorCatalogRoleRuntime,
         CoordinatorExecutionConfig,
     },
-    topology::{ClusterWorkerOpenConfig, CoordinatorNodeIdentity},
+    topology::CoordinatorNodeIdentity,
 };
 
 #[cfg(test)]
@@ -61,7 +61,7 @@ type ShutdownSignal = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct CoordinatorApplicationOpenConfig {
     pub coordination: novarocks_coordination_runtime::CoordinationExecutor,
     pub execution: CoordinatorExecutionConfig,
-    pub backend_open: ClusterWorkerOpenConfig,
+    pub backend_open: novarocks_coordination::topology::ClusterWorkerOpenConfig,
     /// The FE generation host shared by query compilation and HTTP authorization.
     pub connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     /// Server-owned deployment trust capability. It is mandatory for every
@@ -134,7 +134,7 @@ struct CoordinatorRoleProducts {
     logical_execution_launcher:
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
     mv_execution_services: crate::query::mv_action::MvExecutionServices,
-    topology: novarocks_query::api::WorkerTopologyService,
+    topology: novarocks_coordination::WorkerTopologyService,
     role: novarocks_cluster_types::ClusterRole,
     view_service: Arc<dyn novarocks_query::view::ViewService>,
     system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
@@ -372,23 +372,24 @@ async fn build_coordinator_role_products(
 
     let statistics_connector_control = Arc::clone(&connector_control)
         as Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>;
+    let statistics_completion = crate::query_execution::completion_facts::CompletionFactOwners::new(
+        apply_operations_bytes,
+        catalog_service.clone(),
+        Some(catalog_application.clone()),
+        connector_control_host.clone(),
+        unified_statistics.clone(),
+        mv_rewrite_index.clone(),
+        mv_storage_observation.clone(),
+        host.dispatch_executor(),
+        host.connector_blocking_io_supervisor(),
+        view_service.clone(),
+        system_relations.clone(),
+        host.required_constant_interpreter(),
+    );
     let statistics_statement_executor = core_capabilities::statistics_attempt_executor(
         core_capabilities::StatisticsAttemptExecutorPorts::new(
             logical_execution_launcher.clone(),
-            crate::query_execution::completion_facts::CompletionFactOwners::new(
-                apply_operations_bytes,
-                catalog_service.clone(),
-                Some(catalog_application.clone()),
-                connector_control_host.clone(),
-                unified_statistics.clone(),
-                mv_rewrite_index.clone(),
-                mv_storage_observation.clone(),
-                host.dispatch_executor(),
-                host.connector_blocking_io_supervisor(),
-                view_service.clone(),
-                system_relations.clone(),
-                host.required_constant_interpreter(),
-            ),
+            statistics_completion.clone(),
             (
                 host.connector_blocking_io_supervisor(),
                 host.write_data_runtime(),
@@ -411,6 +412,14 @@ async fn build_coordinator_role_products(
         host.connector_blocking_io_supervisor(),
         Handle::current(),
         view_service.clone(),
+    )
+    .with_planning(
+        statistics_completion
+            .with_mv_view_functions(function_catalog.clone(), host.constant_policy()),
+        host.dispatch_executor(),
+        function_catalog.clone(),
+        host.required_constant_interpreter(),
+        host.constant_policy(),
     );
     let statistics_application = Arc::new(
         crate::statistics::service::CoordinatorStatisticsApplicationPort::new(
@@ -1552,7 +1561,8 @@ pub(crate) use tests::{
 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use novarocks_coordination::topology::ClusterWorkerOpenConfig;
     mod reconciliation;
     use novarocks_query::api::ExecutionFailurePresentation;
     use std::sync::{Arc, Mutex};
@@ -1570,12 +1580,9 @@ mod tests {
         shutdown_coordinator_application_to_convergence,
         shutdown_coordinator_role_products_to_convergence,
     };
-    use crate::{
-        application::{
-            CoordinatorApplicationError, CoordinatorApplicationErrorKind,
-            CoordinatorApplicationHost, CoordinatorExecutionConfig,
-        },
-        topology::ClusterWorkerOpenConfig,
+    use crate::application::{
+        CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
+        CoordinatorExecutionConfig,
     };
     use novarocks_catalog::{CatalogAdmission, CatalogDesiredStateSourceInput};
     use novarocks_node_management::role_stop::role_stop_channel;
@@ -2656,7 +2663,7 @@ mod tests {
         drop(host);
     }
 
-    async fn open_serving_test_host() -> CoordinatorApplicationHost {
+    pub(crate) async fn open_serving_test_host() -> CoordinatorApplicationHost {
         let mut receiving = None;
         CoordinatorApplicationHost::open_with_role_factories(
             &mut receiving,

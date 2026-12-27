@@ -54,10 +54,10 @@ PLAN FRAGMENT 2
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 8
+    EXCHANGE ID: 9
     PARTITION: RANDOM
   STREAM DATA SINK
-    EXCHANGE ID: 12
+    EXCHANGE ID: 14
     PARTITION: RANDOM
 3:PROJECT [k, v, payload]
     Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
@@ -79,12 +79,14 @@ PLAN FRAGMENT 3
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   6:HASH JOIN (BROADCAST, INNER, eq: [k = k])
       Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    7:FILTER
+    7:PROJECT [k, payload]
         Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      predicate: k IS NOT NULL
-      8:RANDOM EXCHANGE
-          Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
-    9:BROADCAST EXCHANGE
+      8:FILTER
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        predicate: k IS NOT NULL
+        9:RANDOM EXCHANGE
+            Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    10:BROADCAST EXCHANGE
         Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
@@ -92,16 +94,18 @@ PLAN FRAGMENT 4
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: RANDOM
   STREAM DATA SINK
-    EXCHANGE ID: 9
+    EXCHANGE ID: 10
     PARTITION: BROADCAST
-10:FILTER
+11:PROJECT [k]
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  predicate: k IS NOT NULL
-  11:FILTER
+  12:FILTER
       Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    predicate: 20 <= v
-    12:RANDOM EXCHANGE
-        Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    predicate: k IS NOT NULL
+    13:FILTER
+        Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      predicate: 20 <= v
+      14:RANDOM EXCHANGE
+          Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
 
 -- query 11
 -- types	varchar

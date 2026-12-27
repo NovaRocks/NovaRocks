@@ -130,8 +130,8 @@ cargo tree -p <crate> -e normal --locked --prefix none | grep '^novarocks' | sor
 接缝两侧之间如果有生产依赖，上游本来就在下游的闭包内，不会走到这一步。
 
 替换检验指向留在 owner、而这份输入在允许范围内造不出来时，看 owner 真正消费的是什么，改用它的替身。例如 Worker 的
-[执行作业测试](../../../../../novarocks/worker/src/coordination/execution_job/tests.rs)中，
-`Host` 实现了 Worker 消费的 `TaskPreparer`。测试可让准备暂停，在发出停止信号后再放行，检查作业是否跳过启动并清理接收端。
+[执行作业测试](../../../../../novarocks/execution/worker/src/task_job/tests.rs)中，
+`Host` 实现了执行作业消费的 `TaskPreparer`。测试可让准备暂停，在发出停止信号后再放行，检查作业是否跳过启动并清理接收端。
 替身保不住要断言的性质时，这条规则在真实代码上不可执行：
 被改到的存量测试暂时保留现有依赖并在迁移记录里写明，按 ADR-0229 的再评估条件提出，不另起新的越界依赖。
 

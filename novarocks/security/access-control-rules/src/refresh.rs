@@ -318,6 +318,39 @@ impl SystemAccessControl for FilePolicy {
 
 #[async_trait]
 impl ConnectorAccessControl for FilePolicy {
+    async fn get_row_filters(
+        &self,
+        subject: &AccessSubject,
+        catalog: &str,
+        table: &TableName,
+    ) -> AccessResult<Vec<PolicyExpression>> {
+        let rules = self.current().await?;
+        Ok(rules
+            .policies(subject, catalog, table)?
+            .and_then(|grants| grants.filter.clone())
+            .into_iter()
+            .collect())
+    }
+
+    async fn get_column_masks(
+        &self,
+        subject: &AccessSubject,
+        catalog: &str,
+        table: &TableName,
+        columns: &Names,
+    ) -> Result<ColumnMasks, ColumnMaskError> {
+        let rules = self.current().await?;
+        let Some(grants) = rules.policies(subject, catalog, table)? else {
+            return Ok(ColumnMasks::new());
+        };
+        Ok(grants
+            .masks
+            .iter()
+            .filter(|(name, _)| columns.contains(*name))
+            .map(|(name, mask)| (name.clone(), mask.clone()))
+            .collect())
+    }
+
     async fn check_catalog(
         &self,
         subject: &AccessSubject,

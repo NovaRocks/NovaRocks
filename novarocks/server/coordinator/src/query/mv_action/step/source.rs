@@ -228,8 +228,9 @@ impl StepSource {
             runtime: runtime.clone(),
             wake: wake.clone(),
         };
-        let gate =
-            MvRefreshPreparationIo::new(services, original).with_activity(input.activity.clone());
+        let gate = MvRefreshPreparationIo::new(services, original)
+            .with_statement_time(execution.sql_semantics().statement_time())
+            .with_activity(input.activity.clone());
         #[cfg(novarocks_dev_controls)]
         let gate =
             gate.with_source_window_control(input.services.controls.clone(), target.clone())?;

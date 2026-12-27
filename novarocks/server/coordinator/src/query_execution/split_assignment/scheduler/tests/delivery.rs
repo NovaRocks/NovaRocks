@@ -155,14 +155,17 @@ fn a_rejected_sequence_gap_is_reported_as_the_backend_stated_it() {
     bench.give(1, &[1, 2, 3].map(|id| (STANDARD, id)), true);
     assert!(bench.drive().unwrap());
     let error = bench.drive().unwrap_err();
-    assert_eq!(
-        error,
-        SplitAssignmentSchedulerError::Rejected {
-            target: target(0),
-            reason: "split_sequence_gap".into(),
-            detail: "expected 1, received 2".into(),
-        }
-    );
+    let SplitAssignmentSchedulerError::Rejected {
+        target: rejected,
+        reason,
+        detail,
+    } = error
+    else {
+        panic!("expected the original sequence gap refusal, got {error:?}");
+    };
+    assert_eq!(rejected, target(0));
+    assert_eq!(reason, "split_sequence_gap");
+    assert_eq!(detail, "expected 1, received 2");
     assert_eq!(bench.targets.sent(0).len(), 1);
     assert_eq!(bench.targets.received(1, 1), [2]);
 }

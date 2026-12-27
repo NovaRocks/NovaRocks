@@ -33,6 +33,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 }
 
 pub mod api;
+pub mod attempt_handoff;
 pub mod identity;
 
 /// Immutable request state captured exactly once at statement admission.
@@ -64,7 +65,7 @@ pub mod request_session;
 
 /// Query-session errors before protocol-specific encoding.
 pub mod session_error;
-pub mod statement_error;
+pub use novarocks_statement_context::statement_error;
 
 /// Session-local deadline and terminal-error interpretation.
 pub mod session_outcome;
@@ -74,7 +75,7 @@ pub mod session;
 pub mod session_effects;
 pub mod session_value;
 pub mod statement_kind;
-pub mod statement_usage;
+pub use novarocks_statement_context::statement_usage;
 
 /// Process-local serving admission whose transitions are driven by role composition.
 pub mod serving_admission;

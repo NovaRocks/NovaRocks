@@ -18,6 +18,7 @@
 //! Decode the original BE type namespaces under the preparation Work.
 
 use super::preparation_memory_control::WorkerPreparationMemoryControl;
+use crate::PreparationControlLoan;
 use novarocks_execution::runtime::preparation_memory::{
     PreparationMemoryRefusal, SynchronousPreparationFailure, materialize_preparation,
 };
@@ -28,7 +29,6 @@ use novarocks_plan_codec::{
         TypeCodecError,
     },
 };
-use novarocks_worker::PreparationControlLoan;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeMaterializationRefusal {

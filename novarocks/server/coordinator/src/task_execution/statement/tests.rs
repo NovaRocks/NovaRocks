@@ -66,7 +66,14 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
 #[test]
 fn absent_statement_writer_immediately_closes_the_counter_window() {
     let execution = start().activation.identity.execution();
-    assert_eq!(counter_window(execution, None).now_or_never(), Some(()));
+    assert_eq!(
+        counter_window(
+            execution,
+            None::<novarocks_query::query_control::StatementExecutionWriter>
+        )
+        .now_or_never(),
+        Some(())
+    );
 }
 
 #[test]

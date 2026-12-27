@@ -41,6 +41,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
+use crate::connector_scan_source::ConnectorScanSource;
+use crate::{ConnectorReadDescriptor, ConnectorScanRuntime};
 use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_connector_api::connector::read_stack::{
@@ -61,9 +64,6 @@ use novarocks_execution::runtime_filter::{
 };
 use novarocks_local_program::{FilterConsumerAtExpr, LocalProgram, ProgramNodeKind, StaticLayout};
 use novarocks_resource_api::stop::StopToken;
-use novarocks_worker::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
-use novarocks_worker::connector_scan_source::ConnectorScanSource;
-use novarocks_worker::{ConnectorReadDescriptor, ConnectorScanRuntime};
 
 use crate::compiled_runtime_filter::validate_scan_dynamic_filters;
 
@@ -77,8 +77,8 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) observation_controls:
         Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) reader_close_hold: Option<novarocks_worker::connector_scan_source::ReaderCloseHold>,
-    pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
+    pub(crate) reader_close_hold: Option<crate::connector_scan_source::ReaderCloseHold>,
+    pub(crate) scan_sources: crate::scan_sources::ScanSources,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
     pub(crate) stop: StopToken,

@@ -124,6 +124,7 @@ fn join_opt(
     });
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: jt,
             condition,
@@ -512,6 +513,7 @@ fn idempotent_when_not_null_already_in_scan_predicates() {
     .unwrap();
     let plan = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(cond_id),

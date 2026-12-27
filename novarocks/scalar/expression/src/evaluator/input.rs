@@ -65,6 +65,50 @@ pub enum EvaluationInput<'a> {
     Projected(ProjectedEvaluationInput<'a>),
 }
 
+/// An ordinary Project's bound child. Implementors must borrow the batch,
+/// storage and exact ordinal bindings from the same validated source.
+pub trait ProjectSource {
+    fn batch(&self) -> &RecordBatch;
+    fn storage(&self) -> &dyn InputSourceStorage;
+    fn binding(&self, ordinal: usize) -> &novarocks_scalar_types::TypedValueBinding;
+}
+
+/// Reuse structure only within this synchronous Project invocation.
+pub struct ProjectBatch<'a> {
+    pub(super) shared: EvaluationBatch<'a>,
+    pub(super) bound: Option<BoundProjectChild<'a>>,
+}
+
+pub(super) struct BoundProjectChild<'a> {
+    pub(super) source: &'a dyn ProjectSource,
+    pub(super) has_dictionary: std::cell::Cell<Option<bool>>,
+    pub(super) bindings_checked: std::cell::Cell<bool>,
+}
+
+impl<'a> ProjectBatch<'a> {
+    pub fn new(source: &'a dyn ProjectSource) -> Self {
+        Self {
+            shared: EvaluationBatch::new(EvaluationInput::Batch {
+                batch: source.batch(),
+                source: Some(source.storage()),
+            }),
+            bound: Some(BoundProjectChild {
+                source,
+                has_dictionary: std::cell::Cell::new(None),
+                bindings_checked: std::cell::Cell::new(false),
+            }),
+        }
+    }
+
+    /// Input without a direct typed child keeps full value validation.
+    pub fn independent(input: EvaluationInput<'a>) -> Self {
+        Self {
+            shared: EvaluationBatch::new(input),
+            bound: None,
+        }
+    }
+}
+
 /// A synchronous input for several compiled roots on the same actual batch.
 pub struct EvaluationBatch<'a> {
     pub(super) input: EvaluationInput<'a>,

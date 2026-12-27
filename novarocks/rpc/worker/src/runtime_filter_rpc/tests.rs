@@ -27,7 +27,7 @@ use novarocks_execution::runtime_filter::{
 };
 use novarocks_proto as proto;
 
-use novarocks_worker::runtime_filter::domain::{
+use novarocks_worker_execution::runtime_filter::domain::{
     BackendAcceptStatus as RuntimeFilterAcceptStatus,
     BackendEnvelopeKind as RuntimeFilterEnvelopeKind,
     BackendIngressResult as RuntimeFilterIngressResult, BackendParticipantIdentity,

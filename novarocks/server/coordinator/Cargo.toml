@@ -32,6 +32,7 @@ novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
 novarocks-arrow-batch-codec.workspace = true
 novarocks-resource-api.workspace = true
+novarocks-coordination.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
@@ -86,6 +87,8 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+loom.workspace = true
+novarocks-coordination = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true, features = ["v4"] }
 novarocks-access-control-rules.workspace = true
 novarocks-access-control-testkit.workspace = true
@@ -93,7 +96,6 @@ novarocks-plan-codec-testkit.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tonic = { workspace = true, features = ["transport"] }
 h2.workspace = true
-loom.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true
 novarocks-conversion-functions.workspace = true
@@ -106,7 +108,7 @@ novarocks-attempt = { workspace = true, features = ["test-support"] }
 novarocks-plan-codec = { workspace = true }
 novarocks-mv = { workspace = true }
 novarocks-catalog = { workspace = true }
-novarocks-query = { workspace = true }
+novarocks-query = { workspace = true, features = ["test-support"] }
 novarocks-secret.workspace = true
 novarocks-sql = { workspace = true }
 tempfile.workspace = true
@@ -115,7 +117,6 @@ url.workspace = true
 
 [package.metadata.novarocks.test]
 ignored = [
-    { filter = "test(=query_execution::internal_consumer::attempt_handoff::tests::loom_claim_and_retirement_move_the_original_payload_exactly_once)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
     { filter = "test(=server::tests::reconciliation::loom_drain_observes_transfer_to_first_terminal_delivery)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
 ]
 runtime-inputs = []

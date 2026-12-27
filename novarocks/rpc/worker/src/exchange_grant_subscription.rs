@@ -40,11 +40,11 @@ use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeUnitStateListener,
 };
 use novarocks_execution_types::ExchangeStreamIdentity;
+use novarocks_execution_types::exchange_stream::{
+    ExchangeStreamFacts, ExchangeUnitCloseDisposition,
+};
 use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureProjection, FailureReason, domain,
-};
-use novarocks_execution_types::ordered_retained_stream::exchange::{
-    ExchangeStreamFacts, ExchangeUnitCloseDisposition,
 };
 use novarocks_memory::attribution::future::AttributedFuture;
 use novarocks_memory::lane::LaneShards;
@@ -52,7 +52,7 @@ use novarocks_proto::novarocks as wire;
 use novarocks_resource_api::stop::StopSource;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
-use novarocks_worker::ExchangeEndpoints;
+use novarocks_worker_execution::ExchangeEndpoints;
 use prost::Message;
 use tokio::sync::Notify;
 use tonic::{Code, Status};

@@ -11,9 +11,9 @@ provenance:
   - "reference: Trino 484, commit e2d50bb733e193607c44be84ad80ce2430ba1d01"
 code-anchors:
   - "novarocks/execution/kernel/src/runtime/task_measurements.rs (measure_cpu)"
-  - "novarocks/worker/src/coordination/statistics.rs (TaskStatisticsProducer)"
-  - "novarocks/server/coordinator/src/task_execution/protocol_facts.rs (AttemptUsage)"
-  - "novarocks/query/statements/src/statement_usage.rs (StatementUsageReader)"
+  - "novarocks/coordination/worker/src/coordination/statistics.rs (TaskStatisticsProducer)"
+  - "novarocks/coordination/host/src/protocol_facts.rs (AttemptUsage)"
+  - "novarocks/query/statement-context/src/statement_usage.rs (StatementUsageReader)"
 ---
 
 ## 问题
