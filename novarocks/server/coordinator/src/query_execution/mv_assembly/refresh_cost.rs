@@ -215,7 +215,7 @@ pub(crate) async fn cost_candidate(
                             revision.clone(),
                         );
                         let retained = io
-                            .source_read(ports, &read.planning, request, context.clone())
+                            .historical_cost_source(ports, &read.planning, request, context.clone())
                             .await?;
                         if retained.request().selection().to_snapshot_id() != from_exclusive
                             || retained.request().to_revision() != revision

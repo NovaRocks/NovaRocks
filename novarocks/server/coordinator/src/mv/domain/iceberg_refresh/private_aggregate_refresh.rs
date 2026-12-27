@@ -588,6 +588,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut append_only = None;
     let mut scoped_repair_estimate = None;
     if write == AggregateStateWrite::Incremental {
+        let _comparison = io.compare_refresh_costs();
         let state = state_target
             .as_ref()
             .ok_or_else(|| RefreshError::user("Aggregate incremental cost has no state target"))?;
@@ -1094,7 +1095,12 @@ async fn prepare_join_windows(
                 revision.clone(),
             );
             let historical = io
-                .source_read(source, &right_source.planning_pin, request, context.clone())
+                .historical_cost_source(
+                    source,
+                    &right_source.planning_pin,
+                    request,
+                    context.clone(),
+                )
                 .await?;
             if historical.request().to_revision() != revision
                 || historical.request().object_id() != original.object_id()

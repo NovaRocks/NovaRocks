@@ -119,11 +119,26 @@ pub(crate) async fn estimate_join_amplification(
         return Ok(Unavailable);
     };
 
+    // Both occurrences are already eligible. If they share one physical
+    // observation, collect the union before the first statistics suspension.
+    let same = Arc::ptr_eq(
+        left_source.planning_pin.binding(),
+        right_source.planning_pin.binding(),
+    ) && left_metadata
+        .source_read_facts()
+        .zip(right_metadata.source_read_facts())
+        .is_some_and(|(a, b)| a.same_observation(b))
+        && left_metadata.table == right_metadata.table
+        && left_metadata.statistics_data_version == right_metadata.statistics_data_version;
     let Some(left_evidence) = io
         .content_statistics(
             &left_source.planning_pin,
             &left_metadata,
-            metrics(keys.iter().map(|key| key.left_to))?,
+            metrics(
+                keys.iter()
+                    .map(|key| key.left_to)
+                    .chain(keys.iter().filter(|_| same).map(|key| key.right_from)),
+            )?,
             context,
         )
         .await?
@@ -190,7 +205,8 @@ fn field_name<'a>(schema: &'a MvSourceSchemaObservation, id: &[u8]) -> Option<&'
 fn metrics<'a>(
     columns: impl IntoIterator<Item = &'a str>,
 ) -> Result<StatisticsMetricRequest, novarocks_connector_types::ConnectorError> {
-    let metrics = std::iter::once(StatisticsMetric::RowCount)
+    let metrics = [StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]
+        .into_iter()
         .chain(
             columns
                 .into_iter()
@@ -237,7 +253,7 @@ async fn right_from_metadata(
         revision.clone(),
     );
     let historical = io
-        .source_read(source, &captured.planning_pin, request, context.clone())
+        .historical_cost_source(source, &captured.planning_pin, request, context.clone())
         .await?;
     let retained = historical.request();
     if retained.selection() != ConnectorReadSourceSelection::Snapshot(from)
@@ -260,6 +276,7 @@ mod tests {
             request.metrics(),
             &[
                 StatisticsMetric::RowCount,
+                StatisticsMetric::DataFileBytes,
                 StatisticsMetric::ThetaNdv {
                     column: Arc::from("left_id")
                 },

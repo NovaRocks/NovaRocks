@@ -1845,6 +1845,7 @@ pub(crate) async fn choose_content_strategy(
         partition_admitted: false,
         complete_to_available: true,
     };
+    let _comparison = io.compare_refresh_costs();
     let admission = if facts.can_locate_content() {
         estimate_content_admission(
             io, source, rewrite, target, context, &windows, is_join, budget,
@@ -1971,7 +1972,7 @@ async fn estimate_content_admission(
         ));
     }
 
-    let target_metrics = fields
+    let mut target_metrics = fields
         .iter()
         .zip(&declarations)
         .filter(|(_, declaration)| needs_average_size(declaration))
@@ -1982,6 +1983,7 @@ async fn estimate_content_admission(
     let target_statistics = if target_metrics.is_empty() {
         None
     } else {
+        target_metrics.extend([StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]);
         io.content_statistics(
             target.planning_pin(),
             target.metadata(),
@@ -2041,7 +2043,8 @@ async fn estimate_content_admission(
         }
     }
     let mut source_statistics = BTreeMap::new();
-    for (occurrence_id, metrics) in source_metrics {
+    for (occurrence_id, mut metrics) in source_metrics {
+        metrics.extend([StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]);
         let base = rewrite
             .base_refs
             .iter()
