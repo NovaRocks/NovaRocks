@@ -190,13 +190,23 @@ impl GroundedRows {
     pub(crate) fn map(self, f: impl FnOnce(f64) -> f64) -> Self {
         self.value().map_or(self, |n| self.with_value(f(n)))
     }
+    /// Losing the current bound must not turn an unreported base count
+    /// into reported input evidence when a later LIMIT supplies another one.
+    pub(crate) fn without_bound(inputs: &[Self]) -> Self {
+        if inputs
+            .iter()
+            .any(|input| matches!(input, Self::MissingBase | Self::UpperBound(_)))
+        {
+            Self::MissingBase
+        } else {
+            Self::Unbounded
+        }
+    }
     pub(crate) fn combine(self, other: Self, f: impl FnOnce(f64, f64) -> f64) -> Self {
-        match (self, other) {
-            (Self::MissingBase, _) | (_, Self::MissingBase) => Self::MissingBase,
-            (Self::Unbounded, _) | (_, Self::Unbounded) => Self::Unbounded,
-            (Self::Known(l), Self::Known(r)) => Self::known(f(l, r)),
-            (Self::UpperBound(l), Self::Known(r) | Self::UpperBound(r))
-            | (Self::Known(l), Self::UpperBound(r)) => Self::UpperBound(l).with_value(f(l, r)),
+        let base = Self::without_bound(&[self, other]);
+        match (self.value(), other.value()) {
+            (Some(l), Some(r)) => base.with_value(f(l, r)),
+            _ => base,
         }
     }
     pub(crate) fn limited(self, bound: f64) -> Self {
@@ -206,6 +216,7 @@ impl GroundedRows {
     fn with_value(self, rows: f64) -> Self {
         match (self, Self::known(rows)) {
             (Self::MissingBase | Self::UpperBound(_), Self::Known(n)) => Self::UpperBound(n),
+            (Self::MissingBase | Self::UpperBound(_), _) => Self::MissingBase,
             (_, result) => result,
         }
     }
