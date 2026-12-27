@@ -67,7 +67,6 @@ use crate::query_execution::lifecycle_diagnostics::{
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
 use crate::query_reaper::QueryReaper;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
 use crate::workload_lifecycle::{
     CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
     CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
@@ -78,6 +77,7 @@ use novarocks_catalog::{
     CatalogApplicationService, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
+use novarocks_coordination::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
 use novarocks_rpc_trust::RpcClientTransport;
 
 const HOST_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1363,7 +1363,7 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         }
-        match CoordinatorNodeManager::open(backend, &host.coordination, host.data_runtime.clone())
+        match crate::topology::open(backend, &host.coordination, host.data_runtime.calls.clone())
             .await
         {
             Ok(topology) => host.topology = Some(topology),
@@ -1501,10 +1501,12 @@ impl CoordinatorApplicationHost {
     /// Closes statement admission before exposing final teardown, including when
     /// startup stops before the public serving cut has ever opened.
     pub(crate) fn mark_serving_stopping(&self) {
-        if let Some(process) = &self.executions {
-            process.running.stop_accepting();
-        }
         self.execution_runtime_owner.close_admission();
+        // Only final cleanup closes execution intake. During client drain
+        // the same grant can still install another computation.
+        if let Some(executions) = &self.executions {
+            executions.running.stop_accepting();
+        }
         if let Some(manager) = &self.memory_manager {
             manager.stop();
         }
@@ -1580,7 +1582,8 @@ impl CoordinatorApplicationHost {
         );
         self.memory_manager = Some(crate::cluster_memory::Manager::start(
             topology.clone(),
-            self.data_runtime.clone(),
+            |job| self.data_runtime.spawn(job),
+            self.data_runtime.calls.clone(),
             self.execution_runtime_owner.supervisor.memory_registry(),
             limits,
             self.memory_policy,
@@ -1784,8 +1787,8 @@ impl CoordinatorApplicationHost {
         let topology = Arc::clone(self.topology());
         let config = self.query_runtime;
         CoordinatorBackendLogicalExecutionRuntime::new(
-            Arc::clone(&topology) as novarocks_query::api::WorkerTopologyService,
-            topology as novarocks_query::api::WorkerProcessObservationService,
+            Arc::clone(&topology) as novarocks_coordination::WorkerTopologyService,
+            topology as novarocks_coordination::WorkerProcessObservationService,
             self.data_runtime.clone(),
             self.execution_process(),
             self.dispatch_executor(),
@@ -1843,8 +1846,8 @@ impl CoordinatorApplicationHost {
     }
 
     /// Coordinator composition-time topology leaf used by FE-owned services.
-    pub fn worker_topology_port(&self) -> novarocks_query::api::WorkerTopologyService {
-        Arc::clone(self.topology()) as novarocks_query::api::WorkerTopologyService
+    pub fn worker_topology_port(&self) -> novarocks_coordination::WorkerTopologyService {
+        Arc::clone(self.topology()) as novarocks_coordination::WorkerTopologyService
     }
 
     pub async fn shutdown(&mut self) -> Result<(), CoordinatorApplicationError> {
@@ -1922,9 +1925,6 @@ impl CoordinatorApplicationHost {
                 primary_error = Some(error);
             }
             self.memory_manager = None;
-        }
-        if let Some(executions) = &self.executions {
-            executions.running.stop_accepting();
         }
         trace_shutdown_stage("workload_join_started");
         let shutdown = self.execution_runtime_owner.drain_workload_until(deadline);
@@ -2304,7 +2304,7 @@ mod tests {
     }
 
     async fn blocking_test_host() -> CoordinatorApplicationHost {
-        let backend = crate::topology::ClusterWorkerOpenConfig::new(
+        let backend = novarocks_coordination::topology::ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),
@@ -2400,7 +2400,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_bootstraps_a_role_catalog() {
-        let backend = crate::topology::ClusterWorkerOpenConfig::new(
+        let backend = novarocks_coordination::topology::ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),

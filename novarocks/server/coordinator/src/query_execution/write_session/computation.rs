@@ -50,7 +50,7 @@ pub(crate) struct SessionDecodedWriteSegment {
     origin: Arc<()>,
     production_execution: Option<(
         novarocks_execution_types::QueryExecutionId,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
     )>,
     query: Option<ConnectorWriteQueryIdentity>,
     row_count: u64,
@@ -167,7 +167,7 @@ impl WriteComputationDecode {
         &mut self,
         production: Option<(
             novarocks_execution_types::QueryExecutionId,
-            novarocks_query::api::PlanSeal,
+            novarocks_coordination::PlanSeal,
         )>,
     ) -> Result<ConnectorWriteQueryIdentity, RootWriteDecodeFailure> {
         if let Some((execution, plan)) = production {

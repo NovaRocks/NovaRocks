@@ -19,6 +19,7 @@
 
 use super::compiled_package::RpcCompiledMetadataLoan;
 use super::preparation_memory_control::WorkerPreparationMemoryControl;
+use crate::PreparationControlLoan;
 #[cfg(test)]
 use novarocks_execution::exec::chunk::ChunkSchemaRef;
 use novarocks_execution::exec::chunk::original_compiled_schema_metadata_request;
@@ -42,7 +43,6 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use novarocks_scalar_types::{
     CompleteMetadataRequestFacts, MetadataRequestError, PureCompileControl,
 };
-use novarocks_worker::PreparationControlLoan;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

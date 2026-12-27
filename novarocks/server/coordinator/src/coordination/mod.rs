@@ -15,12 +15,40 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Single-writer coordination of a logical execution.
-
-pub(crate) mod handle;
-pub(crate) mod install;
-pub(crate) mod jobs;
-pub(crate) mod message;
+//! Bind the execution host to this coordinator's services.
+mod bindings;
+pub(crate) use bindings::Coordinator;
+#[cfg(test)]
 pub(crate) mod running;
-pub(crate) mod supervision;
 pub(crate) mod writer;
+pub(crate) mod install {
+    use super::Coordinator;
+    pub(crate) type Process = novarocks_coordination::runtime::install::Process<Coordinator>;
+    pub(crate) type Binding = novarocks_coordination::runtime::install::Binding<Coordinator>;
+    pub(crate) type Installer = novarocks_coordination::runtime::install::Installer<Coordinator>;
+    #[cfg(test)]
+    use super::handle::Handle;
+    #[cfg(test)]
+    mod tests;
+}
+#[cfg(test)]
+pub(crate) mod supervision {
+    pub(crate) use novarocks_coordination::runtime::testing::probe;
+    pub(crate) mod tests;
+}
+#[cfg(test)]
+mod handle {
+    pub(super) type Handle = novarocks_coordination::runtime::testing::Handle<super::Coordinator>;
+}
+#[cfg(test)]
+mod message {
+    use super::Coordinator;
+    use novarocks_coordination::runtime::testing;
+    pub(super) type Inbox = testing::Inbox<Coordinator>;
+    pub(super) type Message = testing::Message<Coordinator>;
+    pub(super) use testing::Received;
+}
+#[cfg(test)]
+pub(crate) mod jobs {
+    pub(crate) use novarocks_coordination::runtime::testing::{SplitJob, SplitJobKind};
+}

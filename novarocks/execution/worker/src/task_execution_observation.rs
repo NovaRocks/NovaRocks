@@ -52,6 +52,38 @@ impl TaskExecutionMetrics for RpcTaskExecutionPorts {
     }
 }
 
+/// Uses the same metrics and timeout as the process shutdown supervisor.
+pub struct WorkerTerminationObserver(pub novarocks_execution::runtime::termination::Termination);
+
+impl novarocks_worker::WorkerTermination for WorkerTerminationObserver {
+    fn timeout(&self) -> std::time::Duration {
+        self.0.timeout()
+    }
+    fn has_detached_work(&self) -> bool {
+        self.0.has_detached_work()
+    }
+    fn detach(
+        &self,
+        query: novarocks_execution_types::QueryId,
+        kind: novarocks_worker::WorkKind,
+        reason: novarocks_worker::DetachReason,
+        waited: std::time::Duration,
+    ) -> Box<dyn FnOnce() + Send> {
+        use novarocks_execution::runtime::termination::{DetachReason, WorkKind};
+        let kind = match kind {
+            novarocks_worker::WorkKind::Task => WorkKind::Task,
+            novarocks_worker::WorkKind::NodeExecution => WorkKind::NodeExecution,
+        };
+        let reason = match reason {
+            novarocks_worker::DetachReason::Deadline => DetachReason::Deadline,
+            novarocks_worker::DetachReason::UnprovenExit => DetachReason::UnprovenExit,
+            novarocks_worker::DetachReason::Shutdown => DetachReason::Shutdown,
+        };
+        let original = self.0.detach(query, kind, reason, waited, None);
+        Box::new(move || original.exited("physical_exit"))
+    }
+}
+
 /// Builds the role-local effects injected into the Worker task owner.
 pub fn worker_task_execution_ports(
     termination: novarocks_execution::runtime::termination::Termination,
@@ -68,7 +100,7 @@ pub fn worker_task_execution_ports(
     });
     let observer: Arc<dyn TaskProtocolObserver> = adapter.clone();
     let metrics: Arc<dyn TaskExecutionMetrics> = adapter;
-    let ports = TaskExecutionPorts::new(termination, observer, metrics);
+    let ports = TaskExecutionPorts::new(WorkerTerminationObserver(termination), observer, metrics);
     #[cfg(novarocks_dev_controls)]
     let ports = match node_execution_observer {
         Some(observer) => ports.with_node_execution_observer(observer),

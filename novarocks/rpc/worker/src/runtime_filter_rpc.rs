@@ -25,9 +25,9 @@ use novarocks_execution_types::QueryId;
 use novarocks_proto as proto;
 #[cfg(novarocks_dev_controls)]
 use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
-use novarocks_worker::runtime_filter::domain::BackendAcceptStatus;
+use novarocks_worker_execution::runtime_filter::domain::BackendAcceptStatus;
 #[cfg(novarocks_dev_controls)]
-use novarocks_worker::runtime_filter::domain::{
+use novarocks_worker_execution::runtime_filter::domain::{
     BackendEnvelopeKind, BackendIngressResult, BackendParticipantIdentity,
 };
 #[cfg(novarocks_dev_controls)]
@@ -206,7 +206,7 @@ mod typed_ingress_failure_tests {
     #[test]
     fn original_backend_transport_source_survives_until_wire_projection() {
         let original =
-            novarocks_worker::runtime_filter::domain::BackendProducerOpenMetadata::try_new(0)
+            novarocks_worker_execution::runtime_filter::domain::BackendProducerOpenMetadata::try_new(0)
                 .unwrap_err();
         let expected = original.failure_fact();
         let typed = RpcFilterIngressError::Domain(SharedFailureCause::new(original));
@@ -217,7 +217,7 @@ mod typed_ingress_failure_tests {
                 .unwrap()
                 .source()
                 .unwrap()
-                .is::<novarocks_worker::runtime_filter::domain::BackendTransportError>()
+                .is::<novarocks_worker_execution::runtime_filter::domain::BackendTransportError>()
         );
         let status = into_status(typed);
         assert_eq!(status.code(), tonic::Code::InvalidArgument);

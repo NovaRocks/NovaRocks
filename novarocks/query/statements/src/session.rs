@@ -115,9 +115,9 @@ pub enum StatementOutputShape {
 }
 
 impl StatementOutputShape {
-    pub fn command_row_field(self) -> Option<crate::api::ResultField> {
+    pub fn command_row_field(self) -> Option<novarocks_coordination::delivery::ResultField> {
         (self == Self::Rows).then(|| {
-            crate::api::ResultField::new(
+            novarocks_coordination::delivery::ResultField::new(
                 "rows",
                 novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,

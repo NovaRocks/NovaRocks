@@ -599,7 +599,7 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                 ExchangeInputOrder::OrderedPerStream
             }
         };
-        // Design: ADR-0418 (docs/adr/ADR-0418-seal-unordered-gather-inputs-per-driver.md)
+        // Design: ADR-0422 (docs/adr/ADR-0422-seal-unordered-gather-inputs-per-driver.md)
         // Singleton and Broadcast share a routing representation below.
         let batching = match (&selection, &cut.partitioning.source, &cut.payload, order) {
             (

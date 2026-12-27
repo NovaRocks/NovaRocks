@@ -121,6 +121,106 @@ impl MaintenanceCommandExecutor {
         Ok(())
     }
 
+    /// Procedure authorization covers every declared target column, including
+    /// columns the caller cannot select. Check before entering any action.
+    pub(crate) async fn check_procedure_policies(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        statement: &TrinoTableExecute,
+        current_catalog: Option<&str>,
+        database: &str,
+        connector: &ConnectorRequestContext,
+    ) -> Result<(), QueryServiceError> {
+        use novarocks_access_control::TableName;
+        use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+        use novarocks_connector_types::ConnectorTableIdentity;
+        let target = crate::catalog_application::resolver::resolve_existing_table_target(
+            &self.kernel,
+            &lower_object_name(&statement.table.name),
+            current_catalog,
+            database,
+        )
+        .map_err(crate::catalog_application::resolver::TargetResolutionError::into_service)?;
+        let catalog = &target.catalog;
+        let table = TableName::new(&target.namespace, &target.table);
+        Self::check_target_policies(access, catalog, table, async {
+            let project = |cause| {
+                QueryServiceError::from_failure_cause(
+                    novarocks_failure_types::SharedFailureCause::new(cause),
+                )
+            };
+            let pin = crate::connector::acquire_metadata_planning_pin(
+                self.kernel.connector_control().as_ref(),
+                catalog,
+            )
+            .map_err(|e| QueryServiceError::new(QueryServiceErrorKind::Internal, e.to_string()))?;
+            let context = crate::connector::context_for_planning_pin_typed(&pin, connector.clone())
+                .map_err(project)?;
+            let metadata = crate::connector::schema_creation::load_coordinator_table_async(
+                pin.binding().metadata().as_ref(),
+                ConnectorTableRequest {
+                    table: ConnectorTableIdentity {
+                        catalog_name: pin.binding().descriptor().catalog_name.clone(),
+                        namespace: target.namespace.into(),
+                        table: target.table.into(),
+                    },
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                    context,
+                },
+            )
+            .await
+            .map_err(project)?;
+            let columns = metadata
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.name().clone())
+                .collect();
+            Ok(columns)
+        })
+        .await
+    }
+
+    /// The same check applies to a public MV, never to its private backing tables.
+    /// Delay schema work until the target has passed the row-filter check.
+    pub(crate) async fn check_target_policies(
+        access: &novarocks_access_control::StatementAccess,
+        catalog: &str,
+        table: novarocks_access_control::TableName,
+        columns: impl std::future::Future<
+            Output = Result<novarocks_access_control::Names, QueryServiceError>,
+        >,
+    ) -> Result<(), QueryServiceError> {
+        use novarocks_access_control::ColumnMaskError;
+        if !access.policy.may_supply_policies(catalog)? {
+            return Ok(());
+        }
+        let unsupported = |reason: &str| {
+            QueryServiceError::new(
+                QueryServiceErrorKind::Unsupported,
+                format!("Cannot execute table procedure on a table with {reason}"),
+            )
+        };
+        if !access
+            .policy
+            .get_row_filters(&access.subject, catalog, &table)
+            .await?
+            .is_empty()
+        {
+            return Err(unsupported("row filters"));
+        }
+        let columns = columns.await?;
+        match access
+            .policy
+            .get_column_masks(&access.subject, catalog, &table, &columns)
+            .await
+        {
+            Ok(masks) if masks.is_empty() => Ok(()),
+            Ok(_) | Err(ColumnMaskError::Duplicate { .. }) => Err(unsupported("column masks")),
+            Err(ColumnMaskError::Access(e)) => Err(e.into()),
+        }
+    }
+
     pub(crate) async fn check_mv_procedure(
         access: &novarocks_access_control::StatementAccess,
         catalog: &str,

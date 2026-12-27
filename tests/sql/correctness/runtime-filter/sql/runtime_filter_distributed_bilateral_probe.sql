@@ -17,10 +17,10 @@
 
 -- @order_sensitive=true
 -- Test Objective:
--- 1. The SQL joins t2.k to t3.k after matching t1.k to t2.k. The upper
---    join reuses t1's partition, so its comparison now uses t1.k. The
---    filter built on t3.k must reach both equivalent scans, independently
---    of the lower join's own filter built on t2.k.
+-- 1. After comparing t1.k and t2.k the lower join drops t1.k. Its
+--    partition is still valid on t2.k, which the upper join compares
+--    with t3.k. The filter built on t3.k must reach both input scans
+--    independently of the lower join's own filter built on t2.k.
 -- 2. Force both joins to partition on k so probes must cross real
 --    HASH_PARTITIONED exchanges to reach either scan.
 -- 3. Pin the join order to the literal left-deep shape written below with
@@ -91,7 +91,8 @@ SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 -- Proving IT (not J_ab's own local t1.k=t2.k filter) lands on TWO scans is
 -- the bilateral/transitive M3 claim: the filter built on t3.k must appear as
 -- a probe on both t1's scan AND t2's scan below.
--- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [t1.k = t3.k])
+-- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [t1.k = t2.k])
+-- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [t2.k = t3.k])
 -- @explain_contains=HASH_PARTITIONED (t1.k)
 -- @explain_contains=HASH_PARTITIONED (t2.k)
 -- @explain_contains=HASH_PARTITIONED (t3.k)

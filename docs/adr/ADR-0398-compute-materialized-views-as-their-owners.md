@@ -17,6 +17,9 @@ partially-superseded-by:
   - id: ADR-0407
     scope: "The refresh identity in ruling 1 and all of ruling 2. Preserve authorization on every analysis, creation, reads, transfers, private tables and rewrite checks."
     link: "ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md"
+  - id: ADR-0420
+    scope: "The unrestricted candidate eligibility in ruling 6. Preserve authorization of the original query before rewrite discovery."
+    link: "ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md"
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-23 and 2026-12-24, materialized view owners, refresh identity and ownerless views"

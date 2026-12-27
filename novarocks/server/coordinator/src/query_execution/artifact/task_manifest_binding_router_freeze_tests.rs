@@ -23,9 +23,9 @@ mod completed_router_placement_fixture {
     use std::sync::Arc;
 
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_coordination::WorkerTopologySnapshot;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
-    use novarocks_query::api::WorkerTopologySnapshot;
 
     use super::super::{
         FrozenAttemptTopology, PreparedManifestFacts, ProjectedEdge, ProjectedFragment,
@@ -39,7 +39,7 @@ mod completed_router_placement_fixture {
         pub(crate) fn assert_completed_router_placements_for_test(
             encoded: crate::query_execution::physical_encoding::EncodedCompletedPlan,
             source_fragment: crate::query_execution::artifact::FragmentId,
-            summary: crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
+            summary: novarocks_coordination::graph::StaticSinkTarget,
             writers: &[(
                 crate::query_execution::artifact::FragmentId,
                 novarocks_physical_plan::NodeId,

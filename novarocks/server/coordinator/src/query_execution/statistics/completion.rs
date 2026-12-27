@@ -23,7 +23,7 @@ use novarocks_execution_types::TaskIdentity;
 /// success-compatible rule below remains the sole publication predicate.
 #[derive(Debug)]
 pub(crate) struct StatisticsProtocolTracker {
-    provenance: crate::task_execution::protocol_facts::AttemptProtocolProvenance,
+    provenance: novarocks_coordination::protocol_facts::AttemptProtocolProvenance,
     revision: u64,
     facts: Box<[StatisticsTaskCompletionFact]>,
     nonterminal: usize,
@@ -32,10 +32,10 @@ pub(crate) struct StatisticsProtocolTracker {
 }
 impl StatisticsProtocolTracker {
     pub(crate) fn from_initial(
-        changes: &crate::task_execution::protocol_facts::AcceptedAttemptProtocolChanges,
-    ) -> Result<Self, crate::task_execution::error::TaskExecutionError> {
+        changes: &novarocks_coordination::protocol_facts::AcceptedAttemptProtocolChanges,
+    ) -> Result<Self, novarocks_coordination::error::TaskExecutionError> {
         let provenance =
-            crate::task_execution::protocol_facts::AttemptProtocolProvenance::from_initial(
+            novarocks_coordination::protocol_facts::AttemptProtocolProvenance::from_initial(
                 changes,
             )?;
         let facts: Box<[_]> = provenance
@@ -60,9 +60,9 @@ impl StatisticsProtocolTracker {
     }
     pub(crate) fn observe(
         &mut self,
-        changes: &crate::task_execution::protocol_facts::AcceptedAttemptProtocolChanges,
-    ) -> Result<(), crate::task_execution::error::TaskExecutionError> {
-        use crate::task_execution::error::TaskExecutionError;
+        changes: &novarocks_coordination::protocol_facts::AcceptedAttemptProtocolChanges,
+    ) -> Result<(), novarocks_coordination::error::TaskExecutionError> {
+        use novarocks_coordination::error::TaskExecutionError;
         self.provenance.verify(changes)?;
         if changes.revision() < self.revision {
             return Err(TaskExecutionError::Schedule(
@@ -129,3 +129,5 @@ struct StatisticsTaskCompletionFact {
 fn statistics_task_is_success_compatible(fact: &StatisticsTaskCompletionFact) -> bool {
     fact.terminal && fact.success_compatible_terminal
 }
+#[cfg(test)]
+mod tests;

@@ -21,7 +21,7 @@ use crate::persistence::{
         PersistenceCodecError,
         keyed::{
             KeyedPublicationDocument, decode_binding, decode_publication_payload_with_state,
-            encode_binding, encode_publication_payload, maximum_publication_payload_bytes,
+            encode_binding, encode_publication_payload,
         },
     },
     exact_revision::{
@@ -609,6 +609,8 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
             42,
         );
         let publication = KeyedPublicationDocument {
+            policy_sources: Vec::new(),
+            policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::Comparable,
             refresh_state: Some(state.clone()),
             publication_prepared_at_ms: 42,
             publication_id: PublicationIdentity::try_new(vec![0x11; 16]).unwrap(),
@@ -664,21 +666,21 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
 
     assert_eq!(
         hex::encode(&old_records[0].payload),
-        "041111111111111111111111111111111100000000000000190000000000000000"
+        "0611111111111111111111111111111111000000000000001900000000000000001001"
     );
     let binding_bytes = encode_binding(&old_versions.binding_document)
         .unwrap()
         .into_bytes();
-    assert_eq!(&binding_bytes[..2], &[8, 5]);
+    assert_eq!(&binding_bytes[..2], &[8, 6]);
     assert_eq!(
         decode_binding(&binding_bytes).unwrap(),
         old_versions.binding_document
     );
     let mut unknown = binding_bytes;
-    unknown[1] = 6;
+    unknown[1] = 7;
     assert!(matches!(
         decode_binding(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 6, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 7, .. })
     ));
 
     view.roots = mv_root(new_versions.binding.identity());
@@ -765,10 +767,7 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
     let bytes =
         encode_publication_payload(&historic.publication, &historic.versions.binding_document)
             .unwrap();
-    assert!(
-        maximum_publication_payload_bytes(&historic.versions.binding_document).unwrap()
-            >= bytes.len()
-    );
+    assert_eq!(bytes.len(), 35);
     for end in 0..bytes.len() {
         assert!(
             decode_publication_payload_with_state(

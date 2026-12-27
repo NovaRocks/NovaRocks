@@ -379,6 +379,29 @@ async fn prepare_refresh_inner(
         }
     };
     if !private_aggregate
+        && let PreparedMvRefreshWork::DataProducing { write, admitted } = &mut work
+        && let Some(policies) = io.captured_sources().policies()
+    {
+        let append =
+            write.publication_intent().technique() == MvRefreshPublicationTechnique::Incremental;
+        let mut dependencies = policies.sources.clone();
+        if append
+            && let Some(previous) = refresh
+                .nonaggregate_definition
+                .as_ref()
+                .and_then(|projection| projection.publication())
+        {
+            dependencies.extend(previous.policy_sources.iter().cloned());
+            dependencies.sort_unstable();
+            dependencies.dedup();
+        }
+        admitted.bind_policy_inputs(
+            policies.applied || append,
+            dependencies,
+            policies.freshness,
+        )?;
+    }
+    if !private_aggregate
         && let PreparedMvRefreshWork::DataProducing { admitted, .. }
         | PreparedMvRefreshWork::MetadataOnly { admitted, .. } = &mut work
     {
@@ -518,7 +541,13 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ports.connector_control_host().access_control(),
     )?
     .subject;
-    let captured_catalog = super::async_original::capture_catalog_with_source_history(
+    use super::async_original::CapturePurpose;
+    let purpose = if public.is_some() {
+        CapturePurpose::Refresh
+    } else {
+        CapturePurpose::Generated
+    };
+    let mut captured_catalog = super::async_original::capture_catalog_with_source_history(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(visible_query.clone())),
             ports: ports.clone(),
@@ -534,7 +563,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
             )?,
         },
         io,
-        true,
+        purpose,
     )
     .await?;
     if let Some(saved) = saved_binding {
@@ -545,10 +574,14 @@ pub(crate) async fn capture_visible_refresh_analysis(
     }
     let mut analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
-        captured_catalog.catalog.provider(),
+        captured_catalog
+            .declaration
+            .as_ref()
+            .unwrap_or(&captured_catalog.catalog)
+            .provider(),
         current_database,
         visible_query,
-        novarocks_sql::compiler::CheckSubject::Explicit(caller),
+        novarocks_sql::compiler::CheckSubject::Explicit(caller.clone()),
         ports.function_catalog().as_ref(),
         ports.sealed_functions().clone(),
         ports.constant_policy(),
@@ -557,6 +590,51 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ),
     )
     .map_err(PreparationError::from)?;
+    // Layout reanalysis reads the captured definition, including its
+    // original policy identities. Only a new definition round selects rules.
+    if public.is_none() {
+        io.captured_sources()
+            .inherit_policies(&mut captured_catalog.catalog)?;
+    }
+    let inherited = captured_catalog
+        .bindings
+        .mv_nested_view_reads()
+        .values()
+        .any(|upstream| upstream.policy_applied);
+    let applied = captured_catalog.catalog.policy_applied() || inherited;
+    let previous = saved_binding
+        .and_then(|binding| binding.view.as_ref())
+        .is_some_and(|view| view.policy_applied);
+    let mut policies = None;
+    if applied || previous {
+        let policy = super::definition_access::policy_analysis(
+            ports,
+            &captured_catalog.catalog,
+            current_database,
+            visible_query,
+            caller,
+            connector_context,
+        )?;
+        if public.is_some() {
+            let (sources, freshness) =
+                crate::mv::domain::persistence::source_bindings::policy_sources(
+                    &policy,
+                    &captured_catalog.bindings,
+                )?;
+            policies = Some(super::captured_sources::RefreshPolicies {
+                catalog: captured_catalog.catalog,
+                bindings: (!policy.bindings.is_empty()).then(|| captured_catalog.bindings.clone()),
+                sources,
+                freshness,
+                simple_scan: policy.simple_scan,
+                applied,
+            });
+        }
+        analysis.access = policy.access;
+    }
+    if public.is_some() {
+        io.captured_sources().replace_policies(policies);
+    }
     // Stored SQL positions do not refer to the submitted refresh statement.
     for record in &mut analysis.access {
         record.span = novarocks_sql_parser::SYNTHETIC;
@@ -1551,6 +1629,17 @@ async fn prepare_aggregate_result_admission(
     }
     let mut admitted =
         AdmittedMvDataPublication::try_new(admission, &private.candidate.observed.revisions)?;
+    admitted.bind_policy_inputs(
+        private
+            .candidate
+            .observed
+            .document
+            .view
+            .as_ref()
+            .is_some_and(|view| view.policy_applied),
+        private.inputs.policy_sources().to_vec(),
+        private.inputs.policy_freshness(),
+    )?;
     admitted.bind_aggregate_snapshot(AggregatePublicationSnapshot {
         snapshot_id: state_snapshot,
     })?;
@@ -1630,8 +1719,23 @@ async fn prepare_metadata_only_publication(
         "MV metadata-only refresh",
     )
     .await?;
-    let admitted =
+    let mut admitted =
         AdmittedMvDataPublication::try_new(admitted, &pin.exact_revisions_by_occurrence())?;
+    // This publication advances progress without changing any row. Its
+    // dependencies belong to the caller that produced the previous result.
+    if let Some(previous) = projection.publication()
+        && projection
+            .binding()
+            .view
+            .as_ref()
+            .is_some_and(|view| view.policy_applied)
+    {
+        admitted.bind_policy_inputs(
+            true,
+            previous.policy_sources.clone(),
+            previous.policy_freshness,
+        )?;
+    }
     // The session opens against the target itself, so it declares the same
     // handle and input shape a data publication does. Both are read from the
     // exact installed binding, so a metadata-only publication cannot declare a
@@ -1845,6 +1949,9 @@ pub(crate) async fn choose_content_strategy(
         partition_admitted: false,
         complete_to_available: true,
     };
+    if io.captured_sources().policies().is_some() {
+        return Ok((facts.decide_for_policy()?, None));
+    }
     let _comparison = io.compare_refresh_costs();
     let admission = if facts.can_locate_content() {
         estimate_content_admission(

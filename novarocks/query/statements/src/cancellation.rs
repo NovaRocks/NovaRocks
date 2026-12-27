@@ -19,7 +19,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-pub mod deadlines;
+pub use novarocks_statement_context::deadlines;
 mod decision;
 mod planning;
 pub use decision::{

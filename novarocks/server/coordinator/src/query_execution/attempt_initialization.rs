@@ -24,6 +24,8 @@
 //! [`AttemptReady`] can hand the artifacts,
 //! source plan, and sealed credential leases to task-round construction.
 
+use novarocks_coordination::split::ScanNodeKey;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -44,7 +46,7 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, QueryCredentialLeases,
 };
-use crate::query_execution::split_assignment::{ScanNodeKey, source::OwnedSource};
+use crate::query_execution::split_assignment::source::OwnedSource;
 use crate::query_execution::split_assignment_round::{
     OpenRoundSplitSources, RoundSplitAssignmentPlan, RoundSplitSourceRecipe, SourceCloseJob,
     SourceClosing, assignment_targets,
@@ -463,12 +465,7 @@ pub(crate) trait AttemptScopePresence: Send + Sync {
     fn presence(&self) -> Option<Result<ScopePresence, DistributedQueryError>>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ScopePresence {
-    Present,
-    Empty,
-}
-
+use novarocks_coordination::split::supply::ScopePresence;
 pub(crate) struct DeferredScopeBinding {
     execution: QueryExecutionId,
     scan: ScanNodeKey,
@@ -1426,4 +1423,4 @@ impl AttemptReady {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

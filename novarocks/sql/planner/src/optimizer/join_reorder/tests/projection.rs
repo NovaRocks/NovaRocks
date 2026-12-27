@@ -580,26 +580,32 @@ fn a_small_view_joins_the_enumeration_and_restores_its_columns() {
             RegionOutcome::TooFewInputs,
             "the written partition has the view and one table"
         );
-        let [_, added] = memo.groups[root].logical_exprs.as_slice() else {
-            panic!("{:?}", memo.groups[root].logical_exprs)
-        };
-        let Operator::LogicalProject(project) = &added.op else {
-            panic!("{added:?}")
-        };
-        let outputs: Vec<_> = project.items.iter().map(|i| i.output_column_id).collect();
-        assert_eq!(
-            outputs,
-            memo.groups[root].logical_props.as_ref().unwrap().row_layout
-        );
+        // No rename is needed. All three splits select the view's
+        // occurrences directly, including the optional computed column.
+        let added = &memo.groups[root].logical_exprs[1..];
+        assert_eq!(added.len(), 3);
+        for expr in added {
+            let Operator::LogicalJoin(join) = &expr.op else {
+                panic!("{expr:?}")
+            };
+            assert_eq!(
+                join.output_columns.as_deref(),
+                Some(props(&memo, root).output_columns.as_slice())
+            );
+        }
         // The orders between two cities leave before anything is computed.
-        let o = joins_of(&memo, added.children[0])
+        // Only the representative of the two cities crosses the next edge.
+        let o = added
             .iter()
             .flat_map(|join| join.children.clone())
-            .find(|&side| {
-                written(&memo, side).contains("[1]") && !written(&memo, side).contains('(')
-            })
+            .find(|&side| written(&memo, side) == "<[1]>")
             .unwrap();
-        assert_eq!(written(&memo, o), if computed { "<[1]>" } else { "[1]" });
+        let expected = if computed {
+            vec![id(1), id(41)]
+        } else {
+            vec![id(1)]
+        };
+        assert_eq!(props(&memo, o).row_layout, expected);
     }
 }
 
@@ -687,6 +693,38 @@ fn the_root_takes_the_smaller_estimate_of_its_partitions() {
             both.1,
             crossing.1.into_iter().chain(written.1).reduce(f64::min),
             "{name}"
+        );
+    }
+}
+
+#[test]
+fn both_partitions_restore_repeated_aliases_without_retaining_spent_keys() {
+    let (_, arena, plan) = views()
+        .into_iter()
+        .find(|(name, ..)| *name == "renamed")
+        .unwrap();
+    let plan = select_join(plan, &[42, 42]);
+    let expected = riders().run(&arena, &plan);
+    assert!(!expected.is_empty());
+    for kinds in [BOTH, [BOTH[1], BOTH[0]]] {
+        let (mut memo, root) = memo_of(arena.clone(), &plan);
+        known_rows(&mut memo, 100.);
+        let reports = reorder_as(&mut memo, root, 8, &kinds);
+        let report = reports.last().unwrap();
+        for kind in BOTH {
+            assert!(splits_of(report, kind).is_some());
+        }
+        let root_group = &memo.groups[root];
+        let restored = root_group
+            .logical_exprs
+            .iter()
+            .find(|expr| matches!(expr.op, Operator::LogicalProject(_)))
+            .unwrap();
+        assert_eq!(props(&memo, restored.children[0]).row_layout, [id(12)]);
+        assert_eq!(props(&memo, root).row_layout, [id(42), id(42)]);
+        assert_eq!(
+            riders().run_group(&memo, root, &mut HashMap::new()),
+            expected
         );
     }
 }

@@ -640,10 +640,10 @@ fn verify_graph_bound_to_view(
             .decoded
             .view
             .as_ref()
-            .context("V points at S without a B5 root")?;
+            .context("V points at S without a B6 root")?;
         ensure!(
             facts.view_uuid == Some(view.uuid),
-            "S's current B5 disagrees with the public V UUID"
+            "S's current B6 disagrees with the public V UUID"
         );
         eprintln!("{}", current_binding.decoded.view_sources()?);
     }
@@ -803,7 +803,7 @@ fn verify_graph_bound_to_view(
             let reset = facts
                 .decoded
                 .view
-                .context("storage reset does not identify B5")?;
+                .context("storage reset does not identify B6")?;
             ensure!(
                 reset.view_uuid == Some(view.uuid),
                 "storage reset names another V UUID"
@@ -829,7 +829,7 @@ fn verify_graph_bound_to_view(
             let facts = binding_facts(&properties, &binding, storage_uuid)?;
             let p = facts.decoded.publication(&record.payload)?;
             if let Some(view) = view {
-                let historical = facts.decoded.view.as_ref().context("P lacks its B5")?;
+                let historical = facts.decoded.view.as_ref().context("P lacks its B6")?;
                 let standard = standard
                     .as_ref()
                     .context("P lacks its standard refresh-state")?;

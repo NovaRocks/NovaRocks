@@ -1118,7 +1118,7 @@ fn probe_binding_preserves_logical_name_with_direct_input_nullability() {
 fn equivalent_column_expands_to_both_inner_join_sides() {
     let left = leaf(vec![out_col(1, "left_key")]);
     let right = leaf(vec![out_col(3, "right_key")]);
-    let lower = hash_join_node(
+    let mut lower = hash_join_node(
         JoinKind::Inner,
         JoinDistribution::Unknown,
         None,
@@ -1130,6 +1130,7 @@ fn equivalent_column_expands_to_both_inner_join_sides() {
         vec![left, right],
         stats_with_columns(10.0, &[(1, 8.0), (3, 8.0)]),
     );
+    set_hash_join_output(&mut lower, vec![out_col(1, "left_key")]);
     let build = leaf(vec![out_col(2, "build_key")]);
     let mut join = hash_join_node(
         JoinKind::Inner,
@@ -1704,6 +1705,7 @@ fn hash_join_node(
         .collect::<Vec<_>>();
     PhysicalPlanNode {
         kind: PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+            output_hash_keys: None,
             join_type,
             build_side: match join_type {
                 JoinKind::RightSemi | JoinKind::RightAnti => {

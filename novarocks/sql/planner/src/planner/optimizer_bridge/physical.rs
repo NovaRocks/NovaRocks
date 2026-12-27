@@ -350,6 +350,10 @@ impl BridgeCtx<'_> {
                 }
                 let execution_mode = join_execution_mode(node.execution_props.join_distribution);
                 Ok(PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+                    output_hash_keys: match &node.execution_props.output_property.distribution {
+                        DistributionSpec::HashPartitioned { cols, .. } => Some(cols.clone()),
+                        _ => None,
+                    },
                     join_type: op.join_type,
                     build_side: map_hash_join_build_side(op.build_side),
                     distribution: map_join_distribution(op.distribution.clone()),

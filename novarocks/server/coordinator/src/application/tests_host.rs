@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
-use crate::topology::ClusterWorkerOpenConfig;
+use novarocks_coordination::topology::ClusterWorkerOpenConfig;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewEngine, ViewRequestContext, ViewService,
     ViewStatementResult, ViewTarget,
@@ -236,6 +236,7 @@ async fn unproven_logical_exit_preserves_host_readiness_and_service() {
         }
     }
     impl std::error::Error for OriginalCause {}
+    use crate::coordination::running::FinishUnproven;
     let mut host = open_host().await.unwrap();
     host.install_statement_control_for_test();
     host.mark_ready().unwrap();

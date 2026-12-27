@@ -111,13 +111,13 @@ fn execution_id() -> QueryExecutionId {
 const FINST: UniqueId = UniqueId::new(7, 8);
 
 fn bind(
-    runtime: &novarocks_worker::ConnectorScanRuntime,
+    runtime: &crate::ConnectorScanRuntime,
     recipe: &ConnectorWriteRecipe,
 ) -> Result<TableWriterRuntimeBinding, CompiledWriterBindingError> {
     bind_target(runtime, recipe, 0, &mut TaskWriterPreparations::default())
 }
 fn bind_target<'a>(
-    runtime: &novarocks_worker::ConnectorScanRuntime,
+    runtime: &crate::ConnectorScanRuntime,
     recipe: &'a ConnectorWriteRecipe,
     ordinal: u32,
     cache: &mut TaskWriterPreparations<'a>,
@@ -177,7 +177,7 @@ fn a_recipe_for_an_uninstalled_catalog_is_refused() {
         Err(error) => error,
     };
     assert_eq!(error.node(), Some(1));
-    use novarocks_worker::CatalogExecutionAccessError;
+    use crate::CatalogExecutionAccessError;
     let actual = crate::execution_test_support::find_source::<CatalogExecutionAccessError>(&error)
         .expect("original query-leased catalog lookup");
     assert_eq!(
@@ -669,13 +669,13 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
 /// their original child. Scan storage belongs directly to the Task.
 #[test]
 fn admitted_writers_bind_independent_views_and_leave_scans_on_the_task() {
+    use crate::ConnectorResourceBindingError;
     use novarocks_connector_api::connector::ConnectorExecutionResources;
     use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
     use novarocks_memory::{
         AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryConsumerBytes,
         attribution::AttributingAllocator,
     };
-    use novarocks_worker::ConnectorResourceBindingError;
     use std::alloc::{GlobalAlloc, Layout, System};
 
     let execution = execution_id();

@@ -493,6 +493,38 @@ fn composite_shuffle_requires_every_key_in_the_original_order() {
                 Distribution::Unconstrained
             );
             assert_eq!(root.output.columns.len(), 3);
+
+            // RF eligibility is deliberately false for both versions. Only
+            // the FE's private marker prevents this second position moving.
+            let PhysicalPlanKind::HashJoin(join) = &mut plan.kind else {
+                unreachable!()
+            };
+            join.condition.keys_mut()[1].facts.private_left = None;
+            join.output_hash_keys = Some(vec![left.column_id, other.column_id]);
+            let completed = finish_for_test(&plan).unwrap();
+            let fragment = &completed.fragments()[&ROOT_FRAGMENT_ID];
+            let root = &fragment.nodes()[&fragment.root()];
+            let Distribution::Hash { scheme, .. } = &root.required_inputs[0].distribution else {
+                panic!("partitioned input")
+            };
+            assert_eq!(
+                root.output_properties.distribution,
+                Distribution::Hash {
+                    keys: Box::new([root.output.columns[0], root.output.columns[2]]),
+                    scheme: scheme.clone(),
+                }
+            );
+            let PhysicalPlanKind::HashJoin(join) = &mut plan.kind else {
+                unreachable!()
+            };
+            join.output_hash_keys = Some(vec![left.column_id, right.column_id]);
+            assert!(matches!(
+                finish_for_test(&plan),
+                Err(ContractLoweringError::InvalidJoin {
+                    node: "HashJoin",
+                    ..
+                })
+            ));
         } else {
             assert!(matches!(
                 result,

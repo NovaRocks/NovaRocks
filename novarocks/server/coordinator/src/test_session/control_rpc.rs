@@ -325,7 +325,7 @@ impl ControlRpc {
         marker: &'static str,
         progress: &novarocks_attempt::split_delivery::TaskSplitSnapshot,
         queue: novarocks_execution_types::SplitProgress,
-        decision: Option<&crate::query_execution::split_assignment::WindowDecision>,
+        decision: Option<&novarocks_coordination::split::WindowDecision>,
         response_bytes: usize,
     ) {
         let Some(label) = self.split_label(progress.task, queue.plan_node_id) else {
@@ -402,10 +402,10 @@ impl ControlRpc {
     /// same operation, never inferred from a timeout or local retry decision.
     pub(crate) fn split_request(
         &self,
-        intent: &crate::task_execution::intent::OperationIntent,
+        intent: &novarocks_coordination::intent::OperationIntent,
         request_bytes: usize,
     ) {
-        use crate::task_execution::intent::OperationIntent;
+        use novarocks_coordination::intent::OperationIntent;
         use novarocks_execution_types::TaskDomainUpdate;
         let OperationIntent::UpdateTask(update) = intent else {
             return;

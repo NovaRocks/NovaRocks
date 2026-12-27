@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::task_execution::creation::{
+use novarocks_coordination::creation::{
     AttemptTopology, CreateTaskIntent, TaskCreationFacts, TaskCreationSeed, TaskTopologyView,
 };
 use novarocks_rpc_codec::TransportMessageLimits;
@@ -39,6 +39,7 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
             pipeline_dop: NonZeroUsize::new(1).unwrap(),
             split_plan_nodes: Vec::new(),
         },
+        &crate::task_execution::creation::CREATION,
     );
     let lengths = seed.size_without_projection().unwrap();
     let parts = seed.freeze(lengths).unwrap();

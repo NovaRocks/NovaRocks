@@ -260,7 +260,7 @@ fn try_rewrite_candidate(
     let mut agg_cols: Vec<Option<OutputColumn>> = vec![None; cand.mv.outputs.len()];
     for (i, mv_out) in cand.mv.outputs.iter().enumerate() {
         let col_def = candidate!(cand.target_table.columns.get(cand.output_targets[i]));
-        let value_type = candidate!(col_def.declared_value_type().ok());
+        let storage_type = candidate!(col_def.declared_value_type().ok());
         let source_type = match &mv_out.expr {
             SpjgOutputExpr::Dimension(expr) => cand.mv_scalars.value_type(*expr),
             SpjgOutputExpr::Aggregate(call) => match &call.source.binding().selected.result_type {
@@ -272,14 +272,18 @@ fn try_rewrite_candidate(
             control,
             novarocks_scalar_types::CompilePhase::LowerProgram,
         )?;
-        let same_type = source_type
-            .exactly_equals_observed::<novarocks_functions::ConstantError>(&value_type, || {
-                type_work.step().map_err(Into::into)
-            })?;
+        // ADR-0420 permits wider root nullability in storage. Keep the
+        // connector's exact declaration on every scan and aggregate input.
+        let compatible = (!source_type.nullable() || storage_type.nullable())
+            && source_type
+                .same_physical_binding_ignoring_root_nullability_observed(&storage_type, || {
+                    type_work.step()
+                })?;
         type_work.finish()?;
-        if !same_type {
+        if !compatible {
             return Ok(None);
         }
+        let value_type = storage_type;
         let id = memo.factory.create(
             Some(cand.target_table.name.clone()),
             col_def.name.clone(),
@@ -295,6 +299,11 @@ fn try_rewrite_candidate(
         scan_columns.push(oc.clone());
         match &mv_out.expr {
             SpjgOutputExpr::Dimension(e) => {
+                // Never substitute a nullable slot for a required operand.
+                // Other outputs can still answer the query independently.
+                if oc.value_type.nullable() != source_type.nullable() {
+                    continue;
+                }
                 dims.push((
                     candidate!(normalize(&cand.mv_scalars, *e, &m_names, control)?),
                     oc,
@@ -490,7 +499,25 @@ fn try_rewrite_candidate(
                             AggregateOutputPosition::Aggregate(idx) => {
                                 let item = &plan.items[idx];
                                 let mv_col = candidate!(agg_cols[item.mv_output_index].clone());
-                                column_ref(&mut memo.scalars, &mv_col, control)?
+                                let value = column_ref(&mut memo.scalars, &mv_col, control)?;
+                                let call = &original_agg.aggregates[idx];
+                                // Restore COUNT's non-null result using the same typed
+                                // projection as a count rollup. A cast preserves NULL.
+                                if call.name.eq_ignore_ascii_case("count")
+                                    && mv_col.value_type.nullable()
+                                    && !oc.value_type.nullable()
+                                {
+                                    binding_candidate!(coalesce_zero(
+                                        memo.function_catalog().snapshot().as_ref(),
+                                        &mut memo.scalars,
+                                        value,
+                                        oc,
+                                        call.source.binding().decimal_overflow_policy(),
+                                        control,
+                                    ))
+                                } else {
+                                    value
+                                }
                             }
                         };
                         let mut type_work = novarocks_scalar_types::CompileCheckpoints::try_new(

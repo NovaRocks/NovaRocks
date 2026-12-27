@@ -1,0 +1,88 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::super::{protocol, validate_binding};
+use super::{
+    OriginalWindow, Port, activation, binding, original_consumer, original_window, profile,
+};
+use crate::delivery::{RootRelayBinding, RootRelayFrontier};
+
+use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
+use novarocks_failure_types::FailureProjection;
+use novarocks_query_results::ResultWindowClass;
+use novarocks_result_types::{RootOutputKind, RootProfileId};
+
+#[tokio::test]
+async fn count_only_consumer_refuses_client_rows_frontier_at_binding() {
+    let original = original_window(RootOutputKind::CountOnly);
+    let scope = original._work.statement.clone();
+    let capacity = scope.observation().results;
+    let (consumer, stream) = original_consumer(RootOutputKind::CountOnly).await;
+    let port = Port::new(Vec::new());
+    let healthy = binding(&original, port.clone(), RootOutputKind::CountOnly);
+    // A new binding would also change the backend identity. Keep the original
+    // Root and Internal window while changing the kind and its required profile.
+    let mismatched = RootRelayBinding {
+        port: port.clone(),
+        frontier: RootRelayFrontier::new(
+            healthy.frontier.root(),
+            RootProfileId::V1,
+            RootOutputKind::ClientRows,
+            Some(profile()),
+        )
+        .unwrap(),
+        window: original.window.retain_alias(),
+        max_wait: healthy.max_wait,
+        error_window: healthy.error_window,
+    };
+    let healthy_accepted = validate_binding(&scope, &consumer, activation(1), &healthy).is_ok();
+    let only_carrier_differs = healthy.frontier.root() == mismatched.frontier.root()
+        && healthy.frontier.root().query_execution_id() == activation(1).execution()
+        && healthy.window.belongs_to(scope.results())
+        && mismatched.window.belongs_to(scope.results())
+        && healthy.window.class() == ResultWindowClass::Internal
+        && mismatched.window.class() == ResultWindowClass::Internal;
+    let refusal = validate_binding(&scope, &consumer, activation(1), &mismatched).err();
+    let requests = port.requests();
+    drop((healthy, mismatched, consumer, stream));
+    let OriginalWindow {
+        _control: control,
+        _work: work,
+        window,
+    } = original;
+    drop(window);
+
+    work.statement.settle();
+    let held_positions = capacity.snapshot().held_positions;
+    control.admission.close();
+    control.assert_idle();
+
+    assert!(healthy_accepted && only_carrier_differs);
+    let refusal = refusal.expect("the frozen CountOnly consumer cannot accept ClientRows");
+    let input = refusal.execution_failure().unwrap();
+    assert_eq!(
+        input.fact(),
+        QueryFailureReason::ResultProtocol.failure_fact()
+    );
+    assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
+    assert_eq!(
+        refusal,
+        protocol("relay identity differs from its original root, carrier or window")
+    );
+    assert!(requests.is_empty());
+    assert_eq!(held_positions, [0; 4]);
+}

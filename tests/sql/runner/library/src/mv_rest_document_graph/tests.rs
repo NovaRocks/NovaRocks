@@ -704,25 +704,33 @@ fn graph_links_private_binding_to_the_exact_layout_and_its_own_publication() {
     );
 }
 
-const B5_HEX: &str = concat!(
-    "08051ad101080712086963655f726573741a07746573745f6e732206736f757263652a05696e707574320e6963",
+const B6_HEX: &str = concat!(
+    "08061ad101080712086963655f726573741a07746573745f6e732206736f757263652a05696e707574320e6963",
     "65626572673a736f75726365380142240a07696365626572671215636f6e6e6563746f722d736e617073686f74",
     "2d6964180120094a0e696365626572673a736f757263655201615a06626967696e746204726561646a350a110a",
     "01611000180122087175616e746974791206626967696e741800221670726f76696465722d726561643a636f6c",
     "756d6e2d61720a6f6363757272656e63657a0a613d7175616e746974798201021801221108001205746f74616c",
     "1a06626967696e7432660a20505eb93ae3d3e7d417305adbe4619809245fd2212b9d30aa65d1349e1960f66012",
     "2065656565656565656565656565656565656565656565656565656565656565651a206f6f6f6f6f6f6f6f6f6f",
-    "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f42551210767676767676767676767676767676761a1072",
+    "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f42571210767676767676767676767676767676761a1072",
     "7272727272727272727272727272722206100118002803220a0a0408061000100228002a0208012a0712050807",
-    "1201612a061a040a0201012a06220408001002",
+    "1201612a061a040a0201012a062204080010023000",
 );
 
 #[test]
-fn manual_b5_preserves_ordered_uses_and_rejects_damaged_source_facts() {
-    let raw = bytes(B5_HEX);
+fn manual_b6_preserves_ordered_uses_and_rejects_damaged_source_facts() {
+    let raw = bytes(B6_HEX);
     let b = wire::binding(&raw).unwrap();
     let v = b.view.as_ref().unwrap();
-    assert_eq!(b.format_version(), 5);
+    assert_eq!(b.format_version(), 6);
+    assert!(!v.policy_applied);
+    let mut marked = raw.clone();
+    *marked.last_mut().unwrap() = 1;
+    let protected = wire::binding(&marked).unwrap();
+    assert!(protected.view.as_ref().unwrap().policy_applied);
+    assert_eq!(protected.definition_revision, b.definition_revision);
+    *marked.last_mut().unwrap() = 2;
+    assert!(wire::binding(&marked).is_err());
     assert_eq!(v.view_uuid, Some([b'v'; 16]));
     assert_eq!(v.reset_operation_id, Some([b'r'; 16]));
     assert_eq!(v.uses.len(), 2);
@@ -738,7 +746,7 @@ fn manual_b5_preserves_ordered_uses_and_rejects_damaged_source_facts() {
         damaged[offset + 3..offset + 5].copy_from_slice(&invalid);
         assert!(
             wire::binding(&damaged).is_err(),
-            "accepted B5 visibility {invalid:?}"
+            "accepted B6 visibility {invalid:?}"
         );
     }
     assert!(source.contains("Arguments([1, 1]), UnionAll([0, 2])"));
@@ -824,7 +832,7 @@ fn view_definition_identifies_the_current_version_and_public_storage() {
 }
 
 #[test]
-fn retained_publications_use_their_own_b5_and_l5_after_view_replacement() {
+fn retained_publications_use_their_own_b6_and_l5_after_view_replacement() {
     let mut lake = response(vec![
         snapshot(1, None, "append", None),
         snapshot(2, Some(1), "append", None),
@@ -860,7 +868,7 @@ fn retained_publications_use_their_own_b5_and_l5_after_view_replacement() {
         &m,
     );
     let mut ids = Vec::new();
-    let raw = bytes(B5_HEX);
+    let raw = bytes(B6_HEX);
     let generation_offset = raw
         .windows(16)
         .position(|slice| slice == [b'r'; 16])
@@ -883,7 +891,7 @@ fn retained_publications_use_their_own_b5_and_l5_after_view_replacement() {
             &mut properties,
             "novarocks.mv",
             "binding",
-            5,
+            6,
             &BTreeMap::from([
                 ("interpretation", l.as_str()),
                 ("mapping", mapping.as_str()),
@@ -894,9 +902,10 @@ fn retained_publications_use_their_own_b5_and_l5_after_view_replacement() {
     properties["novarocks.doc.v2.root.novarocks.mv"] = json!(&ids[1]);
     lake["metadata"]["properties"] = properties;
     for (index, b) in ids.iter().enumerate() {
-        let mut payload = vec![3];
+        let mut payload = vec![5];
         payload.extend([index as u8 + 1; 16]);
         payload.extend(7_u64.to_be_bytes());
+        payload.extend([0x10, 1]);
         let summary = &mut lake["metadata"]["snapshots"][index]["summary"];
         summary[wire::PUBLICATION_KEY] = json!(format!("2.{b}.{}", wire::base64url(&payload)));
         summary[REFRESH_STATE] = json!(
@@ -934,17 +943,17 @@ fn retained_publications_use_their_own_b5_and_l5_after_view_replacement() {
 }
 
 #[test]
-fn independent_reader_decodes_the_b5_source_tree_vector() {
-    // The existing source-tree sample with the retired V digest removed.
+fn independent_reader_decodes_the_b6_source_tree_vector() {
+    // The resolution digest covers uses and nodes, independent of policy provenance.
     let raw = bytes(
-        &include_str!("binding-v5-source-tree.hex")
+        &include_str!("binding-v6-source-tree.hex")
             .lines()
             .collect::<String>(),
     );
-    assert_eq!(raw.len(), 1209);
+    assert_eq!(raw.len(), 1211);
     assert_eq!(
         crate::results_record::digest(&raw),
-        "c85d8ed2a3580d9ee12b294aa6212503d9e5a2b5d798543cb953580baee49f6e"
+        "a0d4e1a9019b5f1a65c27ff269551e21fbe6942837d35e628fedd4c2d278b443"
     );
     let b = wire::binding(&raw).unwrap();
     let view = b.view.as_ref().unwrap();
@@ -957,7 +966,7 @@ fn independent_reader_decodes_the_b5_source_tree_vector() {
     assert!(sources.contains("UnionAll([0, 1])"));
 }
 
-/// Repeat the independently authored B5 vector with distinct occurrence IDs.
+/// Repeat the independently authored B6 vector with distinct occurrence IDs.
 /// Keep the source tree referencing occurrence 7 and recompute its resolution digest.
 #[test]
 fn view_binding_occurrence_count_is_independent_of_historical_publications() {
@@ -966,16 +975,16 @@ fn view_binding_occurrence_count_is_independent_of_historical_publications() {
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
     }
-    let raw = bytes(B5_HEX);
+    let raw = bytes(B6_HEX);
     let occurrence = &raw[5..214];
     assert_eq!(&occurrence[..2], &[8, 7]);
-    let source_wire = &raw[raw.len() - 85 + 36..];
+    let source_wire = &raw[raw.len() - 87 + 36..raw.len() - 2];
     for count in [0usize, 65_535, 65_536] {
         let mut hash = Sha256::new();
         bytes_fact(&mut hash, b"novarocks.mv.binding-resolution");
         hash.update(2u32.to_be_bytes());
         hash.update((count as u64).to_be_bytes());
-        let mut data = vec![8, 5];
+        let mut data = vec![8, 6];
         for id in 1..=count {
             let mut entry = vec![8];
             proto_varint(&mut entry, id);

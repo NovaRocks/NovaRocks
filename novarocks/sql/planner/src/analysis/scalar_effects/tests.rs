@@ -204,27 +204,33 @@ fn checked_division_and_internal_assertions_are_deterministic() {
     assert!(!checked.expression.may_raise_invocation_data);
     assert!(!checked.has_internal_assertion);
 
-    let selected = crate::functions::bind_assert_true(
-        sql_catalog![Numeric, System],
-        &[novarocks_functions::FunctionArgument::Value {
-            value_type: FunctionValueType::new(DataType::Boolean, true),
-            constant: None,
-        }],
-        control,
-    )
-    .unwrap();
-    let own = query.selected_call(&selected).unwrap().unwrap();
-    let assertion = call_effects(own, &selected.function_id);
-    assert!(assertion.has_internal_assertion);
-    let assertion_only = ScalarEffects {
-        expression: ExpressionEffects::PURE_VALUE,
-        ..assertion
-    };
-    assert!(!assertion_only.may_raise_data());
-    for effects in [checked, assertion, ScalarEffects::PURE.join(assertion_only)] {
-        assert!(effects.may_fail(), "{effects:?}");
-        assert!(effects.is_deterministic(), "{effects:?}");
-        assert!(!effects.can_share(), "{effects:?}");
+    for id in [
+        crate::functions::ASSERT_TRUE_ID,
+        crate::functions::ASSERT_INSERT_ROW_ID,
+    ] {
+        let selected = crate::functions::bind_assertion(
+            sql_catalog![Numeric, System],
+            id,
+            &[novarocks_functions::FunctionArgument::Value {
+                value_type: FunctionValueType::new(DataType::Boolean, true),
+                constant: None,
+            }],
+            control,
+        )
+        .unwrap();
+        let own = query.selected_call(&selected).unwrap().unwrap();
+        let assertion = call_effects(own, &selected.function_id);
+        assert!(assertion.has_internal_assertion);
+        let assertion_only = ScalarEffects {
+            expression: ExpressionEffects::PURE_VALUE,
+            ..assertion
+        };
+        assert!(!assertion_only.may_raise_data());
+        for effects in [checked, assertion, ScalarEffects::PURE.join(assertion_only)] {
+            assert!(effects.may_fail(), "{effects:?}");
+            assert!(effects.is_deterministic(), "{effects:?}");
+            assert!(!effects.can_share(), "{effects:?}");
+        }
     }
 }
 

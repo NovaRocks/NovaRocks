@@ -161,7 +161,7 @@ fn unpolled_test_driver(
 ) {
     let registry = LogicalExecutionRuntimeRegistry::new();
     let (shutdown, receiver) = watch::channel(false);
-    let driver = QueryExecutionDriverHandle {
+    let driver = QueryExecutionDriverHandle {reclaimer:Default::default(),
         dispatch: control.dispatcher.executor(),
         shutdown: receiver,
         query_ids: Arc::new(ProcessQueryIdAllocator::new(QueryProcessNamespace::new(

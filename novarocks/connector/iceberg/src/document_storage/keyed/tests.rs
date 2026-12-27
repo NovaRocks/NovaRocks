@@ -664,7 +664,7 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
         props.insert(root_key("novarocks.mv"), root.identity().to_hex());
         props
     };
-    let current = binding(5, mapping.identity());
+    let current = binding(6, mapping.identity());
     let id = current.identity();
     let mut dangling = graph(current.clone());
     dangling.insert(root_key("novarocks.mv"), GOLDEN_ID.into());
@@ -709,8 +709,8 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
             Some(id),
         ),
         (metadata(dangling), None),
-        (metadata(graph(binding(5, interpretation.identity()))), None),
-        (metadata(graph(binding(6, mapping.identity()))), None),
+        (metadata(graph(binding(6, interpretation.identity()))), None),
+        (metadata(graph(binding(7, mapping.identity()))), None),
     ]
 }
 

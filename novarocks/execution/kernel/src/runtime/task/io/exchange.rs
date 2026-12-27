@@ -2,7 +2,7 @@
 
 use crate::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution_types::ExchangeStreamIdentity;
-use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts;
+use novarocks_execution_types::exchange_stream::ExchangeStreamFacts;
 
 /// A read-only copy of receiver close facts accepted by the original sender's
 /// complete merge. This grants no delivery, capacity, custody or exit authority.
@@ -17,11 +17,7 @@ pub struct ExchangeNormalCloseAccepted {
 #[cfg(novarocks_dev_controls)]
 pub trait ExchangeSendTestHold: Send {
     /// Captured under the original sender lock before any demand can be offered.
-    fn before_demand(
-        &self,
-        _head: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange,
-    ) {
-    }
+    fn before_demand(&self, _head: novarocks_execution_types::exchange_stream::ExchangeUnitRange) {}
 
     fn run(
         self: Box<Self>,

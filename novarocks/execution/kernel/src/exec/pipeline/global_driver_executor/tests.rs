@@ -1089,9 +1089,8 @@ fn task_driver_and_zero_column_input_measurements_are_independent_of_profile() {
 #[test]
 fn stopped_preparation_on_closed_executor_keeps_peer_receipt_until_actual_exit() {
     use crate::runtime::runtime_state::RuntimeErrorState;
-    use novarocks_execution_types::{
-        AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-    };
+    use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+    use novarocks_execution_types::{AbortCause, TaskFailurePhase};
     let executor = GlobalDriverExecutor::new(1);
     executor.shutdown().unwrap();
     let owner = crate::runtime::task_control::test_support::Owner::new_measured();
@@ -1213,8 +1212,9 @@ fn submission_after_shutdown_is_rejected_with_actual_stop() {
 #[test]
 fn deferred_verdict_driver_panic_retires_through_the_failure_path() {
     use crate::runtime::runtime_state::RuntimeErrorState;
+    use crate::runtime::task_control::TaskConclusionPort;
     use crate::runtime::task_control::test_support::DeferredOwner;
-    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
+    use novarocks_execution_types::TaskFailurePhase;
     struct FinishWorkOnDrop(Arc<PendingWork>);
     impl Drop for FinishWorkOnDrop {
         fn drop(&mut self) {

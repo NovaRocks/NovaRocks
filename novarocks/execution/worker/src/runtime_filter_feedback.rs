@@ -34,7 +34,7 @@ use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_proto::filter;
 use novarocks_rpc_codec::domain::wire_task_dynamic_filter;
 
-use novarocks_worker::runtime_filter::domain::{
+use crate::runtime_filter::domain::{
     WorkerCoordinatorFeedbackOutcome, WorkerCoordinatorFeedbackPublication,
     WorkerCoordinatorFeedbackSink,
 };
@@ -261,11 +261,11 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_proto::filter;
 
-    use crate::worker_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
-    use novarocks_worker::runtime_filter::domain::{
+    use crate::runtime_filter::domain::{
         BackendMaterializationOwner, WorkerCoordinatorFeedbackOutcome,
         WorkerCoordinatorFeedbackPublication, WorkerCoordinatorFeedbackSink,
     };
+    use crate::worker_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
     fn identity() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(11, 12), AttemptId::new(3).expect("nonzero"))

@@ -3975,7 +3975,8 @@ mod terminal_signal_tests {
     fn deferred_originating_failure_precedes_cleanup_induced_peer_failure() {
         use super::super::global_driver_executor::DriverGroupCompletion;
 
-        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
+        use crate::runtime::task_control::TaskConclusionPort;
+        use novarocks_execution_types::TaskFailurePhase;
         let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
         let runtime = Arc::new(RuntimeState::new(
             None,

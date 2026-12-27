@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::task_execution::profile_diagnostics::{ProfileDiagnosticMissing, ProfileTaskDiagnostic};
+use novarocks_coordination::intent::{AckPayload, OperationAcknowledgement};
 
 /// The page waits for EXPLAIN, EXPLAIN for the snapshot and the snapshot for a
 /// stop that never comes. Only the cleanup deadline can end that chain.
@@ -107,12 +108,11 @@ async fn shutdown_waits_for_the_original_resource_release_after_a_writer_failure
 async fn takeover_settles_an_original_receipt_at_its_arrival_even_after_the_cut_is_shortened() {
     use crate::task_execution::{
         clock::ManualClock,
-        closing::resend::{NodeResult, run},
-        send::{
-            report::SendFailures,
-            tests::{action, closing_ack, env, roster, shutdown},
-        },
+        send::tests::{action, closing_ack, env, roster, shutdown},
     };
+    use novarocks_coordination::closing::resend::NodeResult;
+    use novarocks_coordination::closing::resend::run;
+    use novarocks_coordination::send::report::SendFailures;
     use novarocks_coordination_types::MonotonicInstant;
     let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
@@ -153,13 +153,12 @@ async fn takeover_settles_an_original_receipt_at_its_arrival_even_after_the_cut_
 async fn takeover_never_restarts_a_refused_or_locally_expired_early_abort() {
     use crate::task_execution::{
         clock::ManualClock,
-        closing::resend::{NodeResult, run},
-        intent::{AckPayload, OperationAcknowledgement},
-        send::{
-            report::{SendFailures, SendOutcome},
-            tests::{action, closing_ack, env, roster, shutdown},
-        },
+        send::tests::{action, closing_ack, env, roster, shutdown},
     };
+    use novarocks_coordination::closing::resend::NodeResult;
+    use novarocks_coordination::closing::resend::run;
+    use novarocks_coordination::send::report::SendFailures;
+    use novarocks_coordination::send::report::SendOutcome;
     use novarocks_coordination_types::MonotonicInstant;
     use novarocks_execution_types::{OperationKind, OperationOutcome, testkit::task_operation_id};
     let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());

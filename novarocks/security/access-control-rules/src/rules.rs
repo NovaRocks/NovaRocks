@@ -105,7 +105,10 @@ fn first<'a, T>(
     Ok(None)
 }
 
+#[derive(Default)]
 pub(super) struct TableGrants {
+    pub filter: Option<PolicyExpression>,
+    pub masks: ColumnMasks,
     pub privileges: Names,
     pub restricted: Names,
 }
@@ -321,6 +324,18 @@ impl Rules {
             Some(&table.schema),
             Some(&table.table),
         )
+    }
+
+    pub fn policies(
+        &self,
+        subject: &AccessSubject,
+        catalog: &str,
+        table: &TableName,
+    ) -> AccessResult<Option<&TableGrants>> {
+        if table.schema == "information_schema" {
+            return Ok(None);
+        }
+        self.grants(&Target { subject, catalog }, table)
     }
 
     fn table_permitted(

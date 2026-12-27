@@ -256,9 +256,10 @@ fn binding(s: &Value, id: &str) -> Result<(Version, ViewBindingAnchor)> {
             && b.identity()? == id
             && b.owner == "novarocks.mv"
             && b.name == "binding"
-            && b.format.version == 5
+            && b.format.version == 6
     );
     let anchor = binding_view_anchor(&b.bytes()?)?;
+    ensure!(!anchor.policy_applied, "unexpected policy on reset fixture");
     Ok((b, anchor))
 }
 

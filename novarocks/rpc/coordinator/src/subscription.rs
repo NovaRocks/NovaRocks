@@ -17,7 +17,10 @@
 
 //! One opening and reads from that same generation. The caller owns the
 //! applied prefix, cancellation, and every resubscription decision.
+mod failure;
+pub mod reader;
 use crate::transport::{ChannelAcquisitionError, Client, is_observed_connection_loss};
+pub use failure::SubscriptionError;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
 use novarocks_proto::novarocks::TaskStatusStreamEvent;

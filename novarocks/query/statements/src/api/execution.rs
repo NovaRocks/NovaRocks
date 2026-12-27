@@ -18,16 +18,16 @@
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
 use crate::cancellation::deadlines::StatementContext;
+#[cfg(any(test, feature = "test-support", novarocks_dev_controls))]
+use novarocks_coordination::delivery::ExecutionControl;
+use novarocks_coordination::delivery::StartedOutput;
+#[cfg(test)]
 use novarocks_query_admission::CancellationReason;
 
-#[cfg(test)]
-use super::BackendExecutionContractError;
-use super::{
-    AttemptPreparationPort, BackendLogicalExecutionSeed, ComputationReadyToken,
-    InternalComputationConsumer,
-};
+use super::{AttemptPreparationPort, InternalComputationConsumer};
 use crate::admitted_query_context::QueryResultCapacityBinding;
 use crate::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
+use novarocks_coordination::delivery::ComputationReadyToken;
 
 /// A product-independent query operation.
 ///
@@ -37,8 +37,7 @@ use crate::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 pub struct QueryExecutionRequest {
     pub(crate) memory_control: Option<crate::session_control::StatementMemoryControl>,
     pub(crate) decision: Option<Arc<crate::cancellation::StatementDecision>>,
-    description: FrozenExecutionDescription,
-    seed: BackendLogicalExecutionSeed,
+    bound: novarocks_coordination::execution::BoundPlan<FrozenExecutionDescription>,
     internal_consumer: Option<Arc<dyn InternalComputationConsumer>>,
     result_capacity: Option<QueryResultCapacityBinding>,
 }
@@ -55,7 +54,7 @@ impl QueryExecutionRequest {
     /// Bind the SAME per-request FE installer and original observation owner.
     /// This does not install an actor or admit any Backend work.
     pub fn with_logical_runtime(mut self, runtime: crate::api::LogicalRuntimeComposition) -> Self {
-        self.seed.bind_runtime(runtime);
+        self.bound.bind_runtime(runtime);
         self
     }
 
@@ -63,7 +62,7 @@ impl QueryExecutionRequest {
     pub(crate) fn logical_installer(
         &self,
     ) -> Result<Arc<dyn crate::api::LogicalRuntimeInstall>, QueryExecutionError> {
-        self.seed.installer().ok_or_else(|| {
+        self.bound.installer().ok_or_else(|| {
             QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
                 "the original request has no logical runtime composition",
@@ -80,8 +79,8 @@ impl QueryExecutionRequest {
         self
     }
 
-    pub const fn kind(&self) -> QueryExecutionKind {
-        self.description.kind()
+    pub fn kind(&self) -> QueryExecutionKind {
+        self.description().kind()
     }
 
     /// Atomically bind the semantic description to its role-local Backend
@@ -96,12 +95,11 @@ impl QueryExecutionRequest {
         description: FrozenExecutionDescription,
         attempts: impl AttemptPreparationPort,
     ) -> Self {
-        let seed = BackendLogicalExecutionSeed::issue(description.plan_identity(), attempts);
+        let bound = novarocks_coordination::execution::BoundPlan::bind(description, attempts);
         Self {
             memory_control: None,
             decision: None,
-            description,
-            seed,
+            bound,
             internal_consumer: None,
             result_capacity: None,
         }
@@ -123,23 +121,6 @@ impl QueryExecutionRequest {
         Ok(self)
     }
 
-    pub(crate) fn validate_result_capacity(
-        &self,
-        scope: &crate::cancellation::deadlines::StatementContext,
-    ) -> Result<(), QueryExecutionError> {
-        if self
-            .result_capacity
-            .as_ref()
-            .is_some_and(|capacity| !capacity.window_alias().belongs_to(scope.results()))
-        {
-            return Err(QueryExecutionError::new(
-                QueryExecutionErrorKind::InvalidRequest,
-                "logical execution result capacity belongs to a different statement",
-            ));
-        }
-        Ok(())
-    }
-
     /// Registers the fixed application consumer for an internal computation.
     /// The frozen finish boundary determines whether this capability is legal;
     /// registering a consumer cannot change client EOF or Task completion.
@@ -147,7 +128,7 @@ impl QueryExecutionRequest {
         mut self,
         consumer: Arc<dyn InternalComputationConsumer>,
     ) -> Result<Self, QueryExecutionError> {
-        if self.description.finish_boundary() != ExecutionFinishBoundary::ComputationReady {
+        if self.description().finish_boundary() != ExecutionFinishBoundary::ComputationReady {
             return Err(QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
                 "an internal consumer requires the frozen computation-ready finish boundary",
@@ -163,69 +144,16 @@ impl QueryExecutionRequest {
         Ok(self)
     }
 
-    /// Checks registration before the supervisor may open Backend resources.
-    pub(crate) fn validate_internal_consumer(&self) -> Result<(), QueryExecutionError> {
-        let internal =
-            self.description.finish_boundary() == ExecutionFinishBoundary::ComputationReady;
-        if internal != self.internal_consumer.is_some() {
-            return Err(QueryExecutionError::new(
-                QueryExecutionErrorKind::InvalidRequest,
-                "the frozen finish boundary and internal consumer registration differ",
-            ));
-        }
-        Ok(())
+    pub fn description(&self) -> &FrozenExecutionDescription {
+        self.bound.description()
     }
-
-    pub(crate) fn original_internal_consumer(
-        &self,
-    ) -> Option<Arc<dyn InternalComputationConsumer>> {
-        self.internal_consumer.as_ref().map(Arc::clone)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn try_from_parts(
-        description: FrozenExecutionDescription,
-        seed: BackendLogicalExecutionSeed,
-    ) -> Result<Self, BackendExecutionContractError> {
-        if description.plan_identity() != seed.plan() {
-            return Err(BackendExecutionContractError::ForeignLogicalSeedPlan);
-        }
-        Ok(Self {
-            memory_control: None,
-            decision: None,
-            description,
-            seed,
-            internal_consumer: None,
-            result_capacity: None,
-        })
-    }
-
-    pub const fn description(&self) -> &FrozenExecutionDescription {
-        &self.description
-    }
-
-    pub(crate) fn parts_match(&self) -> bool {
-        self.description.plan_identity() == self.seed.plan()
-    }
-
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        FrozenExecutionDescription,
-        BackendLogicalExecutionSeed,
-        Option<Arc<dyn InternalComputationConsumer>>,
-        Option<QueryResultCapacityBinding>,
-    ) {
-        assert_eq!(
-            self.description.plan_identity(),
-            self.seed.plan(),
-            "executable request must retain its atomically issued backend seed"
-        );
-        (
-            self.description,
-            self.seed,
+    pub(crate) fn into_execution(self) -> novarocks_coordination::execution::ExecutionRequest {
+        self.bound.into_execution(
+            self.memory_control,
             self.internal_consumer,
-            self.result_capacity,
+            self.result_capacity.map(|capacity| {
+                Box::new(capacity) as Box<dyn novarocks_coordination::delivery::ResultCapacity>
+            }),
         )
     }
 }
@@ -420,18 +348,6 @@ impl QueryExecutionClient {
     }
 }
 
-/// Driver-owned control of a running logical execution.
-pub trait ExecutionControl: Send + 'static {
-    fn request_cancel(&self) -> Result<(), QueryExecutionError>;
-}
-
-impl ExecutionControl for StatementContext {
-    fn request_cancel(&self) -> Result<(), QueryExecutionError> {
-        self.cancel(CancellationReason::Requested);
-        Ok(())
-    }
-}
-
 /// Move-only checked obligation for the initial logical execution output.
 ///
 /// In the Rows phase this retains the original result consumer and its schema
@@ -452,34 +368,23 @@ impl ExecutionControl for StatementContext {
 /// }
 /// ```
 pub struct ExecutionOutputObligation {
-    control: Box<dyn ExecutionControl>,
-    output: Option<crate::api::ExecutionOutput>,
-    ready: Option<ComputationReadyToken>,
+    started: StartedOutput,
     original_exit: Option<LogicalExecutionExitObserver>,
 }
-
 impl ExecutionOutputObligation {
-    pub(crate) fn new(control: impl ExecutionControl, output: crate::api::ExecutionOutput) -> Self {
+    pub(crate) fn from_start(started: StartedOutput) -> Self {
         Self {
-            control: Box::new(control),
-            output: Some(output),
-            ready: None,
+            started,
             original_exit: None,
         }
     }
-
-    pub(crate) fn computation_ready(
+    #[cfg(any(test, feature = "test-support", novarocks_dev_controls))]
+    pub(crate) fn new(
         control: impl ExecutionControl,
-        token: ComputationReadyToken,
+        output: novarocks_coordination::delivery::ExecutionOutput,
     ) -> Self {
-        Self {
-            control: Box::new(control),
-            output: None,
-            ready: Some(token),
-            original_exit: None,
-        }
+        Self::from_start(StartedOutput::for_test(control, output))
     }
-
     pub(crate) fn retain_original_exit(&mut self, observer: LogicalExecutionExitObserver) {
         assert!(self.original_exit.is_none());
         self.original_exit = Some(observer);
@@ -490,21 +395,21 @@ impl ExecutionOutputObligation {
     }
     /// Observes the accepted computation cut without granting publication rights.
     pub const fn ready_token(&self) -> Option<&ComputationReadyToken> {
-        self.ready.as_ref()
+        self.started.ready_token()
     }
 
     pub fn request_cancel(&self) -> Result<(), QueryExecutionError> {
-        self.control.request_cancel()
+        self.started.request_cancel()
     }
 
     /// Transfers the single result consumer to the protocol/application owner.
     /// Cancellation remains available on this handle while that output is in
     /// use, and taking it twice cannot create another consumer.
     pub(crate) fn has_rows_output(&self) -> bool {
-        matches!(self.output, Some(crate::api::ExecutionOutput::Rows(_)))
+        self.started.has_rows_output()
     }
-    pub fn take_output(&mut self) -> Option<crate::api::ExecutionOutput> {
-        self.output.take()
+    pub fn take_output(&mut self) -> Option<novarocks_coordination::delivery::ExecutionOutput> {
+        self.started.take_output()
     }
 }
 
@@ -516,10 +421,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::api::ExecutionOutput;
-    use crate::cancellation::deadlines::StatementService;
-    use novarocks_query_admission::AdmissionConfig;
 
+    use crate::cancellation::deadlines::StatementService;
+    use novarocks_coordination::delivery::ExecutionOutput;
+    use novarocks_query_admission::AdmissionConfig;
     struct RecordingControl(Arc<AtomicBool>);
 
     impl ExecutionControl for RecordingControl {
@@ -536,6 +441,7 @@ mod tests {
             RecordingControl(Arc::clone(&cancelled)),
             ExecutionOutput::Completion,
         );
+        assert!(obligation.take_exit_observer().is_none());
         assert!(matches!(
             obligation.take_output(),
             Some(ExecutionOutput::Completion)

@@ -1,0 +1,166 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0414."
+    )
+)]
+
+//! Worker-owned policy for task execution.
+//!
+//! The execution contract supplies immutable cross-process facts. This crate
+//! decides how one worker admits those facts, advances local lifecycle state,
+//! fences exchange input, and accounts for its process-local time. It owns no
+//! transport model and has no dependency on a query application or coordinator.
+
+/// Capabilities compiled by this owner; activation still requires a role session.
+pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static str]) {
+    (
+        env!("CARGO_PKG_NAME"),
+        &[
+            #[cfg(novarocks_dev_controls)]
+            "test-controls",
+        ],
+    )
+}
+
+mod catalog_manager;
+mod catalog_manager_config;
+mod clock;
+mod convergence;
+mod coordination;
+pub use coordination::execution_job::{ExecutionFault, Stage as TaskJobStage, TaskSignals};
+pub use coordination::ports::*;
+pub use coordination::preparation::{
+    PendingRollback, PreparationDispatch, QueuedPreparation, RunningPreparation,
+};
+#[cfg(novarocks_dev_controls)]
+pub use coordination::publication::TaskStatusRead;
+pub use coordination::supervision::ProtocolOwnerFailed;
+pub use coordination::{
+    api::*,
+    dynamic_filters::{DynamicFilterSubmission, TaskDynamicFilterCommittedNotice},
+    metrics::*,
+    process_memory::*,
+    statistics::StatisticsSubmission,
+    subscription::{
+        ObservationProjection, ObservationProjectionError, WorkerObservationError,
+        WorkerObservationErrorKind, WorkerObservationFrameDelivery, WorkerObservationStream,
+    },
+    worker_control::{
+        WorkerNodeConfig, WorkerNodeRuntime, WorkerNodeShutdownError, WorkerNodeStartRefusal,
+    },
+};
+pub use coordination::{
+    data::*,
+    directory::{RootAccessError, RootTaskStatus, WorkerDataRoutes},
+};
+pub use novarocks_resource_api::stop::StopToken;
+pub use novarocks_worker_decisions::node_execution::NodeExecutionConfig;
+pub use task_creation_cost::TaskCreationProjection;
+mod domain;
+mod drain;
+mod failure_reason;
+mod host;
+mod lifecycle;
+mod local_activity;
+mod receipt;
+
+mod task_creation_cost;
+mod task_creation_gate;
+mod task_diagnostics;
+pub use local_activity::{
+    DetachReason, WorkKind, WorkerLocalActivity, WorkerLocalWork, WorkerTermination,
+};
+mod task_execution_ports;
+
+mod task_preparation_limits;
+mod task_protocol_event;
+
+pub use host::TaskScanSourceIssuer;
+
+pub use catalog_manager::{
+    CatalogManager, CatalogManagerError, CatalogPinSnapshot, CatalogPruneResult,
+    ConnectorExecutionRoleBindingFactorySet, DevMemoryCatalogDefinitions, DevMemoryCatalogSetError,
+    StaticCatalogDefinitionError, StaticCatalogDefinitions,
+};
+pub use catalog_manager_config::{CatalogManagerConfig, DEFAULT_MAX_RETAINED_CATALOGS};
+pub use clock::{ManualClock, ProcessMonotonicClock, WorkerMonotonicClock};
+pub use convergence::{
+    TaskConvergence, TaskConvergenceAdvance, TaskConvergenceRejection, TaskConvergenceSnapshot,
+};
+pub use domain::NodeExecutionDomains;
+pub use drain::{ShutdownAnnouncement, WorkerDrainState, WorkerServingState, WorkerShutdownHandle};
+pub use host::{
+    FinalNodeExecutionEvidence, FrozenCodecContent, NodeExecutionHostInstance,
+    NodeExecutionMaterializationControl, NodeRejection, SharedFactsRequest, TaskIngressRetirement,
+};
+pub use lifecycle::{
+    LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,
+    OperationAdmission, TaskTransition, TerminationLatch, classify_node_execution_transition,
+    classify_operation_admission, classify_task_transition,
+};
+pub use novarocks_worker_decisions::node_execution::{
+    TerminalIntent as TaskTerminalIntent, TerminalStatistics as TaskTerminalStatistics,
+};
+pub use novarocks_worker_decisions::observation::{
+    CoveredObservationBookmark as NodeCoveredObservationBookmark,
+    CoveredObservationFact as NodeCoveredObservationFact,
+    CoveredObservationFrame as NodeCoveredObservationFrame,
+};
+pub use novarocks_worker_decisions::retention::MonotonicInstant;
+
+pub use novarocks_execution_types::OperationWaitCaps;
+pub use receipt::{
+    CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome, FinalTaskInfoOutcome,
+    NodeExecutionOutcome, OperationReceipt, TaskDynamicFilterRead, UpdateTaskOutcome,
+};
+
+pub use novarocks_worker_decisions::node_execution::NodeExecutionAbortOrigin;
+pub use task_creation_gate::{NoopTaskCreationGate, TaskCreationGate};
+pub use task_diagnostics::{
+    TaskDiagnosticKind, TaskSecondaryDiagnostic, TaskSecondaryDiagnosticsSnapshot,
+};
+pub use task_execution_ports::{
+    NodeExecutionLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,
+};
+pub use task_protocol_event::{
+    NodeExecutionLifecycleEvent, NodeExecutionLifecycleFact, RuntimeFilterSealObservation,
+    TaskProtocolEvent,
+};
+
+pub use task_preparation_limits::{METRIC_PUBLISH_MIN_INTERVAL, TaskPreparationLimits};
+
+// Refuse flags that would make capability reporting disagree with compiled seams.
+#[cfg(any(
+    all(novarocks_dev_controls, not(debug_assertions)),
+    all(not(novarocks_dev_controls), debug_assertions)
+))]
+compile_error!("novarocks_dev_controls must match debug_assertions");
+
+pub use novarocks_worker_decisions::observation::CoveredSubscriptionError as NodeCoveredSubscriptionError;
+
+pub use coordination::shared::{FilterSenders, SharedHostFactory};
+
+#[cfg(novarocks_dev_controls)]
+pub use coordination::{
+    execution_job::probe::{JobEvent, JobProbe},
+    preparation::Usage as PreparationUsage,
+};

@@ -15,103 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Statement lifecycle and counter window observations.
-
 use novarocks_attempt::{
     failure::AttemptFailure,
     port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody},
 };
-use novarocks_coordination_types::{AttemptActivationIdentity, AttemptConvergenceClosure};
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_query::query_control::StatementExecutionWriter;
+use novarocks_coordination::runtime::statement::*;
+use novarocks_coordination_types::AttemptConvergenceClosure;
 use std::sync::Arc;
-
-/// This wait belongs to the writer. It is dropped as soon as observations close.
-pub(crate) async fn counter_window(
-    execution: QueryExecutionId,
-    writer: Option<StatementExecutionWriter>,
-) {
-    if let Some(writer) = writer {
-        writer.counter_observation_closed(execution).await;
-    }
-}
-
-/// The original graph was registered but activation failed before issuing work.
-pub(crate) fn close_unstarted(execution: QueryExecutionId, writer: &StatementExecutionWriter) {
-    if let Err(detail) = writer.close_unstarted_attempt(execution) {
-        tracing::error!(?execution, %detail, "Unstarted statement graph observation conflicts");
-    }
-}
-
-/// Apply a refusal before handing the same failure to the logical core. Only
-/// an explicit rejection without custody proves the Task never started.
-pub(crate) fn record_create_rejection(
-    writer: Option<&StatementExecutionWriter>,
-    message: &AttemptToLogical<AttemptFailure>,
-) {
-    if let AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(failure)) = &message.body
-        && let Some(task) = failure.rejected_create_without_custody()
-        && let Some(writer) = writer
-        && let Err(error) = writer.reject_create(task)
-    {
-        tracing::error!(activation = ?message.activation, %error, "Original statement Create observation conflicts");
-    }
-}
-
-/// Keep only the pointers needed after the logical core accepts this message.
-pub(crate) struct ConvergenceObservation {
-    local: bool,
-    closure: Option<Arc<AttemptConvergenceClosure>>,
-}
-
-impl ConvergenceObservation {
-    pub(crate) fn prepare(message: &AttemptToLogical<AttemptFailure>) -> Option<Self> {
-        let AttemptToLogicalBody::ConvergenceProgress {
-            local_exited,
-            closure,
-        } = &message.body
-        else {
-            return None;
-        };
-        Some(Self {
-            local: *local_exited,
-            closure: closure.clone(),
-        })
-    }
-
-    /// Close the statement attempt and local observation, in that order,
-    /// before the writer can report the actual resource exit.
-    pub(crate) fn committed(
-        self,
-        writer: Option<&StatementExecutionWriter>,
-        activation: AttemptActivationIdentity,
-    ) {
-        let execution = activation.execution();
-        if let Some(AttemptConvergenceClosure::RemoteTrackingEnded {
-            exact_node_executions,
-            resolved,
-        }) = self.closure.as_deref()
-        {
-            let unconfirmed: Vec<_> = exact_node_executions
-                .iter()
-                .filter(|p| !resolved.contains_key(*p))
-                .collect();
-            tracing::warn!(?activation, ?unconfirmed, "Worker closure deadline expired");
-        }
-        if let Some(writer) = writer {
-            if let Some(closure) = self.closure
-                && let Err(error) = writer.close_attempt(execution, closure)
-            {
-                tracing::error!(?activation, %error, "Original statement convergence observation conflicts");
-            }
-            if self.local
-                && let Err(error) = writer.close_local_observation(execution)
-            {
-                tracing::error!(?activation, %error, "Original statement observation exit conflicts");
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 pub(super) mod tests;

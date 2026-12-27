@@ -19,11 +19,9 @@
 
 use super::super::super::message::Received;
 use super::{fixtures::Script, *};
-use crate::task_execution::{
-    clock::ManualClock,
-    subscription::read_record::{FrameContent, SubscriptionEvent},
-};
+use crate::task_execution::clock::ManualClock;
 use novarocks_attempt::input::{ObservationEvent, ObservationFailureKind};
+use novarocks_coordination::subscription::read_record::{FrameContent, SubscriptionEvent};
 use std::task::Poll;
 
 #[test]

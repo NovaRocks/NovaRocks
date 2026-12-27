@@ -29,7 +29,7 @@ use novarocks_functions::{
         row::{
             BorrowedBytes, Bytes, HyperLogLog, QDigestBigint, QDigestDouble, QDigestReal,
             RowFailure, RowFunction, RowInputs, RowKernelFactory, RowOutput, RowResult, RowWork,
-            TDigest,
+            SetDigest, TDigest,
         },
     },
     date_shift::preimage,
@@ -108,58 +108,60 @@ impl FunctionBundleContributor for ConversionFunctions {
         use FunctionIntrinsicRowError::{MayRaise, NoRowError};
         use ScalarImplementation::Row;
         let mut overloads = Vec::new();
-        let mut add =
-            |op: Conversion, errors, implementation| -> Result<(), FunctionCatalogError> {
-                let signature = ExactPattern::Conversion(op);
-                let decimal = matches!(
-                    op,
-                    Decimal128LargeInt | Decimal256LargeInt | LargeIntDecimal
-                );
-                let safe = matches!(
-                    op,
-                    TryTextJsonPath | TryBinaryToSketch(_) | TrySketchToBinary(_)
-                ) || op.temporal_mode().is_some_and(|(_, safe)| safe);
-                overloads.push(ScalarOverload {
-                    dependencies: Vec::new(),
-                    may_raise_invocation_data: false,
-                    signature,
-                    effects: FunctionEffectDeclaration {
-                        value_stability: FunctionVolatility::Immutable,
-                        own_row_error: errors,
-                        failure_behavior: if safe {
-                            FunctionFailureBehavior::ReturnsNull
-                        } else {
-                            FunctionFailureBehavior::Propagate
-                        },
-                        null_behavior: FunctionNullBehavior::Strict,
-                        argument_control: ArgumentControl::OrderedNull,
-                        instance_state: FunctionInstanceState::None,
-                        observable_effects: ObservableEffects::NONE,
-                        environment_dependencies: signature.dependencies().into(),
-                    },
-                    implementation_id: PureImplementationId::try_new(
-                        "builtin.scalar/__value_domain_conversion/selected-v2",
-                    )?,
-                    result_type: None,
-                    static_row_error: if decimal {
-                        Some(largeint::decimal_error)
+        let mut add = |op: Conversion,
+                       errors,
+                       implementation|
+         -> Result<(), FunctionCatalogError> {
+            let signature = ExactPattern::Conversion(op);
+            let decimal = matches!(
+                op,
+                Decimal128LargeInt | Decimal256LargeInt | LargeIntDecimal
+            );
+            let safe = matches!(
+                op,
+                TryTextJsonPath | TryBinaryToSketch(_) | TrySketchToBinary(_) | TrySetDigestToHll
+            ) || op.temporal_mode().is_some_and(|(_, safe)| safe);
+            overloads.push(ScalarOverload {
+                dependencies: Vec::new(),
+                may_raise_invocation_data: false,
+                signature,
+                effects: FunctionEffectDeclaration {
+                    value_stability: FunctionVolatility::Immutable,
+                    own_row_error: errors,
+                    failure_behavior: if safe {
+                        FunctionFailureBehavior::ReturnsNull
                     } else {
-                        None
+                        FunctionFailureBehavior::Propagate
                     },
-                    preimage: match op {
-                        Temporal => Some(preimage::date),
-                        TemporalWiden => Some(preimage::widen),
-                        _ => None,
-                    },
-                    refine_effects: if decimal {
-                        Some(largeint::refine_decimal)
-                    } else {
-                        None
-                    },
-                    implementation,
-                });
-                Ok(())
-            };
+                    null_behavior: FunctionNullBehavior::Strict,
+                    argument_control: ArgumentControl::OrderedNull,
+                    instance_state: FunctionInstanceState::None,
+                    observable_effects: ObservableEffects::NONE,
+                    environment_dependencies: signature.dependencies().into(),
+                },
+                implementation_id: PureImplementationId::try_new(
+                    "builtin.scalar/__value_domain_conversion/selected-v2",
+                )?,
+                result_type: None,
+                static_row_error: if decimal {
+                    Some(largeint::decimal_error)
+                } else {
+                    None
+                },
+                preimage: match op {
+                    Temporal => Some(preimage::date),
+                    TemporalWiden => Some(preimage::widen),
+                    _ => None,
+                },
+                refine_effects: if decimal {
+                    Some(largeint::refine_decimal)
+                } else {
+                    None
+                },
+                implementation,
+            });
+            Ok(())
+        };
 
         // Preserve the original automatic resolution order.
         add(
@@ -202,6 +204,22 @@ impl FunctionBundleContributor for ConversionFunctions {
             }};
         }
         register_sketch!(HyperLogLog);
+        register_sketch!(SetDigest);
+        macro_rules! extract_hll {
+            ($name:ident, $op:ident, $errors:ident, $safe:literal) => {{
+                unary!($name, SetDigest => HyperLogLog, (), |_contract| Ok(()),
+                |bytes, _state, writer, work| {
+                    let Some(hll) = work.setdigest_hll(bytes, $safe)? else {
+                        return Ok(RowResult::Null);
+                    };
+                    writer.append(hll)?;
+                    Ok(RowResult::Value(()))
+                });
+                add($op, $errors, Row(RowKernelFactory::new($name)))?;
+            }};
+        }
+        extract_hll!(ExtractHll, SetDigestToHll, MayRaise, false);
+        extract_hll!(TryExtractHll, TrySetDigestToHll, NoRowError, true);
         register_sketch!(QDigestBigint);
         register_sketch!(QDigestReal);
         register_sketch!(QDigestDouble);

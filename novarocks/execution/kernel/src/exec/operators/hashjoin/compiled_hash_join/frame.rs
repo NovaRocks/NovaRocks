@@ -137,6 +137,52 @@ impl CompiledJoinFrame {
     pub(super) fn output_layout(&self) -> &novarocks_local_program::StaticLayout {
         self.program.graph().nodes()[self.node().index()].output_layout()
     }
+    pub(super) fn output_gather(
+        &self,
+        probe: &crate::exec::chunk::ChunkSchema,
+        schemas: &PreparedJoinSchemas,
+        owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
+    ) -> ExecutionResult<super::super::PagedJoinGather> {
+        use super::super::PagedJoinGather;
+        use novarocks_local_program::{JoinOutputSource, NestedLoopJoinType};
+
+        match self.program.graph().nodes()[self.node().index()].kind() {
+            ProgramNodeKind::Join { output_sources, .. } => PagedJoinGather::from_sources(
+                schemas.output.clone(),
+                probe,
+                &schemas.build,
+                output_sources.iter().copied(),
+                owner,
+            ),
+            ProgramNodeKind::NestedLoopJoin { join_type, .. } => {
+                // Nested loops still publish their canonical layout before
+                // the optional compiler-authored selection.
+                let build_width = match join_type {
+                    NestedLoopJoinType::LeftSemi
+                    | NestedLoopJoinType::LeftAnti
+                    | NestedLoopJoinType::NullAwareLeftAnti
+                    | NestedLoopJoinType::LeftMark => 0,
+                    _ => schemas.build.slots().len(),
+                };
+                let sources = (0..probe.slots().len())
+                    .map(JoinOutputSource::Probe)
+                    .chain((0..build_width).map(JoinOutputSource::Build))
+                    .chain(
+                        (*join_type == NestedLoopJoinType::LeftMark)
+                            .then_some(JoinOutputSource::Mark),
+                    );
+                PagedJoinGather::from_sources(
+                    schemas.output.clone(),
+                    probe,
+                    &schemas.build,
+                    sources,
+                    owner,
+                )
+            }
+            _ => return Err(build_contract("join declaration has no output sources")),
+        }
+        .map_err(JoinGatherError::into_execution)
+    }
     pub(super) fn payload_only(&self) -> bool {
         matches!(self.definition, BuildDefinition::PayloadOnly { .. })
     }

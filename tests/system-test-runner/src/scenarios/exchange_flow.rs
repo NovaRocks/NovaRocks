@@ -2128,7 +2128,7 @@ fn require_unknown_route_refusal(
         destination,
         novarocks_execution_types::FragmentNodeId::new(0),
     )?;
-    use novarocks_execution_types::ordered_retained_stream::exchange::{
+    use novarocks_execution_types::exchange_stream::{
         ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
     };
     use novarocks_rpc_codec::exchange_unit_codec as codec;

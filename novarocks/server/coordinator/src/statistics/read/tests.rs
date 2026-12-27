@@ -247,3 +247,42 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     control.admission.close();
     control.assert_idle();
 }
+
+#[test]
+fn policy_plan_uses_the_authorized_target_with_its_exact_identifier_parts() {
+    use novarocks_sql::compiler::{SqlCompileControl, SqlLogicalExplainCatalog, SqlSessionContext};
+    let mut table = target("ice", "select");
+    table.table = "order".into();
+    let logical = SqlLogicalExplainCatalog::try_new_for_input(
+        planning::read_input(&table),
+        SqlSessionContext {
+            current_catalog: Some("other".into()),
+            current_database: "public".into(),
+            optimizer_settings: Default::default(),
+            sql_semantics: Default::default(),
+        },
+        SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    let [need] = logical.needs() else {
+        panic!("only the original table is needed")
+    };
+    let identity = need.relation();
+    assert_eq!(identity.catalog, "ice");
+    assert_eq!(identity.namespace, "select");
+    assert_eq!(identity.table, "order");
+}
+
+#[test]
+fn invalid_policy_on_a_statistics_read_retains_its_sql_failure() {
+    for mask in [false, true] {
+        let error = novarocks_sql::analyze_error::AnalyzeError::invalid_policy(
+            mask,
+            "invalid expression on ice.db.orders",
+            novarocks_sql_parser::SYNTHETIC,
+        );
+        let expected = error.to_user_error(None);
+        let actual = planning::compile_error(error.into());
+        assert_eq!(actual.user_error().unwrap().code(), expected.code());
+    }
+}

@@ -117,6 +117,7 @@ pub struct StatementDecision {
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
+    executions: Mutex<std::collections::BTreeSet<novarocks_execution_types::QueryId>>,
     usage: StatementUsageWriter,
     #[cfg(any(test, novarocks_dev_controls))]
     on_return: OnceLock<Box<dyn Fn(crate::statement_usage::StatementUsage) + Send + Sync>>,
@@ -153,6 +154,7 @@ impl StatementDecision {
             planning_limit: OnceLock::new(),
             timeout,
             place: cancellation.requester().place().clone(),
+            executions: Mutex::default(),
             usage: StatementUsageWriter::new(),
             #[cfg(any(test, novarocks_dev_controls))]
             on_return: OnceLock::new(),
@@ -184,6 +186,22 @@ impl StatementDecision {
 
     pub(crate) fn rule_summaries(&self) -> Vec<OptimizerRuleSummary> {
         self.rules.snapshot()
+    }
+
+    /// The registry reports a committed execution outside its lock. A late
+    /// installation cannot attach to a returned statement position.
+    pub(crate) fn associate_execution(&self, query: novarocks_execution_types::QueryId) {
+        let mut executions = self.executions.lock().unwrap();
+        if self.place.is_granted() {
+            executions.insert(query);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn associated_executions(
+        &self,
+    ) -> std::collections::BTreeSet<novarocks_execution_types::QueryId> {
+        self.executions.lock().unwrap().clone()
     }
 
     pub fn query_id(&self) -> &Arc<str> {
@@ -500,6 +518,9 @@ impl StatementDecision {
             .get()
             .map(|observer| (observer, self.usage_reader().read()));
         let returned = self.requester.settle();
+        if returned {
+            self.executions.lock().unwrap().clear();
+        }
         #[cfg(test)]
         self.settlement_results.lock().unwrap().push(returned);
         #[cfg(any(test, novarocks_dev_controls))]
@@ -620,5 +641,13 @@ impl PublicationOperation {
             state.current.remove(&self.id);
             state.completed.include(confirmed);
         }
+    }
+}
+
+impl novarocks_coordination::delivery::ClientFailure for StatementDecision {
+    fn fail(&self, error: novarocks_coordination_types::QueryExecutionError) {
+        self.fail(crate::session_outcome::governed_query_execution_error(
+            error,
+        ));
     }
 }

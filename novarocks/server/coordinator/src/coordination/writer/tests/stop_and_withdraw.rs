@@ -20,12 +20,10 @@
 use super::*;
 use crate::{
     rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
-    task_execution::send::{
-        PreparedSendBatch,
-        tests::{bind, creation, env, roster, shutdown},
-    },
+    task_execution::send::tests::{bind, creation, env, roster, shutdown},
 };
 use novarocks_attempt::{effect::OperationIntent, input::WithdrawalOutcome};
+use novarocks_coordination::send::PreparedSendBatch;
 
 #[tokio::test]
 async fn same_turn_withdrawal_of_a_queued_send_reports_once_and_never_reaches_the_worker() {

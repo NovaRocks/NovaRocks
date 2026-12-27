@@ -146,6 +146,7 @@ fn make_inner_join(
     .unwrap();
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(cond_id),
@@ -277,6 +278,7 @@ fn skips_left_outer_nullable_side_derivation() {
     .unwrap();
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::LeftOuter,
             condition: Some(cond_id),
@@ -382,6 +384,7 @@ fn outer_child_join_condition_does_not_hide_fresh_parent_filter() {
     .unwrap();
     let left_child = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::LeftOuter,
             condition: Some(left_cond_id),

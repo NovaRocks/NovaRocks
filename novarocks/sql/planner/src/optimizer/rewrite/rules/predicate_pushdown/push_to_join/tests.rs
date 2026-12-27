@@ -164,6 +164,7 @@ fn filter_join_pushes_filter_and_derived_opposite_side_predicate() {
     .unwrap();
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(join_condition),
@@ -215,6 +216,7 @@ fn join_condition_pushdown_keeps_cross_side_residual_and_pushes_side_filters() {
     .unwrap();
     let input = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
@@ -265,6 +267,7 @@ fn inner_keeps_fallible_terms_at_their_original_pair_or_filter_site() {
         let condition = intern_typed(&mut arena, &condition, control).unwrap();
         let join = OptExpr::new(
             Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: None,
                 naa_author: None,
                 join_type: JoinKind::Inner,
                 condition: Some(condition),
@@ -336,6 +339,7 @@ fn throwing_decimal_filter_stays_above_join_while_try_cast_can_push() {
         let predicate = arena.test_intern_operator(BinOp::Eq, cast, literal, OutputNull);
         let join = OptExpr::new(
             Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: None,
                 naa_author: None,
                 join_type: JoinKind::Inner,
                 condition: None,
@@ -416,6 +420,7 @@ fn join_on(
 ) -> OptExpr {
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type,
             condition: all_of(arena, on),

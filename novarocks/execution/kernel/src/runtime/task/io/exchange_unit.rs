@@ -22,11 +22,11 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use novarocks_execution_types::ExchangeStreamIdentity;
-use novarocks_execution_types::failure::FailureFact;
-pub use novarocks_execution_types::ordered_retained_stream::exchange::{
+pub use novarocks_execution_types::exchange_stream::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeBatchRange, ExchangeEnd,
     ExchangeStreamFacts, ExchangeUnitRange, ExchangeUnitSequence,
 };
+use novarocks_execution_types::failure::FailureFact;
 use novarocks_memory::lane::LaneShards;
 
 use crate::runtime::endpoint::RuntimeEndpoint;

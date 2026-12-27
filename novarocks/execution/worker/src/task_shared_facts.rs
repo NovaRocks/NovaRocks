@@ -24,6 +24,7 @@
 use prost::Message;
 use sha2::{Digest, Sha256};
 
+use crate::HostRejection;
 #[cfg(test)]
 use novarocks_connector_types::CatalogProperties;
 use novarocks_execution::runtime::query_options::QueryOptions;
@@ -36,7 +37,7 @@ use novarocks_rpc_codec::catalog::CatalogSet;
 use novarocks_rpc_codec::domain::{WireCredential, stored_credential, stored_message};
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_worker::{
-    FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, RuntimeFilterSealObservation,
+    FinalNodeExecutionEvidence, FrozenCodecContent, RuntimeFilterSealObservation,
 };
 
 use crate::query_options::decode_query_options;

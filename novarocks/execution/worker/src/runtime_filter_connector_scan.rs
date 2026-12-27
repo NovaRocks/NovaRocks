@@ -19,12 +19,16 @@
 //!
 //! This adapter is the one place that sees both the validated carrier and the
 //! connector-neutral decoded scan. It projects their matching variables into
-//! Worker-owned filter bindings; all subscription and bounds semantics live in
-//! `novarocks-worker`.
+//! filter bindings. The local runtime_filter::connector_scan module owns
+//! subscriptions and bounds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
+use crate::runtime_filter::connector_scan::{
+    ConnectorScanFilterBindings, connector_scan_dynamic_filter,
+};
 use novarocks_connector_api::connector::read_stack::{
     CompleteAllDynamicFilter, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
 };
@@ -32,10 +36,6 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
 };
 use novarocks_rpc_codec::connector_read::{ConnectorTableScanSource, DecodedConnectorReadScan};
-use novarocks_worker::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
-use novarocks_worker::runtime_filter::connector_scan::{
-    ConnectorScanFilterBindings, connector_scan_dynamic_filter,
-};
 
 struct BackendConnectorScanLiveDynamicFilterFactory {
     wire_scan: ConnectorTableScanSource,

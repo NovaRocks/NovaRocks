@@ -5,9 +5,9 @@ domain: [provider-spi, frontend-mv]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0271, ADR-0419]
+partially-superseded-by: [ADR-0271, ADR-0423]
 partially-superseded-by-scope:
-  ADR-0419: "Window discovery follows dependency order. Prepared Delta rechecks descriptors without reading manifest lists or discovering the files again."
+  ADR-0423: "Window discovery follows dependency order. Prepared Delta rechecks descriptors without reading manifest lists or discovering the files again."
 date: 2026-10-29
 provenance:
   - "discussion: 2026-10-29 typed window preparation, frozen source endpoints and execution observations"

@@ -636,3 +636,37 @@ async fn check_pending_get_at_drain_deadline(result_poll: bool, page: Option<&'s
         assert_eq!(connection.await.unwrap(), Exit::Interrupted);
     }
 }
+
+#[tokio::test]
+async fn interrupted_result_poll_closes_without_sending_a_status_or_partial_page() {
+    let (mut client, server, peer) = sockets().await;
+    let (_stop, stopped) = watch::channel(Stop::default());
+    let router = Router::new().route(
+        "/",
+        get(|request: axum::extract::Request| async move {
+            result_poll_marker(&request).store(true, Ordering::Release);
+            let mut response = Response::new(Body::empty());
+            response.extensions_mut().insert(InterruptConnection);
+            response
+        }),
+    );
+    let connection = tokio::spawn(serve_connection(
+        server,
+        peer,
+        router,
+        stopped,
+        false,
+        options(Duration::ZERO),
+    ));
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(3), client.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.is_empty());
+    assert_eq!(connection.await.unwrap(), Exit::Interrupted);
+}

@@ -218,7 +218,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         .map_err(Status::failed_precondition)?
                 {
                     let live = control
-                        .live_task_execution_control_for_test(task_identity)
+                        .live_task_fault_probe(task_identity)
                         .ok_or_else(|| {
                             Status::failed_precondition(
                                 "disposal hold requires the original live Task",

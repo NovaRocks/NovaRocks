@@ -18,11 +18,10 @@
 //! Retain both frozen and interrupted original header material.
 
 use super::*;
-use crate::task_execution::{
-    error::TaskExecutionError,
-    sources::{NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource},
-};
 use novarocks_attempt::effect::OperationIntent;
+use novarocks_coordination::header::{
+    NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource,
+};
 use novarocks_execution_types::ContentFingerprint;
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
 use novarocks_rpc_codec::{domain::stored_message, operation::wire_size};
@@ -89,7 +88,8 @@ impl NodeExecutionCreationHeaderSource for OriginalFacts<'_> {
     fn facts_for(
         &self,
         node_execution: NodeExecutionRef,
-    ) -> Result<NodeExecutionCreationHeaderFacts, TaskExecutionError> {
+    ) -> Result<NodeExecutionCreationHeaderFacts, novarocks_coordination::creation::GraphError>
+    {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         let mut facts = self.original.facts_for(node_execution)?;
         let content = Arc::new(OriginalContent {
@@ -133,7 +133,9 @@ fn interrupted_creation_header_getter_retains_same_pending_and_completed_facts_w
             drops: drops.clone(),
             returned: Mutex::new(Vec::new()),
         };
-        let mut preparation = CreationHeaderMaterialPreparation::new();
+        let mut preparation = CreationHeaderMaterialPreparation::new(
+            novarocks_coordinator_rpc::pricing::price_header,
+        );
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             preparation.freeze(
                 &source,
@@ -202,7 +204,8 @@ fn original_creation_header_quote_counts_nonempty_query_options_and_all_original
         "the original query options have a real encoded body"
     );
     let wait = MaxWait::default_for(OperationKind::CreationHeader);
-    let mut preparation = CreationHeaderMaterialPreparation::new();
+    let mut preparation =
+        CreationHeaderMaterialPreparation::new(novarocks_coordinator_rpc::pricing::price_header);
     preparation.freeze(&source, [node_execution], wait).unwrap();
     let mut next = NonZeroU64::new(17).unwrap();
     let (quotes, material) = preparation.take_material(&mut next).unwrap();
@@ -240,7 +243,7 @@ fn original_creation_header_quote_counts_nonempty_query_options_and_all_original
     let decoded = stored_message::<QueryOptions>(request.query_options().as_ref()).unwrap();
     assert_eq!(decoded.query_memory_limit_per_node_bytes, Some(4096));
     assert_eq!(decoded.pipeline_dop, 3);
-    let wire = crate::rpc::task_transport::wire::encode_header(&request).unwrap();
+    let wire = novarocks_coordinator_rpc::wire::encode_header(&request).unwrap();
     let mut expected = Vec::new();
     prost::encoding::message::encode(3, &wire, &mut expected);
     assert_eq!(quote.size.request, expected.len());

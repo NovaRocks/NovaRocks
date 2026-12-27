@@ -18,9 +18,9 @@
 //! Consume exactly the fields supported by each Trino rule. Unknown fields
 //! (including row filters, masks and their environments) must never be
 //! ignored: dropping a condition can turn a deny into an allow.
-use super::Names;
 use super::patterns::{ResourcePattern, compile};
 use super::rules::*;
+use super::{ColumnMasks, Names, PolicyExpression};
 use novarocks_java_pattern::{JavaPattern, Replacer, Template, TemplateError};
 use serde_json::{Map, Value};
 
@@ -161,16 +161,38 @@ impl Fields {
         })
     }
 
+    fn expression(&mut self, key: &str, environment: &str) -> Parsed<Option<PolicyExpression>> {
+        let sql = self.string(key)?;
+        let environment_user = match self.0.remove(environment) {
+            None => None,
+            Some(value) => {
+                let mut fields = Fields::new(value)?;
+                let user = fields.string("user")?;
+                fields.finish()?;
+                user
+            }
+        };
+        Ok(sql.map(|sql| PolicyExpression {
+            sql,
+            environment_user,
+        }))
+    }
+
     fn table(&mut self, system: bool) -> Parsed<(Selector, TableGrants)> {
         let mut selector = self.selector(system, true)?;
         selector.name = self.resource("table")?;
         let privileges = self.rights("privileges", TABLE)?;
+        let filter = self.expression("filter", "filter_environment")?;
+        let mut masks = ColumnMasks::new();
         let mut restricted = Names::new();
         let mut seen = Names::new();
         self.list("columns", |column| {
             let name = column.string("name")?.ok_or(INVALID)?;
             if !seen.insert(name.clone()) {
                 return Err("Duplicate column constraint");
+            }
+            if let Some(mask) = column.expression("mask", "mask_environment")? {
+                masks.insert(name.clone(), mask);
             }
             if !column.boolean("allow", true)? {
                 restricted.insert(name);
@@ -182,6 +204,8 @@ impl Fields {
             TableGrants {
                 privileges,
                 restricted,
+                filter,
+                masks,
             },
         ))
     }
@@ -372,7 +396,7 @@ pub(super) fn parse(value: &Value, system: bool) -> Parsed<Rules> {
                     Selector::default(),
                     TableGrants {
                         privileges: names(TABLE),
-                        restricted: Names::new(),
+                        ..TableGrants::default()
                     },
                 )]
             }),
@@ -424,4 +448,46 @@ pub(super) fn parse(value: &Value, system: bool) -> Parsed<Rules> {
     }
     root.finish()?;
     Ok(rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn grants(value: Value) -> Parsed<TableGrants> {
+        let mut fields = Fields::new(value)?;
+        let (_, grants) = fields.table(true)?;
+        fields.finish()?;
+        Ok(grants)
+    }
+
+    #[test]
+    fn expressions_keep_the_original_sql_and_optional_identity() {
+        let table = grants(json!({
+            "privileges": ["SELECT"],
+            "filter": "region = 'east'",
+            "filter_environment": {"user": "reader"},
+            "columns": [
+                {"name":"id","mask":"NULL","mask_environment":{}},
+                {"name":"region","allow":false,"mask_environment":{"user":"reader"}}
+            ]
+        }))
+        .unwrap();
+        let filter = table.filter.unwrap();
+        assert_eq!(filter.sql, "region = 'east'");
+        assert_eq!(filter.environment_user.as_deref(), Some("reader"));
+        assert_eq!(table.masks.len(), 1);
+        assert_eq!(table.masks["id"].sql, "NULL");
+        assert_eq!(table.masks["id"].environment_user, None);
+        assert!(table.restricted.contains("region"));
+        for invalid in [
+            json!({"privileges":[],"filter":true}),
+            json!({"privileges":[],"filter_environment":{"other":"x"}}),
+            json!({"privileges":[],"columns":[{"name":"x","mask_environment":{"user":1}}]}),
+            json!({"privileges":[],"columns":[{"name":"x","mask":0}]}),
+        ] {
+            assert!(grants(invalid).is_err());
+        }
+    }
 }

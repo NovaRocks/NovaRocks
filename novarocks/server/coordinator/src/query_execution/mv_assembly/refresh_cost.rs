@@ -73,7 +73,7 @@ pub(crate) async fn cost_candidate(
     strategy: &RefreshStrategy,
     partition: Option<&PreparedPartitionReplacement>,
 ) -> Result<f64, PreparationError> {
-    let bindings = Arc::new(QueryTableBindingStore::try_new()?);
+    let bindings = io.captured_sources().execution_bindings()?;
     let sources = io.captured_sources();
     if let Some(views) = sources.views() {
         bindings.retain_statement_views(views).await;
@@ -117,7 +117,7 @@ pub(crate) async fn cost_candidate(
     } else {
         None
     };
-    let capture = capture_catalog(
+    let mut capture = capture_catalog(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(query.clone()),
             ports: ports.clone(),
@@ -131,6 +131,8 @@ pub(crate) async fn cost_candidate(
         io,
     )
     .await?;
+    io.captured_sources()
+        .inherit_policies(&mut capture.catalog)?;
 
     let mut volumes = HashMap::new();
     if let (Some(proof), Some(bound)) = (partition, partition_bindings.as_deref()) {

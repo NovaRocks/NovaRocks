@@ -27,58 +27,36 @@ use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_types::CatalogHandle;
-use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+use novarocks_coordination::AttemptSchedule;
+use novarocks_coordination::PlanScanIdentity;
+#[cfg(test)]
+use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::{QueryExecutionId, StageId};
-use novarocks_query::api::PlanScanIdentity;
-use novarocks_query::coordination::AttemptSchedule;
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
-use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
+use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
 
 use super::{PreparedDistributedTemplate, RequestBoundTemplate};
 
-/// Exact process-local facts frozen with one backend in the dormant attempt.
-/// Header creation uses these facts without consulting live membership.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestBackend {
-    target: LiveWorkerTarget,
-    worker_index: usize,
-    process_id: WorkerProcessId,
-    endpoint: RuntimeEndpoint,
-}
-
-impl BoundManifestBackend {
-    pub(crate) const fn target(&self) -> &LiveWorkerTarget {
-        &self.target
-    }
-
-    pub(crate) const fn worker_index(&self) -> usize {
-        self.worker_index
-    }
-
-    pub(crate) const fn process_id(&self) -> WorkerProcessId {
-        self.process_id
-    }
-
-    pub(crate) const fn endpoint(&self) -> &RuntimeEndpoint {
-        &self.endpoint
-    }
-}
+use novarocks_coordination::manifest::{
+    BoundManifestBackend, BoundManifestEdge, BoundManifestNodeExecution,
+    BoundManifestPartitionKind, BoundManifestProducer, BoundManifestTask,
+};
 
 /// An exact attempt Task's declared writer/target occurrence, read from the
 /// immutable template this manifest retained. It grants no deletion authority
 /// and does not enumerate unknown BE-local driver/object identities.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct BoundWriterCohort {
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
     task: TaskIdentity,
     task_key: UniqueId,
     fragment: FragmentId,
     writer: crate::rpc::fragment_encoder::frozen::StaticTableWriter,
 }
 impl BoundWriterCohort {
-    pub(crate) const fn plan(self) -> novarocks_query::api::PlanSeal {
+    pub(crate) const fn plan(self) -> novarocks_coordination::PlanSeal {
         self.plan
     }
     pub(crate) const fn task(self) -> TaskIdentity {
@@ -96,147 +74,11 @@ impl BoundWriterCohort {
     }
 }
 
-/// One exact scheduled node execution and its complete frozen backend facts.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestNodeExecution {
-    node_execution: NodeExecutionRef,
-    backend: BoundManifestBackend,
-}
-
-impl BoundManifestNodeExecution {
-    pub(crate) const fn node_execution(&self) -> NodeExecutionRef {
-        self.node_execution
-    }
-
-    pub(crate) const fn backend(&self) -> &BoundManifestBackend {
-        &self.backend
-    }
-}
-
-/// Immutable binding for one exact application-scheduled Task.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestTask {
-    identity: TaskIdentity,
-    node_execution: NodeExecutionRef,
-    fragment_id: FragmentId,
-    instance_index: usize,
-    task_key: UniqueId,
-    catalog_handles: Arc<[CatalogHandle]>,
-    scans: Box<[PlanScanIdentity]>,
-}
-
-impl BoundManifestTask {
-    pub(crate) const fn identity(&self) -> TaskIdentity {
-        self.identity
-    }
-
-    pub(crate) const fn node_execution(&self) -> NodeExecutionRef {
-        self.node_execution
-    }
-
-    pub(crate) const fn fragment_id(&self) -> FragmentId {
-        self.fragment_id
-    }
-
-    pub(crate) const fn instance_index(&self) -> usize {
-        self.instance_index
-    }
-
-    pub(crate) const fn task_key(&self) -> UniqueId {
-        self.task_key
-    }
-
-    pub(crate) const fn catalog_handles(&self) -> &Arc<[CatalogHandle]> {
-        &self.catalog_handles
-    }
-
-    pub(crate) fn scans(&self) -> &[PlanScanIdentity] {
-        &self.scans
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestProducer {
-    task: TaskIdentity,
-    sender_ordinal: u32,
-}
-
-/// Frozen transport-neutral exchange distribution carried by the manifest.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BoundManifestPartitionKind {
-    Unpartitioned,
-    Random,
-    Hash,
-}
-
-impl BoundManifestPartitionKind {
-    const fn from_plan(kind: AttemptPartitionKind) -> Self {
-        match kind {
-            AttemptPartitionKind::Unpartitioned => Self::Unpartitioned,
-            AttemptPartitionKind::Random => Self::Random,
-            AttemptPartitionKind::Hash => Self::Hash,
-        }
-    }
-}
-
-impl BoundManifestProducer {
-    pub(crate) const fn task(&self) -> TaskIdentity {
-        self.task
-    }
-
-    pub(crate) const fn sender_ordinal(&self) -> u32 {
-        self.sender_ordinal
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct BoundManifestEdge {
-    edge_id: ExchangeEdgeId,
-    source_fragment_id: FragmentId,
-    target_fragment_id: FragmentId,
-    target_exchange_node_id: i32,
-    partition_kind: BoundManifestPartitionKind,
-    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
-    producers: Box<[BoundManifestProducer]>,
-    destinations: Box<[TaskIdentity]>,
-    sender_count: NonZeroU32,
-}
-
-impl BoundManifestEdge {
-    pub(crate) const fn edge_id(&self) -> ExchangeEdgeId {
-        self.edge_id
-    }
-
-    pub(crate) const fn source_fragment_id(&self) -> FragmentId {
-        self.source_fragment_id
-    }
-
-    pub(crate) const fn target_fragment_id(&self) -> FragmentId {
-        self.target_fragment_id
-    }
-
-    pub(crate) const fn target_exchange_node_id(&self) -> i32 {
-        self.target_exchange_node_id
-    }
-
-    pub(crate) const fn partition_kind(&self) -> BoundManifestPartitionKind {
-        self.partition_kind
-    }
-
-    pub(crate) const fn delivery(&self) -> novarocks_execution_types::ExchangeDeliveryRequirement {
-        self.delivery
-    }
-
-    pub(crate) fn producers(&self) -> &[BoundManifestProducer] {
-        &self.producers
-    }
-
-    pub(crate) fn destinations(&self) -> &[TaskIdentity] {
-        &self.destinations
-    }
-
-    pub(crate) const fn sender_count(&self) -> NonZeroU32 {
-        self.sender_count
+const fn partition_kind(kind: AttemptPartitionKind) -> BoundManifestPartitionKind {
+    match kind {
+        AttemptPartitionKind::Unpartitioned => BoundManifestPartitionKind::Unpartitioned,
+        AttemptPartitionKind::Random => BoundManifestPartitionKind::Random,
+        AttemptPartitionKind::Hash => BoundManifestPartitionKind::Hash,
     }
 }
 
@@ -288,9 +130,9 @@ impl FrozenAttemptTopology {
 
     pub(crate) fn catalog_placement(
         &self,
-    ) -> Option<novarocks_query::api::CatalogPlacementFacts<'_>> {
+    ) -> Option<novarocks_coordination::CatalogPlacementFacts<'_>> {
         self.snapshot.catalog_management_mode().map(|mode| {
-            novarocks_query::api::CatalogPlacementFacts::new(mode, self.snapshot.targets())
+            novarocks_coordination::CatalogPlacementFacts::new(mode, self.snapshot.targets())
         })
     }
 
@@ -343,6 +185,16 @@ impl std::fmt::Debug for TaskManifestBinding {
 }
 
 impl TaskManifestBinding {
+    pub(crate) fn graph_inputs(&self) -> novarocks_coordination::manifest::Manifest<'_> {
+        novarocks_coordination::manifest::Manifest {
+            execution: self.execution(),
+            tasks: self.tasks(),
+            node_executions: self.node_executions(),
+            edges: self.edges(),
+            root: self.root(),
+        }
+    }
+
     /// Reentry uses the exact original placement without allocating a second
     /// graph or accepting execution/process identity as a substitute for it.
     pub(crate) fn validate_schedule(
@@ -408,6 +260,14 @@ impl TaskManifestBinding {
         tests::control_binding_fixture(execution, processes, selected)
     }
 
+    #[cfg(all(test, novarocks_dev_controls))]
+    pub(crate) fn place_snapshot_for_test(
+        execution: QueryExecutionId,
+        snapshot: WorkerTopologySnapshot,
+    ) -> Self {
+        tests::place_snapshot(execution, snapshot)
+    }
+
     /// Finite neutral protocol topology from the caller's exact attempt and
     /// placements. This does not create a request ticket or executable Router.
     #[cfg(test)]
@@ -467,7 +327,7 @@ impl TaskManifestBinding {
     #[cfg(test)]
     pub(crate) fn protocol_fixture_with_schedule_for_test(
         actual: &AttemptSchedule,
-        plan: novarocks_query::api::PlanSeal,
+        plan: novarocks_coordination::PlanSeal,
         placements: &crate::query_execution::schedule::SchedulingPlan,
         edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
@@ -763,7 +623,7 @@ impl TaskManifestBinding {
         self.execution
     }
 
-    pub(crate) const fn plan(&self) -> novarocks_query::api::PlanSeal {
+    pub(crate) const fn plan(&self) -> novarocks_coordination::PlanSeal {
         self.compiled_template.template.identity.plan
     }
 
@@ -814,7 +674,7 @@ impl TaskManifestBinding {
         Item = (
             novarocks_physical_plan::SummaryKind,
             TaskIdentity,
-            crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
+            novarocks_coordination::graph::StaticSinkTarget,
         ),
     > + '_ {
         bound_summary_sources(
@@ -951,7 +811,7 @@ fn bound_summary_sources<'a>(
     Item = (
         novarocks_physical_plan::SummaryKind,
         TaskIdentity,
-        crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
+        novarocks_coordination::graph::StaticSinkTarget,
     ),
 > + 'a {
     tasks.iter().flat_map(move |task| {
@@ -966,7 +826,7 @@ fn bound_summary_sources<'a>(
 }
 
 fn bound_writer_cohorts<'a>(
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
     tasks: &'a [BoundManifestTask],
     fragments: &'a crate::query_execution::static_fragment::FragmentAttachment,
 ) -> impl Iterator<Item = BoundWriterCohort> + 'a {
@@ -1091,7 +951,7 @@ impl PreparedManifestFacts {
                 .insert(
                     key,
                     PreparedEdgeFacts {
-                        partition_kind: BoundManifestPartitionKind::from_plan(edge.partition_kind),
+                        partition_kind: partition_kind(edge.partition_kind),
                         delivery: edge.delivery,
                     },
                 )
@@ -1463,7 +1323,7 @@ fn protocol_fixture_inputs(
     >,
     descriptors: Option<&BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>>,
 ) -> Result<(RequestBoundTemplate, AttemptSchedule, FrozenAttemptTopology), DistributedQueryError> {
-    let seal = novarocks_query::api::PlanSeal::Version(
+    let seal = novarocks_coordination::PlanSeal::Version(
         novarocks_physical_plan::PlanVersionId::try_new([9; 16])
             .expect("original protocol fixture version"),
     );
@@ -1513,7 +1373,7 @@ fn protocol_fixture_inputs(
 #[cfg(test)]
 fn protocol_fixture_material(
     execution: QueryExecutionId,
-    seal: novarocks_query::api::PlanSeal,
+    seal: novarocks_coordination::PlanSeal,
     schedule: &crate::query_execution::schedule::SchedulingPlan,
     edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
     processes: &BTreeMap<usize, WorkerProcessId>,
@@ -1558,7 +1418,7 @@ fn protocol_fixture_material(
                     .iter()
                     .map(|&node| SchedulingScanFacts {
                         node_id: node,
-                        placement: novarocks_query::api::RuntimeSplitPlacement::Spread,
+                        placement: novarocks_coordination::RuntimeSplitPlacement::Spread,
                     })
                     .collect();
                 if placements
@@ -1689,7 +1549,7 @@ fn protocol_fixture_material(
                 )
                 .map_err(|error| contract_error(error.to_string()))?
             };
-            Ok(LiveWorkerTarget::new(index, descriptor))
+            Ok(LiveWorkerTarget::for_test(index, descriptor))
         })
         .collect::<Result<Vec<_>, DistributedQueryError>>()?;
     let topology = FrozenAttemptTopology::capture(
@@ -1707,17 +1567,17 @@ mod tests {
 
     use novarocks_cluster_types::UniqueId;
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_coordination::{PlanScanIdentity, PlanSeal};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
     use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
-    use novarocks_query::api::{PlanScanIdentity, PlanSeal};
 
     use super::{
         BoundManifestPartitionKind, FrozenAttemptTopology, PreparedManifestFacts, ProjectedEdge,
         ProjectedTask, validate_backend_snapshot, validate_edges, validate_root_backend_process,
         validate_scan_members, validate_schedule_execution, validate_task_identity,
     };
-    use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
+    use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
 
     fn execution() -> QueryExecutionId {
         QueryExecutionId::new(
@@ -1784,7 +1644,7 @@ mod tests {
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("valid descriptor");
-        LiveWorkerTarget::new(ordinal, descriptor)
+        LiveWorkerTarget::for_test(ordinal, descriptor)
     }
 
     // This fixture exercises the production bind_facts call, never the support
@@ -2046,7 +1906,7 @@ mod tests {
                     .expect("the actual scheduling edge and frozen edge agree");
                 assert_eq!(
                     original.stream_kind,
-                    novarocks_query::api::SchedulingStreamKind::Gather
+                    novarocks_coordination::SchedulingStreamKind::Gather
                 );
                 assert!(!original.hash_partitioned);
                 assert_eq!(
@@ -2198,6 +2058,8 @@ mod tests {
             19012,
         );
         let unplaced_process = unplaced.descriptor().process_id();
+        let unused_observation = std::sync::Arc::downgrade(&unplaced.observation());
+        let selected_observation = std::sync::Arc::downgrade(&selected.observation());
         let snapshot =
             WorkerTopologySnapshot::try_new(87, vec![selected, other, unplaced]).unwrap();
         let frozen = FrozenAttemptTopology::capture(snapshot).unwrap();
@@ -2213,6 +2075,8 @@ mod tests {
         .unwrap();
         assert_eq!(manifest.eligible_backends(), expected);
         assert_eq!(manifest.eligible_backends().as_ptr(), original);
+        assert!(unused_observation.upgrade().is_none());
+        assert!(selected_observation.upgrade().is_some());
         assert!(manifest.eligible_backends().contains(&unplaced_process));
         assert!(manifest.eligible_backends().contains(&other_process));
         assert_eq!(
@@ -2856,7 +2720,7 @@ mod tests {
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
-        let selected = LiveWorkerTarget::new(0, descriptor);
+        let selected = LiveWorkerTarget::for_test(0, descriptor);
         let unplaced = live_target(
             1,
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -2909,6 +2773,25 @@ mod tests {
         }
         // No open/activation, split source, client, DNS, socket or task.
     }
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn place_snapshot(
+        execution: QueryExecutionId,
+        snapshot: WorkerTopologySnapshot,
+    ) -> super::TaskManifestBinding {
+        let topology = FrozenAttemptTopology::capture(snapshot).unwrap();
+        let template = full_bind_template(execution, FullBindPurpose::ClientRows);
+        let schedule = novarocks_coordination::build_attempt_schedule_with_catalogs(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            topology.eligible_backends(),
+            &template.template.attempt_scheduling_facts().unwrap(),
+            topology.catalog_placement(),
+            Ok(None),
+        )
+        .unwrap();
+        super::TaskManifestBinding::bind(template, &schedule, topology).unwrap()
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub(super) fn control_binding_fixture(
         execution: QueryExecutionId,

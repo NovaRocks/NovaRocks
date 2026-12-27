@@ -97,7 +97,7 @@ fn covers(evidence: &StatisticsEvidence, metrics: &StatisticsMetricRequest) -> b
 }
 
 impl MvRefreshPreparationIo {
-    // Design: ADR-0420 (docs/adr/ADR-0420-share-cost-evidence-within-one-refresh-comparison.md)
+    // Design: ADR-0424 (docs/adr/ADR-0424-share-cost-evidence-within-one-refresh-comparison.md)
     pub(crate) fn compare_refresh_costs(&self) -> Comparison<'_> {
         let mut scope = self.cost_evidence.lock().unwrap_or_else(|e| e.into_inner());
         assert!(scope.is_none(), "one refresh cost comparison at a time");

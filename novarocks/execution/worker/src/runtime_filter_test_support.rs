@@ -3,8 +3,8 @@
 //! These helpers construct adapter-owned participants and envelopes. Pure
 //! contract fixtures are Worker-owned in `runtime_filter::fixture`.
 
+use crate::runtime_filter::domain::BackendParticipantIdentity;
 use novarocks_cluster_types::UniqueId;
-use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
 
 /// One installed, channel-less participant on a well-known attempt.
 ///
@@ -74,11 +74,11 @@ pub fn participant_execution_id() -> novarocks_rpc_codec::lifecycle::QueryExecut
 
 /// One delivery envelope addressed to `participant_for_test`'s attempt.
 pub fn delivery_envelope_for_test(
-    kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
+    kind: crate::runtime_filter::domain::BackendEnvelopeKind,
 ) -> crate::runtime_filter_envelope::WorkerRuntimeFilterEnvelope {
+    use crate::runtime_filter::domain::{BackendRouteEdgeId, BackendTransportSequence};
     use crate::runtime_filter_envelope::{BackendRpcDeliveryRouteIdentity, WorkerRpcRouteIdentity};
     use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
-    use novarocks_worker::runtime_filter::domain::{BackendRouteEdgeId, BackendTransportSequence};
 
     let execution_id = participant_execution_id();
     crate::runtime_filter_envelope::WorkerRuntimeFilterEnvelope::new(
@@ -122,7 +122,7 @@ pub(crate) fn local_sender()
         fn start_with_memory(
             self: Box<Self>,
             work: RuntimeFilterLaunch,
-            _: novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
+            _: crate::runtime_filter::participant::RuntimeFilterMemoryDelivery,
         ) {
             drop(work);
         }
@@ -130,7 +130,7 @@ pub(crate) fn local_sender()
     impl WorkerRuntimeFilterEnvelopeSink for NoPeer {
         fn try_send(
             &self,
-            _: novarocks_worker::runtime_filter::domain::BackendRemoteRoute,
+            _: crate::runtime_filter::domain::BackendRemoteRoute,
             _: BackendRpcRuntimeFilterTransportEnvelope,
         ) -> WorkerRuntimeFilterSinkSubmitOutcome {
             panic!("local fixture attempted peer delivery")

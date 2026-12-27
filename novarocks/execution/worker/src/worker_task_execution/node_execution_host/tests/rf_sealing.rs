@@ -83,6 +83,7 @@ fn a_release_without_a_participant_reports_no_contribution() {
 #[cfg(novarocks_dev_controls)]
 mod replay {
     use super::*;
+    use crate::runtime_filter::domain::{BackendAcceptStatus, BackendParticipantIdentity};
     use crate::runtime_filter_envelope::{
         WorkerRuntimeFilterEnvelope, WorkerRuntimeFilterEnvelopeIngress,
     };
@@ -91,9 +92,6 @@ mod replay {
     use crate::test_controls::testkit::{Controlled, controlled};
     use novarocks_cluster_types::UniqueId;
     use novarocks_dev_controls::{QueryLifecycleFaultKind, target_binding::ReplayExit};
-    use novarocks_worker::runtime_filter::domain::{
-        BackendAcceptStatus, BackendParticipantIdentity,
-    };
 
     struct Receiver {
         fixture: Fixture,

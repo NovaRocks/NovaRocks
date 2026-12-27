@@ -33,6 +33,8 @@ use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 
 use super::data_runtime::CoordinatorDataRuntime;
 use super::transport::Client;
+use novarocks_coordination::delivery::RootResultFetchFailure;
+pub use novarocks_coordination::diagnostics::TaskResultTransport;
 pub use novarocks_coordinator_rpc::reads::{
     DynamicFilterRead, DynamicFilterReadError, FinalNodeExecutionInfoRead, FinalReadError,
     FinalTaskInfoRead,
@@ -42,9 +44,8 @@ use novarocks_execution_types::{
     DomainVersion, FinalTaskInfoKey, NodeExecutionRef, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_types::{SafeDetail, WorkerProcessDescriptor, failure::FailureProjection};
-use novarocks_query::{
-    coordination::RootResultFetchFailure,
-    execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
+use novarocks_query::execution_error::{
+    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 
 /// The longest one dynamic filter read may hold the coordinator's turn.
@@ -72,24 +73,6 @@ impl TaskReadGrace {
     fn deadline_for(self, wait: std::time::Duration) -> std::time::Duration {
         wait.saturating_add(self.0)
     }
-}
-
-/// Each call is one attempt, bounded by the caller's deadline from connection
-/// to reply. The caller decides whether an unanswered read is asked again.
-pub trait TaskResultTransport: Send + Sync + 'static {
-    fn final_node_execution_info(
-        &self,
-        node_execution: NodeExecutionRef,
-        deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, FinalReadError>>;
-    /// Reads one stopped task's bounded final info without blocking a turn.
-    /// The caller keeps this future in its original local owner while pending;
-    /// a read result is not a Task lifecycle or resource-exit receipt.
-    fn final_task_info(
-        &self,
-        key: FinalTaskInfoKey,
-        deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>>;
 }
 
 /// The RPC implementation over one frozen backend process set.
@@ -324,7 +307,7 @@ impl RpcBoundedRootReadPort {
     }
 }
 
-impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
+impl novarocks_coordination::delivery::BoundedRootReadPort for RpcBoundedRootReadPort {
     #[cfg(novarocks_dev_controls)]
     fn observe_delivery_receipt(
         &self,
@@ -344,7 +327,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
         Box<
             dyn Future<
                     Output = Result<
-                        novarocks_query::api::RetainedRootReply,
+                        novarocks_coordination::delivery::RetainedRootReply,
                         RootResultFetchFailure,
                     >,
                 > + Send
@@ -398,7 +381,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                 }
                 _ => 0,
             } + novarocks_result_types::RootProfileV1::ENVELOPE_BYTES as u64;
-            novarocks_query::api::RetainedRootReply::try_new(response, physical_guard, visible)
+            novarocks_coordination::delivery::RetainedRootReply::try_new(response, physical_guard, visible)
                 .map_err(|error| {
                     tracing::warn!(task = %root, error = %error, "Root response conflicts with its retained window");
                     RootResultFetchFailure::fatal(root_failure_input(

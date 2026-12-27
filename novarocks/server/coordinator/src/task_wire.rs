@@ -20,20 +20,20 @@
 //! Request identities, original permits and payload custody remain with callers.
 
 pub use crate::rpc::task_result_transport::{DynamicFilterRead, DynamicFilterReadError};
-pub use crate::rpc::task_transport::wire::{
+pub use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;
+pub use novarocks_coordination::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
+pub use novarocks_coordination_types::{
+    IngressRejection, OperationDispatchResult, WorkerReceiptOutcome,
+};
+pub use novarocks_coordinator_rpc::reads::{
+    decode_dynamic_filter_response, encode_dynamic_filter_request,
+};
+pub use novarocks_coordinator_rpc::wire::{
     AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
     CoveredEventValidationError, EncodedMethodBatch, EncodedMethodRequest, SentOperation,
     decode_covered_status_event, encode_apply_batch, encode_header,
     encode_node_execution_operation, encode_operation, project_ack_payload,
     project_acknowledgement, project_apply_response, validate_covered_event_node_execution,
 };
-pub use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;
-pub use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
-pub use crate::task_execution::operation::{
-    IngressRejection, OperationDispatchResult, WorkerReceiptOutcome,
-};
-pub use novarocks_coordinator_rpc::reads::{
-    decode_dynamic_filter_response, encode_dynamic_filter_request,
-};
 
-pub use crate::task_execution::creation::CreateTaskIntent;
+pub use novarocks_coordination::creation::CreateTaskIntent;

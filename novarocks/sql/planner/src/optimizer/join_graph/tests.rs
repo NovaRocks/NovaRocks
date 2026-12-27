@@ -90,6 +90,12 @@ fn a_column_equality_is_transitive_and_checked_once_per_split() {
     ];
     let mut graph = graph(&arena, &[&[1, 2], &[3], &[4]], &terms);
     assert_eq!(edges(&graph), [(0, 1), (0, 2), (1, 2)]);
+    // The representative of {o,k} is o.from, not k's key from the
+    // written last equality. o.to is consumed by the single-input filter.
+    assert_eq!(graph.crossing_columns(0b001), columns(&[1]));
+    assert_eq!(graph.crossing_columns(0b011), columns(&[1]));
+    assert_eq!(graph.crossing_columns(0b110), columns(&[3]));
+    assert!(graph.crossing_columns(0b111).is_empty());
     let same_side = equal(&mut arena, 1, 2);
     assert_eq!(input(&mut arena, &mut graph, 0, &[]), [same_side]);
     assert!(input(&mut arena, &mut graph, 0, &[(2, 1)]).is_empty());
@@ -165,6 +171,11 @@ fn other_safe_terms_run_where_their_inputs_first_meet() {
     // Neither the inequality nor the three-way OR connects anything.
     assert_eq!(edges(&graph), [(0, 1), (0, 2), (1, 2)]);
     assert_eq!(input(&mut arena, &mut graph, 0, &[]), [itself]);
+    // Both operands of the disjunction remain live even after the
+    // inequality is consumed. Neither is a class representative.
+    assert_eq!(graph.crossing_columns(0b011), columns(&[1, 2, 4]));
+    assert_eq!(graph.crossing_columns(0b101), columns(&[1, 2, 6]));
+    assert!(graph.crossing_columns(0b111).is_empty());
     let count = |graph: &mut JoinGraph, arena: &mut ScalarArena, steps: [(u64, u64); 2]| {
         let run: Vec<_> = steps
             .iter()

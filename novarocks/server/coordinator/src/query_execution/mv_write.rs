@@ -139,7 +139,7 @@ impl PreparedMvWriteParts {
 }
 fn mv_write_description(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    scan_identities: Vec<novarocks_query::api::PlanScanIdentity>,
+    scan_identities: Vec<novarocks_coordination::PlanScanIdentity>,
 ) -> Result<novarocks_query::preparation::FrozenExecutionDescription, String> {
     novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
         novarocks_query::api::QueryExecutionKind::Write,

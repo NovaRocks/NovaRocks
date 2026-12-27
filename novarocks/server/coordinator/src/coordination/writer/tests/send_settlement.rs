@@ -23,12 +23,10 @@ use crate::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback,
         transport::ApplyEvent,
     },
-    task_execution::send::{
-        PreparedSendBatch,
-        tests::{bind, creation, env, roster, shutdown},
-    },
+    task_execution::send::tests::{bind, creation, env, roster, shutdown},
 };
 use novarocks_attempt::{effect::OperationIntent, port_projection::project_failure};
+use novarocks_coordination::send::PreparedSendBatch;
 use novarocks_coordination_types::QueryFailureReason;
 use novarocks_execution_types::failure::FailureProjection;
 
@@ -74,7 +72,7 @@ async fn only_actual_bad_replies_are_protocol_violations() {
                 core.apply(now, AttemptInput::Executor(fact)).unwrap();
             }
         }
-        for fact in state.missing(&mut failures, exits::job_failure(panicked)) {
+        for fact in state.missing(&mut failures, job_failure(panicked)) {
             core.apply(now, AttemptInput::Executor(fact)).unwrap();
         }
         let step = core.drive(now).unwrap();

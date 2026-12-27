@@ -25,12 +25,10 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle;
 
-use super::feedback::{InitialSplitFeedbackWait, RuntimeFilterFeedbackState};
-use crate::query_execution::{
-    attempt_initialization::{AttemptScopePresence, ScopePresence},
-    contract::DistributedQueryError,
-    split_assignment::ScanNodeKey,
-};
+use super::feedback::RuntimeFilterFeedbackState;
+use crate::query_execution::attempt_initialization::AttemptScopePresence;
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
 
 #[derive(Clone)]
 pub(crate) struct ScanInquiry {
@@ -40,12 +38,7 @@ pub(crate) struct ScanInquiry {
     presence: Option<Arc<dyn AttemptScopePresence>>,
 }
 
-pub(crate) struct ScanAnswer {
-    pub(crate) scan: ScanNodeKey,
-    pub(crate) wait: InitialSplitFeedbackWait,
-    pub(crate) presence: Option<Result<ScopePresence, DistributedQueryError>>,
-}
-
+use novarocks_coordination::split::supply::ScanAnswer;
 impl ScanInquiry {
     pub(crate) fn new(
         scan: ScanNodeKey,
@@ -67,10 +60,6 @@ impl ScanInquiry {
         self.bindings.is_empty()
     }
 
-    pub(crate) const fn asks_presence(&self) -> bool {
-        self.presence.is_some()
-    }
-
     pub(crate) fn wait(&self, feedback: &RuntimeFilterFeedbackState) -> InitialSplitFeedbackWait {
         feedback.initial_split_feedback_wait(self.scan, self.bindings.iter().copied())
     }
@@ -79,7 +68,15 @@ impl ScanInquiry {
         ScanAnswer {
             scan: self.scan,
             wait: self.wait(feedback),
-            presence: self.presence.as_ref().and_then(|scope| scope.presence()),
+            presence: self
+                .presence
+                .as_ref()
+                .and_then(|scope| scope.presence())
+                .map(|res| {
+                    res.map_err(|cause| {
+                        crate::query_execution::split_assignment::open_failure(self.scan, cause)
+                    })
+                }),
         }
     }
 }

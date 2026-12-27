@@ -20,9 +20,10 @@ use arrow::array::ArrayRef;
 use arrow::array::{Int64Array, StringArray};
 use arrow::buffer::{BooleanBuffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
+use novarocks_coordination::delivery::ResultField as QueryResultColumn;
 use novarocks_query::api::{
     LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, PreparedLocalArrays,
-    PreparedLocalArrow, ResultField as QueryResultColumn,
+    PreparedLocalArrow,
 };
 #[cfg(test)]
 use novarocks_query::api::{QueryResult, build_arrow_query_result};

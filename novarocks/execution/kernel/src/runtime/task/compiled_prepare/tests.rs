@@ -448,8 +448,9 @@ fn compiled_receiver_after_exchange_failure_keeps_the_primary_cause_and_leaves_n
 
 #[test]
 fn incomplete_or_foreign_task_capabilities_are_refused_before_host_acquisition() {
+    use crate::runtime::task_control::TaskConclusionPort;
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
+    use novarocks_execution_types::TaskFailurePhase;
     for scenario in 0..3 {
         let owner = Owner::new();
         let foreign = Owner::new();

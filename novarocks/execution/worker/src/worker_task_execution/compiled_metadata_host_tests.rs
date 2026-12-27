@@ -75,7 +75,7 @@ fn binding(limit: u64) -> QueryMemoryBinding {
 }
 fn compile(
     binding: &QueryMemoryBinding,
-    preparation: &novarocks_worker::PreparationControlLoan<'_>,
+    preparation: &crate::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
     let bytes = select_one_producer().0;
@@ -213,7 +213,7 @@ fn project_metadata_explicit_direct_product_cannot_lend_rpc_provenance() {
 fn assert_actual_schema_body_error_keeps_owned_bytes(
     compiled: CompiledTaskProgram,
     site: CompiledSchemaSite,
-    loan: &novarocks_worker::PreparationControlLoan<'_>,
+    loan: &crate::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) {
     use novarocks_execution::{
@@ -385,7 +385,7 @@ fn project_metadata_original_worker_stop_refuses_compile_body_with_exact_cause()
 
 fn compile_window(
     binding: &QueryMemoryBinding,
-    preparation: &novarocks_worker::PreparationControlLoan<'_>,
+    preparation: &crate::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
     use super::super::execution_host::tests::compiled_package_host::{

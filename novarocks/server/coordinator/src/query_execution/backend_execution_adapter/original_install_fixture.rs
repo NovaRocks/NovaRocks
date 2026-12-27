@@ -22,7 +22,7 @@ use super::*;
 use crate::fixtures::recipe::HoldGate;
 use crate::query_execution::lifecycle_plan::AttemptCredentialStorage;
 use crate::task_execution::activation::release::ResourceExit;
-use crate::task_execution::send::job::HeaderPause;
+use novarocks_coordination::send::job::HeaderPause;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::TaskIdentity;
 use std::sync::{
@@ -64,7 +64,7 @@ impl OriginalInstallProbe {
     pub(super) fn capture(
         &self,
         activation: AttemptActivationIdentity,
-        graph: &crate::task_execution::graph::TaskGraph,
+        graph: &novarocks_coordination::graph::TaskGraph,
         credentials: Weak<AttemptCredentialStorage>,
         original_root_port: Weak<RpcBoundedRootReadPort>,
     ) -> Arc<OriginalInstallRow> {

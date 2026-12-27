@@ -32,12 +32,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeBacklog, ExchangeBatchRange, ExchangeEnd, ExchangeStreamFacts,
     ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
-use novarocks_execution_types::ordered_retained_stream::{
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
+use novarocks_execution_types::stream::{
     PublishedStreamRange, RetainedStreamSnapshot, StreamError,
 };
 use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};

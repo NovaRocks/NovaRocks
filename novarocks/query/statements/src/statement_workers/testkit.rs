@@ -27,12 +27,10 @@ use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
 use tokio::sync::watch;
 
 use super::{StatementWorkers, WorkerWaitPolicy};
-use crate::{
-    api::{
-        LiveWorkerTarget, WorkerTopologyError, WorkerTopologyPort, WorkerTopologySnapshot,
-        WorkerTopologyValidationError,
-    },
-    cancellation::QueryCancellationSource,
+use crate::cancellation::QueryCancellationSource;
+use novarocks_coordination::{
+    LiveWorkerTarget, WorkerTopologyError, WorkerTopologyPort, WorkerTopologySnapshot,
+    WorkerTopologyValidationError,
 };
 
 /// A wait with the default policy over a fixed number of active workers.
@@ -140,7 +138,7 @@ fn snapshot(revision: u64, active: usize) -> WorkerTopologySnapshot {
                 Some(InstallationNodeId::try_new(&format!("worker-{index}")).unwrap()),
             )
             .unwrap();
-            LiveWorkerTarget::new(index, descriptor)
+            LiveWorkerTarget::for_test(index, descriptor)
         })
         .collect();
     WorkerTopologySnapshot::try_new(revision, targets).unwrap()

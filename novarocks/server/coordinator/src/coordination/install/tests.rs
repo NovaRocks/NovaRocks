@@ -19,10 +19,9 @@
 
 use super::*;
 use crate::coordination::message::{Inbox, Message};
+use novarocks_coordination::logical_source::{LogicalSourceKind, LogicalSourceRefusal};
 use novarocks_logical_execution::input::RegistryClose;
-use novarocks_query::api::logical_runtime::{
-    InstalledLogicalExecution, LogicalJoinReadiness, LogicalSourceKind, LogicalSourceRefusal,
-};
+use novarocks_query::api::logical_runtime::{InstalledLogicalExecution, LogicalJoinReadiness};
 
 #[tokio::test]
 async fn cancelled_readiness_waiter_keeps_its_original_reply_slot() {
