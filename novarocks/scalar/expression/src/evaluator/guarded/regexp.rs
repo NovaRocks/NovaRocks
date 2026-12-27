@@ -229,7 +229,7 @@ impl TreeDriver<'_, '_> {
             .data_type();
         let original = self.needs_original.contains(&child);
         let domain = if original {
-            parent.domain.filtered(&[row], work.control)?
+            parent.domain.filtered(self.input, &[row], work.control)?
         } else {
             Arc::clone(&parent.domain)
         };

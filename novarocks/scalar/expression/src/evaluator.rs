@@ -1028,6 +1028,25 @@ impl CompiledExpressionInstance {
                         break;
                     }
                 }
+            } else if let Some((project, _)) = input.project {
+                let present = if let Some(present) = project.has_dictionary.get() {
+                    present
+                } else {
+                    let mut present = false;
+                    for array in input.batch().columns() {
+                        work.step()?;
+                        if matches!(array.data_type(), DataType::Dictionary(..)) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    work.flush()?;
+                    project.has_dictionary.set(Some(present));
+                    present
+                };
+                if present {
+                    dictionary_batch = Some(batch);
+                }
             } else if input
                 .columns_with_ordinals()
                 .any(|(_, array)| matches!(array.data_type(), DataType::Dictionary(..)))

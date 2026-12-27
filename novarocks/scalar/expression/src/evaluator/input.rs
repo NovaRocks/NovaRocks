@@ -77,6 +77,7 @@ pub trait ProjectSource {
 pub struct ProjectBatch<'a> {
     pub(super) shared: EvaluationBatch<'a>,
     pub(super) source: &'a dyn ProjectSource,
+    pub(super) has_dictionary: std::cell::Cell<Option<bool>>,
     pub(super) bindings_checked: std::cell::Cell<bool>,
 }
 
@@ -88,6 +89,7 @@ impl<'a> ProjectBatch<'a> {
                 source: Some(source.storage()),
             }),
             source,
+            has_dictionary: std::cell::Cell::new(None),
             bindings_checked: std::cell::Cell::new(false),
         }
     }

@@ -2384,8 +2384,14 @@ impl TreeDriver<'_, '_> {
                 } else {
                     None
                 };
-                let (rows, child_domain, child_activation) =
-                    child_context(&frame, invocation.control, &ordinals, original_domain, work)?;
+                let (rows, child_domain, child_activation) = child_context(
+                    input,
+                    &frame,
+                    invocation.control,
+                    &ordinals,
+                    original_domain,
+                    work,
+                )?;
                 #[cfg(test)]
                 if matches!(invocation.control, ControlShape::HigherOrder { .. }) {
                     super::lambda_observation::record(|| {
@@ -2405,7 +2411,7 @@ impl TreeDriver<'_, '_> {
                     && frame.next == 2
                     || invocation.control == ControlShape::Coalesce && frame.next > 1;
                 let child_domain = if guarded_domain && self.needs_original.contains(&child_use) {
-                    child_domain.filtered(&rows, work.control)?
+                    child_domain.filtered(input, &rows, work.control)?
                 } else {
                     child_domain
                 };
@@ -2493,7 +2499,7 @@ impl TreeDriver<'_, '_> {
                         // kernels still consume only the evaluated array; this
                         // synchronous borrow neither captures nor wraps its owner.
                         let (original, _source) = column.into_parts();
-                        let array = if lambda.is_some() {
+                        let array = if lambda.is_some() || frame.domain.is_original() {
                             original
                         } else {
                             frame.domain.column(ordinal).ok_or_else(|| {
@@ -3305,6 +3311,7 @@ fn complete_constant_leaf(
 }
 
 fn child_context<K>(
+    input: FrameInput<'_>,
     frame: &Frame<K>,
     shape: ControlShape,
     ordinals: &[usize],
@@ -3340,7 +3347,7 @@ fn child_context<K>(
         && frame.next > 1
         && (!rows.is_empty() || frame.rows.is_empty())
     {
-        frame.domain.filtered(&rows, work.control)?
+        frame.domain.filtered(input, &rows, work.control)?
     } else {
         // Other control/selected owners keep their existing logical
         // demand and inherit the actual carrier. Only their own typed

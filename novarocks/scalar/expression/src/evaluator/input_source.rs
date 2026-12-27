@@ -508,9 +508,16 @@ struct FiniteSourceStorage {
 }
 
 /// Authored by the real root/control, never reconstructed by a Functions leaf.
-/// The batch is an actual input/filter result; the map gives its original rows.
+/// Original columns are borrowed from the driver's FrameInput at the Slot.
+/// A mixed mask owns only the referenced columns in original ordinal order.
+enum DomainBatch {
+    Original,
+    Materialized(RecordBatch),
+    Filtered(Vec<ArrayRef>),
+}
+
 pub(super) struct ActualInvocationDomain {
-    batch: RecordBatch,
+    batch: DomainBatch,
     batch_rows: usize,
     rows: Vec<usize>,
     projection: Option<std::sync::Arc<InputColumnProjection>>,
@@ -534,6 +541,17 @@ impl ActualInvocationDomain {
             rows.push(row);
             work.step()?;
         }
+        if let Some((_, columns)) = input.project {
+            work.finish()?;
+            return Ok(Self {
+                batch: DomainBatch::Original,
+                batch_rows: actual.batch_rows(),
+                rows,
+                projection: Some(columns.clone()),
+                element_allocator: None,
+                _element_rows: None,
+            });
+        }
         let source = input.domain_batch(&mut work)?;
         let batch = if actual.is_all() {
             source
@@ -549,7 +567,7 @@ impl ActualInvocationDomain {
         };
         work.finish()?;
         Ok(Self {
-            batch,
+            batch: DomainBatch::Materialized(batch),
             batch_rows: actual.batch_rows(),
             rows,
             projection: input.filter_columns.or_else(|| input.projection()).cloned(),
@@ -580,7 +598,7 @@ impl ActualInvocationDomain {
         .map_err(|_| super::internal("could not construct the lambda's empty input carrier"))?;
         work.finish()?;
         Ok(Self {
-            batch,
+            batch: DomainBatch::Materialized(batch),
             batch_rows,
             rows: selected,
             projection: None,
@@ -618,6 +636,7 @@ impl ActualInvocationDomain {
     /// All-true is a real no-filter fast path; mixed always calls Arrow filter.
     pub(super) fn filtered(
         self: &std::sync::Arc<Self>,
+        input: FrameInput<'_>,
         rows: &[usize],
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<std::sync::Arc<Self>, novarocks_functions::KernelFailure> {
@@ -642,8 +661,29 @@ impl ActualInvocationDomain {
         }
         let mask = Self::mask(self.rows.len(), self.rows.iter().copied(), rows, &mut work)?;
         work.flush()?;
-        let batch = arrow::compute::filter_record_batch(&self.batch, &mask)
-            .map_err(|error| super::invalid(&format!("actual control filter failed: {error}")))?;
+        let failed = |error| super::invalid(&format!("actual control filter failed: {error}"));
+        let batch = match &self.batch {
+            DomainBatch::Materialized(batch) => DomainBatch::Materialized(
+                arrow::compute::filter_record_batch(batch, &mask).map_err(failed)?,
+            ),
+            DomainBatch::Original | DomainBatch::Filtered(_) => {
+                let projection = self.projection.as_ref().expect("Project column map");
+                let filter = arrow::compute::FilterBuilder::new(&mask).optimize().build();
+                let mut arrays = Vec::with_capacity(projection.ordinals().len());
+                for (index, &ordinal) in projection.ordinals().iter().enumerate() {
+                    work.flush()?;
+                    let column = match &self.batch {
+                        DomainBatch::Filtered(arrays) => &arrays[index],
+                        _ => input
+                            .original_column(ordinal)
+                            .ok_or_else(|| super::invalid("slot source ordinal is absent"))?,
+                    };
+                    arrays.push(filter.filter(column.as_ref()).map_err(failed)?);
+                    work.step()?;
+                }
+                DomainBatch::Filtered(arrays)
+            }
+        };
         work.flush()?;
         let mut mapped = Vec::with_capacity(rows.len());
         for &row in rows {
@@ -662,17 +702,31 @@ impl ActualInvocationDomain {
     }
     #[cfg(test)]
     pub(super) fn shape(&self) -> (usize, usize) {
-        (self.batch.num_rows(), self.batch.num_columns())
+        (
+            self.rows.len(),
+            match &self.batch {
+                DomainBatch::Original => 0,
+                DomainBatch::Materialized(batch) => batch.num_columns(),
+                DomainBatch::Filtered(arrays) => arrays.len(),
+            },
+        )
     }
     pub(super) fn rows(&self) -> &[usize] {
         &self.rows
+    }
+    pub(super) fn is_original(&self) -> bool {
+        matches!(self.batch, DomainBatch::Original)
     }
     pub(super) fn column(&self, ordinal: usize) -> Option<&ArrayRef> {
         let physical = match &self.projection {
             Some(projection) => projection.ordinals().binary_search(&ordinal).ok()?,
             None => ordinal,
         };
-        self.batch.columns().get(physical)
+        match &self.batch {
+            DomainBatch::Original => None,
+            DomainBatch::Materialized(batch) => batch.columns().get(physical),
+            DomainBatch::Filtered(arrays) => arrays.get(physical),
+        }
     }
     pub(super) fn selection(
         &self,
