@@ -20,6 +20,7 @@
 
 use super::*;
 use crate::exec::chunk::output_batch::{OutputExtent, fixed_width, output_row_bytes};
+use crate::exec::operators::row_gather::{copy_column, copy_error, project_source};
 use crate::exec::{
     chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema},
     operators::hashjoin::{
@@ -91,145 +92,6 @@ fn binding(
         );
     }
     Ok(())
-}
-fn copy_error(cause: selected_copy::CopyConstructionError<ConstructionFailure>) -> JoinGatherError {
-    match cause {
-        selected_copy::CopyConstructionError::Creator(cause) => cause.into(),
-        selected_copy::CopyConstructionError::Resource(cause) => {
-            ConstructionFailure::Resource(cause).into()
-        }
-        selected_copy::CopyConstructionError::Copy(cause) => copy_failure(cause),
-    }
-}
-pub(in crate::exec::operators::hashjoin) fn copy_column(
-    sources: &[ArrayRef],
-    choices: &[(usize, usize)],
-    target: &ChunkSlotSchema,
-    owner: &dyn InputConstructionOwner,
-    control: &dyn KernelEvaluationControl,
-) -> Result<ArrayRef, JoinGatherError> {
-    let mut request = |layout| owner.request(layout);
-    let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation =
-        ValueSchemaCreation::new(owner.storage_lifetime(), &mut request, &mut opaque);
-    control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
-    if choices.is_empty() {
-        selected_copy::preflight_empty_construction(
-            target.typed_binding().layout(),
-            &mut creation,
-            control,
-        )
-        .map_err(copy_error)?;
-        let result = arrow::array::new_empty_array(target.data_type());
-        control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
-        return Ok(result);
-    }
-    let kind = selected_copy::values_copy_kind_for_layout_observed(
-        target.typed_binding().layout(),
-        target.data_type(),
-        || control.checkpoint(1),
-    )
-    .map_err(copy_failure)?;
-    let result = match kind {
-        selected_copy::ValuesCopyKind::Interleave => {
-            selected_copy::preflight_interleave_for_layout_construction(
-                target.typed_binding().layout(),
-                target.data_type(),
-                sources,
-                choices,
-                &mut creation,
-                control,
-            )
-            .map_err(copy_error)?;
-            let mut borrowed = funded_vec(owner, sources.len())?;
-            for source in sources {
-                control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
-                borrowed.push(source.as_ref());
-            }
-            control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
-            arrow::compute::interleave(&borrowed, choices).map_err(gather_kernel)?
-        }
-        selected_copy::ValuesCopyKind::Extend => {
-            selected_copy::copy_nested_values_for_layout_construction(
-                target.typed_binding().layout(),
-                sources,
-                choices,
-                &mut creation,
-                control,
-            )
-            .map_err(copy_error)?
-        }
-    };
-    control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
-    Ok(result)
-}
-// This join already owns the complete target binding. Align source carrier
-// fields before mixing original pages with exact-target null extension.
-fn project_source(
-    source: &ArrayRef,
-    target: &ChunkSlotSchema,
-    storage: &ValueTypeStorageLifetime,
-    owner: &dyn InputConstructionOwner,
-    control: &dyn KernelEvaluationControl,
-) -> Result<ArrayRef, JoinGatherError> {
-    use novarocks_value_arrays::{
-        ValueFailure,
-        decode::ValueConversionContext,
-        hydrate::{HydrateOptions, HydratePlan, HydrateProjection},
-    };
-    control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
-    if source.data_type() == target.data_type() {
-        return Ok(Arc::clone(source));
-    }
-    let original = |failure| match failure {
-        ValueFailure::Caller(cause) => JoinGatherError::Source(cause),
-        ValueFailure::Value(cause) => JoinGatherError::Source(ExecutionFailure::from_domain(cause)),
-    };
-    let mut conversions = ValueConversionContext::default();
-    let mut growth = |layout| owner.request(layout).map_err(ExecutionFailure::from);
-    let mut work = |units| {
-        control.checkpoint(0).map_err(ExecutionFailure::from)?;
-        owner
-            .observe(
-                0,
-                &[],
-                ArrayNormalizationStep::InspectConstructionWork { units },
-            )
-            .map_err(ExecutionFailure::from)
-    };
-    let mut observe = |event: novarocks_value_arrays::hydrate::HydrateEvent<'_>| {
-        novarocks_functions::array_projection::observe_value_hydration(event, &mut |step| {
-            owner.observe(0, &[], step).map_err(ExecutionFailure::from)
-        })
-    };
-    let plan = HydratePlan::plan_with_options_and_storage_observed(
-        source,
-        target.typed_binding(),
-        HydrateOptions {
-            dictionary_value_layout: None,
-            projection: HydrateProjection::FrozenNamesAndNullability,
-        },
-        &mut conversions,
-        storage,
-        &mut |_, _| true,
-        &mut growth,
-        &mut work,
-        &mut observe,
-    )
-    .map_err(original)?;
-    plan.require_complete()
-        .map_err(ExecutionFailure::from_domain)?;
-    let projected = plan
-        .execute_observed(&mut conversions, &mut growth, &mut work, &mut observe)
-        .map_err(original)?;
-    control.checkpoint(0).map_err(JoinGatherError::Kernel)?;
-    if projected.data_type() != target.data_type() {
-        return Err(gather_contract(
-            "join source projection differs from its frozen target carrier",
-        )
-        .into());
-    }
-    Ok(projected)
 }
 
 fn null_source(
@@ -653,7 +515,7 @@ impl PagedJoinGather {
                 };
                 choices.push(choice.unwrap_or((null_index, 0)));
             }
-            let array = copy_column(&sources, &choices, target, owner, control)?;
+            let array = copy_column(&sources, &choices, target, owner, control, gather_kernel)?;
             choices.clear();
             output.push(
                 novarocks_functions::retain_source_backing(array, &creator, control)

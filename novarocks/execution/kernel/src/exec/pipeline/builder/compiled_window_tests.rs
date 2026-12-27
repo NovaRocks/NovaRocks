@@ -1170,10 +1170,7 @@ fn compiled_window_nth_value_checks_the_open_partition_only_when_consumed() {
     }
 }
 
-#[test]
-fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-
+fn late_failure() -> (Vec<Row>, Shape) {
     let rows = vec![
         vec![Some(1), Some(10), Some(1)],
         vec![Some(2), Some(20), Some(-1)],
@@ -1187,6 +1184,24 @@ fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() 
             &[Arg::Column(O), Arg::Column(X), Arg::Constant(-1)],
         )],
     };
+    (rows, shape)
+}
+
+pub(super) fn ordered_lag_program(limit: Option<u64>) -> Arc<LocalProgram> {
+    let (rows, shape) = late_failure();
+    let catalogue = installed_catalog();
+    compile(
+        super::window_fixture::package_with_limit(&rows, 3, &shape, &catalogue, 1, limit),
+        &catalogue,
+        1,
+    )
+}
+
+#[test]
+fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() {
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+
+    let (rows, shape) = late_failure();
     let catalogue = installed_catalog();
     let program = compile(package(&rows, 3, &shape, &catalogue, 1), &catalogue, 1);
     let (_, schema) = analytic(&program);

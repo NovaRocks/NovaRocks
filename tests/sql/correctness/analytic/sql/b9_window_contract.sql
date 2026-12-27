@@ -542,6 +542,20 @@ SELECT listagg('a', ',') WITHIN GROUP (ORDER BY m) FROM (VALUES (1,MAP(ARRAY[1,2
 SELECT listagg('a', ',') WITHIN GROUP (ORDER BY m) OVER () FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
 
 -- query 92
+-- The 2731st peer group occupies rows 8191..8193 in the global order.
+-- Add a unique suffix only to LAG, so the peer rank stays equal across pages.
+WITH observed AS (
+    SELECT part_id, subpart, seq,
+           rank() OVER (ORDER BY part_id, subpart) AS peer_rank,
+           lag(seq) OVER (ORDER BY part_id, subpart, seq) AS prior_seq
+    FROM ${case_db}.b9_mixed
+)
+SELECT subpart, seq, peer_rank, prior_seq
+FROM observed
+WHERE part_id = 2 AND subpart IN (1365, 1366)
+ORDER BY subpart, seq;
+
+-- query 93
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

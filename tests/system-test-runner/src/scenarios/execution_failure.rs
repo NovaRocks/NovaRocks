@@ -1181,11 +1181,18 @@ fn observe_zero_row_failure_with_columns(
     }
 }
 
+pub(super) fn check_limit_message(
+    terminal: &QueryLifecycleStructuredSnapshot,
+    error: &TrinoError,
+) -> Result<()> {
+    join_budget::check_client(terminal, error)
+}
+
 fn assert_resource_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
     assert_query_memory_per_node_terminal(terminal, 0)
 }
 
-fn assert_query_memory_per_node_terminal(
+pub(super) fn assert_query_memory_per_node_terminal(
     terminal: &QueryLifecycleStructuredSnapshot,
     limit: u64,
 ) -> Result<()> {
@@ -1258,7 +1265,7 @@ pub(super) fn assert_query_memory_per_node_fact(
     Ok(())
 }
 
-fn assert_healthy_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
+pub(super) fn assert_healthy_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
     ensure!(
         terminal.execution_id.is_some()
             && terminal.attempt_id == 1
@@ -1324,7 +1331,7 @@ fn resource_json(snapshot: &novarocks_cluster_harness::QueryExecutionResourceSna
         "index": b.index, "process_running": b.process_running, "resources": b.resources,
     })).collect::<Vec<_>>()})
 }
-fn write_artifact(context: &ScenarioContext, name: &str, value: &Value) -> Result<()> {
+pub(super) fn write_artifact(context: &ScenarioContext, name: &str, value: &Value) -> Result<()> {
     fs::write(
         context.scenario_root().join(name),
         serde_json::to_vec_pretty(value)?,
