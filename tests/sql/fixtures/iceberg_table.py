@@ -153,16 +153,22 @@ class Table:
                     if schema["schema-id"] == metadata["current-schema-id"]]
         schema = copy.deepcopy(current)
         last_column = change(schema["fields"], metadata["last-column-id"])
-        schema["schema-id"] = max(item["schema-id"] for item in metadata["schemas"]) + 1
+        # Restoring a column name can reproduce an existing schema. Iceberg
+        # deduplicates it, so there is no newly added schema for -1 to select.
+        existing = next((item["schema-id"] for item in metadata["schemas"]
+                         if item == {**schema, "schema-id": item["schema-id"]}), None)
+        updates = []
+        if existing is None:
+            schema["schema-id"] = max(item["schema-id"] for item in metadata["schemas"]) + 1
+            updates.append({"action": "add-schema", "schema": schema, "last-column-id": last_column})
+        updates.append({"action": "set-current-schema",
+                        "schema-id": -1 if existing is None else existing})
         self.commit(metadata, [
             {"type": "assert-current-schema-id",
              "current-schema-id": metadata["current-schema-id"]},
             {"type": "assert-last-assigned-field-id",
              "last-assigned-field-id": metadata["last-column-id"]},
-        ], [
-            {"action": "add-schema", "schema": schema, "last-column-id": last_column},
-            {"action": "set-current-schema", "schema-id": -1},
-        ])
+        ], updates)
 
     def add_partition_field(self, text):
         metadata = self.metadata()
