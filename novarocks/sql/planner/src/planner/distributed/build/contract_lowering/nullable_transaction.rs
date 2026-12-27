@@ -143,11 +143,17 @@ impl ContractLoweringVisitor<'_> {
         let binding = entry.captured.binding();
         let constraint = self.current_constraint(binding, &arguments)?;
         let logical_count = entry.captured.request().logical_argument_count;
-        let selected = self.select_canonical_request_with_constraint(
+        let selected = super::scalar_emission::select_canonical_for_lifecycle(
+            &self.functions,
+            self.control,
+            &mut self.work,
             binding,
-            logical_count,
-            &arguments,
-            constraint.as_ref(),
+            novarocks_functions::FunctionBindingRequest {
+                arguments: &arguments,
+                logical_argument_count: logical_count,
+                expected_result_type: constraint.as_ref(),
+            },
+            entry.lifecycle,
         )?;
         let novarocks_functions::FunctionResultType::Scalar(result) = &selected.result_type else {
             return Err(invalid("Window rebind acquired a relation result"));

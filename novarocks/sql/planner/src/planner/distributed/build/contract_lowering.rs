@@ -8942,8 +8942,14 @@ impl<'a> ContractLoweringVisitor<'a> {
         self.work.flush()?;
         let channels = channels.into_boxed_slice();
         self.work.step()?;
-        let canonical =
-            self.author_canonical_call_selection(node, &captured, None, &arguments, &channels)?;
+        let canonical = self.author_canonical_call_selection(
+            node,
+            &captured,
+            None,
+            novarocks_functions::PureCallLifecycle::Table,
+            &arguments,
+            &channels,
+        )?;
         let selected = canonical.selected();
         let novarocks_functions::FunctionResultType::Relation(result_types) = &selected.result_type
         else {
@@ -9529,10 +9535,19 @@ impl<'a> ContractLoweringVisitor<'a> {
         self.work.flush()?;
         let channels = channels.into_boxed_slice();
         self.work.step()?;
+        let lifecycle = if aggregate_source.is_some() {
+            novarocks_functions::PureCallLifecycle::AggregateWindow {
+                distinct: window.distinct,
+                ordered: !window.function_order_by.is_empty(),
+            }
+        } else {
+            novarocks_functions::PureCallLifecycle::Window
+        };
         let canonical = self.author_canonical_call_selection(
             owner,
             &captured,
             Some(SqlExpressionCallKind::Window),
+            lifecycle,
             &selection_arguments,
             &channels,
         )?;
@@ -9585,14 +9600,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             ignore_nulls: window.ignore_nulls,
             aggregate_binding: aggregate_binding.map(Box::new),
             source: LoweredWindowSourceEntry {
-                lifecycle: if aggregate_source.is_some() {
-                    novarocks_functions::PureCallLifecycle::AggregateWindow {
-                        distinct: window.distinct,
-                        ordered: !window.function_order_by.is_empty(),
-                    }
-                } else {
-                    novarocks_functions::PureCallLifecycle::Window
-                },
+                lifecycle,
                 captured,
                 canonical_operational: canonical,
                 arguments: source_arguments,
@@ -9933,11 +9941,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         owner: NodeId,
         captured: &CapturedLogicalCallArguments,
         kind: Option<SqlExpressionCallKind>,
+        lifecycle: novarocks_functions::PureCallLifecycle,
         arguments: &[ExprId],
         channels: &[LoweredOperationalChannel],
     ) -> Result<Arc<CanonicalCallOperationalRequest>, ContractLoweringError> {
         self.scalar_emission(owner)
-            .author_canonical_call_selection(captured, kind, arguments, channels)
+            .author_canonical_call_selection(captured, kind, lifecycle, arguments, channels)
     }
 
     fn select_canonical_operational_request(

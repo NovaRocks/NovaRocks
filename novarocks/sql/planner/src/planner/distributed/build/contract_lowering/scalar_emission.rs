@@ -446,6 +446,7 @@ impl ScalarEmission<'_, '_> {
                 let canonical = self.author_canonical_call_selection(
                     &captured,
                     Some(SqlExpressionCallKind::Scalar),
+                    novarocks_functions::PureCallLifecycle::Scalar,
                     &lowered_args,
                     &channels,
                 )?;
@@ -650,6 +651,7 @@ impl ScalarEmission<'_, '_> {
         &mut self,
         captured: &CapturedLogicalCallArguments,
         kind: Option<SqlExpressionCallKind>,
+        lifecycle: novarocks_functions::PureCallLifecycle,
         arguments: &[ExprId],
         channels: &[LoweredOperationalChannel],
     ) -> Result<Arc<CanonicalCallOperationalRequest>, ContractLoweringError> {
@@ -675,10 +677,17 @@ impl ScalarEmission<'_, '_> {
         .map_err(ContractLoweringError::from);
         let operational = self.completed_specialization_result(projection)?;
         let logical_count = captured.request().logical_argument_count;
-        let selected = self.select_canonical_operational_request(
+        let selected = select_canonical_for_lifecycle(
+            self.functions,
+            self.control,
+            self.work,
             captured.binding(),
-            logical_count,
-            &operational,
+            novarocks_functions::FunctionBindingRequest {
+                arguments: &operational,
+                logical_argument_count: logical_count,
+                expected_result_type: captured.binding().result_constraint(),
+            },
+            lifecycle,
         )?;
         self.work.flush()?;
         let binding = captured.binding().clone();
@@ -694,22 +703,6 @@ impl ScalarEmission<'_, '_> {
         self.work.step()?;
         self.work.flush()?;
         Ok(canonical)
-    }
-
-    pub(super) fn select_canonical_operational_request(
-        &mut self,
-        binding: &SqlFunctionBinding,
-        logical_argument_count: usize,
-        arguments: &[novarocks_functions::FunctionArgument],
-    ) -> Result<Arc<novarocks_functions::FunctionBindingSelection>, ContractLoweringError> {
-        select_canonical_operational_request(
-            self.functions,
-            self.control,
-            self.work,
-            binding,
-            logical_argument_count,
-            arguments,
-        )
     }
 
     pub(super) fn completed_specialization_result<T>(
@@ -1142,6 +1135,7 @@ impl ScalarEmission<'_, '_> {
             let canonical = self.author_canonical_call_selection(
                 &captured,
                 Some(SqlExpressionCallKind::ValueConversion),
+                novarocks_functions::PureCallLifecycle::Scalar,
                 &[expression],
                 &channels,
             )?;
@@ -1390,13 +1384,34 @@ pub(super) fn select_canonical_request_with_constraint(
     arguments: &[novarocks_functions::FunctionArgument],
     constraint: Option<&novarocks_functions::FunctionValueType>,
 ) -> Result<Arc<novarocks_functions::FunctionBindingSelection>, ContractLoweringError> {
+    select_canonical_for_lifecycle(
+        functions,
+        control,
+        work,
+        binding,
+        novarocks_functions::FunctionBindingRequest {
+            arguments,
+            logical_argument_count,
+            expected_result_type: constraint,
+        },
+        novarocks_functions::PureCallLifecycle::from_kind(binding.resolved().kind),
+    )
+}
+
+pub(super) fn select_canonical_for_lifecycle(
+    functions: &Arc<dyn crate::compiler::SqlFunctionCatalog>,
+    control: &dyn PureCompileControl,
+    work: &mut CompileCheckpoints<'_>,
+    binding: &SqlFunctionBinding,
+    request: novarocks_functions::FunctionBindingRequest<'_>,
+    lifecycle: novarocks_functions::PureCallLifecycle,
+) -> Result<Arc<novarocks_functions::FunctionBindingSelection>, ContractLoweringError> {
     work.flush()?;
     let selection = crate::compiler::selected_scalar_call::canonical_scalar_request_observed(
         functions.as_ref(),
         binding,
-        logical_argument_count,
-        arguments,
-        constraint,
+        request,
+        lifecycle,
         control,
     )
     .map_err(|error| match error {

@@ -468,6 +468,23 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
     }
 
+    /// Re-select an exact overload for an authored invocation. Aggregate
+    /// windows share their name and signature with ordinary aggregates.
+    fn select_exact_for_lifecycle_observed(
+        &self,
+        function: &novarocks_functions::FunctionId,
+        kind: novarocks_functions::FunctionKind,
+        overload: &novarocks_functions::FunctionOverloadId,
+        request: novarocks_functions::FunctionBindingRequest<'_>,
+        _lifecycle: novarocks_functions::PureCallLifecycle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
+    ) -> Result<
+        Arc<novarocks_functions::FunctionBindingSelection>,
+        novarocks_functions::FunctionBindingError,
+    > {
+        self.select_exact_overload_observed(function, kind, overload, request, control)
+    }
+
     /// Borrow the installed exact overload's base to author control domains.
     /// Full selected preparation must still validate/refine types, constants,
     /// environment and the actual implementation. Metadata-only snapshots
