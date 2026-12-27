@@ -2004,6 +2004,7 @@ Scalar function binding, admission, and general evaluation
 - `sql-case:function/function_binary_functions`
 - `sql-case:function/function_binary_type`
 - `sql-case:function/function_call_visibility`
+- `sql-case:function/function_color`
 - `sql-case:function/function_filter_same_columns`
 - `sql-case:function/function_intrinsic_admission`
 - `sql-case:function/function_named_arguments`
