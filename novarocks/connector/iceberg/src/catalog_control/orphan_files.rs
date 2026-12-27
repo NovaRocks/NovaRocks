@@ -647,7 +647,9 @@ impl<'a> ScanStorage<'a> {
         let capability = info.capability();
         let supported = match (access.handle().scheme(), info.scheme()) {
             (FsScheme::Local, "fs") | (FsScheme::Hdfs, "hdfs-native") => true,
-            (FsScheme::ObjectStore, "s3") => capability.list_with_recursive,
+            // Both built-in object stores return size and modification time
+            // in recursive listings. Missing timestamps fail at the entry.
+            (FsScheme::ObjectStore, "s3" | "oss") => capability.list_with_recursive,
             _ => false,
         };
         if !(supported && capability.list && capability.delete) {

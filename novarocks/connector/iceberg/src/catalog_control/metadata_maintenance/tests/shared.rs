@@ -688,6 +688,34 @@ fn foreign_properties(
         .unwrap();
 }
 
+fn assert_manual_rewrite_conflict(outcome: ConnectorMetadataMaintenanceOutcome) {
+    use std::error::Error;
+    let ExternalMutationOutcome::KnownUncommitted {
+        failure,
+        cleanup: ExternalMutationFinalization::Complete,
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unavailable);
+    let source = failure.connector_source().unwrap();
+    assert!(
+        source
+            .public_failure_detail()
+            .unwrap()
+            .starts_with("Failed to commit during optimize_manifests: ")
+    );
+    let mut cause: &dyn Error = source;
+    while let Some(next) = cause.source() {
+        if let Some(original) = next.downcast_ref::<ConnectorMutationFailure>() {
+            assert_eq!(original.kind(), ConnectorMutationFailureKind::Conflict);
+            return;
+        }
+        cause = next;
+    }
+    panic!("missing original catalog conflict: {failure:?}");
+}
+
 #[test]
 fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifact_leaks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -733,9 +761,7 @@ fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifac
                 ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
             ))
             .unwrap();
-    assert!(
-        matches!(outcome,ExternalMutationOutcome::KnownUncommitted{failure,..} if failure.kind()==ConnectorMutationFailureKind::Conflict)
-    );
+    assert_manual_rewrite_conflict(outcome);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     let location = novarocks_fs::FsLocation::parse(table.metadata().location()).unwrap();
     assert!(

@@ -744,11 +744,7 @@ fn rewrite_uuid_replacement_stops_before_a_second_send_and_keeps_replacement_byt
             ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap(),
         ))
         .unwrap();
-    assert!(
-        matches!(outcome, ExternalMutationOutcome::KnownUncommitted { failure, cleanup }
-        if failure.kind() == ConnectorMutationFailureKind::Conflict
-            && cleanup == ExternalMutationFinalization::Complete)
-    );
+    assert_manual_rewrite_conflict(outcome);
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,

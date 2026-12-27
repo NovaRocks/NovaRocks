@@ -1503,6 +1503,25 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
             novarocks_connector_api::connector::mv_storage_table_name(private.operation_id)
         }
         .into();
+        if state {
+            let ConnectorStagedCreateMode::ApplicationDocumentManaged { storage, .. } =
+                &mut private.mode
+            else {
+                unreachable!()
+            };
+            let bigint = novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int64,
+                false,
+            );
+            *storage = Arc::new(
+                novarocks_connector_api::connector::ConnectorStagedMvStorageProperties::new(
+                    storage.visible_partition_sources().to_vec(),
+                    Some(vec![bigint.value_type().clone(); private.columns.len()]),
+                    storage.properties().to_vec().into(),
+                    BTreeMap::new(),
+                ),
+            );
+        }
         if explicit {
             let ConnectorStagedCreateMode::ApplicationDocumentManaged { storage, .. } =
                 &mut private.mode

@@ -903,6 +903,15 @@ impl MaintenanceEngine {
         let cutoff = payload
             .older_than_ms
             .ok_or_else(|| invalid("Expiration has no frozen cutoff"))?;
+        // Only a SQL procedure publishes a Trino error. A refresh records
+        // the original connector failure, including a confirmed conflict.
+        let finish = |outcome| {
+            if payload.max_snapshots_to_expire.is_some() {
+                outcome
+            } else {
+                project_commit_failure(outcome, CommitOperation::ExpireSnapshots)
+            }
+        };
         let mut conflict = None;
         let mut ordinal = 0;
         let mut retained_decisions = 0u64;
@@ -998,10 +1007,7 @@ impl MaintenanceEngine {
             let (retention, request) = match prepared {
                 Ok(Some(prepared)) => prepared,
                 Ok(None) => {
-                    return Ok(project_commit_failure(
-                        conflict.expect("disabled after conflict"),
-                        CommitOperation::ExpireSnapshots,
-                    ));
+                    return Ok(conflict.expect("disabled after conflict"));
                 }
                 Err(error) => return Ok(rejected(error)),
             };
@@ -1076,9 +1082,7 @@ impl MaintenanceEngine {
             {
                 let wait = policy.backoff(ordinal);
                 if wait >= policy.total_timeout().saturating_sub(started.elapsed()) {
-                    return Ok({
-                        project_commit_failure(outcome, CommitOperation::ExpireSnapshots)
-                    });
+                    return Ok(finish(outcome));
                 }
                 if let Err(error) = operation.pause(wait).await.map_err(iceberg_error) {
                     return Ok(rejected(error));
@@ -1129,7 +1133,7 @@ impl MaintenanceEngine {
                 record_reclamation_result(journal, entry, &report_slot, refresh, Ok(result));
                 return Ok(public_outcome(journal.catalog_entry_outcome(entry)));
             }
-            return Ok({ project_commit_failure(outcome, CommitOperation::ExpireSnapshots) });
+            return Ok(finish(outcome));
         }
     }
 }
