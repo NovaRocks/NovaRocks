@@ -133,7 +133,9 @@ impl Scenario for AcceptedAfterAckDrop {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
+        // Partition zero holds 500 on the first launched Worker. Give the last
+        // Worker the lowest Data endpoint so aggregation uses a remote hop.
+        let plan = self.intent.freeze(
             vec![
                 retry_spec(),
                 candidate_spec(),
@@ -142,7 +144,8 @@ impl Scenario for AcceptedAfterAckDrop {
             &[],
             cluster_size,
             deadline,
-        )?))
+        )?;
+        Ok(Some(plan.with_descending_data_ports()))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -238,7 +241,9 @@ impl Scenario for PartitionedFeedbackPruning {
             },
         ];
         specs.extend(membership_delivery::specs());
-        Ok(Some(self.intent.freeze_statement_work(
+        // Partition zero holds 500 on the first launched Worker. Give the last
+        // Worker the lowest Data endpoint so aggregation uses a remote hop.
+        let plan = self.intent.freeze_statement_work(
             specs,
             &[
                 (1, novarocks_dev_controls::HOLD_FEEDBACK_READ),
@@ -246,7 +251,8 @@ impl Scenario for PartitionedFeedbackPruning {
             ],
             cluster_size,
             deadline,
-        )?))
+        )?;
+        Ok(Some(plan.with_descending_data_ports()))
     }
 
     fn name(&self) -> &'static str {

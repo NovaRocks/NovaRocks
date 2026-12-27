@@ -3874,10 +3874,19 @@ impl CrossProcessCluster {
         }
         let failure_log_redactions =
             collect_failure_log_redactions(&fe_environment, &be_environments)?;
-        let reserved = published
+        let mut reserved = published
             .is_none()
             .then(|| ReservedRuntimePorts::new(cluster_size))
             .transpose()?;
+        if let Some(ports) = &mut reserved
+            && test_sessions
+                .as_ref()
+                .is_some_and(|plan| plan.descending_data_ports)
+        {
+            ports
+                .be_ports
+                .sort_unstable_by_key(|be| std::cmp::Reverse(be.grpc.port()));
+        }
         let query_transport = test_sessions
             .as_ref()
             .and_then(|plan| plan.transport("query-lifecycle-faults"))
