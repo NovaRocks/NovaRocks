@@ -121,6 +121,7 @@ impl Member {
             "auth_g5/fixtures.rs",
             "auth_g5/deployment.rs",
             "auth_g5/prepare.py",
+            "auth_g5/confidentiality.py",
             "auth_g1/clients.py",
             "mv_uea7.rs",
         ];
@@ -128,6 +129,9 @@ impl Member {
             paths.extend([
                 "auth_g5/lake.rs",
                 "auth_g5/lake.py",
+                "auth_g5/https_client.py",
+                "mv_control_plan.rs",
+                "mv_uea7_documents.rs",
                 "auth_g2/client.py",
                 "auth_g2/stock.py",
                 "auth_g2/probe.py",

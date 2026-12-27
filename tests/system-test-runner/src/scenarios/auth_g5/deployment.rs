@@ -157,9 +157,15 @@ impl Deployment {
             && !run.timed_out
             && run.failures.is_empty()
             && run.output.status.success();
+        let exit = run.output.status.code();
+        let timed_out = run.timed_out;
+        let stage = args.first().copied().unwrap_or("prepare");
         run.release_diagnostics()
             .context("release protected deployment client")?;
-        ensure!(ok, "protected deployment check failed in {script}");
+        ensure!(
+            ok,
+            "protected deployment check failed in {script} at {stage} (exit={exit:?}, timed_out={timed_out})"
+        );
         Ok(())
     }
 }

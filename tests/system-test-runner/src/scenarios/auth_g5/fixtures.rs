@@ -84,6 +84,13 @@ impl Resources {
             if let Err(e) = d.rest.shutdown() {
                 errors.push(e.to_string());
             }
+            if let Err(e) = d.invoke(
+                "confidentiality.py",
+                &[],
+                Instant::now() + Duration::from_secs(60),
+            ) {
+                errors.push(e.to_string());
+            }
         }
         if let Some(dir) = self.directory.take()
             && let Err(e) = dir.close()

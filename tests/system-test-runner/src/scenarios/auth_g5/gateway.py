@@ -103,6 +103,8 @@ class Gateway:
         docker("network", "create", "--label", label, net)
         base = ["run", "--pull=never", "--network", net, "--label", label]
         secret = secrets.token_hex(32)
+        with (self.private / "gateway-secrets").open("a") as passwords:
+            print(secret, file=passwords)
         db_file = self.private / "db.env"
         db_file.write_text(f"POSTGRES_PASSWORD={secret}\nPOSTGRES_USER=gateway\n")
         db = docker(*base, "-d", "--network-alias", "postgres", "--env-file", str(db_file), postgres)
