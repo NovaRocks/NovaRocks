@@ -309,66 +309,52 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let state_table = input.binding.state_table(&result_view.table);
     let state_object =
         ConnectorTableObjectId::try_new(bytes::Bytes::from(input.binding.table_uuid.to_string()))?;
-    let observation = io
-        .observe_aggregate_state(
-            &documents,
+    // Use one full-history observation for the baseline, the From→To window
+    // and the original state handle, including progress-only publications.
+    let planning = input.target_binding.planning_pin();
+    let metadata = io
+        .source_table_metadata(
+            planning,
+            context.clone(),
+            &state_table.namespace,
+            &state_table.table,
+        )
+        .await
+        .map_err(|error| {
+            let error = if error.kind() == ConnectorErrorKind::NotFound
+                && !error.is_table_object_binding_failure()
+            {
+                ConnectorError::table_object_binding(
+                    novarocks_connector_types::ConnectorTableObjectBindingFailure::Missing,
+                    "Aggregate state table no longer resolves for its durable object binding",
+                )
+            } else {
+                error
+            };
+            document_error(MvDocumentError::KeyedStorage(error.into()))
+        })?;
+    let exact_state = crate::mv::domain::refresh::target_binding::complete_target_binding(
+        source.storage_observation(),
+        planning.clone(),
+        metadata,
+        context,
+    )?;
+    let observation = documents
+        .project_aggregate_state(
             crate::mv::domain::staged_create::keyed_request(
                 &documents,
-                state_table.clone(),
+                state_table,
                 state_object,
                 context.clone(),
             ),
-            result_view.object_id.clone(),
+            exact_state.metadata(),
+            &result_view.object_id,
             publication.and_then(|publication| publication.state_snapshot),
         )
-        .await
         .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
+    io.protect(&observation.current.table, &observation.current.object_id);
     let mut baseline =
         AggregateRefreshBaseline::observe(target, &observation).map_err(document_error)?;
-    let exact_state = {
-        io.protect(&observation.current.table, &observation.current.object_id);
-        let observed = &observation;
-        let planning = input.target_binding.planning_pin();
-        // The original T binding also supplies reads of the held From→To
-        // window. Prepare the historical snapshots before freezing that binding.
-        let metadata = io
-            .source_table_metadata(
-                planning,
-                context.clone(),
-                &state_table.namespace,
-                &state_table.table,
-            )
-            .await?;
-        let state = crate::mv::domain::refresh::target_binding::complete_target_binding(
-            source.storage_observation(),
-            planning.clone(),
-            metadata,
-            context,
-        )?;
-        let documents = documents
-            .project_keyed_documents_from_observed(state.metadata(), context.clone())
-            .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
-        if documents.object_id != observed.current.object_id
-            || documents.table != observed.current.table
-        {
-            return Err(RefreshError(MvApplicationError::new(
-                MvApplicationErrorKind::BindingInvalidated,
-                "Aggregate state main changed during refresh preparation",
-            )));
-        }
-        crate::mv::domain::staged_create::check_publication_base(
-            true,
-            observed.current.current_snapshot,
-            documents.current_snapshot,
-        )?;
-        if documents.metadata_version != observed.current.metadata_version {
-            return Err(RefreshError(MvApplicationError::new(
-                MvApplicationErrorKind::BindingInvalidated,
-                "Aggregate state metadata changed during refresh preparation",
-            )));
-        }
-        state
-    };
     #[cfg(novarocks_dev_controls)]
     io.aggregate_state_observed().await?;
     let replace_state_layout;
@@ -577,14 +563,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut effects = baseline
         .effects(write, same_source_endpoints, input.ordinary_refresh)
         .map_err(document_error)?;
-    let state_target = if matches!(
-        effects,
-        AggregateResultPublication::ApplyChanges { .. } | AggregateResultPublication::Replace
-    ) {
-        Some(exact_state)
-    } else {
-        None
-    };
     let mut scan_costs = None;
     let mut partition_replace = None;
     let mut partition_scan_bytes = None;
@@ -597,9 +575,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut scoped_repair_estimate = None;
     if write == AggregateStateWrite::Incremental {
         let _comparison = io.compare_refresh_costs();
-        let state = state_target
-            .as_ref()
-            .ok_or_else(|| RefreshError::user("Aggregate incremental cost has no state target"))?;
+        let state = &exact_state;
         let original_delta_volume = incremental_source_bytes.is_some();
         let scoped = if original_delta_volume {
             crate::query_execution::mv_assembly::partition_replace::prepare_aggregate_partition_replace(
@@ -799,6 +775,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         }
         scan_costs = Some((costs.delta, costs.complete));
         partition_scan_bytes = costs.partition;
+        let state_table = exact_state.identity();
         tracing::debug!(catalog = %state_table.catalog_name.as_str(), table = %state_table.table,
             delta_scan_bytes = ?costs.delta, complete_scan_bytes = ?costs.complete, partition_scan_bytes = ?costs.partition,
             partition_replace = partition_replace.is_some(), append_only = ?append_only.as_ref().map(|plan| plan.kind),
@@ -853,7 +830,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             result: input.mv_definition,
             result_target: input.target_binding,
             result_schema: input.target_schema_observation.exact_schema().clone(),
-            state_target,
+            state_target: Some(exact_state),
             binding: input.binding,
             observation,
             baseline,

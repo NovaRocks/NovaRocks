@@ -725,3 +725,80 @@ FROM (
     SELECT CAST(str AS VARCHAR(65533)) AS str, CAST(regex AS VARCHAR(65533)) AS regex
     FROM tsc_invalid
 ) AS typed_values WHERE str = 'valid test';
+
+-- query 131
+-- @skip_result_check=true
+-- @result_contains=regexp_like	boolean	varchar(x), joniregexp	scalar	true
+SHOW FUNCTIONS LIKE 'regexp_like';
+
+-- query 132
+-- @skip_result_check=true
+-- @result_contains=regexp_split	array(varchar(x))	varchar(x), joniregexp	scalar	true
+SHOW FUNCTIONS LIKE 'regexp_split';
+
+-- query 133
+SELECT regexp_like('xxabyy','ab') AS found, regexp_like('xy','z') AS missing,
+       regexp_like('','') AS zero_width, regexp_split('a,,b,','(,)') AS fields,
+       regexp_split('😀é','') AS codepoints, regexp_split('','') AS empty_parts,
+       regexp_split('aa','a*') AS terminal_match, regexp_split('ab','a|ab') AS priority;
+
+-- query 134
+SELECT regexp_like('ala',CHAR 'ala  ') AS padded_pattern, regexp_split(CHAR 'a ',' ') AS trimmed_source,
+       regexp_split('ala  ',CAST('ala' AS CHAR(5))) AS filled,
+       typeof(CHAR '') AS empty_type, typeof(CHAR '😀') AS emoji_type,
+       typeof(CAST('abc' AS CHAR)) AS cast_type;
+
+-- query 135
+SELECT regexp_count('ala',CHAR 'ala  ') AS hits, regexp_position('ala',CHAR 'ala  ') AS pos,
+       regexp_extract('ala',CHAR 'ala  ') AS piece, regexp_extract_all('ala',CHAR 'ala  ') AS pieces,
+       regexp_replace('ala',CHAR 'ala  ','x') AS replaced;
+
+-- query 136
+SELECT regexp_like(CAST(NULL AS VARCHAR),'[') AS skipped, regexp_split(CAST(NULL AS VARCHAR(8)),'[') AS skipped_parts,
+       TRY(regexp_like('x','[')) AS caught, TRY(regexp_split('x','[')) AS caught_parts,
+       regexp_like('a',CAST(NULL AS VARCHAR)) AS missing_pattern,
+       CASE WHEN false THEN regexp_split('x','[') ELSE regexp_split('x',',') END AS chosen;
+
+-- query 137
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_split('ab','a{2,1}');
+
+-- query 138
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT TRY(regexp_like('aaab','a{2,4}'));
+
+-- query 139
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT TRY(regexp_split('aaab','a{2,4}'));
+
+-- query 140
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.regexp_samples (p INTEGER, s VARCHAR, pat VARCHAR)
+WITH (format_version = 3, partitioning = ARRAY['p']);
+INSERT INTO ${case_db}.regexp_samples
+SELECT p, s, pat FROM (VALUES
+  (1,'a,b,',','), (2,NULL,'['), (3,'bad','['), (4,'xy','z'), (5,'ala','ala'), (6,'ala  ','ala')
+) t(p,s,pat) CROSS JOIN TABLE(sequence(1,2050)) samples(i);
+
+-- query 141
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT p, TRY(regexp_like(CAST(s AS VARCHAR(8)),pat)) AS matched,
+       TRY(regexp_split(CAST(s AS VARCHAR(8)),pat)) AS pieces, count(*) AS n
+FROM ${case_db}.regexp_samples GROUP BY 1,2,3 ORDER BY 1;
+
+-- query 142
+SELECT DISTINCT p, regexp_like(s,CAST(pat AS CHAR(5))) AS matched,
+       regexp_split(CAST(s AS VARCHAR(8)),CAST(pat AS CHAR(5))) AS pieces
+FROM ${case_db}.regexp_samples WHERE p IN (5,6) ORDER BY 1;
+
+-- query 143
+SELECT DISTINCT regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM ${case_db}.regexp_samples WHERE p=2;
+
+-- query 144
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_like(s,pat) FROM ${case_db}.regexp_samples WHERE p=3;
+
+-- query 145
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_split(s,pat) FROM ${case_db}.regexp_samples WHERE p=3;

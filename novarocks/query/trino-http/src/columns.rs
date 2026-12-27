@@ -328,6 +328,7 @@ fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, Col
         N::TDigest => plain("tdigest"),
         N::SetDigest => plain("SetDigest"),
         N::Uuid => plain("uuid"),
+        N::Color => plain("color"),
         N::Date => plain("date"),
         N::Time { unit } | N::Timestamp { unit, .. } => {
             let (raw_type, keyword, suffix) = match ty {
@@ -897,6 +898,35 @@ mod tests {
             assert_eq!(columns[1].type_name, "varbinary");
             assert_eq!(columns[2].type_name, format!("array({name})"));
             let nested = serde_json::to_value(&columns[2].type_signature).unwrap();
+            assert_eq!(nested["arguments"][0]["value"], leaf);
+        }
+    }
+
+    #[test]
+    fn color_columns_keep_the_nominal_type_inside_arrays_and_histograms() {
+        use RenderType as N;
+        let fields = vec![
+            N::Color,
+            N::List(Box::new(field(N::Color))),
+            N::Map {
+                key: Box::new(RenderField {
+                    nullable: false,
+                    ..field(N::Color)
+                }),
+                value: Box::new(field(N::SignedInteger(64))),
+            },
+        ];
+        let projected = assert_exact_construction(&schema(fields, TrinoJsonFacts::default()));
+        let leaf = json!({"rawType": "color", "arguments": []});
+        assert_eq!(projected[0].type_name, "color");
+        assert_eq!(
+            serde_json::to_value(&projected[0].type_signature).unwrap(),
+            leaf
+        );
+        assert_eq!(projected[1].type_name, "array(color)");
+        assert_eq!(projected[2].type_name, "map(color, bigint)");
+        for column in &projected[1..] {
+            let nested = serde_json::to_value(&column.type_signature).unwrap();
             assert_eq!(nested["arguments"][0]["value"], leaf);
         }
     }

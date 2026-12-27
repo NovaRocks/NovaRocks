@@ -87,3 +87,70 @@ fn original_occurrence_survives_late_cancel_after_real_charged_resource_settleme
     );
     assert_eq!(footer.0.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn ordinary_cast_row_error_allows_completion_and_only_refusal_latches() {
+    use crate::testkit::{
+        PassThroughCallHost,
+        filter_conjunction_fixture::{Control, FilterShape, batch, fixture},
+    };
+    use novarocks_functions::ScalarInvocationActivation;
+    struct Stop {
+        calls: AtomicUsize,
+        refuse_at: Option<usize>,
+    }
+    impl KernelEvaluationControl for Stop {
+        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if Some(call) == self.refuse_at {
+                Err(KernelFailure::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+            panic!("synchronous cast")
+        }
+    }
+    let f = fixture(
+        crate::test_catalogue::comparisons(),
+        FilterShape::DateAndRandom,
+    );
+    let input = batch(&f, &[0, 0], &[Some("2000-01-01"), Some("bad")]);
+    let make =
+        || CompiledExpressionInstance::try_new(f.unit.clone(), f.roots[0], &Control).unwrap();
+    let run = |instance: &mut CompiledExpressionInstance, control: &dyn KernelEvaluationControl| {
+        instance.evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(Selection::all(2), Selection::all(2)),
+            ScalarInvocationActivation::Activated,
+            control,
+            &mut PassThroughCallHost,
+        )
+    };
+    let recording = Stop {
+        calls: AtomicUsize::new(0),
+        refuse_at: None,
+    };
+    let mut ordinary = make();
+    let values = run(&mut ordinary, &recording).unwrap();
+    assert_eq!(values.errors().len(), 1);
+    assert_eq!(values.errors()[0].selected_ordinal(), 1);
+    assert!(run(&mut ordinary, &Control).is_ok());
+    let tail = Stop {
+        calls: AtomicUsize::new(0),
+        refuse_at: Some(recording.calls.load(Ordering::SeqCst)),
+    };
+    let mut interrupted = make();
+    assert!(matches!(
+        run(&mut interrupted, &tail),
+        Err(ExprEvaluationFailure::Kernel(KernelFailure::Cancelled))
+    ));
+    assert!(matches!(
+        run(&mut interrupted, &Control),
+        Err(ExprEvaluationFailure::Kernel(KernelFailure::InstanceFailed))
+    ));
+}

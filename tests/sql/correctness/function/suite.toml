@@ -45,6 +45,9 @@ catalogs = ["ice_rest"]
 [case_conditions.function_cbrt]
 catalogs = ["ice_rest"]
 
+[case_conditions.function_color]
+catalogs = ["ice_rest"]
+
 [case_conditions.function_conditional]
 catalogs = ["ice_rest"]
 

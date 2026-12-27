@@ -162,3 +162,32 @@ fn system_python_requires_prepared_interpreter_and_actual_identity() {
         assert!(check_python_identity(&client, "3.14", &changed).is_err());
     }
 }
+
+#[test]
+fn gateway_database_and_proxy_are_scoped_to_their_consumer() {
+    let root = declaration_root();
+    let inputs = BTreeSet::from([ReferenceInput::GatewayImages]);
+    check_static_inputs(root.path(), &inputs).unwrap();
+    let bound = resolve_with_config(
+        root.path(),
+        &inputs,
+        &ReferenceInputsConfig::default(),
+        root.path(),
+    )
+    .unwrap();
+    assert_eq!(bound.gateway_images.len(), 2);
+    assert_eq!(bound.gateway_images[0].version, "23");
+    assert!(
+        bound
+            .gateway_images
+            .iter()
+            .all(|image| image.bound_id().is_err())
+    );
+    assert!(
+        bound
+            .subset(&BTreeSet::from([ReferenceInput::TrinoImage]))
+            .gateway_images
+            .is_empty()
+    );
+    assert!(bound.trino_image.is_none());
+}

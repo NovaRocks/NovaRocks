@@ -9,6 +9,7 @@ mod private_aggregate_withdrawal;
 mod reconciliation;
 mod rewrite_projection;
 mod same_fe;
+mod snapshot_expiration;
 
 use super::mv_uea7::{ManagedMvRestFixture, status, wait_for_status_phase};
 use super::mv_uea7::{
@@ -84,6 +85,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvFirstRefreshStaging::default()),
         Box::new(MvBaseIdentityReplacement::default()),
     ];
+    entries.extend(snapshot_expiration::scenarios());
     entries.extend(manual_maintenance::scenarios());
     entries.extend(reconciliation::scenarios());
     entries
@@ -107,7 +109,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -124,9 +126,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_properties(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
@@ -888,13 +890,17 @@ impl Scenario for MvConcurrentExternalRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Freeze controls for both independent refresh actors",
             ));
         declaration.owned_inputs.extend([
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent.rs".into(),
+                kind: InputKind::Container,
+            },
             OwnedInput {
                 path: "tests/system-test-runner/src/scenarios/mv_recovery/same_fe.rs".into(),
                 kind: InputKind::Container,
@@ -916,9 +922,9 @@ impl Scenario for MvConcurrentExternalRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(
             &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
@@ -1012,8 +1018,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 context.scenario_root(),
                 "actor-b",
             )?;
-            let objects =
-                S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
+            let objects = rest.object_proxy()?;
             let mut input = rest.static_launch_with_s3(
                 &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
@@ -1396,8 +1401,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                     .as_ref()
                     .context("missing independent object oracle")?
                     .rest
-                    .rest_fixture()?
-                    .object_exists(location)
+                    .mv_object_store()
+                    .exists(location)
             };
             private_aggregate_concurrent::verify_state_commit_races(
                 context,

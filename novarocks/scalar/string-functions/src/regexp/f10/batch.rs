@@ -18,7 +18,7 @@
 //! Actual-use memo and selected Arrow result construction for the ordered call.
 
 use super::*;
-use arrow_array::{ArrayRef, Int32Array, Int64Array, ListArray, StringArray};
+use arrow_array::{ArrayRef, BooleanArray, Int32Array, Int64Array, ListArray, StringArray};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, FieldRef};
 use novarocks_failure_types::{
@@ -32,9 +32,9 @@ use novarocks_functions::selected_copy::{
     byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
 };
 use novarocks_functions::{
-    DataFailureReason, KernelEvaluationControl, RegexpArgument, RowDataError,
-    arrow_result_custody::custody_type_metadata_upper_bound, kernel_control::invalid,
-    opaque_memory::OpaqueRetainedCharge,
+    DataFailureReason, KernelEvaluationControl, RegexpArgument, RegexpText, RowDataError,
+    arrow_result_custody::custody_type_metadata_upper_bound, authoring::row::NestedTextBuffer,
+    kernel_control::invalid, opaque_memory::OpaqueRetainedCharge,
 };
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{panic::AssertUnwindSafe, ptr::NonNull};
@@ -43,6 +43,8 @@ use super::rows::RegexpValueFailure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RegexpOperation {
+    Like,
+    Split,
     Count,
     Position,
     Extract,
@@ -53,7 +55,7 @@ pub(crate) enum RegexpOperation {
 impl RegexpOperation {
     pub(crate) const fn accepts_arity(self, arity: usize) -> bool {
         match self {
-            Self::Count => arity == 2,
+            Self::Like | Self::Split | Self::Count => arity == 2,
             Self::Position => matches!(arity, 2..=4),
             Self::Extract | Self::ExtractAll | Self::Replace => matches!(arity, 2..=3),
         }
@@ -64,6 +66,7 @@ impl<'p> RegexpBatch<'p> {
     pub(crate) fn start(
         operation: RegexpOperation,
         result: &DataType,
+        pattern_width: Option<usize>,
         allocator: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<RegexpBatch<'p>, KernelFailure> {
@@ -73,6 +76,7 @@ impl<'p> RegexpBatch<'p> {
         Ok(RegexpBatch {
             operation,
             programs: None,
+            pattern_width,
             output,
             allocator,
         })
@@ -83,6 +87,7 @@ impl<'p> RegexpBatch<'p> {
 pub struct RegexpBatch<'p> {
     operation: RegexpOperation,
     programs: Option<PatternPrograms<'p>>,
+    pattern_width: Option<usize>,
     output: Output,
     allocator: Arc<dyn AggregateStateAllocator>,
 }
@@ -114,7 +119,7 @@ fn accepts_call(operation: RegexpOperation, call: &FunctionCallContract) -> bool
     let valid_late = late.iter().all(|argument| {
         let Value(value) = argument else { return false };
         match operation {
-            Count => false,
+            Like | Split | Count => false,
             Position => value.data_type() == &DataType::Int32,
             Extract | ExtractAll => value.data_type() == &DataType::Int64,
             Replace => text(value.data_type()),
@@ -122,10 +127,11 @@ fn accepts_call(operation: RegexpOperation, call: &FunctionCallContract) -> bool
     });
     valid_late
         && match operation {
+            Like => result.data_type() == &DataType::Boolean,
             Count => result.data_type() == &DataType::Int64,
             Position => result.data_type() == &DataType::Int32,
             Extract | Replace => text(result.data_type()),
-            ExtractAll => matches!(result.data_type(), DataType::List(field)
+            Split | ExtractAll => matches!(result.data_type(), DataType::List(field)
             if field.is_nullable() && text(field.data_type())),
         }
 }
@@ -140,11 +146,16 @@ impl RegexpImplementation for RegexpOperation {
     fn start<'p>(
         &self,
         result: &DataType,
+        pattern_width: Option<usize>,
         allocator: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn RegexpBatchImplementation<'p> + 'p>, KernelFailure> {
         Ok(Box::new(RegexpBatch::start(
-            *self, result, allocator, control,
+            *self,
+            result,
+            pattern_width,
+            allocator,
+            control,
         )?))
     }
 }
@@ -158,7 +169,10 @@ impl<'p> RegexpBatchImplementation<'p> for RegexpBatch<'p> {
         let mut work = EvaluationCheckpoints::new(control);
         let programs = match &mut self.programs {
             Some(programs) => programs,
-            slot @ None => slot.insert(PatternPrograms::try_new(Arc::clone(&self.allocator))?),
+            slot @ None => slot.insert(PatternPrograms::with_width(
+                Arc::clone(&self.allocator),
+                self.pattern_width,
+            )?),
         };
         match programs.get(text, &mut work)? {
             Ok(_) => {
@@ -207,7 +221,7 @@ impl<'p> RegexpBatchImplementation<'p> for RegexpBatch<'p> {
     fn evaluate(
         &mut self,
         ordinal: usize,
-        source: &str,
+        source: RegexpText<'_>,
         late: &[RegexpArgument<'_>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<Option<RowDataError>, KernelFailure> {
@@ -296,18 +310,18 @@ fn offsets(values: BufferValues<i32>, stock: &Arc<OpaqueRetainedCharge>) -> Offs
     unsafe { OffsetBuffer::new_unchecked(scalar_buffer(values, stock)) }
 }
 
-struct Validity {
+struct Bitmap {
     bytes: BufferValues<u8>,
     len: usize,
-    null_count: usize,
+    unset: usize,
 }
 
-impl Validity {
+impl Bitmap {
     fn new(allocator: &HostAggregateAllocator) -> Self {
         Self {
             bytes: HostVec::new_in(allocator.clone()),
             len: 0,
-            null_count: 0,
+            unset: 0,
         }
     }
 
@@ -323,26 +337,31 @@ impl Validity {
         if valid {
             self.bytes[self.len / 8] |= 1 << bit;
         } else {
-            self.null_count += 1;
+            self.unset += 1;
         }
         self.len += 1;
         Ok(())
     }
 
+    fn bits(self, stock: &Arc<OpaqueRetainedCharge>) -> BooleanBuffer {
+        BooleanBuffer::new(into_buffer(self.bytes, stock), 0, self.len)
+    }
+
     fn finish(self, stock: &Arc<OpaqueRetainedCharge>) -> Option<NullBuffer> {
-        if self.null_count == 0 {
+        if self.unset == 0 {
             return None;
         }
-        let bits = BooleanBuffer::new(into_buffer(self.bytes, stock), 0, self.len);
-        // SAFETY: each appended bit updates null_count in the same step.
-        Some(unsafe { NullBuffer::new_unchecked(bits, self.null_count) })
+        let unset = self.unset;
+        let bits = self.bits(stock);
+        // SAFETY: each appended bit updates unset in the same step.
+        Some(unsafe { NullBuffer::new_unchecked(bits, unset) })
     }
 }
 
 struct OffsetStrings {
     values: BufferValues<u8>,
     offsets: BufferValues<i32>,
-    validity: Validity,
+    validity: Bitmap,
 }
 
 impl OffsetStrings {
@@ -355,7 +374,7 @@ impl OffsetStrings {
         Ok(Self {
             values: HostVec::new_in(allocator.clone()),
             offsets,
-            validity: Validity::new(allocator),
+            validity: Bitmap::new(allocator),
         })
     }
 
@@ -427,13 +446,6 @@ impl Strings {
         })
     }
 
-    fn len(&self) -> usize {
-        match self {
-            Self::Offset(strings) => strings.validity.len,
-            Self::View { builder, .. } => builder.len(),
-        }
-    }
-
     fn append(
         &mut self,
         value: Option<&str>,
@@ -501,14 +513,15 @@ impl Strings {
 }
 
 enum Output {
-    Integer(BufferValues<i32>, Validity),
-    Bigint(BufferValues<i64>, Validity),
+    Boolean(Bitmap, Bitmap),
+    Integer(BufferValues<i32>, Bitmap),
+    Bigint(BufferValues<i64>, Bitmap),
     Text(Strings),
     List {
         field: FieldRef,
-        strings: Strings,
+        strings: NestedTextBuffer,
         offsets: BufferValues<i32>,
-        validity: Validity,
+        validity: Bitmap,
     },
 }
 
@@ -522,8 +535,9 @@ impl Output {
             return Ok(Self::Text(Strings::new_view(&host)?));
         }
         let allocator = HostAggregateAllocator::try_new_with_journal(Arc::clone(&host))?;
-        let validity = Validity::new(&allocator);
+        let validity = Bitmap::new(&allocator);
         Ok(match ty {
+            DataType::Boolean => Self::Boolean(Bitmap::new(&allocator), validity),
             DataType::Int32 => Self::Integer(HostVec::new_in(allocator), validity),
             DataType::Int64 => Self::Bigint(HostVec::new_in(allocator), validity),
             DataType::Utf8 => Self::Text(Strings::Offset(OffsetStrings::new(&allocator, work)?)),
@@ -535,11 +549,12 @@ impl Output {
                 push_observed(&mut offsets, 0, work)?;
                 Self::List {
                     field: Arc::clone(field),
-                    strings: if field.data_type() == &DataType::Utf8View {
-                        Strings::new_view(&host)?
-                    } else {
-                        Strings::Offset(OffsetStrings::new(&allocator, work)?)
-                    },
+                    strings: NestedTextBuffer::new(
+                        ByteLayout::from_data_type(field.data_type())
+                            .ok_or_else(|| invalid("invalid regexp list layout"))?,
+                        &host,
+                        work.control(),
+                    )?,
                     offsets,
                     validity,
                 }
@@ -555,13 +570,18 @@ impl Output {
     fn append(
         &mut self,
         operation: RegexpOperation,
-        source: &str,
+        cell: RegexpText<'_>,
         late: &[RegexpArgument<'_>],
         search: &mut RegexpSearch<'_, '_>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), RegexpValueFailure> {
         use RegexpArgument::{Bigint, Integer, Text};
+        let source = cell.text();
         match (operation, self, late) {
+            (RegexpOperation::Like, Self::Boolean(values, validity), []) => {
+                values.append(search.find(source, 0, work)?.is_some(), work)?;
+                validity.append(true, work)?;
+            }
             (RegexpOperation::Count, Self::Bigint(values, validity), []) => {
                 let count = search.count(source, work)?;
                 push_observed(values, count, work)?;
@@ -587,7 +607,7 @@ impl Output {
                 strings.append(found, work)?;
             }
             (
-                RegexpOperation::ExtractAll,
+                RegexpOperation::ExtractAll | RegexpOperation::Split,
                 Self::List {
                     strings,
                     offsets,
@@ -596,15 +616,30 @@ impl Output {
                 },
                 [] | [Bigint(_)],
             ) => {
-                let group = match late {
-                    [Bigint(group)] => *group,
-                    _ => 0,
+                strings.begin()?;
+                let result = if operation == RegexpOperation::Split {
+                    search
+                        .split(source, work, |range, work| {
+                            strings.borrow(cell, range, work)
+                        })
+                        .map_err(RegexpValueFailure::from)
+                } else {
+                    let group = match late {
+                        [Bigint(group)] => *group,
+                        _ => 0,
+                    };
+                    search.extract_all(source, group, work, |found, work| {
+                        strings.append(found, work)
+                    })
                 };
-                search.extract_all(source, group, work, |found, work| {
-                    strings.append(found, work)
-                })?;
-                let end =
-                    i32::try_from(strings.len()).map_err(|_| KernelFailure::ResourceExhausted)?;
+                // Kernel failures discard the entire unpublished batch. A
+                // recoverable row failure must leave the next row writable.
+                if matches!(result, Err(RegexpValueFailure::Data(_))) {
+                    strings.rollback(work)?;
+                }
+                result?;
+                let end = strings.end_offset()?;
+                strings.commit()?;
                 push_observed(offsets, end, work)?;
                 validity.append(true, work)?;
             }
@@ -627,6 +662,10 @@ impl Output {
 
     fn null(&mut self, work: &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure> {
         match self {
+            Self::Boolean(values, validity) => {
+                values.append(false, work)?;
+                validity.append(false, work)
+            }
             Self::Integer(values, validity) => {
                 push_observed(values, 0, work)?;
                 validity.append(false, work)
@@ -652,6 +691,10 @@ impl Output {
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
         Ok(match self {
+            Self::Boolean(values, validity) => Arc::new(BooleanArray::new(
+                values.bits(stock),
+                validity.finish(stock),
+            )),
             Self::Integer(values, validity) => Arc::new(Int32Array::new(
                 scalar_buffer(values, stock),
                 validity.finish(stock),
@@ -674,7 +717,7 @@ impl Output {
                     ListArray::new_unchecked(
                         field,
                         offsets(list_offsets, stock),
-                        strings.finish(stock, work)?,
+                        strings.finish(work)?,
                         validity.finish(stock),
                     )
                 })
@@ -702,10 +745,11 @@ mod view_tests {
         let stock = Arc::new(OpaqueRetainedCharge::try_new(allocation.clone()).unwrap());
 
         let mut text = Output::try_new(&DataType::Utf8View, allocation.clone(), &mut work).unwrap();
+        let sources: ArrayRef = Arc::new(StringArray::from(vec!["long retained prefix ab", "abb"]));
         let error = text
             .append(
                 RegexpOperation::Replace,
-                "long retained prefix ab",
+                RegexpText::try_new(&sources, 0).unwrap(),
                 &[RegexpArgument::Text("$2")],
                 &mut search,
                 &mut work,
@@ -718,7 +762,7 @@ mod view_tests {
         text.null(&mut work).unwrap();
         text.append(
             RegexpOperation::Replace,
-            "long retained prefix ab",
+            RegexpText::try_new(&sources, 0).unwrap(),
             &[RegexpArgument::Text(r"\界$1")],
             &mut search,
             &mut work,
@@ -739,7 +783,7 @@ mod view_tests {
         let mut list = Output::try_new(&list_ty, allocation, &mut work).unwrap();
         list.append(
             RegexpOperation::ExtractAll,
-            "abb",
+            RegexpText::try_new(&sources, 1).unwrap(),
             &[RegexpArgument::Bigint(1)],
             &mut search,
             &mut work,
@@ -764,6 +808,104 @@ mod view_tests {
         drop(programs);
         drop(stock);
         work.finish().unwrap();
+        host.released();
+    }
+
+    #[test]
+    fn regexp_like_packs_values_and_validity_across_bytes() {
+        let host = Host::with_limit(1 << 20);
+        let control = super::super::tests::Control::default();
+        let input: ArrayRef = Arc::new(StringArray::from(vec!["xyz", "abc"]));
+        for size in [0, 1, 8, 9, 19] {
+            let mut batch = Box::new(
+                RegexpBatch::start(
+                    RegexpOperation::Like,
+                    &DataType::Boolean,
+                    None,
+                    host.clone(),
+                    &control,
+                )
+                .unwrap(),
+            );
+            for i in 0..size {
+                if i % 3 == 1 {
+                    batch.null(&control).unwrap();
+                    continue;
+                }
+                batch.pattern("b", i, &control).unwrap().unwrap();
+                assert!(
+                    batch
+                        .evaluate(
+                            i,
+                            RegexpText::try_new(&input, i % 2).unwrap(),
+                            &[],
+                            &control
+                        )
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            let output = batch.finish(&control).unwrap();
+            let values = output.as_any().downcast_ref::<BooleanArray>().unwrap();
+            assert!(
+                values
+                    .iter()
+                    .eq((0..size).map(|i| (i % 3 != 1).then_some(i % 2 == 1)))
+            );
+            drop(output);
+            host.released();
+        }
+    }
+
+    #[test]
+    fn regexp_split_borrows_sliced_view_and_rolls_back_partial_group() {
+        let host = Host::with_limit(1 << 20);
+        let control = super::super::tests::Control::default();
+        let ty = DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true)));
+        let mut batch = Box::new(
+            RegexpBatch::start(RegexpOperation::Split, &ty, None, host.clone(), &control).unwrap(),
+        );
+        let (child, pointer) = {
+            let input: ArrayRef = Arc::new(
+                StringViewArray::from(vec![
+                    "discarded prefix bytes",
+                    "unused",
+                    "0123456789abcdef,第二段足够长",
+                    "discarded suffix bytes",
+                ])
+                .slice(1, 2),
+            );
+            let cell = RegexpText::try_new(&input, 1).unwrap();
+            let mut work = EvaluationCheckpoints::new(&control);
+            for i in 0..2 {
+                batch.pattern(",", i, &control).unwrap().unwrap();
+                assert!(batch.evaluate(i, cell, &[], &control).unwrap().is_none());
+                if i == 0 {
+                    let Output::List { strings, .. } = &mut batch.output else {
+                        unreachable!()
+                    };
+                    strings.begin().unwrap();
+                    strings.borrow(cell, 0..16, &mut work).unwrap();
+                    assert_eq!(strings.end_offset().unwrap(), 3);
+                    strings.rollback(&mut work).unwrap();
+                    assert_eq!(strings.end_offset().unwrap(), 2);
+                    batch.null(&control).unwrap();
+                }
+            }
+            work.finish().unwrap();
+            let result = batch.finish(&control).unwrap();
+            let list = result.as_any().downcast_ref::<ListArray>().unwrap();
+            assert_eq!(list.value_offsets(), &[0, 2, 2, 4]);
+            assert!(list.is_null(1));
+            (list.values().clone(), cell.text().as_ptr())
+        };
+        let views = child.as_any().downcast_ref::<StringViewArray>().unwrap();
+        assert_eq!(views.value(0).as_ptr(), pointer);
+        assert_eq!(views.value(3).as_ptr(), pointer.wrapping_add(17));
+        assert_eq!(views.value(2), "0123456789abcdef");
+        assert_eq!(views.value(1), "第二段足够长");
+        assert!(host.live_blocks() > 0);
+        drop(child);
         host.released();
     }
 }

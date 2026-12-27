@@ -2,6 +2,7 @@ use crate::scenario::Scenario;
 
 mod auth_g1;
 mod auth_g2;
+mod auth_g5;
 mod auth_sources;
 mod catalog_manifest_pages;
 mod catalog_planning;
@@ -201,6 +202,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(table_maintenance::scenarios());
     scenarios.extend(auth_g1::scenarios());
     scenarios.extend(auth_g2::scenarios());
+    scenarios.extend(auth_g5::scenarios());
     scenarios.extend(auth_sources::scenarios());
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]

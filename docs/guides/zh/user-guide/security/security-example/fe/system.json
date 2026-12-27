@@ -1,0 +1,131 @@
+{
+  "queries": [
+    {
+      "user": "alice|bob|etl|scheduler",
+      "allow": [
+        "execute"
+      ]
+    },
+    {
+      "user": "gateway_monitor",
+      "allow": [
+        "execute",
+        "view"
+      ]
+    }
+  ],
+  "system_information": [
+    {
+      "user": "monitor",
+      "allow": [
+        "read"
+      ]
+    },
+    {
+      "user": "ops",
+      "allow": [
+        "write"
+      ]
+    }
+  ],
+  "catalogs": [
+    {
+      "user": "alice|bob|etl|scheduler",
+      "catalog": "lake",
+      "allow": "all"
+    },
+    {
+      "user": "gateway_monitor",
+      "catalog": "system",
+      "allow": "read-only"
+    }
+  ],
+  "schemas": [
+    {
+      "user": "etl",
+      "catalog": "lake",
+      "schema": "sales",
+      "owner": true
+    },
+    {
+      "user": "etl",
+      "schema": "demo",
+      "owner": true,
+      "catalog": "lake"
+    }
+  ],
+  "tables": [
+    {
+      "catalog": "lake",
+      "user": "etl",
+      "schema": "sales",
+      "table": "orders|mv_region",
+      "privileges": [
+        "OWNERSHIP",
+        "SELECT",
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "GRANT_SELECT"
+      ]
+    },
+    {
+      "catalog": "lake",
+      "user": "scheduler",
+      "schema": "sales",
+      "table": "mv_region",
+      "privileges": [
+        "UPDATE",
+        "SELECT"
+      ]
+    },
+    {
+      "catalog": "lake",
+      "user": "scheduler",
+      "schema": "sales",
+      "table": "orders",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "catalog": "lake",
+      "user": "alice|bob",
+      "schema": "sales",
+      "table": "orders|mv_region",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "gateway_monitor",
+      "catalog": "system",
+      "schema": "runtime",
+      "table": "queries",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "etl",
+      "schema": "demo",
+      "table": "pages",
+      "privileges": [
+        "OWNERSHIP",
+        "SELECT",
+        "INSERT",
+        "DELETE"
+      ],
+      "catalog": "lake"
+    },
+    {
+      "user": "alice|bob",
+      "schema": "demo",
+      "table": "pages",
+      "privileges": [
+        "SELECT"
+      ],
+      "catalog": "lake"
+    }
+  ]
+}

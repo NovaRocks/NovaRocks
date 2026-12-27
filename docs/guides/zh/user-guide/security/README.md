@@ -23,6 +23,8 @@ under the License.
 
 [用户手册](../README.md) · [内部通信](internal-communication.md)
 
+第一次部署请从[四台主机启用密码与加密](../deployment/linux-cluster.md#四台主机启用密码与加密)开始。示例中的 `alice`、`bob`、`etl`、`scheduler` 通过同一入口提交 SQL，在[同一批订单](access.md#从订单到区域汇总)上核对权限。`monitor` 读节点指标，`ops` 请求下线，`gateway_monitor` 观察[网关切换](../administration/disposable-frontend.md#用-gateway-23-核对蓝绿切换)。各角色均使用系统文件规则。
+
 ## 先确认请求使用哪种身份
 
 | 请求 | 身份来源 | 排查位置 |
@@ -73,16 +75,22 @@ FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 wor
 
 ### 选择客户端入口
 
-以下各行列出需在角色 `config.properties` 中设置的键。保留原有部署共享秘密和节点配置。
+以下是四套独立的 `config.properties` 配置。主 HTTP 缺省开启，主 HTTPS 缺省关闭。启用 HTTPS 时还要配置信任和[证书](cluster-tls.md#准备公开证书)。从四机模板切换时，表中“省略”指删除对应键。如果关闭 FE 的 HTTPS，须同步改用受信实验网的 HTTP 公告、`h2c` RPC、部署共享秘密并取消内部 HTTPS 要求。隔离自报入口与业务网络，防止其他客户端自报特权账号。
 
-| 部署 | 配置 | 客户端 |
-|---|---|---|
-| 可信网络 HTTP 自报 | 使用缺省方法，设置 `http-server.http.port=8040` | 发送 `X-Trino-User`，可达者都能声明用户名，明文不保护查询和结果 |
-| HTTPS 自报 | `http-server.http.enabled=false`、`http-server.https.enabled=true`、`http-server.https.keystore.path=/etc/novarocks/public.pem` | HTTPS 保护传输，用户名仍由客户端声明 |
-| HTTPS 密码 | 在 HTTPS 自报示例上增加 `http-server.authentication.type=PASSWORD`，安装下述文件 | JDBC 连接 `jdbc:trino://sql.example:8443?SSL=true`，单独传用户名和密码 |
-| 双协议混合 | 在 HTTPS 密码示例上启用 `http-server.http.enabled=true` 并设置 `http-server.authentication.allow-insecure-over-http=true` | HTTPS 要求密码，HTTP 只允许自报。须限制能访问 HTTP 的来源 |
+| 用途 | HTTP / HTTPS enabled | `http-server.authentication.type` | `http-server.authentication.allow-insecure-over-http` | 提交结果 |
+|---|---|---|---|---|
+| 仅受保护的 SQL | false / true | PASSWORD | false | 正确密码成功，错误或缺失返回 401。明文未监听，若保留明文监听则其提交返回 403 |
+| 可信网络 HTTP 自报 | true / false | 省略，生效为 insecure | 省略，生效为 true | 只要能访问就可声明任意用户名，查询和结果也走明文 |
+| HTTPS 自报 | false / true | 省略，生效为 insecure | 省略，生效为 true | 校验证书和主机名后只给用户名即可查询。显式设为 false 也不会使 HTTPS 要求密码 |
+| 双协议混合 | true / true | PASSWORD | true | HTTP 只给用户名成功，HTTPS 只给用户名返回 401，给正确密码成功。删除显式 true 并重启后同一明文端口返回 403 |
 
-双开时缺省方法列表为小写 insecure，允许明文自报。其他原始方法列表默认关闭明文自报，显式开关优先。禁用明文自报时，HTTP 语句请求得到 403。允许自报却缺少用户名，或凭据验证失败时返回 401。裸 `HEAD /v1/statement` 也要求身份。JDBC 的 `validateConnection=true` 只传用户名时可能因 HEAD 没有用户头而失败。自报模式下先用普通提交验证可用性。任何模式都应限制对查询的访问范围，当前默认策略允许已登录用户查看和取消其他用户的查询。
+表中 enabled 的完整键是 `http-server.http.enabled` 和 `http-server.https.enabled`。明文开关显式值优先。未写时从 true 开始，只有在 HTTPS 已启用或 `http-server.process-forwarded=ACCEPT` 的前提下，原认证列表又不等于单项小写 `insecure`，才变为 false。`INSECURE` 和 `insecure` 加载同一个认证器，却能推导出不同的明文开关。检查所有方法，HTTPS 列表包含 INSECURE 也可能接受自报。有效 HTTP 只走获准的自报路径，非空 Basic 密码被拒，空密码或不传密码不能证明身份。
+
+用[外部客户端示例](../deployment/linux-cluster.md#用外部客户端读取订单)复查。官方 CLI 484 显式传 `--user alice` 或 `--user bob`，省略时采用 JVM 的 `user.name`。自报时去掉 `--password`，JDBC 只给 `user`，省略 `password` 和 `validateConnection`。HTTP 同时去掉信任库选项并关闭 JDBC 的 SSL。两个客户端在联网前就会拒绝明文加非空密码。
+
+`validateConnection=true` 会先发不含用户名头的 `HEAD /v1/statement`。仅自报时这个裸请求返回 401。用独立客户端带上有效 `X-Trino-User` 在自报入口验证，或在 HTTPS PASSWORD 入口带有效 Basic，均应返回 200。HEAD 不登记查询。连接构造成功后仍须执行 SQL 并取到终页。
+
+FE 为两种入口统一应用 `query.client.timeout` 和 `query.max-length`。`sql.forced-session-time-zone` 优先，未强制时依次取会话 `time_zone_id`、`X-Trino-Time-Zone` 和 FE 进程时区。对比两个入口时固定 FE 的 `TZ`，另用未传时区的客户端核对本地缺省。
 
 使用文件密码时，在角色目录安装 `password-authenticator.properties`，其中引用仅该角色可读的密码文件。按行存放用户名、冒号和受支持的 bcrypt 或 PBKDF2 编码。请勿提交真实密码文件。
 
@@ -92,7 +100,7 @@ file.password-file=/etc/novarocks/password.db
 file.refresh-period=5s
 ```
 
-可选的 `group-provider.properties` 如下。组文件每行形如 `analysts:alice,bob`。新提交使用刷新后的组，已登记语句保留原组。执行 `SELECT current_user, current_groups()` 可查看本次有效身份。连接器操作收到有效用户和组，REST、存储凭据由各角色自行提供。
+文件密码和文件组的 `file.refresh-period` 默认均为 5 秒。密码认证结果按文件版本缓存，`file.auth-token-cache.max-size` 默认 1000 条，0 关闭。逐台更新后等各自周期到达，再用新请求验证新旧密码。可选的 `group-provider.properties` 如下。组文件每行形如 `analysts:alice,bob`。新提交使用刷新后的组，已登记语句保留原组。执行 `SELECT current_user, current_groups()` 可查看本次有效身份。连接器操作收到有效用户和组，REST、存储凭据由各角色自行提供。
 
 ```properties
 group-provider.name=file
@@ -132,7 +140,7 @@ ldap.bind-password=${ENV:LDAP_BIND_PASSWORD}
 
 ### Bearer JWT 与撤钥
 
-在已启用 HTTPS 的角色配置以下属性。只选 JWT 时无需密码插件。JDBC 将令牌作为 `accessToken` 连接属性传入，避免放入 URL、命令行和日志。
+在已启用 HTTPS 的角色配置以下属性。只选 JWT 时移除密码插件、INSECURE 和固定管理身份，关闭明文自报。用 Bearer 分别检查 SQL、按 ID 读取详情和各角色受保护的管理读，仍须给映射后的用户授予对应权限。JDBC 将令牌作为 `accessToken` 连接属性传入，避免放入 URL、命令行和日志。
 
 ```properties
 http-server.authentication.type=JWT
@@ -154,6 +162,8 @@ http-server.authentication.jwt.user-mapping.pattern=([^@]+)@corp
 
 HTTPS JWKS 和未指定信任库的 LDAPS 使用系统根，尊重 `SSL_CERT_FILE`。HTTP JWKS 依赖部署网络保护公钥完整性。刷新失败时检查每个角色的最近尝试与成功记录。服务保留上次成功集合，持续失联时没有固定撤钥期限。需要限制令牌寿命时由签发方写入 `exp`。已提交的语句仍可凭原有效分页地址继续，按查询 ID 查看或取消须重新认证。
 
+例如先发布 A、B 两把公钥，签发带 `kid=B`、`exp` 为签发后 5 分钟的短期令牌。确认四个角色都接受 B，再停止签发 A、撤下 A 的公钥。若一次拉取失败，等待该轮结束后再过 15 分钟核对下一轮。用仍在有效期内、分别由 A 和 B 签发的样本区分撤钥和自然过期。`exp`、`nbf` 均可省略，若令牌没有 `exp` 且密钥服务持续失联，旧令牌可能一直有效。外部轮换不改变节点间的部署身份。
+
 混合配置如 `http-server.authentication.type=PASSWORD,JWT` 按顺序选择首个验证和映射成功的身份。明确加入 INSECURE 会允许自报，即使其他方法拒绝也可能登录。要求凭据时请移除 INSECURE，并关闭明文自报。有效 HTTP 只按自报开关处理，Bearer 本身不提供自报用户名。
 
 ### 证书、公告和转发
@@ -161,3 +171,32 @@ HTTPS JWKS 和未指定信任库的 LDAPS 使用系统根，尊重 `SSL_CERT_FIL
 面向客户端的 PEM 文件包含证书链和未加密私钥，应限制为服务账号可读，客户端校验公开 DNS 名。启用 `internal-communication.https.required=true` 和 HTTPS 后，同部署节点可使用自动证书，worker 的 `discovery.uri` 指向可达的 FE HTTPS 名称和端口。双证书模式为公开 JDBC 分配独立 DNS 名，SNI 为该名称时选择 PEM。节点名或无 SNI 时选择自动证书。自动证书覆盖节点 IP 及对应编码名。不同用途的名称不能重叠。只使用公开 PEM 或外部代理时，给 worker 配置相应的原生信任根。公告始终要求部署 JWT。
 
 只在可信代理和内部节点能直连主监听的网络启用 `http-server.process-forwarded=ACCEPT`。边缘先清除外部转发头，再写入实际公开协议、主机、端口和可选的 `X-Forwarded-Prefix`，并把带前缀的续页和取消转发到 FE。缺省 REJECT 遇到 `X-Forwarded-*` 返回 406，IGNORE 使用直接连接。转发不改变节点公布的 URI。双开时内部 HTTPS 必需则节点公布 HTTPS，否则公布 HTTP。
+
+ACCEPT 也可写作 `true`。限制所有直连来源，清除外来的 `Forwarded` 和全部 `X-Forwarded-*`。按真实来源写回 For、Proto、Host、Port，路径前缀单独用 `X-Forwarded-Prefix` 替换外部基路径。ACCEPT 优先采用标准 `Forwarded` 中存在的分量，再按各字段处理 X 系列。同级同字段用首先给出的分量，底层 TLS 的安全事实保留。选中值不能构成合法公开地址时返回 400。REJECT 下单独的 `Forwarded` 不改变地址，IGNORE 连前缀也忽略。检查实际返回的 `infoUri`、每个 `nextUri` 的协议、主机、端口和前缀，并按原地址取完页或取消。
+
+**保护分页地址如同保护凭据。** 续页、心跳和协议取消校验原查询 ID、随机 slug 和相应 token，无需重新登录。双开时，即使 HTTP 禁止自报，原查询的有效凭据仍可能用于另一主协议，分页基址沿用提交时的地址。请在业务入口关闭明文，日志只保留脱敏路径、用户、查询 ID、节点和阶段，不记录完整分页地址、认证头或密钥。
+
+## 启动与请求故障
+
+| 现场现象 | 核对和恢复 |
+|---|---|
+| 预览通过但未就绪 | 用本版 `bin/novarocks --config-support` 查文件名和角色，核对插件、证书、规则初装、目录配置及 JWKS 首取。按诊断修复源文件和键后重启。勿删除安全插件来恢复服务 |
+| 提交失败 | 先区分未监听、TLS 校验、客户端拒绝与收到 HTTP 响应。明文自报关闭且无适用固定身份时，有效 HTTP 提交、HEAD、独立查询控制和管理读返回 403。有效 HTTPS 认证失败返回 401，已认证但缺管理授权返回 403 |
+| SQL 返回 HTTP 200 却失败 | 查错误页。冒充被拒时提交已有 ID、`FAILED` 和 `PERMISSION_DENIED`，无 `nextUri`，未登记。首次有效 GET 才检查 EXECUTE 和会话属性，拒绝会留下失败历史。重放不会重复结算 |
+| 握手、上传或登录卡住 | HTTP/1 首部读取限时 30 秒。`http-server.net.max-idle-time` 默认 200 秒，按握手和正文等连接读写进展回收，0 只关闭空闲回收。持续上传可超过空闲时长，正文未传完就中断不会登记 SQL |
+| 目录失联或改密后结果不一 | 分角色按文件刷新周期、LDAP 成功缓存和冷请求核对。LDAP 明确拒绝可继续尝试下一插件，必须访问目录却超时或失联时返回带 Basic 挑战的 401，不再尝试文件密码。检查本地认证服务不可用导致的 503。恢复后用冷请求重新登录 |
+| 规则修改后无变化 | 未配刷新时重新启动对应角色。到期加载失败时该次调用报告来源故障，恢复来源后由后续请求重试。先用独立请求确认新版本，再比较已绑定语句、新提交与重新执行的预处理语句 |
+| 写入或重建中断 | 按原 ID 核实终态、实际快照、当前定义和剩余工作，检查[发布和恢复](access.md#从订单到区域汇总)后再决定是否重试 |
+
+认证没有统一总期限。各角色独立执行认证计算，等待可以取消，已经开始的计算占用线程直到退出。LDAP 另限出站并发。检查慢登录时，同时核对原查询还能取页、探针可用、三台 BE 仍在续报。取消后确认等待结束、实际连接释放，再验证服务恢复。
+
+## 配置支持与 Trino 484
+
+按[部署配置支持矩阵](../configuration/config-support.md)核对准确文件、键及适用角色。以下列出迁移时影响部署的行为，具体配置以所装程序的 `--config-support` 为准。
+
+| 范围 | 部署时的判断 |
+|---|---|
+| 客户端与认证 | 两端均区分有效 HTTP 与 HTTPS，支持上述自报、PASSWORD、JWT 路径和有序认证。NovaRocks 只采用已注册的插件和配置键，Java 密钥库需先转 PEM |
+| 对象和查询 | 两端均区分认证、查询执行与对象权限。NovaRocks 在首次有效 GET 检查执行权。基表策略不保护独立的文件清单或原始变更，详见[权限边界](access.md#不同对象和操作的边界) |
+| 物化视图 | 刷新从执行用户开始。上游过期处理、默认宽限、存储和转让有[具体差别](access.md#与-trino-484-的差别)。私有状态、发布记录和透明改写须在 NovaRocks 单独检查 |
+| 节点和运维 | 公开信息与 worker 下线沿用 Trino 接口。NovaRocks 的 Data、Control、成员核验、`novarocks.properties`、管理清单及最终清理标记独立配置和检查 |

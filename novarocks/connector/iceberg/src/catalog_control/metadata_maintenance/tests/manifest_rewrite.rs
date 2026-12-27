@@ -15,25 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-fn execute_rewrite_plan(
-    key: &LocalConnectorBindingKey,
-    sql_execute: bool,
-) -> ConnectorMetadataMaintenancePlanningRequest {
-    let legacy = local_planning_request(key, false);
-    if !sql_execute {
-        return legacy;
-    }
-    ConnectorMetadataMaintenancePlanningRequest::try_new(
-        novarocks_connector_types::testkit::connector_mutation_operation_id(),
-        key.clone(),
-        ConnectorMetadataMaintenanceOperation::optimize_manifests(
-            legacy.operation().table().clone(),
-        ),
-        context(),
-    )
-    .unwrap()
-}
-
 #[test]
 fn execute_rewrite_skips_empty_table_and_one_small_data_manifest() {
     let (executor, _warehouse, adapter, key) = adapter();
@@ -52,7 +33,7 @@ fn execute_rewrite_skips_empty_table_and_one_small_data_manifest() {
         };
         let before = load();
         let plan = executor
-            .block_on(adapter.plan_maintenance(execute_rewrite_plan(&key, true)))
+            .block_on(adapter.plan_maintenance(local_planning_request(&key, false)))
             .unwrap();
         let request = ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap();
         let result = executor.block_on(adapter.execute(request)).unwrap();
@@ -327,17 +308,9 @@ fn original_compaction_scalar_retains_real_manifest_source_until_footer() {
         "read-only observation"
     );
 }
-#[test]
-fn rewrite_append_conflict_reuses_operation_manifest_and_rebuilds_parent_and_exact_receipt() {
-    run_rewrite_append_conflict(false);
-}
 
 #[test]
 fn execute_rewrite_append_conflict_reuses_outputs_and_counts_concurrent_manifest_as_kept() {
-    run_rewrite_append_conflict(true);
-}
-
-fn run_rewrite_append_conflict(sql_execute: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table = create_local_table(&executor, &base);
@@ -384,7 +357,7 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
     );
     let lease = real_maintenance_lease(adapter);
     let plan = executor
-        .block_on(lease.plan_maintenance(execute_rewrite_plan(&key, sql_execute)))
+        .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
     let operation = OperationToken::from_mutation(plan.operation_id()).path_component();
     let outcome = executor
@@ -404,7 +377,7 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
     assert_eq!(finalization, ExternalMutationFinalization::Complete);
     assert_eq!(
         receipt.summary().manifest_rewrite_metrics,
-        sql_execute.then_some(
+        Some(
             novarocks_connector_api::connector::ConnectorManifestRewriteMetrics {
                 rewritten: 2,
                 added: 1,
@@ -493,17 +466,9 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
         "only the reused manifest and committed manifest list remain"
     );
 }
-#[test]
-fn rewrite_selected_manifest_replacement_replans_to_noop_and_cleans_unadopted_operation_roots() {
-    run_rewrite_source_replacement(false);
-}
 
 #[test]
 fn execute_rewrite_source_replacement_discards_outputs_and_rechecks_the_skip_rule() {
-    run_rewrite_source_replacement(true);
-}
-
-fn run_rewrite_source_replacement(sql_execute: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table = create_local_table(&executor, &base);
@@ -570,7 +535,7 @@ fn run_rewrite_source_replacement(sql_execute: bool) {
     );
     let lease = real_maintenance_lease(adapter);
     let plan = executor
-        .block_on(lease.plan_maintenance(execute_rewrite_plan(&key, sql_execute)))
+        .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
     let payload = plan.connector_payload().clone();
     let intent = plan.intent_digest();
@@ -779,11 +744,7 @@ fn rewrite_uuid_replacement_stops_before_a_second_send_and_keeps_replacement_byt
             ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap(),
         ))
         .unwrap();
-    assert!(
-        matches!(outcome, ExternalMutationOutcome::KnownUncommitted { failure, cleanup }
-        if failure.kind() == ConnectorMutationFailureKind::Conflict
-            && cleanup == ExternalMutationFinalization::Complete)
-    );
+    assert_manual_rewrite_conflict(outcome);
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,

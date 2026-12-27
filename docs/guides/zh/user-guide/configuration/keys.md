@@ -21,6 +21,8 @@
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
 | [`iceberg.incremental-refresh-enabled`](connector-keys.md#icebergincremental-refresh-enabled) | coordinator | supported |
+| [`iceberg.materialized-views.refresh-max-snapshots-to-expire`](connector-keys.md#icebergmaterialized-viewsrefresh-max-snapshots-to-expire) | coordinator | supported |
+| [`iceberg.materialized-views.refresh-snapshot-retention-period`](connector-keys.md#icebergmaterialized-viewsrefresh-snapshot-retention-period) | coordinator | supported |
 | [`iceberg.max-partitions-per-writer`](connector-keys.md#icebergmax-partitions-per-writer) | coordinator | supported |
 | [`iceberg.planning-threads`](connector-keys.md#icebergplanning-threads) | coordinator | supported |
 | [`iceberg.remove-orphan-files.min-retention`](connector-keys.md#icebergremove-orphan-filesmin-retention) | coordinator | supported |

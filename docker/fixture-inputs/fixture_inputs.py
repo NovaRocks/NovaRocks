@@ -275,6 +275,7 @@ def load_inputs(
 
 # A consumer declares its runtime roots; build dependencies come from the lock.
 CONSUMER_INPUT_ROOTS = {
+    "trino-gateway": (("images", "trino-gateway"), ("images", "gateway-postgres")),
     "object-store": (("derived_images", "minio"), ("derived_images", "minio-mc")),
     "iceberg-rest": (
         ("derived_images", "minio"),

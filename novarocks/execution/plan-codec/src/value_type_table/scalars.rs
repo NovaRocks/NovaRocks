@@ -65,6 +65,7 @@ pub(crate) fn nominal<H>(value: i32) -> Result<ValueLogicalType, Failure<H>> {
         Some(wire::NominalValue::SetDigest) => ValueLogicalType::SetDigest,
         Some(wire::NominalValue::LargeInt) => ValueLogicalType::LargeInt,
         Some(wire::NominalValue::Uuid) => ValueLogicalType::Uuid,
+        Some(wire::NominalValue::Color) => ValueLogicalType::Color,
         Some(wire::NominalValue::Number) => ValueLogicalType::Number,
         _ => return Err(invalid("invalid logical nominal domain")),
     })
@@ -84,6 +85,7 @@ pub(crate) fn encode_nominal<H>(value: ValueLogicalType) -> Result<i32, Failure<
         ValueLogicalType::SetDigest => wire::NominalValue::SetDigest,
         ValueLogicalType::LargeInt => wire::NominalValue::LargeInt,
         ValueLogicalType::Uuid => wire::NominalValue::Uuid,
+        ValueLogicalType::Color => wire::NominalValue::Color,
         ValueLogicalType::Number => wire::NominalValue::Number,
         ValueLogicalType::Physical => return Err(invalid("Physical is not a logical domain")),
     } as i32)

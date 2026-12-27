@@ -53,6 +53,44 @@ fn window_options() -> WindowCallOptions {
     .unwrap()
 }
 #[test]
+fn color_is_an_equality_key_and_payload_but_cannot_order_extrema() {
+    let catalog = crate::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let binds = |name: &str, types: &[&FunctionValueType]| {
+        let arguments: Vec<_> = types
+            .iter()
+            .map(|&ty| FunctionArgument::Value {
+                value_type: ty.clone(),
+                constant: None,
+            })
+            .collect();
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: arguments.len(),
+            expected_result_type: None,
+        };
+        catalog
+            .resolve_bound_user(name, FunctionKind::Aggregate, request, &COMPILE)
+            .is_ok()
+    };
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let integer = value_type(DataType::Int32);
+    let list = novarocks_functions::signature::declared_list(&color, true).unwrap();
+    assert!(binds("histogram", &[&color]));
+    assert!(binds("map_agg", &[&color, &integer]));
+    for key in [&color, &list] {
+        for name in ["min", "max"] {
+            assert!(!binds(name, &[key]));
+        }
+        for name in ["min_by", "max_by"] {
+            assert!(!binds(name, &[&integer, key]));
+            assert!(binds(name, &[key, &integer]));
+        }
+    }
+}
+
+#[test]
 fn c02_p1_preparation_by_domains_follow_the_same_registered_owner_use_point() {
     for name in ["max_by", "min_by"] {
         for frozen in [false, true] {

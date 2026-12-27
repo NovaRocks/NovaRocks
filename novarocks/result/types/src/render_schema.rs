@@ -45,6 +45,7 @@ pub enum RenderType {
     TDigest,
     SetDigest,
     Uuid,
+    Color,
     Date,
     Time {
         unit: RenderTimeUnit,
@@ -430,6 +431,7 @@ mod tests {
             RenderType::Float32,
             RenderType::Float64,
             RenderType::Number,
+            RenderType::Color,
             RenderType::String,
             RenderType::Binary,
             RenderType::HyperLogLog,

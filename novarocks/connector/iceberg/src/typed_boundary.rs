@@ -2232,40 +2232,9 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                     match_handle,
                 ))
             }
-            K::PinnedFileSet { pinned } => {
-                let metadata = physical.table.metadata();
-                let snapshot_id = pinned.version_ordinal();
-                if metadata.snapshot_by_id(snapshot_id).is_none() {
-                    return Err(corrupt(format!(
-                        "iceberg relation {}.{} no longer holds snapshot {snapshot_id}, which a pinned read was frozen at",
-                        name.schema_name(),
-                        name.table_name()
-                    )));
-                }
-                let files = IcebergPinnedDataFileSet::for_data_rewrite(pinned.files())?;
-                if files.len() != pinned.files().len() {
-                    return Err(invalid(
-                        "iceberg pinned read was offered the same data file more than once",
-                    ));
-                }
-                // A pinned file set freezes row visibility, not a spelling of stable
-                // Iceberg fields. When the current schema has exactly the same field
-                // identities as the pinned snapshot, project the frozen files through
-                // that current schema so a refresh rebind (for example `region` ->
-                // `area`) and the connector bindings name the same field. Any
-                // structural evolution remains on the historical schema and therefore
-                // cannot be silently reinterpreted by this compatibility path.
-                let schema = projection_schema_for_pinned_snapshot(metadata, snapshot_id)?;
-                Some(crate::typed_read::IcebergRuntimeRelation::Table(
-                    pinned_table_handle_with_schema(
-                        name,
-                        metadata,
-                        Some(snapshot_id),
-                        schema,
-                        Some(files),
-                    )?,
-                ))
-            }
+            K::PinnedFileSet { pinned } => Some(crate::typed_read::IcebergRuntimeRelation::Table(
+                rewrite_file_set_handle(name, physical.table.metadata(), pinned)?,
+            )),
             K::FrozenMvContentTarget {
                 object_id,
                 snapshot_id,
@@ -2417,37 +2386,8 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
         let Some(physical) = self.load_relation(name)? else {
             return Ok(None);
         };
-        let metadata = physical.table.metadata();
-        let snapshot_id = pinned.version_ordinal();
-        if metadata.snapshot_by_id(snapshot_id).is_none() {
-            return Err(corrupt(format!(
-                "iceberg relation {}.{} no longer holds snapshot {snapshot_id}, which a pinned read was frozen at",
-                name.schema_name(),
-                name.table_name()
-            )));
-        }
-        let files = IcebergPinnedDataFileSet::for_data_rewrite(pinned.files())?;
-        if files.len() != pinned.files().len() {
-            return Err(invalid(
-                "iceberg pinned read was offered the same data file more than once",
-            ));
-        }
-        // A pinned file set freezes row visibility, not a spelling of stable
-        // Iceberg fields. When the current schema has exactly the same field
-        // identities as the pinned snapshot, project the frozen files through
-        // that current schema so a refresh rebind (for example `region` ->
-        // `area`) and the connector bindings name the same field. Any
-        // structural evolution remains on the historical schema and therefore
-        // cannot be silently reinterpreted by this compatibility path.
-        let schema = projection_schema_for_pinned_snapshot(metadata, snapshot_id)?;
         Ok(Some(crate::typed_read::IcebergRuntimeRelation::Table(
-            pinned_table_handle_with_schema(
-                name,
-                metadata,
-                Some(snapshot_id),
-                schema,
-                Some(files),
-            )?,
+            rewrite_file_set_handle(name, physical.table.metadata(), pinned)?,
         )))
     }
 
@@ -3676,6 +3616,41 @@ pub(crate) fn validate_mv_target_partition_selection(
         }
     }
     Ok(())
+}
+
+// OPTIMIZE pins files at the base snapshot but reads them through the schema
+// of the planned rewrite. Metadata-only evolution can leave the snapshot on
+// an older schema, and a later lookup can already see a newer one.
+fn rewrite_file_set_handle(
+    name: &SchemaTableName,
+    metadata: &TableMetadata,
+    pinned: &ConnectorPinnedFileSet,
+) -> Result<IcebergTableHandle, ConnectorError> {
+    if pinned.object_id().as_bytes().as_ref() != metadata.uuid().to_string().as_bytes() {
+        return Err(invalid("Iceberg rewrite names a different table object"));
+    }
+    let snapshot_id = pinned.version_ordinal();
+    if metadata.snapshot_by_id(snapshot_id).is_none() {
+        return Err(corrupt(format!(
+            "iceberg relation {}.{} no longer holds snapshot {snapshot_id}, which a pinned read was frozen at",
+            name.schema_name(),
+            name.table_name()
+        )));
+    }
+    let schema = metadata.schema_by_id(pinned.schema_id()).ok_or_else(|| {
+        corrupt(format!(
+            "Iceberg rewrite schema {} is no longer present",
+            pinned.schema_id()
+        ))
+    })?;
+    let files = IcebergPinnedDataFileSet::for_data_rewrite(pinned.files())?;
+    pinned_table_handle_with_schema(
+        name,
+        metadata,
+        Some(snapshot_id),
+        schema.clone(),
+        Some(files),
+    )
 }
 
 fn validate_mv_target_pin(
@@ -6966,6 +6941,57 @@ mod prepared_source_relation_tests {
             "prepared source relation differs from its original prepared inventory"
         );
         assert!(owner.is_none());
+    }
+
+    #[test]
+    fn optimize_projects_the_planned_schema_between_two_metadata_only_additions() {
+        let mut raw = serde_json::to_value(metadata()).unwrap();
+        for snapshot in raw["snapshots"].as_array_mut().unwrap() {
+            snapshot["schema-id"] = serde_json::json!(0);
+        }
+        for (id, column) in [(1, "unused"), (2, "later")] {
+            let mut schema = raw["schemas"][id - 1].clone();
+            schema["schema-id"] = serde_json::json!(id);
+            schema["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": id + 1, "name": column, "type": "int", "required": false
+                }));
+            raw["schemas"].as_array_mut().unwrap().push(schema);
+        }
+        raw["current-schema-id"] = serde_json::json!(2);
+        raw["last-column-id"] = serde_json::json!(3);
+        let table: TableMetadata = serde_json::from_value(raw).unwrap();
+        let name = SchemaTableName::try_new("db", "t").unwrap();
+        let make = |uuid: String, version, schema| {
+            ConnectorPinnedFileSet::try_new(
+                "db",
+                "t",
+                ConnectorTableObjectId::try_new(uuid.into()).unwrap(),
+                version,
+                schema,
+                ["memory://prepared-source/part.parquet"],
+            )
+            .unwrap()
+        };
+        let uuid = table.uuid().to_string();
+        let read = |pin| rewrite_file_set_handle(&name, &table, &pin);
+        let handle = read(make(uuid.clone(), 42, 1)).unwrap();
+        assert_eq!(handle.snapshot_id(), Some(42));
+        assert_eq!(
+            &handle.parse_table_schema().unwrap(),
+            table.schema_by_id(1).unwrap().as_ref()
+        );
+        assert_eq!(
+            projection_schema_for_pinned_snapshot(&table, 42)
+                .unwrap()
+                .schema_id(),
+            0
+        );
+        assert!(read(make(uuid.clone(), 42, 3)).is_err());
+        assert!(read(make(uuid, 43, 1)).is_err());
+        assert!(read(make("different".into(), 42, 1)).is_err());
     }
 
     #[test]

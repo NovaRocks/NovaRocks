@@ -2910,3 +2910,84 @@ fn legacy_json_is_installed_with_nominal_paths_and_distinct_widths() {
     }
     assert_eq!(counts, [2, 2, 2, 8, 2, 2]);
 }
+
+#[test]
+fn color_family_publishes_eight_overloads_and_replays_nominal_values() {
+    use arrow_array::Int32Array;
+    use novarocks_scalar_types::ValueLogicalType;
+
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let rows: Vec<_> = catalogue
+        .public_function_overloads()
+        .filter(|row| matches!(row.name, "color" | "render" | "rgb"))
+        .collect();
+    let expected = [
+        ("color", "varchar(x)", "color"),
+        ("color", "double, color, color", "color"),
+        ("color", "double, double, double, color, color", "color"),
+        ("rgb", "bigint, bigint, bigint", "color"),
+        ("render", "varchar(x), color", "varchar(x+15)"),
+        ("render", "bigint, color", "varchar(35)"),
+        ("render", "double, color", "varchar(41)"),
+        ("render", "boolean", "varchar(16)"),
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for (name, arguments, result) in expected {
+        let public = rows
+            .iter()
+            .find(|row| row.name == name && row.argument_types == arguments)
+            .unwrap_or_else(|| panic!("missing {name}({arguments})"));
+        assert_eq!(public.return_type, result);
+        assert!(public.deterministic);
+    }
+
+    let public = rows
+        .iter()
+        .find(|row| row.name == "color" && row.argument_types == "varchar(x)")
+        .unwrap();
+    let input: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("red"),
+        None,
+        Some("#f00"),
+        Some("blue"),
+    ]));
+    let output: ArrayRef = Arc::new(Int32Array::from(vec![
+        Some(-2),
+        None,
+        Some(0xff0000),
+        Some(-5),
+    ]));
+    let result =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let arguments = [FunctionArgument::Value {
+        value_type: FunctionValueType::from_legacy_declared_projection(DataType::Utf8View, true),
+        constant: None,
+    }];
+    let runtime = [EvaluatedArgument::Column(&input)];
+    let expected = [
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+        ExpectedRow::Value,
+        ExpectedRow::Value,
+    ];
+    for binding in [
+        CallBinding::User("color"),
+        CallBinding::Exact {
+            function: public.function_id,
+            overload: public.overload_id,
+        },
+    ] {
+        let call = CallCase::scalar("color", &catalogue, binding, &arguments);
+        let mut case = ScalarCase::new(
+            call,
+            expected.len(),
+            &runtime,
+            &result,
+            Some(&output),
+            &expected,
+        );
+        case.additional_selection = Some(&[0, 2]);
+        check_scalar(&case).unwrap();
+    }
+}

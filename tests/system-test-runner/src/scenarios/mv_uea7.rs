@@ -79,6 +79,37 @@ pub(super) enum MvObjectStore {
 }
 
 impl MvObjectStore {
+    pub(super) fn metadata_files(
+        &self,
+        location: &str,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        match self {
+            Self::Local(store) => store.metadata_files(location),
+            Self::Oss(store) => store.metadata_files(location),
+        }
+    }
+
+    pub(super) fn table_files(&self, location: &str) -> Result<std::collections::BTreeSet<String>> {
+        match self {
+            Self::Local(store) => store.table_files(location),
+            Self::Oss(store) => store.table_files(location),
+        }
+    }
+
+    pub(super) fn exists(&self, location: &str) -> Result<bool> {
+        match self {
+            Self::Local(store) => store.exists(location),
+            Self::Oss(store) => store.exists(location),
+        }
+    }
+
+    pub(super) fn delete(&self, location: &str) -> Result<()> {
+        match self {
+            Self::Local(store) => store.delete(location),
+            Self::Oss(store) => store.delete(location),
+        }
+    }
+
     pub(super) fn write(&self, location: &str, bytes: Vec<u8>) -> Result<()> {
         match self {
             Self::Local(store) => store.write(location, bytes),
@@ -144,13 +175,6 @@ impl ManagedMvRestFixture {
                 &rest.0.config.region,
                 Duration::ZERO,
             ),
-        }
-    }
-
-    pub(super) fn delete_object(&self, location: &str) -> Result<()> {
-        match &self.rest {
-            ManagedStorage::Compose(rest) => rest.object_store().delete(location),
-            ManagedStorage::Oss(rest) => rest.0.delete(location),
         }
     }
 

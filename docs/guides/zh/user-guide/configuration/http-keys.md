@@ -19,7 +19,7 @@ under the License.
 
 # HTTP、身份文件和日志
 
-[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md)
+[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md) · [认证入口和条件缺省](../security/README.md#选择客户端入口)
 
 本页的监听、认证、日志键来自 `config.properties`，插件选项位于各自文件。示例用于单项查阅。预检通过后重启受影响的角色，证书和身份文件内容按各自刷新规则处理。
 

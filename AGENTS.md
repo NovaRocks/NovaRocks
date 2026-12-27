@@ -307,7 +307,7 @@ SQL client
 - `novarocks/sql/planner/src/compiler/completion_driver/statistics_demand.rs` 在优化前按绑定合并统计需求。
   `optimizer/statistics_demand.rs` 用规则的必要条件识别选择，沿输入及 CTE 引用追溯。
   无其他选择的普通投影可直接优化，未请求的指标和内部成本占位不得显示为已知统计。
-  显式估算和写入按各自用途取证，见 [ADR-0421](docs/adr/ADR-0421-request-planning-statistics-by-bound-input.md)。
+  显式估算和写入按各自用途取证，见 [ADR-0425](docs/adr/ADR-0425-request-planning-statistics-by-bound-input.md)。
 
 - `novarocks/server/coordinator/src/query_execution/completion_facts/policies.rs` 获取每次关系引用的策略。
   `novarocks/sql/planner/src/analyzer/policy.rs` 绑定原始行、过滤和掩码投影，并在 INSERT 赋值后加入逐行断言。
@@ -417,6 +417,11 @@ SQL client
   只在一次刷新成本比较内复用匹配的历史 From 准备结果和覆盖所需指标的统计。
   `refresh_cost.rs` 按各候选自己的绑定和版本登记体量，差集与精确切片使用各自范围。
   见 [ADR-0424](docs/adr/ADR-0424-share-cost-evidence-within-one-refresh-comparison.md)。
+
+- `novarocks/server/coordinator/src/query/mv_action/expiry.rs` 在 REFRESH 确证数据或进度发布后，
+  用原语句与原目录代际依次过期结果表和本句实际引用的状态表。刷新准备从同一份状态表观察取得绑定和证明。
+  过期另取完整历史、核对原对象，未知时在原调用内核实。保留原发布和计数，按真实退出释放。
+  经公开视图的手动过期另保护发布路径，普通表入口仍禁止直接维护私有表。见 [ADR-0421](docs/adr/ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md)。
 
 - `novarocks/server/coordinator/src/query/mv_maintenance_action.rs` 在原语句内按结果表、状态表顺序执行
   ALTER MATERIALIZED VIEW EXECUTE，汇总同名指标。`mv/domain/maintenance.rs` 确认当前归属并在每表操作前复核，
@@ -1197,6 +1202,12 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   见 [ADR-0400](docs/adr/ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md)。
   普通扫描由 `novarocks/connector/iceberg/src/typed_read/manifest_split_source.rs` 在取批时读清单，读完删除清单后边读边交，
   见 [ADR-0406](docs/adr/ADR-0406-discover-iceberg-files-while-splits-are-consumed.md)。刷新整端读取和指定文件集合仍在打开时完成发现。已准备的 Delta 见 ADR-0423。
+
+- Iceberg FE 目录属性 `iceberg.materialized-views.refresh-snapshot-retention-period` 默认 4h，
+  `iceberg.materialized-views.refresh-max-snapshots-to-expire` 默认 200，0 关闭刷新后维护。
+  每表准备时独立观察 `maintenance_enabled`，不撤回在途操作。过期受 GC 约束，短保留期会影响旧读者。
+  metadata 日志轮转独立。新结果表显式值优先，复用时继承，状态表按自身布局管理。
+  见[物化视图的维护边界](docs/guides/zh/user-guide/connectors/iceberg/maintenance.md#物化视图的维护边界)。
 
 - Iceberg catalog 维护属性
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。

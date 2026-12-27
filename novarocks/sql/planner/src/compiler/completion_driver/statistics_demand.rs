@@ -78,7 +78,7 @@ struct Input<'a> {
     exposes_join: bool,
 }
 
-// Design: ADR-0421 (docs/adr/ADR-0421-request-planning-statistics-by-bound-input.md)
+// Design: ADR-0425 (docs/adr/ADR-0425-request-planning-statistics-by-bound-input.md)
 pub(super) fn collect(
     common: &FinalPlanCommon,
     analyzed: &mut SqlAnalyzedQuery,

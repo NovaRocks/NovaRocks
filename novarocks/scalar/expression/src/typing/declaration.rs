@@ -259,6 +259,7 @@ fn resolve_leaf(
         "hyperloglog" => (ValueKind::Nominal(ValueLogicalType::HyperLogLog), Binary),
         "tdigest" => (ValueKind::Nominal(ValueLogicalType::TDigest), Binary),
         "setdigest" => (ValueKind::Nominal(ValueLogicalType::SetDigest), Binary),
+        "color" => (ValueKind::Nominal(ValueLogicalType::Color), Int32),
         "jsonpath" => (ValueKind::Nominal(ValueLogicalType::JsonPath), LargeBinary),
         "json" => (ValueKind::Nominal(ValueLogicalType::Json), LargeBinary),
         "number" => (ValueKind::Nominal(ValueLogicalType::Number), LargeBinary),

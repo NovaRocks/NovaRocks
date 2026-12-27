@@ -183,6 +183,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 **System primary**
 
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/objects` · [definition](../system-test-runner/src/scenarios/auth_g5/objects.rs)
 - `system-scenario:catalog/opendal-listing-boundary` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:catalog/real-rest-listing` · [definition](../system-test-runner/src/scenarios/listing_real_rest.rs)
 - `system-scenario:catalog/sdk-listing` · [definition](../system-test-runner/src/scenarios/listing.rs)
@@ -258,6 +259,7 @@ View definition, replacement, resolution, and removal
 - `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/views-mv` · [definition](../system-test-runner/src/scenarios/auth_g5/views_mv.rs)
 
 **System secondary**
 
@@ -329,6 +331,8 @@ Coordinator start, drain, shutdown, and in-flight control
 
 **System primary**
 
+- `system-scenario:auth-8/gateway-startup` · [definition](../system-test-runner/src/scenarios/auth_g5/gateway_startup.rs)
+- `system-scenario:auth-g5/gateway` · [definition](../system-test-runner/src/scenarios/auth_g5/gateway.rs)
 - `system-scenario:coordinator-lifecycle/blue-green-session-cutover` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
 - `system-scenario:coordinator-lifecycle/crash-during-slow-read` · [definition](../system-test-runner/src/scenarios/query_lifecycle/coordinator_crash.rs)
 - `system-scenario:coordinator-lifecycle/crash-with-retained-terminal` · [definition](../system-test-runner/src/scenarios/query_lifecycle/coordinator_crash.rs)
@@ -927,9 +931,12 @@ Iceberg REST catalog integration and request behavior
 - `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -1214,9 +1221,12 @@ Materialized view reconstruction and recovery after interrupted or lost state
 
 **System secondary**
 
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 ### `mv.refresh`
 
@@ -1320,10 +1330,14 @@ Materialized view refresh strategies and incremental result maintenance
 - `system-scenario:auth-g3/mv-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/policies` · [definition](../system-test-runner/src/scenarios/auth_g5/policies.rs)
 - `system-scenario:mv/concurrent-external-refresh` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/content-late-landing` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/content-unknown-publication` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/external-refresh-and-cold-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 **System secondary**
 
@@ -1426,6 +1440,9 @@ Materialized view storage identities, layout, and result read contracts
 
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 ### `object-storage`
 
@@ -1817,6 +1834,8 @@ Native role settings, directories, and startup readiness
 
 - `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/errors` · [definition](../system-test-runner/src/scenarios/auth_g5/errors.rs)
+- `system-scenario:auth-g5/remote-auth` · [definition](../system-test-runner/src/scenarios/auth_g5/remote_auth.rs)
 - `system-scenario:deployment/example-role-directories` · [definition](../system-test-runner/src/scenarios/example_role_directories.rs)
 - `system-scenario:deployment/role-directories-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories.rs)
 - `system-scenario:deployment/role-startup-sigterm` · [definition](../system-test-runner/src/scenarios/role_startup.rs)
@@ -2448,6 +2467,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 - `system-scenario:auth-2/jwt-keys` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g5/proxy` · [definition](../system-test-runner/src/scenarios/auth_g5/proxy.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2550,6 +2570,7 @@ Backend registration, placement eligibility, and process replacement
 
 **System primary**
 
+- `system-scenario:auth-g5/nodes` · [definition](../system-test-runner/src/scenarios/auth_g5/nodes.rs)
 - `system-scenario:membership/discovery-iceberg` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/drain-and-replacement` · [definition](../system-test-runner/src/scenarios/worker_membership/drain_and_replacement.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)

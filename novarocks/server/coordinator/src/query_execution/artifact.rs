@@ -1628,6 +1628,7 @@ mod tests {
             D::QDigestDouble => (N::QDigestDouble, P::TrinoValue),
             D::TDigest => (N::TDigest, P::TrinoValue),
             D::SetDigest => (N::SetDigest, P::TrinoValue),
+            D::Color => (N::Color, P::TrinoValue),
             D::Percentile => (N::Opaque(O::Percentile), P::TrinoValue),
             D::Variant => (N::Variant, P::TrinoValue),
             D::Json => (N::Json, P::TrinoValue),
@@ -2047,7 +2048,7 @@ mod tests {
     #[test]
     fn completed_scalar_bindings_survive_ipc_alias_and_client_metadata_projection() {
         use crate::query_execution::attempt_plan_facts::{PlanOutputColumn, declared_test_value};
-        use arrow::array::{ArrayRef, BinaryArray, LargeBinaryArray, StringArray};
+        use arrow::array::{ArrayRef, BinaryArray, Int32Array, LargeBinaryArray, StringArray};
         use arrow::datatypes::DataType;
         use novarocks_physical_plan::ResultValueDomain as D;
         for (domain, carrier) in [
@@ -2058,6 +2059,7 @@ mod tests {
             (D::QDigestDouble, DataType::Binary),
             (D::TDigest, DataType::Binary),
             (D::SetDigest, DataType::Binary),
+            (D::Color, DataType::Int32),
             (D::Percentile, DataType::Binary),
             (D::Variant, DataType::LargeBinary),
             (D::Json, DataType::LargeBinary),
@@ -2070,6 +2072,7 @@ mod tests {
                 b"nonempty"
             };
             let array: ArrayRef = match carrier {
+                DataType::Int32 => Arc::new(Int32Array::from(vec![-2])),
                 DataType::Binary => Arc::new(BinaryArray::from(vec![bytes])),
                 DataType::LargeBinary => Arc::new(LargeBinaryArray::from(vec![bytes])),
                 DataType::Utf8 => {
@@ -2110,6 +2113,8 @@ mod tests {
             } else {
                 let expected: &[u8] = if matches!(result.columns[0].data_type(), DataType::Binary) {
                     b"bm9uZW1wdHk="
+                } else if domain == D::Color {
+                    b"red"
                 } else if domain == D::Json {
                     b"\"nonempty\""
                 } else {

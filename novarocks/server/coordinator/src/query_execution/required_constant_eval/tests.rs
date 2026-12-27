@@ -191,6 +191,133 @@ fn required_constant_static_strict_null_keeps_the_original_boolean_type() {
     fixture.close();
 }
 
+fn array_varchar_target(nullable: bool) -> FunctionValueType {
+    FunctionValueType::new(
+        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8View, true))),
+        nullable,
+    )
+}
+
+/// The statement window owns each result through the required interpreter's target conversion.
+#[test]
+fn required_regexp_like_and_split_preserve_the_call_type_before_target_conversion() {
+    use novarocks_expression_types::ExprKind;
+    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
+
+    let fixture = Fixture::new(&[&Text, &Conversion]);
+    let control = SqlCompileControl::unbounded();
+    let predicate = fixture
+        .evaluate("regexp_like('a,b', ',')", RequiredConstantTarget::Boolean)
+        .unwrap();
+    assert_eq!(
+        predicate.value_type(),
+        &FunctionValueType::new(DataType::Boolean, false)
+    );
+    assert_eq!(predicate.try_boolean().unwrap(), Some(true));
+    assert!(fixture.window.retained_payload_bytes() > 0);
+    drop(predicate);
+    assert_eq!(fixture.window.retained_payload_bytes(), 0);
+
+    let prepared = fixture.prepare(
+        "regexp_split('a,b', ',')",
+        RequiredConstantTarget::ArrayVarchar,
+        &control,
+    );
+    let split = prepared
+        .source()
+        .unit()
+        .definitions()
+        .iter()
+        .find(|node| {
+            matches!(
+                &node.kind, ExprKind::FunctionCall { function, .. }
+                    if function.function_id.as_str() == "builtin.scalar/regexp_split/v1"
+            )
+        })
+        .expect("the split call before conversion to the required ARRAY(VARCHAR)");
+    let ValueKind::List(child) = split.ty.value_type().kind() else {
+        panic!("expected the split call to return an array");
+    };
+    assert_eq!(
+        child.kind(),
+        &ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 3).unwrap())
+    );
+    let expected = array_varchar_target(false);
+    assert_eq!(prepared.value_type(), &expected);
+    let value = fixture
+        .interpreter
+        .evaluate(prepared, &fixture.root.statement, &fixture.window)
+        .unwrap();
+    assert_eq!(value.value_type(), &expected);
+    let fields = value
+        .utf8_list_observed(CompilePhase::Validate, &control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fields.len(), 2);
+    for (index, expected) in ["a", "b"].into_iter().enumerate() {
+        assert_eq!(
+            fields
+                .item(index, CompilePhase::Validate, &control)
+                .unwrap(),
+            Some(expected)
+        );
+    }
+    assert!(fixture.window.retained_payload_bytes() > 0);
+    drop(value);
+    fixture.close();
+}
+
+/// Both the selected row error and the TRY result retain their own statement window receipt.
+#[test]
+fn required_regexp_like_and_split_expose_the_selected_pattern_error_or_typed_try_null() {
+    use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
+    use novarocks_functions::DataFailureReason;
+
+    let fixture = Fixture::new(&[&Text, &Value, &Conversion]);
+    for (sql, target, expected) in [
+        (
+            "regexp_like('a,b', '[')",
+            RequiredConstantTarget::Boolean,
+            FunctionValueType::new(DataType::Boolean, true),
+        ),
+        (
+            "regexp_split('a,b', '[')",
+            RequiredConstantTarget::ArrayVarchar,
+            array_varchar_target(true),
+        ),
+    ] {
+        let error = fixture.evaluate(sql, target).unwrap_err();
+        let SqlConstantEvaluationError::Source(cause) = error else {
+            panic!("{sql}: expected a selected row error, got {error}");
+        };
+        assert_eq!(cause.failure_fact().class(), FailureClass::Data, "{sql}");
+        let row = cause
+            .downcast_ref::<RequiredExpressionRowError>()
+            .expect("original required row");
+        assert_eq!(
+            row.error().reason(),
+            DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+        );
+        assert_eq!(row.error().selected_ordinal(), 0);
+        assert_eq!(row.batch_row(), 0);
+        assert!(fixture.window.retained_payload_bytes() > 0);
+        drop(cause);
+        assert_eq!(fixture.window.retained_payload_bytes(), 0);
+
+        let value = fixture.evaluate(&format!("TRY({sql})"), target).unwrap();
+        assert_eq!(value.value_type(), &expected, "{sql}");
+        assert!(
+            value
+                .is_null_observed(CompilePhase::Validate, &SqlCompileControl::unbounded())
+                .unwrap()
+        );
+        assert!(fixture.window.retained_payload_bytes() > 0);
+        drop(value);
+        assert_eq!(fixture.window.retained_payload_bytes(), 0);
+    }
+    fixture.close();
+}
+
 #[test]
 fn required_active_branch_error_preserves_original_data_and_ordinal() {
     let fixture = Fixture::new(&[&Numeric]);

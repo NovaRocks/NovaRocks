@@ -27,7 +27,7 @@ impl<K> Frame<K> {
         if self.children.is_empty() {
             let mut errors = child.value.row_errors().iter().peekable();
             self.remaining.clear();
-            for (position, &parent) in child.ordinals.iter().enumerate() {
+            for (position, parent) in child.ordinals.iter().enumerate() {
                 if errors
                     .peek()
                     .is_some_and(|error| error.selected_ordinal() == position)
@@ -36,7 +36,7 @@ impl<K> Frame<K> {
                     self.errors
                         .insert(parent, error.with_selected_ordinal(parent));
                 } else {
-                    self.remaining.push(parent);
+                    self.remaining.keep(parent, work)?;
                 }
                 work.step()?;
             }
@@ -47,7 +47,7 @@ impl<K> Frame<K> {
 
     pub(super) fn read_lexical_binding(
         &self,
-        rows: &[usize],
+        rows: &Positions,
         ty: &DataType,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
         work: &mut Work<'_, '_, impl Sized>,
@@ -70,7 +70,7 @@ impl<K> Frame<K> {
             OwnedValue::Selected(array, _) => {
                 let mut selected = MappedValues::new(ty, 1, rows.len(), allocator)?;
                 let source = selected.push_source(Arc::clone(array))?;
-                for &row in rows {
+                for row in rows.iter() {
                     selected.push(Some((source, self.binding_ordinal(initializer, row)?)))?;
                     work.step()?;
                 }
@@ -83,7 +83,7 @@ impl<K> Frame<K> {
                     selected.push_source(Arc::clone(source))?;
                     work.step()?;
                 }
-                for &row in rows {
+                for row in rows.iter() {
                     selected.push(value.address(self.binding_ordinal(initializer, row)?))?;
                     work.step()?;
                 }
@@ -131,7 +131,7 @@ impl<K> Frame<K> {
                 return Ok(body.value);
             }
             let mut rows = buffer(body.ordinals.len())?;
-            for &parent in &body.ordinals {
+            for parent in body.ordinals.iter() {
                 rows.push(selection.row(parent).ok_or_else(|| {
                     internal("lexical body row is outside its binding selection")
                 })?);
@@ -142,14 +142,14 @@ impl<K> Frame<K> {
             let value = body.value.into_value_mapped(body_domain, work)?;
             let output = value.materialize(body_domain, ty, work)?;
             for error in output.errors() {
-                let parent = body.ordinals[error.selected_ordinal()];
+                let parent = body.ordinals.at(error.selected_ordinal());
                 self.errors
                     .entry(parent)
                     .or_insert_with(|| error.with_selected_ordinal(parent));
                 work.step()?;
             }
             let mut indices = buffer(selection.len())?;
-            let mut active = body.ordinals.iter().copied().enumerate().peekable();
+            let mut active = body.ordinals.iter().enumerate().peekable();
             for parent in 0..selection.len() {
                 let index = if let Some(&(compact, active_parent)) = active.peek()
                     && active_parent == parent

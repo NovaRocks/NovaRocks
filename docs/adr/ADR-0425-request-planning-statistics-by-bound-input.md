@@ -1,5 +1,5 @@
 ---
-id: ADR-0421
+id: ADR-0425
 title: "Request planning statistics by bound input"
 domain: [sql-compiler]
 status: active

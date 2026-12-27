@@ -615,7 +615,10 @@ impl Run<'_> {
                 Ok(())
             }
             Check::LateFailure { .. } => {
-                self.fixture.rest.delete_object(&self.objects[held])?;
+                self.fixture
+                    .rest
+                    .mv_object_store()
+                    .delete(&self.objects[held])?;
                 hold.release();
                 let terminal = receive(context, actor)?;
                 fs::write(self.root.join("terminal.txt"), format!("{terminal:?}"))?;

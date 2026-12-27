@@ -31,6 +31,30 @@ impl From<KernelFailure> for RegexpValueFailure {
 }
 
 impl RegexpSearch<'_, '_> {
+    pub(crate) fn split(
+        &mut self,
+        source: &str,
+        work: &mut EvaluationCheckpoints<'_>,
+        mut emit: impl FnMut(
+            std::ops::Range<usize>,
+            &mut EvaluationCheckpoints<'_>,
+        ) -> Result<(), KernelFailure>,
+    ) -> Result<(), KernelFailure> {
+        // A zero-width match advances the search, but consumes no field bytes.
+        let mut last_end = 0;
+        let mut cursor = Some(0);
+        while let Some(start) = cursor {
+            let Some(found) = self.find(source, start, work)? else {
+                break;
+            };
+            let span = found.span();
+            emit(last_end..span.start, work)?;
+            last_end = span.end;
+            cursor = found.next_start(source);
+        }
+        emit(last_end..source.len(), work)
+    }
+
     pub(crate) fn count(
         &mut self,
         source: &str,

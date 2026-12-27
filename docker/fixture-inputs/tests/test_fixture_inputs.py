@@ -281,6 +281,19 @@ else: sys.exit(13)
         with self.assertRaisesRegex(inputs.FixtureInputError, 'unsupported fixture input platform'):
             inputs.load_inputs(ROOT / 'versions.json', platform='linux/arm64', consumer='iceberg-rest-oss')
 
+    def test_gateway_and_database_are_one_opt_in_consumer(self):
+        definitions = inputs.read_recommendations(ROOT / 'versions.json')
+        services = {'trino-gateway', 'gateway-postgres'}
+        for platform in ('linux/arm64', 'linux/amd64'):
+            selected = inputs.resolve_inputs(definitions, platform, consumer='trino-gateway')
+            self.assertEqual(set(selected['images']), services)
+            self.assertEqual({v['platform'] for v in selected['images'].values()}, {platform})
+            self.assertFalse(selected['derived_images'])
+            self.assertFalse(selected['artifacts'])
+            for name in ('image:trino', 'iceberg-rest'):
+                regular = inputs.resolve_inputs(definitions, platform, consumer=name)
+                self.assertTrue(services.isdisjoint(regular['images']))
+
     def test_helm_directory_closure_is_limited_to_the_locked_chart_and_image(self):
         definitions = inputs.read_recommendations(ROOT / 'versions.json')
         name = 'trino-helm-directories'

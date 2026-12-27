@@ -57,12 +57,14 @@ pub(crate) struct MvRefreshPreparationInput {
 pub(crate) struct MvRefreshPrepared {
     pub(crate) prepared: PreparedMvRefresh,
     pub(crate) target_binding: Option<MvTargetBinding>,
+    pub(crate) state_binding: Option<(MvTargetBinding, ConnectorTableObjectId)>,
     pub(crate) rewrite: Option<Arc<IcebergMvRewriteContext>>,
     pub(crate) strategy: Option<RefreshStrategyDecision>,
 }
 #[derive(Default)]
 struct CapturedPreparation {
     target: Option<MvTargetBinding>,
+    state: Option<(MvTargetBinding, ConnectorTableObjectId)>,
     rewrite: Option<Arc<IcebergMvRewriteContext>>,
     strategy: Option<RefreshStrategyDecision>,
 }
@@ -226,6 +228,12 @@ async fn prepare_refresh_inner(
             "{}", novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED,
         );
 
+        captured.state = private.state_target.as_ref().map(|target| {
+            (
+                target.clone(),
+                private.observation.current.object_id.clone(),
+            )
+        });
         match private.publication {
             AggregateResultPublication::NoChange => PreparedMvRefreshWork::NoChange,
             AggregateResultPublication::AdvanceProgress { state_snapshot } => {
@@ -422,6 +430,7 @@ async fn prepare_refresh_inner(
             work,
         },
         target_binding: captured.target,
+        state_binding: captured.state,
         rewrite: captured.rewrite,
         strategy: captured.strategy,
     })
@@ -1420,30 +1429,19 @@ pub(crate) async fn prepare_aggregate_result(
         },
         refresh_handoff::AggregateDeltaKind,
     };
-    use novarocks_mv::aggregate_refresh::{AggregateResultPublication, AggregateStateWrite};
+    use novarocks_mv::aggregate_refresh::AggregateResultPublication;
     let private = &prepared.plan;
     if prepared.repartition.is_some() && committed_state.is_none() {
         return Err(PreparationError(super::io_gate::contract_error(
             "Aggregate MV repartition has no committed exact state snapshot",
         )));
     }
-    let continuation = match (private.write, committed_state) {
-        (AggregateStateWrite::Complete, None) => {
-            return Err(PreparationError::user(
-                "Aggregate state recomputation requires a committed snapshot",
-            ));
-        }
-        (AggregateStateWrite::None, Some(_)) => {
-            return Err(PreparationError::user(
-                "Read-only aggregate state has no commit",
-            ));
-        }
-        (AggregateStateWrite::Incremental, None) => private
-            .baseline
-            .effects(AggregateStateWrite::None, false, false)
-            .map_err(|error| PreparationError::user(error.to_string()))?,
-        _ => private.publication,
-    };
+    let continuation = aggregate_result_continuation(
+        private.write,
+        private.publication,
+        &private.baseline,
+        committed_state,
+    )?;
     if let AggregateResultPublication::AdvanceProgress { state_snapshot } = continuation {
         let (write, admitted) = prepare_aggregate_metadata_publication(
             io,
@@ -2927,6 +2925,31 @@ async fn prepare_canonical_incremental_write(
     .map_err(PreparationError::from)
 }
 
+fn aggregate_result_continuation(
+    write: novarocks_mv::aggregate_refresh::AggregateStateWrite,
+    publication: novarocks_mv::aggregate_refresh::AggregateResultPublication,
+    baseline: &novarocks_mv::aggregate_refresh::AggregateRefreshBaseline,
+    committed_state: Option<i64>,
+) -> Result<novarocks_mv::aggregate_refresh::AggregateResultPublication, PreparationError> {
+    use novarocks_mv::aggregate_refresh::AggregateStateWrite;
+    Ok(match (write, committed_state) {
+        (AggregateStateWrite::Complete, None) => {
+            return Err(PreparationError::user(
+                "Aggregate state recomputation requires a committed snapshot",
+            ));
+        }
+        (AggregateStateWrite::None, Some(_)) => {
+            return Err(PreparationError::user(
+                "Read-only aggregate state has no commit",
+            ));
+        }
+        (AggregateStateWrite::Incremental, None) => baseline
+            .effects(AggregateStateWrite::None, false, false)
+            .map_err(|error| PreparationError::user(error.to_string()))?,
+        _ => publication,
+    })
+}
+
 fn result_read_window(
     publication: novarocks_mv::aggregate_refresh::AggregateResultPublication,
     head: Option<i64>,
@@ -2956,6 +2979,95 @@ fn result_read_window(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(novarocks_dev_controls)]
+    #[test]
+    fn direct_progress_and_empty_incremental_use_the_same_observed_state_head() {
+        use novarocks_connector_api::connector::{
+            ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+            ConnectorAggregateStateObservation, ConnectorAggregateStateSnapshot, DocumentIdentity,
+        };
+        use novarocks_mv::{
+            aggregate_refresh::{
+                AggregateRefreshBaseline, AggregateRefreshTarget,
+                AggregateResultPublication as Publication, AggregateStateWrite as Write,
+            },
+            persistence::{
+                aggregate_state::{
+                    AggregateStateGeneration, AggregateStateHash, AggregateStateLayout,
+                    AggregateStateLayoutReference, AggregateStateRecord, AggregateStateRelation,
+                    AggregateStateUpdate, build_aggregate_state_layout_version,
+                    build_aggregate_state_publication,
+                },
+                keyed_documents::{keyed_view_fixture, resolve_current_view_documents},
+            },
+        };
+        let (catalog, mut current, public) = keyed_view_fixture(Some(7), true);
+        let observed = resolve_current_view_documents(current.clone(), catalog, &public).unwrap();
+        let mut previous = observed.servable_publication().unwrap().clone();
+        previous.state_snapshot = Some(6);
+        let layout = build_aggregate_state_layout_version(&AggregateStateLayout {
+            hash: AggregateStateHash::ExchangeV1,
+            relation_id_field: 1,
+            group_hash_field: 2,
+            relations: vec![AggregateStateRelation {
+                relation_id: 1,
+                group_keys: Vec::new(),
+                calls: Vec::new(),
+                row_count_field: 3,
+            }],
+        })
+        .unwrap();
+        let record = AggregateStateRecord {
+            generation: AggregateStateGeneration {
+                reset_operation_id: None,
+            },
+            view_version_id: 1,
+            operation: novarocks_connector_types::ConnectorMutationOperationId::from_bytes([2; 16]),
+            update: AggregateStateUpdate::Complete,
+            binding: DocumentIdentity::from_bytes([7; 32]),
+            layout: AggregateStateLayoutReference::from_version(&layout).unwrap(),
+            from: None,
+            to: previous.inputs.clone(),
+        };
+        let state = build_aggregate_state_publication(&record, &layout).unwrap();
+        current.versions.insert(layout.identity(), layout);
+        let baseline = AggregateRefreshBaseline::observe(
+            AggregateRefreshTarget::Published(&previous),
+            &ConnectorAggregateStateObservation {
+                current,
+                head: ConnectorAggregateStateHead::Proven(ConnectorAggregateStateSnapshot {
+                    snapshot_id: 6,
+                    record: state.records[0].clone(),
+                }),
+                history: ConnectorAggregateStateHistory::Unchanged,
+            },
+        )
+        .unwrap();
+        let direct = baseline.effects(Write::None, false, true).unwrap();
+        assert_eq!(direct, Publication::AdvanceProgress { state_snapshot: 7 });
+        let incremental = baseline.effects(Write::Incremental, false, true).unwrap();
+        assert_eq!(
+            incremental,
+            Publication::ApplyChanges {
+                from_state_snapshot: 7
+            }
+        );
+        assert_eq!(
+            aggregate_result_continuation(Write::Incremental, incremental, &baseline, None)
+                .unwrap(),
+            direct
+        );
+        assert_eq!(
+            aggregate_result_continuation(Write::Incremental, incremental, &baseline, Some(8))
+                .unwrap(),
+            incremental
+        );
+        assert_eq!(
+            baseline.effects(Write::None, true, true).unwrap(),
+            Publication::NoChange
+        );
+    }
+
     #[test]
     fn fallback_widths_combine_only_the_same_capture_and_keep_aliases() {
         use super::super::captured_sources::tests::{observed, planning_pin};

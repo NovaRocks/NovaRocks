@@ -274,3 +274,33 @@ fn only_false_or_null_if_rows_never_instantiate_guarded_round_even_with_valid_ov
         vec![Some(17), Some(17)]
     );
 }
+
+#[test]
+fn child_masks_preserve_parent_coordinates_when_only_a_prefix_survives() {
+    use crate::evaluator::{ObservedControl, Positions, Work};
+    use std::sync::atomic::AtomicBool;
+    let control = ObservedControl {
+        original: &Control,
+        refused: AtomicBool::new(false),
+        operation_aborted: AtomicBool::new(false),
+    };
+    let mut work: Work<'_, '_> = Work {
+        control: &control,
+        pending: 0,
+        scalar_host: None,
+    };
+    let rows = [1, 3, 5];
+    let parent = Positions::Sparse(rows.to_vec());
+    for keep in [vec![0, 1, 2], vec![0, 1], vec![0, 2], vec![2], vec![]] {
+        let mut child = Positions::default();
+        for &ordinal in &keep {
+            child.keep(ordinal, &mut work).unwrap();
+        }
+        child.finish_subset(rows.len(), &mut work).unwrap();
+        let relative = child.selection(rows.len(), || work.step()).unwrap();
+        assert_eq!(relative.batch_rows(), rows.len());
+        assert!(relative.iter().eq(keep.iter().copied()));
+        let original = parent.select(&child, &mut work).unwrap();
+        assert!(original.iter().eq(keep.iter().map(|&p| rows[p])));
+    }
+}
