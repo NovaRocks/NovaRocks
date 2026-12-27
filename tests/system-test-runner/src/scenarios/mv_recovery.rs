@@ -18,7 +18,9 @@ use super::mv_uea7::{
 };
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use super::sql_execution_controls::SelectedStatement;
-use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
+use crate::actors::sql::{
+    SqlSession, StatementFailure, StatementResult, TrinoValue, expect_update_count,
+};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
@@ -64,7 +66,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(private_aggregate::AggregateConformance::present_scope()),
         Box::new(private_aggregate::AggregateConformance::avg()),
         Box::new(private_aggregate::AggregateConformance::extrema()),
-        Box::new(private_aggregate::AggregateConformance::floating_extrema_refusal()),
+        Box::new(private_aggregate::AggregateConformance::floating_extrema_full()),
         Box::new(private_aggregate::AggregateConformance::hll_default()),
         Box::new(private_aggregate::AggregateConformance::hll_explicit()),
         Box::new(private_aggregate::AggregateConformance::hll_explicit_p14()),
@@ -262,25 +264,11 @@ impl Scenario for MvExternallyTriggeredRefresh {
         };
         let before_tasks = created_tasks(context)?;
         let completion = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
-        conn.execute("SET SESSION system_mv_external.incremental_refresh_enabled = false")?;
-        let complete_preferred = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
-        conn.execute("RESET SESSION system_mv_external.incremental_refresh_enabled")?;
         let after_tasks = created_tasks(context)?;
         ensure!(
             before_tasks == after_tasks,
             "NoChange admitted new BE tasks: {before_tasks:?} -> {after_tasks:?}"
         );
-        fs::write(
-            context.scenario_root().join("no-change-evidence.json"),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "before_tasks": before_tasks,
-                "after_tasks": after_tasks,
-                "pages": completion.pages,
-                "update_type": completion.update_type,
-                "update_count": completion.update_count,
-                "complete_strategy_preference_pages": complete_preferred.pages,
-            }))?,
-        )?;
         ensure!(
             counts == proxy.mutation_counts("ns", &orders_storage),
             "NoChange submitted an MV mutation"
@@ -290,6 +278,47 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "NoChange changed MV metadata"
         );
 
+        conn.execute("SET SESSION system_mv_external.incremental_refresh_enabled = false")?;
+        let forced = query(
+            context,
+            &mut conn,
+            Self::REFRESH,
+            "force a complete refresh at the same source snapshot",
+        )?;
+        expect_update_count(&forced, 2)?;
+        let forced_tasks = created_tasks(context)?;
+        ensure!(
+            forced_tasks
+                .iter()
+                .zip(&after_tasks)
+                .any(|(after, before)| after > before),
+            "the forced refresh did not execute any worker tasks"
+        );
+        let replaced = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
+        ensure!(window_snapshot(&initial)? != window_snapshot(&replaced)?);
+        require_content_commit_count(counts, proxy.mutation_counts("ns", &orders_storage), 1)?;
+        conn.execute("RESET SESSION system_mv_external.incremental_refresh_enabled")?;
+        let counts = proxy.mutation_counts("ns", &orders_storage);
+        let reset = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
+        ensure!(created_tasks(context)? == forced_tasks);
+        ensure!(counts == proxy.mutation_counts("ns", &orders_storage));
+        ensure!(replaced == load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?);
+        fs::write(
+            context.scenario_root().join("no-change-evidence.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "before_tasks": before_tasks,
+                "after_tasks": after_tasks,
+                "pages": completion.pages,
+                "update_type": completion.update_type,
+                "update_count": completion.update_count,
+                "forced_pages": forced.pages,
+                "forced_tasks": forced_tasks,
+                "before_snapshot": window_snapshot(&initial)?,
+                "after_snapshot": window_snapshot(&replaced)?,
+                "reset_pages": reset.pages,
+            }))?,
+        )?;
+        let initial = replaced;
         execute(
             context,
             &mut conn,
@@ -1498,7 +1527,7 @@ fn verify_late_definition_publication(
     rest: &str,
     catalog: &str,
 ) -> Result<()> {
-    use crate::actors::sql::{expect_update_count, single_integer};
+    use crate::actors::sql::single_integer;
     use novarocks_cluster_harness::mv_snapshot_oracle::RefreshState;
 
     let client = Client::builder()
@@ -1507,7 +1536,8 @@ fn verify_late_definition_publication(
         .build()?;
     let deadline = context.deadline();
     for (suffix, grace, expected_read) in [
-        ("zero", "", 20),
+        ("zero", " GRACE PERIOD INTERVAL '0' SECOND", 20),
+        ("default", "", 36),
         ("grace", " GRACE PERIOD INTERVAL '1' DAY", 36),
     ] {
         let name = format!("definition_race_{suffix}");

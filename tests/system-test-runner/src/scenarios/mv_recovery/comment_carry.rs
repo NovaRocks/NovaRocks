@@ -34,7 +34,8 @@ pub(super) fn verify_comment_carry_cold_exit(
         .timeout(context.remaining("open comment-carry REST oracle")?)
         .build()?;
     for (case, grace, serve_old) in [
-        ("zero", "", false),
+        ("zero", " GRACE PERIOD INTERVAL '0' SECOND", false),
+        ("default", "", true),
         ("grace", " GRACE PERIOD INTERVAL '1' DAY", true),
     ] {
         let name = format!("comment_carry_{case}");

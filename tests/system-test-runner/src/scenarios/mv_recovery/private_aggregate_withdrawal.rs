@@ -482,6 +482,14 @@ fn verify_missing(
     );
     let before = observation(proxy, &prepared)?;
     let lines = mv_text_lines(&successor.execute(format!("EXPLAIN {statement}"))?)?;
+    if case == Case::ForceFull {
+        ensure!(
+            lines
+                .iter()
+                .any(|(line,)| line == "Reason: IncrementalRefreshDisabled"),
+            "expected the forced refresh reason: {lines:?}"
+        );
+    }
     let chosen = if complete { "Complete" } else { "None" };
     ensure!(
         lines
@@ -557,13 +565,13 @@ fn verify_missing(
         "03-successor.json",
         &json!({"plan":lines,"requests":trace,"receipts":receipts,"state":state,"result":result,"io":io}),
     )?;
-    require_no_change_refresh(context, &mut successor, &statement)?;
-    after.require(observation(proxy, &prepared)?, 0, 0)?;
     if case == Case::ForceFull {
         successor.execute(format!(
             "RESET SESSION {CATALOG}.incremental_refresh_enabled"
         ))?;
     }
+    require_no_change_refresh(context, &mut successor, &statement)?;
+    after.require(observation(proxy, &prepared)?, 0, 0)?;
     clean_case(context, &mut successor, rest, &prepared)?;
     Ok(successor)
 }

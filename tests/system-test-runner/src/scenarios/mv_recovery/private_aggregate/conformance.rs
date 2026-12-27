@@ -27,7 +27,7 @@ enum ConformanceCase {
     PresentScope,
     Avg,
     Extrema,
-    FloatingExtremaRefusal,
+    FloatingExtremaFull,
     Hll(hll_conformance::Overload),
 }
 
@@ -63,8 +63,8 @@ impl AggregateConformance {
         Self::new(ConformanceCase::Extrema)
     }
 
-    pub(in crate::scenarios::mv_recovery) fn floating_extrema_refusal() -> Self {
-        Self::new(ConformanceCase::FloatingExtremaRefusal)
+    pub(in crate::scenarios::mv_recovery) fn floating_extrema_full() -> Self {
+        Self::new(ConformanceCase::FloatingExtremaFull)
     }
 
     pub(in crate::scenarios::mv_recovery) fn hll_default() -> Self {
@@ -103,8 +103,8 @@ impl Scenario for AggregateConformance {
             }
             ConformanceCase::Avg => "mv/private-aggregate-conformance/bigint-avg",
             ConformanceCase::Extrema => "mv/private-aggregate-conformance/integral-extrema",
-            ConformanceCase::FloatingExtremaRefusal => {
-                "mv/private-aggregate-conformance/floating-extrema-refusal"
+            ConformanceCase::FloatingExtremaFull => {
+                "mv/private-aggregate-conformance/floating-extrema-full"
             }
             ConformanceCase::Hll(overload) => overload.scenario(),
         }
@@ -118,7 +118,7 @@ impl Scenario for AggregateConformance {
             ConformanceCase::PresentScope => "distinct_present.rs",
             ConformanceCase::Avg => "avg_conformance.rs",
             ConformanceCase::Extrema => "scoped_extrema.rs",
-            ConformanceCase::FloatingExtremaRefusal => "floating_extrema_refusal.rs",
+            ConformanceCase::FloatingExtremaFull => "floating_extrema_full.rs",
             ConformanceCase::Hll(_) => "hll_conformance.rs",
         };
         let kind = if matches!(self.case, ConformanceCase::Hll(_)) {
@@ -208,8 +208,8 @@ impl Scenario for AggregateConformance {
             ConformanceCase::Extrema => {
                 scoped_extrema::verify(context, conn, rest, &proxy, objects)
             }
-            ConformanceCase::FloatingExtremaRefusal => {
-                floating_extrema_refusal::verify(context, conn, rest, &proxy)
+            ConformanceCase::FloatingExtremaFull => {
+                floating_extrema_full::verify(context, conn, rest, &proxy)
             }
             ConformanceCase::Hll(overload) => {
                 hll_conformance::verify(context, conn, rest, &proxy, objects, overload)

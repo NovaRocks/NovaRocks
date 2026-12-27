@@ -1121,7 +1121,7 @@ Incremental aggregate state, repair, and refresh continuation
 - `system-scenario:mv/aggregate-reset-cold-continuation` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/l3_cold.rs)
 - `system-scenario:mv/private-aggregate-conformance/bigint-avg` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/empty-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
-- `system-scenario:mv/private-aggregate-conformance/floating-extrema-refusal` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/floating-extrema-full` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/hll-default` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/hll-explicit` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/hll-explicit-p14` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)

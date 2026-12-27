@@ -74,14 +74,35 @@ pub(super) fn verify(
         execute(
             context,
             &mut sql,
-            "declare the floating extremum view without a representative proof",
+            "declare the floating extremum view for full recomputation",
             &format!(
                 "CREATE MATERIALIZED VIEW {result_sql} AS SELECT MIN(reading) AS mn, MAX(reading) AS mx FROM {source_sql}"
             ),
         )?;
-        let empty = EmptyMaterialization::observe(context, rest, &result)?;
+        let storage = current_mv_storage_name(context, rest, "ns", &result)?;
+        let initial = load_metadata(context, rest, "ns", &storage)?;
         let refresh = format!("REFRESH MATERIALIZED VIEW {result_sql}");
-        let first = empty.require_refusal(context, &mut sql, rest, proxy, &refresh)?;
+        let before = proxy.mutation_counts("ns", &storage);
+        expect_update_count(
+            &query(
+                context,
+                &mut sql,
+                &refresh,
+                "publish the first REAL extrema",
+            )?,
+            1,
+        )?;
+        require_content_commit_count(before, proxy.mutation_counts("ns", &storage), 1)?;
+        let first = load_metadata(context, rest, "ns", &storage)?;
+        ensure!(uuid(&initial)? == uuid(&first)?);
+        require_result_only(&first, from_id)?;
+        let first_bits = result_bits(context, &mut sql, &result_sql)?;
+        // Equal inputs can tie on either sign. The single survivor below cannot.
+        ensure!(
+            first_bits
+                .iter()
+                .all(|bits| *bits == NEGATIVE_ZERO || (keep_both && *bits == POSITIVE_ZERO))
+        );
 
         execute(
             context,
@@ -118,18 +139,45 @@ pub(super) fn verify(
         };
         let oracle = [min.to_bits(), max.to_bits()];
         ensure!(oracle == [expected_bits; 2]);
-        let second = empty.require_refusal(context, &mut sql, rest, proxy, &refresh)?;
+        let before = proxy.mutation_counts("ns", &storage);
+        let plan = mv_text_lines(&sql.execute(format!("EXPLAIN {refresh}"))?)?;
+        ensure!(
+            plan.iter().any(|(line,)| line == "MV refresh: FullReplace"),
+            "{plan:?}"
+        );
+        ensure!(before == proxy.mutation_counts("ns", &storage));
+        expect_update_count(
+            &query(
+                context,
+                &mut sql,
+                &refresh,
+                "recompute after a signed zero retraction",
+            )?,
+            1,
+        )?;
+        require_content_commit_count(before, proxy.mutation_counts("ns", &storage), 1)?;
+        let second = load_metadata(context, rest, "ns", &storage)?;
+        ensure!(
+            uuid(&first)? == uuid(&second)?
+                && window_snapshot(&first)? != window_snapshot(&second)?
+        );
+        require_result_only(&second, to_id)?;
+        let actual = result_bits(context, &mut sql, &result_sql)?;
+        ensure!(
+            actual == oracle,
+            "stored extrema {actual:?} differ from ordinary extrema {oracle:?}"
+        );
         proof.push(json!({
             "case": name, "from": from_id, "to": to_id, "source_uuid": uuid(&from)?,
             "initial_bits": before_rows, "ordinary_extrema_bits": oracle,
-            "result": result, "result_uuid": uuid(&empty.result)?,
-            "state": empty.state_name, "state_uuid": uuid(&empty.state)?,
-            "initial_refusal": first, "later_refusal": second,
+            "result": result, "result_uuid": uuid(&second)?, "plan": plan,
+            "first": window_snapshot(&first)?, "second": window_snapshot(&second)?,
+            "first_bits": first_bits, "second_bits": actual,
         }));
         execute(
             context,
             &mut sql,
-            "drop the unsupported view through its normal owner",
+            "drop the fully recomputed view through its normal owner",
             &format!("DROP MATERIALIZED VIEW {result_sql}"),
         )?;
         execute(
@@ -146,9 +194,7 @@ pub(super) fn verify(
         "DROP SCHEMA system_mv_external.ns",
     )?;
     fs::write(
-        context
-            .scenario_root()
-            .join("floating-extrema-refusal.json"),
+        context.scenario_root().join("floating-extrema-full.json"),
         serde_json::to_vec_pretty(&proof)?,
     )?;
     Ok(())
@@ -174,70 +220,40 @@ fn source_bits(
     .collect()
 }
 
-struct EmptyMaterialization {
-    storage: String,
-    result: Value,
-    state_name: String,
-    state: Value,
+fn require_result_only(metadata: &Value, source: i64) -> Result<()> {
+    require_window_metadata_watermark(metadata, source)?;
+    let graph = crate::scenarios::mv_uea7_documents::wire::Graph::from_metadata(metadata)?;
+    let binding = window_record(metadata)?
+        .binding
+        .context("missing binding")?;
+    let body = graph
+        .versions
+        .get(&binding)
+        .context("missing binding document")?
+        .bytes()?;
+    ensure!(
+        !proto_fields(&body)?.iter().any(|(tag, _)| *tag == 7),
+        "floating extrema unexpectedly allocated private state"
+    );
+    Ok(())
 }
 
-impl EmptyMaterialization {
-    fn observe(context: &ScenarioContext, rest: &str, result_name: &str) -> Result<Self> {
-        let storage = current_mv_storage_name(context, rest, "ns", result_name)?;
-        let result = load_metadata(context, rest, "ns", &storage)?;
-        let (state_name, state_uuid) = state_binding(&result)?;
-        let state = load_metadata(context, rest, "ns", &state_name)?;
-        ensure!(uuid(&state)? == state_uuid);
-        for metadata in [&result, &state] {
-            let snapshotless = match metadata.get("snapshots") {
-                None | Some(Value::Null) => true,
-                Some(Value::Array(snapshots)) => snapshots.is_empty(),
-                _ => false,
-            };
-            let no_current = match metadata.get("current-snapshot-id") {
-                None | Some(Value::Null) => true,
-                Some(Value::Number(id)) => id.as_i64() == Some(-1),
-                _ => false,
-            };
-            ensure!(snapshotless && no_current && metadata["refs"].get("main").is_none());
-        }
-        Ok(Self {
-            storage,
-            result,
-            state_name,
-            state,
-        })
-    }
-
-    fn require_refusal(
-        &self,
-        context: &mut ScenarioContext,
-        sql: &mut SqlSession,
-        rest: &str,
-        proxy: &FixtureControl,
-        refresh: &str,
-    ) -> Result<novarocks_test_trino_client::TrinoError> {
-        let before_s = proxy.mutation_counts("ns", &self.storage);
-        let before_t = proxy.mutation_counts("ns", &self.state_name);
-        let action = "require an unsupported floating extremum before any T or S mutation";
-        context.remaining(action)?;
-        context.action(action);
-        let error = match sql.execute(refresh) {
-            Err(StatementFailure::Trino(error)) => error,
-            other => bail!("refresh did not return a typed public refusal: {other:?}"),
-        };
-        ensure!(
-            error.error_name == "NOT_SUPPORTED"
-                && error.error_type == "USER_ERROR"
-                && error.error_code == 13
-                && error.message
-                    == "[query.execution.unsupported] Unsupported: Aggregate definition has no complete private state computation",
-            "refresh did not reach the private aggregate eligibility boundary: {error:?}"
-        );
-        ensure!(proxy.mutation_counts("ns", &self.storage) == before_s);
-        ensure!(proxy.mutation_counts("ns", &self.state_name) == before_t);
-        ensure!(load_metadata(context, rest, "ns", &self.storage)? == self.result);
-        ensure!(load_metadata(context, rest, "ns", &self.state_name)? == self.state);
-        Ok(error)
-    }
+fn result_bits(
+    context: &mut ScenarioContext,
+    sql: &mut SqlSession,
+    result: &str,
+) -> Result<[u32; 2]> {
+    let stored = query(
+        context,
+        sql,
+        &format!("SELECT mn, mx FROM {result}"),
+        "read the published extrema",
+    )?;
+    let [row] = stored.rows.as_slice() else {
+        bail!("expected one published global group")
+    };
+    let [TrinoValue::Real(min), TrinoValue::Real(max)] = row.as_slice() else {
+        bail!("published extrema did not retain REAL carriers")
+    };
+    Ok([min.to_bits(), max.to_bits()])
 }
