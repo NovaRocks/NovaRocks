@@ -241,7 +241,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             ),
             (
                 "create the target",
-                "CREATE MATERIALIZED VIEW system_mv_external.ns.orders_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders",
+                "CREATE MATERIALIZED VIEW system_mv_external.ns.orders_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_external.ns.orders",
             ),
             ("publish the first snapshot", Self::REFRESH),
         ] {
@@ -452,7 +452,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             context,
             &mut conn,
             "create the downstream definition",
-            "CREATE MATERIALIZED VIEW system_mv_external.ns.downstream_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders_mv",
+            "CREATE MATERIALIZED VIEW system_mv_external.ns.downstream_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_external.ns.orders_mv",
         )?;
         execute(
             context,
@@ -531,15 +531,20 @@ impl Scenario for MvExternallyTriggeredRefresh {
         }
         conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let public_read_offset = proxy.request_observations()?.len();
-        for target in targets {
-            assert_rows(
-                context,
-                &mut conn,
-                &format!("SELECT k1, v2 FROM system_mv_external.ns.{target} ORDER BY k1"),
-                &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
-                "expand the public view through its stale upstream",
-            )?;
-        }
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, v2 FROM system_mv_external.ns.downstream_mv ORDER BY k1",
+            &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
+            "expand both levels with zero grace",
+        )?;
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, v2 FROM system_mv_external.ns.downstream_peer_mv ORDER BY k1",
+            &[(1, 10), (2, 20), (3, 30), (4, 40)],
+            "read the peer's original publication with default grace",
+        )?;
         require_read_only_catalog_requests(&proxy, public_read_offset)?;
         conn.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
         let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
@@ -667,9 +672,9 @@ fn verify_nested_refresh(
         "INSERT INTO system_mv_external.ns.nested_source SELECT -(id + 20000), -(id + 20000), to_hex(sha256(to_utf8(CAST(id + 20000 AS VARCHAR)))) FROM TABLE(sequence(1, 12288)) AS filtered(id)",
         "INSERT INTO system_mv_external.ns.nested_source SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))) FROM TABLE(sequence(1, 4096)) AS cold(id)",
         "INSERT INTO system_mv_external.ns.nested_source VALUES (1, 10, 'deleted'), (2, 20, 'kept')",
-        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_upstream WITH (partitioning = ARRAY['truncate(k1, 512)']) AS SELECT k1, v2, payload FROM system_mv_external.ns.nested_source WHERE v2 > -10000",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_upstream GRACE PERIOD INTERVAL '0' SECOND WITH (partitioning = ARRAY['truncate(k1, 512)']) AS SELECT k1, v2, payload FROM system_mv_external.ns.nested_source WHERE v2 > -10000",
         "REFRESH MATERIALIZED VIEW system_mv_external.ns.nested_upstream",
-        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_downstream AS SELECT k1, v2 FROM system_mv_external.ns.nested_upstream WHERE v2 > 0",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_downstream GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_external.ns.nested_upstream WHERE v2 > 0",
         REFRESH,
         "DELETE FROM system_mv_external.ns.nested_source WHERE k1 = 1",
         "INSERT INTO system_mv_external.ns.nested_source VALUES (3, 30, 'published by U')",
