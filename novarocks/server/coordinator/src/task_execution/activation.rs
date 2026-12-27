@@ -15,262 +15,67 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Preparation and release of the original attempt materials.
-
-use novarocks_coordination::{
-    activation::{AttemptActivationInputs, AttemptPlanPolicy},
-    header::CreationHeaderMaterialPreparation,
-    members::Members,
-};
-use novarocks_coordinator_rpc::send::SendEnv;
-use novarocks_coordinator_rpc::task_result_transport::RpcTaskResultTransport;
-use novarocks_coordinator_rpc::transport::Client;
-pub(crate) mod release;
-
-use super::profile_diagnostics::ProfileDiagnosticSnapshot;
-use crate::{
-    query_execution::split_assignment_round::RoundSplitAssignmentPlan,
-    rpc::data_runtime::CoordinatorDataRuntime,
-};
-use novarocks_attempt::{AttemptCore, Core, start::PayloadRef};
-use novarocks_coordination::WorkerProcessObservationService;
-use novarocks_coordination::closing::ClosingRoster;
-use novarocks_coordination::diagnostics::collector::{Collector, CollectorParts};
-pub(crate) use novarocks_coordination::runtime::activation::Collection;
-use novarocks_query::coordination::{binding::OriginalAttemptObservation, publish::Publications};
-
-use novarocks_coordination::send::SendPayloads;
+//! Install the role's RPC implementation for each attempt.
+use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_coordination_types::MonotonicClock;
+use novarocks_coordinator_rpc::{
+    send::SendEnv, task_result_transport::RpcTaskResultTransport, transport::Client,
+};
+use novarocks_execution_types::WorkerProcessDescriptor;
+use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
+use std::sync::Arc;
 
-use novarocks_query::api::AttemptActivationFailure;
+pub(crate) mod release;
+#[cfg(test)]
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
 #[cfg(test)]
 use release::{ReleaseInputs, ResourceExit};
+#[cfg(test)]
 pub(crate) type ActivationSlot =
     novarocks_coordination::runtime::activation::ActivationSlot<crate::coordination::Coordinator>;
-pub(crate) type ActivatedMaterial = novarocks_coordination::runtime::activation::ActivatedMaterial<
-    crate::coordination::Coordinator,
+pub(crate) type Activation<'a> = novarocks_query::coordination::activation::Activation<
+    'a,
+    CoordinatorDataRuntime,
+    RpcTaskResultTransport,
 >;
-use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc};
-use tokio::sync::{oneshot, watch};
 
-pub(crate) struct Activation<'a> {
-    pub(crate) inputs: AttemptActivationInputs,
-    pub(crate) prepared: PreparedManifestAttempt,
-    pub(crate) split_plan: &'a mut Option<RoundSplitAssignmentPlan>,
-    pub(crate) header: &'a mut CreationHeaderMaterialPreparation,
-    pub(crate) policy: AttemptPlanPolicy,
-    pub(crate) process: WorkerProcessObservationService,
-    pub(crate) data: &'a CoordinatorDataRuntime,
-    pub(crate) clock: Arc<dyn MonotonicClock>,
-    pub(crate) transport: Arc<dyn novarocks_coordination::diagnostics::TaskResultTransport>,
-    pub(crate) rpc: Arc<RpcTaskResultTransport>,
-    pub(crate) feedback: Option<Arc<RuntimeFilterFeedbackState>>,
-    pub(crate) observation: Arc<OriginalAttemptObservation>,
-    /// Where an EXPLAIN ANALYZE waits for its snapshot.
-    pub(crate) profile: Option<watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>>,
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) root_observer:
-        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) filter_observer:
-        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
-}
-
-impl Activation<'_> {
-    pub(crate) fn prepare(self, slot: &ActivationSlot) -> Result<(), AttemptActivationFailure> {
-        use novarocks_query::preparation::activation::projection_message;
-        let activation = self.inputs.identity;
-        let mut next_payload = NonZeroU64::MIN;
-        let mut issue = || {
-            let reference = PayloadRef(next_payload);
-            next_payload = next_payload
-                .checked_add(1)
-                .expect("payload identity exhausted");
-            reference
-        };
-        let has_splits = self
-            .split_plan
-            .as_ref()
-            .is_some_and(RoundSplitAssignmentPlan::has_sources);
-        let dynamic = self.feedback.as_ref().map(|_| issue());
-        let fragments = self
-            .prepared
-            .graph()
-            .tasks()
-            .map(|task| (task.identity(), task.fragment_id()))
-            .collect();
-        let tasks = has_splits.then(|| {
-            self.prepared
-                .graph()
-                .tasks()
-                .map(|task| (task.task_key(), task.identity()))
-                .collect()
-        });
-        let roster = ClosingRoster::freeze(
-            self.prepared.graph().node_executions().copied(),
-            self.policy.max_error_duration,
-            self.policy.retry,
-            self.policy.wait_caps,
-            self.clock.clone(),
-        );
-        let projected = AttemptManifestProjection::from_prepared_manifest(
-            self.prepared,
-            self.header,
-            self.inputs,
-            self.policy,
-            dynamic,
-            &mut next_payload,
-        )
-        .map_err(|error| {
-            AttemptActivationFailure::new(
-                novarocks_query::api::AttemptPreparationFailure::from_input(
-                    error.preparation_input(),
-                ),
-            )
-        })?;
-        let AttemptManifestProjection {
-            start,
-            members,
-            backends,
-            publications,
-            creations,
-            requests,
-            ..
-        } = projected;
-        #[cfg(test)]
-        let start = if let Some(nodes) = slot.probe.scans.get() {
-            let mut start = start;
-            start
-                .plan
-                .graph
-                .tasks
-                .get_mut(&start.plan.graph.root.task_id())
-                .unwrap()
-                .split_plan_nodes = nodes.clone();
-            start
-        } else {
-            start
-        };
-        let by_process = backends
-            .iter()
-            .enumerate()
-            .map(|(index, backend)| (backend.process_id(), index))
-            .collect::<BTreeMap<_, _>>();
-        let mut clients = BTreeMap::new();
-        for member in members.iter() {
-            let node = member.node_execution;
-            let index = by_process[&node.worker_process_id()];
-            clients.insert(
-                node,
-                SendEnv {
-                    client: Client::for_backend_in(
-                        backends.clone(),
-                        index,
-                        self.data.calls.clone(),
-                    ),
-                    apply: self.data.apply_send_port().clone(),
-                    transport: self.data.transport_budget(),
-                    clock: self.clock.clone(),
-                },
-            );
+impl novarocks_query::coordination::activation::AttemptTransport for CoordinatorDataRuntime {
+    type Backend = SendEnv;
+    fn backend(
+        &self,
+        workers: Arc<[WorkerProcessDescriptor]>,
+        index: usize,
+        clock: Arc<dyn MonotonicClock>,
+    ) -> SendEnv {
+        SendEnv {
+            client: Client::for_backend_in(workers, index, self.calls.clone()),
+            apply: self.apply_send_port().clone(),
+            transport: self.transport_budget(),
+            clock,
         }
-        let (members, initial_membership) = Members::subscribe(self.process, members);
-        let statement = publications.protocol.statement_execution().cloned();
-        let (rollup, rollup_reader) = start
-            .observe_lifecycle_diagnostics
-            .then(oneshot::channel)
-            .unzip();
-        let (split_profile, split_reader) = (has_splits && self.profile.is_some())
-            .then(oneshot::channel)
-            .unzip();
-        let wanted = statement.is_some() || self.profile.is_some() || rollup.is_some();
-        let collection = wanted.then(|| {
-            let (input, collector) = Collector::new(CollectorParts {
-                execution: activation.execution(),
-                tasks: fragments,
-                nodes: start
-                    .plan
-                    .headers
-                    .iter()
-                    .filter(|(_, header)| {
-                        header.has_runtime_filter && (self.profile.is_some() || rollup.is_some())
-                    })
-                    .map(|(&node, _)| node)
-                    .collect(),
-                transport: self.transport,
-                clock: self.clock,
-                details: statement.clone().map(|s| {
-                    Arc::new(s) as Arc<dyn novarocks_coordination::diagnostics::TaskDetails>
-                }),
-                snapshot: self.profile,
-                rollup,
-                split: split_reader,
-            });
-            Collection {
-                input,
-                collector,
-                rollup: rollup_reader,
-            }
-        });
-        let core =
-            Core::new(start, novarocks_coordinator_rpc::pricing::price_task).map_err(|error| {
-                projection_message(format!("attempt initialization failed: {error:?}"))
-            })?;
-        let filters = self.feedback.zip(dynamic).map(|(feedback, reference)| {
-            novarocks_query::filter::reader::bind(
-                reference,
-                self.rpc,
-                feedback,
-                #[cfg(novarocks_dev_controls)]
-                self.filter_observer,
-            )
-        });
-        let publications =
-            Publications::new(
-                self.observation,
-                publications,
-                #[cfg(novarocks_dev_controls)]
-                self.root_observer,
-                #[cfg(novarocks_dev_controls)]
-                self.data.calls.control_rpc.clone().map(|rpc| {
-                    rpc as Arc<dyn novarocks_coordination::runtime::ports::ControlObserver>
-                }),
-            );
-        // Sources leave the plan only after everything that can fail.
-        let split = tasks.map(|tasks| {
-            let plan = self.split_plan.take().expect("nonempty assignment plan");
-            crate::coordination::writer::splits::prepare(
-                activation.execution(),
-                plan,
-                tasks,
-                self.data,
-                split_profile,
-            )
-        });
-        slot.prepare(ActivatedMaterial {
-            core,
-            clients,
-            requests,
-            payloads: SendPayloads::new(creations),
-            roster,
-            members,
-            initial_membership,
-            split,
-            filters,
-            collection,
-            publications,
-            statement,
-            next_payload,
-        });
-        Ok(())
+    }
+    fn pricing(&self) -> novarocks_attempt::dispatch::TaskPricing {
+        novarocks_coordinator_rpc::pricing::price_task
+    }
+    fn split_codec(&self) -> &'static dyn novarocks_coordination::split::SplitCodec {
+        &novarocks_coordinator_rpc::split::SplitEncoding
+    }
+    fn source_jobs(&self) -> ConnectorBlockingIoSupervisor {
+        self.connector_blocking_io().clone()
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn control_observer(
+        &self,
+    ) -> Option<Arc<dyn novarocks_coordination::runtime::ports::ControlObserver>> {
+        self.calls
+            .control_rpc
+            .clone()
+            .map(|rpc| rpc as Arc<dyn novarocks_coordination::runtime::ports::ControlObserver>)
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn window_observer(&self) -> Option<Box<dyn novarocks_coordination::split::WindowObserver>> {
+        novarocks_coordinator_rpc::split::window::WindowProbe::granted(&self.calls)
     }
 }
-
 #[cfg(test)]
 mod tests;
-
-use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
-
-use novarocks_query::preparation::manifest_projection::{
-    AttemptManifestProjection, PreparedManifestAttempt,
-};

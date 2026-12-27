@@ -60,6 +60,7 @@ mod planning;
 pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_terminal_rollup;
 
 pub(crate) mod split_assignment;
+#[cfg(test)]
 pub(crate) mod split_assignment_round;
 #[cfg(test)]
 pub(crate) mod static_fragment;

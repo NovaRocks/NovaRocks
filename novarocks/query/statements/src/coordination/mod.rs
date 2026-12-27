@@ -41,3 +41,6 @@ mod memory_tests;
 
 pub mod binding;
 pub mod publish;
+
+pub mod activation;
+pub mod split_supply;

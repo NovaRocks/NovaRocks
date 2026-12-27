@@ -20,6 +20,7 @@ mod bindings;
 pub(crate) use bindings::Coordinator;
 #[cfg(test)]
 pub(crate) mod running;
+#[cfg(test)]
 pub(crate) mod writer;
 pub(crate) mod install {
     use super::Coordinator;
