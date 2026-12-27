@@ -2,13 +2,7 @@
 
 //! Evaluate typed MV properties under the admitted Root before the original MV action.
 
-use super::{
-    CoordinatorQuerySession, QueryServiceError, StatementResult,
-    compiler::CoordinatorQueryCompiler, governed_cancellation_error, internal_error,
-    product_command_error, property_action_tail::PropertyActionTail,
-    property_cpu_context::PropertyCpuContext, routed_execution_service_error,
-};
-use crate::mv::{
+use crate::{
     command::{MvCommandExecutor, TrinoMvPropertyPreparation},
     domain::application::{MvAlterStatement, MvCreateStatement},
 };
@@ -17,39 +11,25 @@ use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::{
-        GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
-        GovernedStatementResidual, StatementActionValue,
+        GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
+        StatementActionValue,
     },
 };
-use novarocks_sql::{compiler::SqlCompileControl, planning::mv::SqlMvTarget};
-use novarocks_sql_parser::ast::{
-    AstVec, ObjectName, StatementProperty, TrinoCreateMaterializedView,
+use novarocks_query::{
+    command_result::{internal_error, product_command_error, routed_execution_service_error},
+    preparation::property_cpu_context::PropertyCpuContext,
+    service::{
+        catalog_properties::PropertyStatement, compiler::CoordinatorQueryCompiler,
+        materialized_view::TrinoMvProperties, property_action_tail::PropertyActionTail,
+    },
+    session_error::QueryServiceError,
+    session_outcome::governed_cancellation_error,
 };
+use novarocks_sql::{compiler::SqlCompileControl, planning::mv::SqlMvTarget};
 use std::{
     sync::Arc,
     task::{Context, Poll},
-    time::Instant,
 };
-
-pub(super) enum TrinoMvProperties {
-    Create {
-        statement: Box<TrinoCreateMaterializedView>,
-        policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
-    },
-    Alter {
-        name: ObjectName,
-        properties: AstVec<StatementProperty>,
-    },
-}
-
-impl TrinoMvProperties {
-    fn name(&self) -> &ObjectName {
-        match self {
-            Self::Create { statement, .. } => &statement.name,
-            Self::Alter { name, .. } => name,
-        }
-    }
-}
 
 pub(crate) enum PreparedMvProperties {
     Create(Box<MvCreateStatement>),
@@ -234,37 +214,37 @@ impl GovernedStatementAction for MvPropertyAction {
     }
 }
 
-impl CoordinatorQuerySession {
-    pub(super) async fn execute_observed_trino_mv_properties(
-        &self,
-        source: Arc<str>,
-        pending: TrinoMvProperties,
-        context: RequestContext,
-        command: CommandContext,
-        deadline: Option<Instant>,
-        statement: GovernedQueryStatementOwner,
-    ) -> Result<StatementResult, QueryServiceError> {
-        let cancellation = statement.query_cancellation();
-        let action = MvPropertyAction {
-            source,
-            pending: Some(pending),
-            compiler: self.service.query_compiler.clone(),
-            interpreter: self.service.required_constant_interpreter.clone(),
-            executor: self.service.command_executor.mv_call.clone(),
-            context,
-            command,
-            control: SqlCompileControl::new(deadline, sql_cancellation_observation(cancellation)),
-            tail: Some(Box::new(PropertyActionTail::new(
-                self.service.query_compiler.new_planning_cpu_source(),
-            ))),
-            error: None,
-            delivered: false,
-        };
-        self.execute_observed_statement_action(statement, Box::new(action))
-            .await
-    }
+pub(super) fn prepare(
+    executor: MvCommandExecutor,
+    pending: TrinoMvProperties,
+    input: PropertyStatement<'_>,
+) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
+    let PropertyStatement {
+        source,
+        compiler,
+        interpreter,
+        context,
+        command,
+        deadline,
+        cancellation,
+    } = input;
+    let action = MvPropertyAction {
+        source,
+        pending: Some(pending),
+        compiler: compiler.clone(),
+        interpreter: interpreter,
+        executor,
+        context,
+        command,
+        control: SqlCompileControl::new(deadline, sql_cancellation_observation(cancellation)),
+        tail: Some(Box::new(PropertyActionTail::new(
+            compiler.new_planning_cpu_source(),
+        ))),
+        error: None,
+        delivered: false,
+    };
+    Ok(Box::new(action))
 }
-
 use novarocks_query::preparation::{
     planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
 };

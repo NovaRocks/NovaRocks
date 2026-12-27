@@ -360,3 +360,5 @@ pub mod product_command;
 
 pub mod catalog_properties;
 pub mod property_action_tail;
+
+pub mod materialized_view;

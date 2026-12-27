@@ -25,7 +25,6 @@ use std::{
 
 use crate::catalog_application::command::CatalogCommandExecutor;
 use crate::catalog_application::iceberg_ref_command::IcebergRefCommandExecutor;
-use crate::mv::command::MvCommandExecutor;
 use crate::query::compiler::CoordinatorQueryCompiler;
 
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
@@ -80,7 +79,7 @@ use novarocks_query::sql::catalog::SessionCatalogService;
 use novarocks_query::sql::session::SessionExecutionSettings;
 use novarocks_query::sql::session::SessionSqlState;
 use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
-use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
+use novarocks_query::sql::{ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
 use novarocks_query::statement_workers::StatementWorkers;
 use novarocks_query::view::command::ViewCommandExecutor;
@@ -113,12 +112,8 @@ mod table_operation_tests;
 pub(crate) use novarocks_mv::actions::mv_action;
 #[cfg(all(test, novarocks_dev_controls))]
 mod mv_integration_tests;
-use novarocks_mv::actions::mv_maintenance_action;
-pub(crate) mod mv_property_action;
 #[cfg(test)]
 pub(crate) use novarocks_mv::actions::mv_read_action;
-use novarocks_query::preparation::property_cpu_context;
-use novarocks_query::service::property_action_tail;
 mod query_session_action;
 pub(crate) mod read_action;
 pub(crate) mod session_property_computation;
@@ -160,51 +155,6 @@ pub(crate) fn product_command_router(
         }),
         Arc::new(statistics),
     )
-}
-
-#[derive(Clone)]
-struct TypedCommandRoute {
-    view: ViewCommandExecutor,
-    mv_call: MvCommandExecutor,
-    executor: DispatchExecutor,
-}
-
-impl TypedCommandRoute {
-    fn new(
-        view: ViewCommandExecutor,
-        mv_call: MvCommandExecutor,
-        executor: DispatchExecutor,
-    ) -> Self {
-        Self {
-            view,
-            mv_call,
-            executor,
-        }
-    }
-}
-
-impl TypedCommandRoute {
-    async fn execute_maintenance_call(
-        &self,
-        statement: Arc<PreparedMaintenanceCall>,
-        context: &RequestContext,
-        command_context: &CommandContext,
-    ) -> Result<Option<StatementResult>, SynchronousCommandFailure> {
-        let mv_call = self.mv_call.clone();
-        run_product_command(
-            self.executor.clone(),
-            context.clone(),
-            command_context.clone(),
-            move |context, command_context| {
-                mv_call.try_execute_typed_call(
-                    &statement,
-                    context,
-                    command_context.connector_context(),
-                )
-            },
-        )
-        .await
-    }
 }
 
 /// The distributed coordinator owns domain, root-read and selected-input
@@ -254,10 +204,11 @@ pub struct CoordinatorQueryService {
     required_constant_interpreter:
         Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     query_compiler: CoordinatorQueryCompiler,
-    command_executor: Arc<TypedCommandRoute>,
+    view: ViewCommandExecutor,
+    materialized_views:
+        Arc<dyn novarocks_query::service::materialized_view::MaterializedViewStatements>,
     product_command_router: ProductCommandRouter,
     maintenance_command: table_operation::TableProcedures,
-    mv_maintenance: novarocks_table_maintenance::execution::command::MaintenanceCommandExecutor,
     query_control: QueryControlService,
     logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
     statement_service: StatementService,
@@ -305,9 +256,10 @@ impl CoordinatorQueryService {
         query_compiler: CoordinatorQueryCompiler,
         product_command_router: ProductCommandRouter,
         maintenance_command: table_operation::TableProcedures,
-        mv_maintenance: novarocks_table_maintenance::execution::command::MaintenanceCommandExecutor,
-        view_command_executor: ViewCommandExecutor,
-        mv_command_executor: MvCommandExecutor,
+        view: ViewCommandExecutor,
+        materialized_views: Arc<
+            dyn novarocks_query::service::materialized_view::MaterializedViewStatements,
+        >,
         query_control: QueryControlService,
         logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
         statement_service: StatementService,
@@ -329,14 +281,10 @@ impl CoordinatorQueryService {
             session_properties,
             required_constant_interpreter,
             query_compiler,
-            command_executor: Arc::new(TypedCommandRoute::new(
-                view_command_executor,
-                mv_command_executor,
-                dispatch_executor.clone(),
-            )),
+            view,
+            materialized_views,
             product_command_router,
             maintenance_command,
-            mv_maintenance,
             query_control,
             logical_execution_launcher,
             statement_service,

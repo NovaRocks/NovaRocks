@@ -597,9 +597,11 @@ fn build_coordinator_query_session_factory_from_role_products(
                 delete: dml_engines.delete.clone(),
             }),
         },
-        maintenance_command_executor,
         view_command_executor,
-        mv_command_executor,
+        Arc::new(novarocks_mv::actions::statements::MvStatements {
+            executor: mv_command_executor,
+            maintenance: maintenance_command_executor,
+        }),
         products.query_control.clone(),
         Arc::clone(&products.logical_execution_launcher),
         host.statement_service(),

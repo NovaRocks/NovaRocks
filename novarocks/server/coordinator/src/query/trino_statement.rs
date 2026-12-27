@@ -603,8 +603,8 @@ impl CoordinatorQuerySession {
         preparation: TrinoStatementPreparation,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use super::mv_property_action::TrinoMvProperties;
         use TrinoStatementPreparation as Prep;
+        use novarocks_query::service::materialized_view::{MvCommand, TrinoMvProperties};
         use novarocks_query::sql::{
             lower_object_name, trino_admission::unsupported_statement, trino_table_command as table,
         };
@@ -896,67 +896,57 @@ impl CoordinatorQuerySession {
                 statement: node,
                 policy,
             } => {
-                return self
-                    .execute_observed_trino_mv_properties(
-                        source,
-                        TrinoMvProperties::Create {
-                            statement: Box::new(node),
-                            policy,
-                        },
-                        input.request,
-                        input.command,
-                        input.deadline,
-                        statement,
-                    )
-                    .await;
+                let action = self.service.materialized_views.properties(
+                    TrinoMvProperties::Create {
+                        statement: Box::new(node),
+                        policy,
+                    },
+                    property_statement(source, input, statement.query_cancellation()),
+                );
+                return self.run_trino_action(statement, action).await;
             }
             Prep::SetMaterializedViewProperties {
                 name, properties, ..
             } => {
-                return self
-                    .execute_observed_trino_mv_properties(
-                        source,
-                        TrinoMvProperties::Alter { name, properties },
-                        input.request,
-                        input.command,
-                        input.deadline,
-                        statement,
-                    )
-                    .await;
+                let action = self.service.materialized_views.properties(
+                    TrinoMvProperties::Alter { name, properties },
+                    property_statement(source, input, statement.query_cancellation()),
+                );
+                return self.run_trino_action(statement, action).await;
             }
             Prep::RenameMaterializedView(node) => {
                 let action = self
                     .service
-                    .command_executor
-                    .mv_call
-                    .prepare_trino_mv_rename(node, &input.request, &input.command)
+                    .materialized_views
+                    .prepare(MvCommand::Rename(node), &input.request, &input.command)
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }
             Prep::CommentMaterializedView(node) | Prep::CommentColumn(node) => {
                 let action = self
                     .service
-                    .command_executor
-                    .mv_call
-                    .prepare_trino_mv_comment(node, &input.request, &input.command)
+                    .materialized_views
+                    .prepare(MvCommand::Comment(node), &input.request, &input.command)
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }
             Prep::SetMaterializedViewAuthorization(node) => {
                 let action = self
                     .service
-                    .command_executor
-                    .mv_call
-                    .prepare_trino_mv_authorization(node, &input.request, &input.command)
+                    .materialized_views
+                    .prepare(
+                        MvCommand::Authorization(node),
+                        &input.request,
+                        &input.command,
+                    )
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }
             Prep::DropMaterializedView(node) => {
                 let action = self
                     .service
-                    .command_executor
-                    .mv_call
-                    .prepare_trino_drop(node, &input.request, &input.command)
+                    .materialized_views
+                    .prepare(MvCommand::Drop(node), &input.request, &input.command)
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }
@@ -968,9 +958,12 @@ impl CoordinatorQuerySession {
             Prep::RefreshMaterializedView(node) | Prep::ExplainRefreshMaterializedView(node, _) => {
                 let action = self
                     .service
-                    .command_executor
-                    .mv_call
-                    .prepare_trino_refresh(node, explain_refresh, &input.request, &input.command)
+                    .materialized_views
+                    .prepare(
+                        MvCommand::Refresh(node, explain_refresh),
+                        &input.request,
+                        &input.command,
+                    )
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }
@@ -1148,6 +1141,7 @@ impl CoordinatorQuerySession {
             .take_execution_owner()
             .expect("one original materialized view definition owner");
         let context = input.command.connector_context().clone();
+        let mv = self.service.materialized_views.clone();
         let timing = statement.take_control_timing();
 
         let worker = Box::pin(async move {
@@ -1156,12 +1150,11 @@ impl CoordinatorQuerySession {
             {
                 timing.start_control();
             }
-            let result = crate::mv::domain::show_create::execute(
-                binding, context, &source, node.span, producer,
-            )
-            .await
-            .map(|result| StatementResult::Local(result, None))
-            .map_err(RoutedExecutionError::Application);
+            let result = mv
+                .show_create(binding, context, &source, node.span, producer)
+                .await
+                .map(|result| StatementResult::Local(result, None))
+                .map_err(RoutedExecutionError::Application);
             Ok((result, execution_owner))
         }) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, worker)
@@ -1183,7 +1176,7 @@ impl CoordinatorQuerySession {
         let execution_owner = statement
             .take_execution_owner()
             .expect("one original View owner");
-        let view = self.service.command_executor.view.clone();
+        let view = self.service.view.clone();
         let compiler = self.service.query_compiler.clone();
         let executor = self.service.dispatch_executor.clone();
         let timing = statement.take_control_timing();
@@ -1369,8 +1362,7 @@ impl CoordinatorQuerySession {
         #[cfg(novarocks_dev_controls)]
         match self
             .service
-            .command_executor
-            .mv_call
+            .materialized_views
             .prepare_document_expiry_call(&command, &input.request, &input.command)
         {
             Ok(Some(action)) => return self.run_trino_action(statement, Ok(action)).await,
@@ -1384,7 +1376,8 @@ impl CoordinatorQuerySession {
         let execution_owner = statement
             .take_execution_owner()
             .expect("one original CALL owner");
-        let specialized = self.service.command_executor.clone();
+        let specialized = self.service.materialized_views.clone();
+        let executor = self.service.dispatch_executor.clone();
         let timing = statement.take_control_timing();
 
         let worker = Box::pin(async move {
@@ -1393,17 +1386,21 @@ impl CoordinatorQuerySession {
             {
                 timing.start_control();
             }
-            let result = specialized
-                .execute_maintenance_call(command, &input.request, &input.command)
-                .await
-                .map_err(SynchronousCommandFailure::into_specialized_call_error)
-                .and_then(|output| {
-                    output.ok_or_else(|| {
-                        RoutedExecutionError::Engine(
-                            "Registered CALL procedure did not produce a result".to_string(),
-                        )
-                    })
-                });
+            let result = run_product_command(
+                executor,
+                input.request,
+                input.command,
+                move |request, context| specialized.execute_call(&command, request, context),
+            )
+            .await
+            .map_err(SynchronousCommandFailure::into_specialized_call_error)
+            .and_then(|output| {
+                output.ok_or_else(|| {
+                    RoutedExecutionError::Engine(
+                        "Registered CALL procedure did not produce a result".to_string(),
+                    )
+                })
+            });
             Ok((result, execution_owner))
         }) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, worker)
@@ -1543,28 +1540,11 @@ impl CoordinatorQuerySession {
             input.command.scope().clone(),
             window.clone(),
         );
-        let maintenance = self.service.mv_maintenance.clone();
-        let request = input.request.clone();
-        let command = input.command.clone();
-        let statement_started_at = input.statement_started_at;
-        let mv = self.service.command_executor.mv_call.clone();
-        #[cfg(novarocks_dev_controls)]
-        let observation = input.observation.clone();
+        let mv = self.service.materialized_views.clone();
         let (result, _window) = self
             .prepare_command_stage(&mut statement, window, move || {
-                super::mv_maintenance_action::prepare(
-                    maintenance,
-                    &mv,
-                    &source,
-                    &node,
-                    request,
-                    command,
-                    statement_started_at,
-                    &mut cpu_context.constant_port(),
-                    #[cfg(novarocks_dev_controls)]
-                    observation,
-                )
-                .map_err(product_command_error)
+                mv.maintenance(&source, &node, input, cpu_context)
+                    .map_err(product_command_error)
             })
             .await?;
         self.run_trino_action(statement, result.map_err(routed_execution_service_error))
