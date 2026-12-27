@@ -23,7 +23,7 @@ use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparati
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorRequestContext, ConnectorTableMetadata,
 };
-use novarocks_connector_types::ConnectorReadSourceSelection;
+use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
 use novarocks_sql::planning::mv::{
     SqlMvContentJoinKey, SqlMvContentJoinSource, estimate_content_join_amplification,
@@ -88,7 +88,8 @@ pub(crate) async fn estimate_join_amplification(
     }
 
     let right_source = captured.require(&right.table)?;
-    let Some(right_metadata) = right_from_metadata(io, source, rewrite, context, right).await?
+    let Some((right_snapshot, right_metadata)) =
+        right_from_metadata(io, source, rewrite, context, right).await?
     else {
         return Ok(Unavailable);
     };
@@ -99,7 +100,7 @@ pub(crate) async fn estimate_join_amplification(
         context.clone(),
     )?;
     validate_observed_schema_locator(right_fields.table(), &right_metadata.identity)?;
-    if right_fields.selected_snapshot_id() != Some(rewrite.previous_snapshot_id(right)?)
+    if right_fields.selected_snapshot_id() != Some(right_snapshot)
         || right_fields.table_object_id() != &rewrite.pinned_table_object_id(right)?
     {
         return Ok(Unavailable);
@@ -218,13 +219,35 @@ fn metrics<'a>(
     StatisticsMetricRequest::try_new(metrics.into_iter().collect())
 }
 
+/// Price the same right-side context as the rewrite. NetZero permits only
+/// the retained To, with equivalence proved for this exact occurrence.
+fn right_context_snapshot(
+    facts: &ConnectorChangeWindowFacts,
+    from: i64,
+    to: i64,
+    same_revision: bool,
+    equivalent_from: Option<i64>,
+) -> Option<i64> {
+    if matches!(facts, ConnectorChangeWindowFacts::NetZero(_)) {
+        let equivalent = if from == to {
+            same_revision
+        } else {
+            equivalent_from == Some(from)
+        };
+        return equivalent.then_some(to);
+    }
+    facts
+        .permits(ConnectorReadSourceProjection::From)
+        .then_some(from)
+}
+
 async fn right_from_metadata(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
     rewrite: &IcebergMvRewriteContext,
     context: &ConnectorRequestContext,
     right: &RefreshBaseRelationOccurrence,
-) -> Result<Option<ConnectorTableMetadata>, PreparationError> {
+) -> Result<Option<(i64, ConnectorTableMetadata)>, PreparationError> {
     let captured = io.captured_sources().require(&right.table)?;
     let from = rewrite.previous_snapshot_id(right)?;
     let to = rewrite.pinned_snapshot_id(right)?;
@@ -239,8 +262,22 @@ async fn right_from_metadata(
     if selection.from_snapshot_id() != from || selection.to_snapshot_id() != to {
         return Ok(None);
     }
-    if from == to && original.from_revision() == Some(original.to_revision()) {
-        return Ok(Some(window.to_metadata().clone()));
+    let Some(snapshot) = window.window_facts().and_then(|facts| {
+        right_context_snapshot(
+            facts,
+            from,
+            to,
+            original.from_revision() == Some(original.to_revision()),
+            rewrite
+                .equivalent_context_from
+                .get(&right.occurrence_id)
+                .copied(),
+        )
+    }) else {
+        return Ok(None);
+    };
+    if snapshot == to {
+        return Ok(Some((to, window.to_metadata().clone())));
     }
     // The connector authors this snapshot's statistics version under the same
     // original table observation and operation scope.
@@ -262,12 +299,54 @@ async fn right_from_metadata(
     {
         return Ok(None);
     }
-    Ok(Some(historical.to_metadata().clone()))
+    Ok(Some((from, historical.to_metadata().clone())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_context_requires_the_exact_equivalent_to_or_a_permitted_from() {
+        use novarocks_connector_api::connector::{
+            ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowNetZeroBasis as Basis,
+            ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact,
+            ConnectorChangeWindowVolume,
+        };
+        let same = ConnectorChangeWindowFacts::NetZero(Basis::SameSnapshot);
+        assert_eq!(right_context_snapshot(&same, 7, 7, true, None), Some(7));
+        assert_eq!(right_context_snapshot(&same, 7, 7, false, None), None);
+        for basis in [Basis::ReplaceOnly, Basis::EqualEndpoints] {
+            let window = ConnectorChangeWindowFacts::NetZero(basis);
+            assert_eq!(
+                right_context_snapshot(&window, 7, 9, false, Some(7)),
+                Some(9)
+            );
+            assert_eq!(right_context_snapshot(&window, 7, 9, false, None), None);
+            assert_eq!(right_context_snapshot(&window, 7, 9, false, Some(6)), None);
+        }
+        let unavailable = ConnectorChangeWindowFacts::NotIncremental(
+            ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
+                from_snapshot_id: 7,
+            },
+        );
+        assert_eq!(
+            right_context_snapshot(&unavailable, 7, 9, false, Some(7)),
+            None
+        );
+        let difference = ConnectorChangeWindowFacts::Difference {
+            negative_weight: ConnectorChangeWindowNegativeWeight::Possible,
+            partition_impact: ConnectorChangeWindowPartitionImpact::Unavailable,
+            volume: ConnectorChangeWindowVolume {
+                source_event_rows_upper_bound: 1,
+                source_data_file_bytes: 128,
+            },
+        };
+        assert_eq!(
+            right_context_snapshot(&difference, 7, 9, false, None),
+            Some(7)
+        );
+    }
 
     #[test]
     fn requests_the_original_bound_column_names_and_row_count_once_per_pin() {
