@@ -238,7 +238,16 @@ SELECT json_object('id': 1, 'v': NULL ABSENT ON NULL),
 
 <!-- doc:function -->
 
-将路径所指的标量作为 VARCHAR 返回。`json_extract_scalar('{"a":[7]}', '$.a[0]')` 得到文本 `7`。
+取路径所指的标量，字符串去掉外层引号，数字和布尔值返回文本。`json_extract_scalar('{"a":[7]}', '$.a[0]')` 得到文本 `7`。输入 JSON 时返回 VARCHAR，输入 VARCHAR(x) 时返回 VARCHAR(x)。可用[同一文档的两种输入](../migration/results.md#json_extract-和-json_extract_scalar)核对列类型。直接传未定型的 `NULL` 会因重载不明确而报 `AMBIGUOUS_FUNCTION_CALL`，可写 `CAST(NULL AS JSON)`。
+
+| 检查 | 结果 |
+|---|---|
+| `json_extract_scalar('{}', '$.a')` | 缺少成员，返回 SQL NULL。选中 JSON null、数组或对象时也返回 SQL NULL |
+| `json_extract_scalar('not json', '$.a')` | 读取原文时遇到无效标记，返回 SQL NULL。取到标量即可停止，不检查未读取的后缀 |
+| `json_extract_scalar(json_parse('not json'), '$.a')` | `json_parse` 已经失败。可先用 `TRY(json_parse(j))` 标记坏输入 |
+| `json_extract_scalar('[1]', CAST('bad' AS JsonPath))` | 路径非法，返回 `INVALID_FUNCTION_ARGUMENT` |
+
+这里的路径从 `$` 开始，无需 SQL/JSON 的 `lax` 或 `strict` 前缀。需要 JSON 子文档时参见 [JSON_QUERY](#存在性标量与子文档)。目标端不支持 `json_extract`。
 
 ### `json_size`
 
