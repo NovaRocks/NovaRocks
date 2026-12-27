@@ -1018,7 +1018,7 @@ fn ordinality_budget_scales_with_page_width_independently_of_parent_length() {
     use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
     use crate::exec::pipeline::{
         driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
-        operator_factory::OperatorFactory, test_driver::TestDriver,
+        operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
     };
 
     let pages = WorkPages::new(ScanOutputPolicy {
@@ -1051,21 +1051,38 @@ fn ordinality_budget_scales_with_page_width_independently_of_parent_length() {
         operator.prepare().unwrap();
         operator.bind_runtime_state(&state).unwrap();
         let mut driver = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
-        let mut retained = None;
+        let prepared = probe.current();
+        let limit = if ordinal { 6 } else { 10 };
+        let mut short_page = None;
         for count in [19, 4097] {
             let values = vec![None; count];
             let input = projected_input(&program, vec![Some(values.clone())]);
-            let chunks = driver.input_and_collect(input).unwrap();
-            let limit = if ordinal { 6 } else { 10 };
-            assert_eq!(chunks[0].len(), limit);
-            assert!(chunks.iter().all(|chunk| chunk.len() <= limit));
-            assert_eq!(
-                int64_rows(&chunks),
-                oracle(&[(7, vec![Some(values)])], &spec)
-            );
-            drop(chunks);
-            let current = probe.current();
-            assert_eq!(*retained.get_or_insert(current), current);
+            let before = probe.allocated();
+            driver.accept_without_output(input).unwrap();
+            let mut actual = Vec::new();
+            loop {
+                let step = driver.advance_to_boundary().unwrap();
+                if let Some(chunk) = step.output {
+                    if actual.is_empty() {
+                        assert_eq!(chunk.len(), limit);
+                        // The first full page has the same construction cost
+                        // and live footprint even when the tail is much longer.
+                        let page = (probe.allocated() - before, probe.current());
+                        assert!(page.0 > 0);
+                        assert_eq!(*short_page.get_or_insert(page), page);
+                    }
+                    assert!(chunk.len() <= limit);
+                    actual.extend(int64_rows(std::slice::from_ref(&chunk)));
+                    // Release each page before requesting its successor.
+                }
+                match step.next {
+                    NextStep::NeedInput => break,
+                    NextStep::Runnable => {}
+                    other => panic!("unexpected expansion boundary: {other:?}"),
+                }
+            }
+            assert_eq!(actual, oracle(&[(7, vec![Some(values)])], &spec));
+            assert_eq!(probe.current(), prepared);
         }
         drop(driver);
         exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
