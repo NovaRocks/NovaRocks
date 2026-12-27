@@ -1433,6 +1433,13 @@ pub(super) fn verify_late_full(
     if force {
         b.execute(&full)?;
     }
+    let before_repair = if matches!(variant, LateFullBasis::AutoExpired(_)) {
+        snapshot_ids(&storage.load(context, rest)?)?
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    } else {
+        BTreeSet::new()
+    };
     let after_offset = actor_b.offset()?;
     let plan = mv_text_lines(&b.execute(format!("EXPLAIN {refresh}"))?)?;
     let write = if force { "Complete" } else { "None" };
@@ -1516,7 +1523,13 @@ pub(super) fn verify_late_full(
             &current,
             &after_trace.catalog,
         )?;
-        ensure!(removed.contains(&late.s));
+        let remaining = snapshot_ids(&current)?.into_iter().collect::<BTreeSet<_>>();
+        ensure!(
+            removed == before_repair
+                && removed.contains(&late.s)
+                && removed.is_disjoint(&remaining),
+            "repair expired {removed:?}, previous S history {before_repair:?}, retained {remaining:?}"
+        );
     }
     let done = actor_b.offset()?;
     require_no_change_refresh(context, b, &refresh)?;

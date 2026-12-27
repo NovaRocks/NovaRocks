@@ -24,7 +24,9 @@ pub(super) fn run(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) 
     lake.with_peer(
         c,
         PEER,
-        3,
+        // The repair sees two complete S replacements (four old snapshots).
+        // Use the default batch so it reaches the late publication as well.
+        200,
         |_, _| Ok(()),
         |c, b, peer, other| {
             for sql in [&mut *a, &mut *b] {
