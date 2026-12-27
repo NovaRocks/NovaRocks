@@ -1,0 +1,57 @@
+-- query 1
+-- types	integer	varchar(2)
+id	status
+1	ok
+
+-- query 2
+-- types	integer
+c
+3
+
+-- query 3
+-- types	integer	integer
+Keep	_col1
+2	3
+
+-- query 4
+-- types	integer	integer
+b	b
+2	3
+
+-- query 5
+-- types	integer	integer
+x	y
+2	3
+
+-- query 8
+-- types	integer
+a
+
+-- query 9
+-- types	row(tag varchar(3), n integer)
+r
+["ok",4]
+
+-- query 26
+-- types	integer	bigint
+b	n
+0	4100
+1	4100
+2	4100
+
+-- query 27
+-- types	integer	bigint
+b	n
+0	4100
+1	4100
+2	4100
+
+-- query 28
+-- types	integer	bigint
+id	n
+11	4100
+
+-- query 29
+-- types	bigint
+n
+0
