@@ -162,7 +162,7 @@ async fn invisible_use_keeps_the_original_catalog_and_schema() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exclude_columns_checks_retained_columns_even_under_count() {
+async fn exclude_columns_checks_retained_columns_even_under_constant_projection() {
     let (policy, _) = policy();
     let host = control(policy.clone());
     crate::server::with_statement_service_and_control(
@@ -193,7 +193,9 @@ async fn exclude_columns_checks_retained_columns_even_under_count() {
             });
             run("CREATE VIEW safe_result AS SELECT * FROM TABLE(exclude_columns(TABLE(src), DESCRIPTOR(secret)))").await.unwrap();
             for sql in [
-                "CREATE VIEW rejected AS SELECT count(*) AS n FROM TABLE(exclude_columns(TABLE(src) t(a,b), DESCRIPTOR(b)))",
+                // This service installs only identity. A constant projection also
+                // consumes no columns from the required table-function output.
+                "CREATE VIEW rejected AS SELECT 1 AS n FROM TABLE(exclude_columns(TABLE(src) t(a,b), DESCRIPTOR(b)))",
                 "CREATE VIEW rejected AS SELECT * FROM TABLE(exclude_columns(TABLE(SELECT secret, visible FROM src), DESCRIPTOR(secret)))",
             ] {
                 let error = run(sql).await.unwrap_err();
