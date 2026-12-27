@@ -22,7 +22,7 @@ fn surviving_file_has_one_row_owner_and_exact_range_tiling() {
     let before = endpoint_file("kept", vec![]);
     let mut after = endpoint_file("kept", vec![equality_delete_of("new", 13)]);
     after.split_offsets = vec![4, 18, 32, 46, 60, 74, 88];
-    let mut source = window_source(vec![before], vec![after]).unwrap();
+    let mut source = window_source(vec![before], vec![after], None).unwrap();
     let mut ranges = Vec::new();
     for (i, count) in [2, 2, 2, 1].into_iter().enumerate() {
         let batch = source
@@ -60,7 +60,7 @@ fn surviving_file_has_one_row_owner_and_exact_range_tiling() {
 
 #[test]
 fn closing_one_window_does_not_advance_a_second_cursor() {
-    let mut first = window_source(vec![], vec![endpoint_file("added", vec![])]).unwrap();
+    let mut first = window_source(vec![], vec![endpoint_file("added", vec![])], None).unwrap();
     let files = first.cursor.as_ref().unwrap().window.clone();
     let mut second = IcebergChangeWindowSplitEnumerator::open(
         files,
