@@ -56,7 +56,7 @@ use novarocks_connector_api::connector as spi;
 use read::adapter::*;
 use spi::read_stack as read;
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::task::{Context, Poll};
 use std::time::SystemTime;

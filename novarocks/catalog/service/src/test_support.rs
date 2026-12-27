@@ -175,4 +175,5 @@ impl crate::CatalogApplicationPort for ObservedCatalogAdmission {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod schema;

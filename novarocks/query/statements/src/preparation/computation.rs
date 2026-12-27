@@ -22,10 +22,7 @@ use super::credentials::{AttemptCredentialStorage, AttemptTerminalCredentialReso
 use super::manifest_projection::StatementExecutionProjection;
 use super::reservation::{QueryAttemptReservation, RoundCredentialLeaseSource};
 use super::{ExecutionFinishBoundary, FrozenExecutionDescription};
-use crate::api::{
-    InternalComputationConsumer, QueryExecutionError, QueryExecutionFuture,
-    ReservedExecutionIdentity,
-};
+use crate::api::{InternalComputationConsumer, QueryExecutionFuture, ReservedExecutionIdentity};
 use crate::attempt_handoff::resources::AttemptHandoffOfferPort;
 use crate::cancellation::deadlines::StatementContext;
 use novarocks_connector_api::connector::ConnectorRequestContext;
@@ -361,7 +358,7 @@ impl PreparedLogicalComputation {
         self,
         attempts: impl crate::api::AttemptPreparationPort,
         capacity: &crate::admitted_query_context::QueryResultCapacityBinding,
-    ) -> Result<crate::api::QueryExecutionRequest, QueryExecutionError> {
+    ) -> Result<crate::api::QueryExecutionRequest, crate::api::QueryExecutionError> {
         Ok(
             crate::api::QueryExecutionRequest::bind(self.description, attempts)
                 .with_result_capacity(capacity.clone())?

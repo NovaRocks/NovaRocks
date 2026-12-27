@@ -27,7 +27,6 @@
 use novarocks_coordination::split::{ScanNodeKey, assignment_targets};
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
