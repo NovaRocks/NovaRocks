@@ -854,6 +854,269 @@ fn statistics_change_required_members_not_logical_event_identity() {
     assert_eq!(pruned.cost().field_comparisons, 1);
 }
 
+fn assert_window_view(original: &LoadView, projected: &LoadView) {
+    assert!(Arc::ptr_eq(
+        original.logical().domain(),
+        projected.logical().domain()
+    ));
+    assert_eq!(
+        original.logical().lookup_cost(),
+        projected.logical().lookup_cost()
+    );
+    assert_eq!(
+        original.logical().member_count(),
+        projected.logical().member_count()
+    );
+    assert!(original.logical().same_applications(projected.logical()));
+    assert_eq!(original.decision(), projected.decision());
+    assert_eq!(original.cost(), projected.cost());
+    assert_eq!(
+        original.expanded_descriptor_bytes(17),
+        projected.expanded_descriptor_bytes(17)
+    );
+    assert!(
+        original
+            .members()
+            .map(|m| m.application())
+            .eq(projected.members().map(|m| m.application()))
+    );
+    assert!(projected.logical().data().metrics.fields().is_empty());
+    assert!(
+        projected
+            .logical()
+            .members()
+            .all(|m| m.metrics().fields().is_empty())
+    );
+}
+
+fn freeze_views<'a>(views: impl IntoIterator<Item = &'a mut LoadView>) -> usize {
+    project_window_deletes(views, || Ok::<_, ()>(())).unwrap()
+}
+
+#[test]
+fn window_trims_each_bucket_to_the_earliest_changed_file_suffix() {
+    fn positions(view: &LoadView) -> &BucketView {
+        let PositionSource::Files(files) = view.logical().position() else {
+            panic!("partition position deletes");
+        };
+        &files[0]
+    }
+    let measure = |prefix: i64| {
+        let metrics = |lower| {
+            FileMetrics::new(BTreeMap::from([(
+                1,
+                long_metrics(lower, lower + 1, Some(0)),
+            )]))
+        };
+        let mut facts = Vec::new();
+        for sequence in 1..=prefix + 4 {
+            let n = sequence - prefix;
+            facts.push(with_metrics(
+                &equality(&format!("e{n}"), sequence, 0, None),
+                metrics(if n == 3 { 8 } else { 1 }),
+            ));
+            facts.push(fact(
+                &format!("p{n}"),
+                sequence,
+                partition(0, None),
+                DeleteKind::Position { exact_target: None },
+            ));
+        }
+        let candidates = index(facts);
+        // These deletes are still needed by an unchanged file, which does
+        // not contribute a view to the frozen difference.
+        let unchanged = candidates.for_data(&data("unchanged", 0, 0, None)).unwrap();
+        assert_eq!(unchanged.member_count(), 2 * (prefix as usize + 4));
+        let load = |path, sequence| {
+            let mut file = data(path, sequence, 0, None);
+            file.metrics = metrics(8);
+            candidates
+                .for_data(&file)
+                .unwrap()
+                .load_view(StatisticsPolicy::MetadataBudget {
+                    max_candidate_members: 10,
+                    max_field_comparisons: 10,
+                })
+        };
+        // Visit the shorter suffix first. Position membership is inclusive
+        // at the data sequence, whereas equality membership is strict.
+        let late = load("late", prefix + 3);
+        let early = load("early", prefix + 1);
+        let mut a = late.clone();
+        let mut b = early.clone();
+        let bytes = freeze_views([&mut a, &mut b]);
+        assert_window_view(&late, &a);
+        assert_window_view(&early, &b);
+        for (short, long, count) in [
+            (&a.logical().equality()[0], &b.logical().equality()[0], 3),
+            (positions(&a), positions(&b), 4),
+        ] {
+            assert!(Arc::ptr_eq(short.bucket(), long.bucket()));
+            assert_eq!((short.start(), long.start()), (2, 0));
+            assert_eq!(long.bucket().members().len(), count);
+        }
+        assert_eq!(
+            b.members()
+                .map(|fact| fact.address().path())
+                .collect::<Vec<_>>(),
+            ["p1", "p2", "p3", "p4", "e3"]
+        );
+        bytes
+    };
+    assert_eq!(measure(0), measure(128));
+}
+
+#[test]
+fn window_shares_frozen_suffixes_and_drops_wide_originals() {
+    let measure = |width: i32| {
+        let metrics = |lower| {
+            FileMetrics::new(
+                (1..=width)
+                    .map(|id| (id, long_metrics(lower, lower + 1, Some(0))))
+                    .collect(),
+            )
+        };
+        let index = index(
+            (1..=6)
+                .map(|seq| {
+                    with_metrics(
+                        &equality(&format!("e{seq}"), seq, 0, None),
+                        metrics(if seq % 2 == 0 { 8 } else { 1 }),
+                    )
+                })
+                .collect(),
+        );
+        let load = |path, sequence| {
+            let mut file = data(path, sequence, 0, None);
+            file.metrics = metrics(8);
+            index
+                .for_data(&file)
+                .unwrap()
+                .load_view(StatisticsPolicy::MetadataBudget {
+                    max_candidate_members: 6,
+                    max_field_comparisons: 6,
+                })
+        };
+        let first = load("first", 0);
+        let second = load("second", 3);
+        let original_bucket = Arc::downgrade(first.logical().equality()[0].bucket());
+        let original_delete = Arc::downgrade(first.logical().members().next().unwrap());
+        let first_bytes = freeze_views([&mut first.clone()]);
+        let mut a = first.clone();
+        let mut duplicate = first.clone();
+        let mut b = second.clone();
+        let bytes = freeze_views([&mut a, &mut duplicate, &mut b]);
+        assert!(std::ptr::eq(a.logical(), duplicate.logical()));
+        assert_window_view(&first, &a);
+        assert_window_view(&second, &b);
+        assert_eq!((a.member_count(), b.member_count()), (3, 2));
+        assert_eq!(b.logical().equality()[0].start(), 3);
+        assert!(Arc::ptr_eq(
+            a.logical().equality()[0].bucket(),
+            b.logical().equality()[0].bucket()
+        ));
+        assert_eq!(
+            bytes - first_bytes,
+            size_of::<DeleteSet>()
+                + size_of::<DataFileFact>()
+                + size_of::<BucketView>()
+                + "second".len()
+                + second.cost().retained_exclusion_bytes
+        );
+        drop((first, second, index));
+        assert!(original_bucket.upgrade().is_none());
+        assert!(original_delete.upgrade().is_none());
+        assert_eq!(
+            b.members().map(|m| m.address().path()).collect::<Vec<_>>(),
+            ["e4", "e6"]
+        );
+        bytes
+    };
+    assert_eq!(measure(1), measure(256));
+}
+
+#[test]
+fn window_storage_follows_the_last_projected_view_clone() {
+    struct Backing;
+    impl novarocks_connector_api::connector::ConnectorMetadataBacking for Backing {
+        fn try_grow(
+            &mut self,
+            _: u64,
+        ) -> std::result::Result<(), novarocks_connector_types::ConnectorError> {
+            panic!("the frozen window cannot grow")
+        }
+        fn release_destroyed(&mut self, _: u64) {
+            panic!("the frozen window is released as a whole")
+        }
+    }
+
+    let mut original = index(vec![equality("e", 3, 0, None)])
+        .for_data(&data("d", 1, 0, None))
+        .unwrap()
+        .load_view(StatisticsPolicy::Disabled);
+    let prior = Arc::new(Backing);
+    let prior_lifetime = Arc::downgrade(&prior);
+    original.retain_window_storage(prior);
+    let mut projected = original.clone();
+    freeze_views([&mut projected]);
+    drop(original);
+    assert!(prior_lifetime.upgrade().is_none());
+
+    let receipt = Arc::new(Backing);
+    let lifetime = Arc::downgrade(&receipt);
+    projected.retain_window_storage(receipt);
+    let split = projected.clone();
+    drop(projected);
+    assert!(lifetime.upgrade().is_some());
+    drop(split);
+    assert!(lifetime.upgrade().is_none());
+}
+
+#[test]
+fn window_keeps_position_and_vector_applications_under_their_original_domains() {
+    let metrics = FileMetrics::new(BTreeMap::from([(1, long_metrics(1, 2, Some(0)))]));
+    let position = fact(
+        "p",
+        3,
+        partition(1, Some(1)),
+        DeleteKind::Position {
+            exact_target: Some(Arc::from("d")),
+        },
+    );
+    let mut originals = Vec::new();
+    for (snapshot, delete) in [(20, position), (21, dv("v", "d", 3))] {
+        let index = DeleteCandidateIndex::try_new(
+            domain(snapshot),
+            DeleteObservation::from_normalized_recall([with_metrics(&delete, metrics.clone())])
+                .unwrap(),
+        )
+        .unwrap();
+        let original = index
+            .for_data(&data("d", 3, 1, Some(1)))
+            .unwrap()
+            .load_view(StatisticsPolicy::Disabled);
+        originals.push(original);
+    }
+    let mut projected = originals.clone();
+    freeze_views(&mut projected);
+    for (original, view) in originals.iter().zip(&projected) {
+        assert_window_view(original, view);
+    }
+    assert!(matches!(
+        projected[0].logical().position(),
+        PositionSource::Files(_)
+    ));
+    assert!(matches!(
+        projected[1].logical().position(),
+        PositionSource::OneDv(_)
+    ));
+    assert!(
+        !projected[0]
+            .logical()
+            .same_applications(projected[1].logical())
+    );
+}
+
 #[test]
 fn statistics_policy_decides_from_metadata_before_member_iteration() {
     let facts = (0..100)
@@ -968,12 +1231,13 @@ fn exact_set_identity_survives_hash_collisions_and_separates_applications() {
     let b = index(vec![equality("b", 1, 0, None)])
         .for_data(&data)
         .unwrap();
-    assert!(a.same_addresses_with_hasher(
-        &same_address,
-        BuildHasherDefault::<CollisionHasher>::default()
-    ));
-    assert!(!a.same_addresses_with_hasher(&b, BuildHasherDefault::<CollisionHasher>::default()));
-    assert!(!a.same_applications(&same_address));
+    let collision = BuildHasherDefault::<CollisionHasher>::default;
+    assert_eq!(
+        a.members().next().unwrap().address(),
+        same_address.members().next().unwrap().address()
+    );
+    assert!(!a.same_applications_with_hasher(&same_address, collision()));
+    assert!(!a.same_applications_with_hasher(&b, collision()));
 }
 
 #[test]

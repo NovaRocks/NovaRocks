@@ -109,7 +109,7 @@ impl Scenario for Expiration {
         declaration
     }
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
-        let mut fixture = ManagedMvRestFixture::start_aggregate(root, deadline)?;
+        let mut fixture = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
         let batch = if matches!(self.case, Case::Disabled) {
             0
         } else {

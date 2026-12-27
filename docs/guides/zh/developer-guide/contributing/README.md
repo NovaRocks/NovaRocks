@@ -71,7 +71,7 @@ git diff --check
 |---|---|---|
 | [首次查询](../../user-guide/getting-started/README.md)和[扩容](../../user-guide/deployment/README.md) | 临时目录、随机共享秘密，先组合进程，再独立 FE 和一个、三个 BE。核对就绪成员、`SELECT 1` 和 `first-query` | 各次都应返回 Asia 400 和 Europe 200。检查每个 BE 的节点名和进程身份 |
 | [角色预算](../../user-guide/deployment/sizing.md#同机四进程) | 在另一套目录按 `budget` 标记将四段配置分给所有角色、FE 或 BE，先查键的归属，再对各目录运行 `--print-config` | 检查预检是否成功。容量余量和负载下的效果仍要实测 |
-| [迁移前后](../../user-guide/migration/monthly-report.md)与[月报](../../user-guide/sql-statements/monthly-sales.md) | 独立三 BE 就绪后在 NovaRocks 上执行 `report-source`、`report-target`、`report-totals` | 源式期待 `regexp_like` 对计数量词和行尾锚点返回 NOT_SUPPORTED。按六笔订单手算，核对目标明细五行、总表四行的列名、类型、顺序、数值和 NULL。这里没有启动 Trino |
+| [迁移前后](../../user-guide/migration/monthly-report.md)与[月报](../../user-guide/sql-statements/monthly-sales.md) | 独立三 BE 就绪后在 NovaRocks 上执行 `report-source`、`report-target`、`report-totals` | 按六笔订单手算，分别核对源式与目标式的五行明细、总表四行的列名、类型、顺序、数值和 NULL。这里没有启动 Trino |
 
 先确认 [四个进程的端口](../../user-guide/deployment/README.md)空闲，按[文档检查说明](../../../../AGENTS.md#提交前检查)构建并运行。失败时根据文件、行号或角色定位。比如将月报中的 `100.0` 临时改成 `90.0`，Asia 的完成率会从 80 变成 72。查看 `report-totals` 的差异后撤销这一处并重跑。改预期要给出独立演算或同版用例，避免直接抄回实际输出。正常返回和断言失败都会停止子进程并删除临时目录。若外部强制中断，先核实进程命令和目录归属，再按[停止流程](../../user-guide/deployment/README.md)清理。
 

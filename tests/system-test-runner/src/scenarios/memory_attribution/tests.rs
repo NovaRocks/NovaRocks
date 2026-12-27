@@ -20,7 +20,9 @@ use super::*;
 
 #[test]
 fn regexp_requires_the_original_common_checkpoint_before_exit() {
-    use novarocks_observation_markers::{REGEXP_COMPILE_PROGRESS, REGEXP_SEARCH_PROGRESS};
+    use novarocks_observation_markers::{
+        REGEXP_BACKTRACK_PROGRESS, REGEXP_COMPILE_PROGRESS, REGEXP_SEARCH_PROGRESS,
+    };
     for (phase, callback, wrong_phase) in [
         (
             RegexpPhase::Compile,
@@ -31,6 +33,11 @@ fn regexp_requires_the_original_common_checkpoint_before_exit() {
             RegexpPhase::Search,
             REGEXP_SEARCH_PROGRESS,
             REGEXP_COMPILE_FLUSH_REFUSED,
+        ),
+        (
+            RegexpPhase::Backtrack,
+            REGEXP_BACKTRACK_PROGRESS,
+            REGEXP_SEARCH_FLUSH_REFUSED,
         ),
     ] {
         let (before, refused, stopped) = regexp_markers(phase);

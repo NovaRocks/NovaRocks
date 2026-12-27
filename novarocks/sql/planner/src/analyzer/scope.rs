@@ -462,7 +462,7 @@ impl AnalyzerScope {
         name: &str,
         span: Span,
     ) -> Result<(ColumnId, FunctionValueType), AnalyzeError> {
-        self.check_table_changes_name_collision(qualifier, name, span)?;
+        self.check_table_function_name_collision(qualifier, name, span)?;
         let resolved = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
@@ -470,10 +470,10 @@ impl AnalyzerScope {
         Ok(resolved)
     }
 
-    /// A table_changes relation permits same-name result occurrences. Bind the
+    /// A table function can return same-name result occurrences. Bind the
     /// occurrences for star and aliases, and reject singular references to a
     /// name that still denotes two columns.
-    pub(super) fn mark_table_changes_name_collisions(&self) {
+    pub(super) fn mark_table_function_name_collisions(&self) {
         let mut first = HashMap::new();
         let mut collisions = Vec::new();
         for (_, _, id, _, name) in &self.ordered {
@@ -485,17 +485,17 @@ impl AnalyzerScope {
         }
         self.factory
             .borrow_mut()
-            .mark_ambiguous_table_changes_columns(collisions);
+            .mark_ambiguous_table_function_columns(collisions);
     }
 
-    pub(super) fn check_table_changes_name_collision(
+    pub(super) fn check_table_function_name_collision(
         &self,
         qualifier: Option<&str>,
         name: &str,
         span: Span,
     ) -> Result<(), AnalyzeError> {
         let factory = self.factory.borrow();
-        let marked = factory.ambiguous_table_changes_columns();
+        let marked = factory.ambiguous_table_function_columns();
         if marked.is_empty() {
             return Ok(());
         }
@@ -514,9 +514,7 @@ impl AnalyzerScope {
                     .is_some_and(|field| field.to_lowercase() == name_lower))
             .then_some(*id)
         });
-        if let Some(first) = matches.next()
-            && matches.any(|id| id != first)
-        {
+        if matches.nth(1).is_some() {
             return Err(AnalyzeError::ambiguous_name(
                 format!("Column '{name}' is ambiguous"),
                 span,

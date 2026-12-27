@@ -53,6 +53,7 @@ pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,
 };
+pub(crate) use plugins::prepare_role_plugins;
 pub(crate) use report::LauncherOverride;
 pub use report::{
     ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact,
@@ -69,3 +70,14 @@ pub(crate) use role_directory::{
     DEFAULT_COORDINATOR_HINT, RoleDirectory, RoleObservation, RoleValue, cli_source,
     process_data_dir,
 };
+
+/// Exercise the production byte parser and deployment checks in cross-crate tests.
+#[cfg(novarocks_dev_controls)]
+pub fn resource_group_manager_for_test(
+    bytes: &[u8],
+) -> Result<
+    std::sync::Arc<dyn novarocks_query_admission::ConfigurationManager>,
+    novarocks_file_resource_groups::ContentError,
+> {
+    resource_groups::prepare(bytes).map_err(|(_, error)| error)
+}

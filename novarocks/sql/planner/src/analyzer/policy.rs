@@ -465,7 +465,7 @@ impl AnalyzerContext<'_> {
         let (checked, _) =
             self.protect_input(source, fields, site, input, &target.relation.table)?;
         // An outer project drops the private assertion outputs, never the check.
-        Ok(project_query(checked, output))
+        Ok(super::project_query(checked, output))
     }
 
     fn insert_assertion(&self, condition: TypedExpr) -> Result<TypedExpr, AnalyzeError> {
@@ -508,7 +508,7 @@ impl AnalyzerContext<'_> {
         scope: &AnalyzerScope,
         pending: Vec<DeferredPolicy<'_>>,
     ) -> Result<Relation, AnalyzeError> {
-        let mut query = project_query(from, fields.iter().map(|(f, _)| f.clone()).collect());
+        let mut query = super::project_query(from, fields.iter().map(|(f, _)| f.clone()).collect());
         let QueryBody::Select(select) = &mut query.body else {
             unreachable!("project")
         };
@@ -535,43 +535,6 @@ impl AnalyzerContext<'_> {
             query: ast::AstBox::new(query),
             alias: "__checked".into(),
         })
-    }
-}
-
-fn project_query(from: Relation, output_columns: Vec<AnalyzedOutputField>) -> ResolvedQuery {
-    let projection = output_columns
-        .iter()
-        .map(|field| AnalyzedProjectItem {
-            expr: TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: field.column_id,
-                    qualifier: None,
-                    column: field.name.clone(),
-                },
-                value_type: field.value_type.clone(),
-            },
-            output_name: field.name.clone(),
-            output_column_id: field.column_id,
-        })
-        .collect();
-    ResolvedQuery {
-        body: QueryBody::Select(ResolvedSelect {
-            from: Some(from),
-            filter: None,
-            group_by: vec![],
-            having: None,
-            projection,
-            has_aggregation: false,
-            distinct: false,
-            repeat: None,
-            apply_specs: Vec::new().into(),
-            predicate_apply_specs: Vec::new().into(),
-        }),
-        order_by: vec![],
-        limit: None,
-        offset: None,
-        output_columns,
-        local_cte_ids: vec![],
     }
 }
 

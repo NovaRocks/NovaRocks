@@ -21,6 +21,7 @@
 mod catalogue_retention;
 mod owned_plan_movement;
 mod package_semantics;
+mod statistics_demand;
 mod system_keys;
 mod view_completion;
 
@@ -58,7 +59,7 @@ use crate::compiler::{
     SqlCompileProgress, SqlCompileProgressError, SqlFactBatch, StatisticsFact,
 };
 use crate::planner::table::{
-    ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector,
+    ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
 };
 use crate::planning::dml::DmlStatisticsEvidence;
 
@@ -139,7 +140,7 @@ fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode 
         stats: PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: 0.0,
-            output_size_bytes: 0.0,
+            output_size_bytes: Some(0.0),
             rows_known: true,
             row_count_confidence: PlannerConfidence::Fallback,
             column_statistics: Default::default(),
@@ -1311,7 +1312,7 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
 }
 
 #[test]
-fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
+fn materialized_view_enabled_external_read_completes_in_three_exact_rounds() {
     let seed = request_with_mv(
         installed![Identity],
         "select order_key from orders",
@@ -1329,7 +1330,7 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
         SqlNeedBatch::MaterializedViews(needs) if needs.len() == 1 => needs[0].clone(),
         other => panic!("expected one MV need, got {other:?}"),
     };
-    let statistics = incomplete(
+    let connector = incomplete(
         SqlCompiler::finish(
             mv,
             SqlFactBatch::MaterializedViews(Box::from([MaterializedViewFact::missing(
@@ -1341,13 +1342,12 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
         )
         .expect("MV round"),
     );
-    let connector = incomplete(answer_statistics(statistics));
     let completed = answer_connector(connector);
     assert!(matches!(completed, SqlCompileProgress::Complete(_)));
 }
 
 #[test]
-fn materialized_view_disabled_external_read_completes_in_three_exact_rounds() {
+fn materialized_view_disabled_external_read_completes_in_two_exact_rounds() {
     let seed = request(
         installed![Identity],
         "select order_key from orders",
@@ -1359,8 +1359,7 @@ fn materialized_view_disabled_external_read_completes_in_three_exact_rounds() {
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
-    let connector = incomplete(answer_statistics(statistics));
+    let connector = incomplete(answer_catalog(catalog));
 
     let completed = answer_connector(connector);
 
@@ -1447,8 +1446,7 @@ fn finalized_connector_reads_reject_one_occurrence_across_distinct_bindings() {
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
-    let connector = incomplete(answer_statistics(statistics));
+    let connector = incomplete(answer_catalog(catalog));
     let original = match connector.needs() {
         SqlNeedBatch::ConnectorReads(needs) => needs[0].clone(),
         other => panic!("expected connector needs, got {other:?}"),
@@ -1545,12 +1543,25 @@ fn answer_frozen_statistics(
     compilation: SqlCompilation,
     frozen: DmlStatisticsEvidence,
 ) -> SqlCompileProgress {
-    use novarocks_connector_types::{
-        StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
-    };
     let needs = match compilation.needs() {
         SqlNeedBatch::Statistics(needs) => needs.to_vec(),
         other => panic!("expected statistics needs, got {other:?}"),
+    };
+    let facts = needs
+        .iter()
+        .map(|need| frozen_statistics_fact(need, frozen.clone()))
+        .collect::<Vec<_>>();
+    SqlCompiler::finish(
+        compilation,
+        SqlFactBatch::Statistics(facts.into_boxed_slice()),
+        &SqlCompileControl::unbounded(),
+    )
+    .expect("statistics round")
+}
+
+fn frozen_statistics_fact(need: &StatisticsNeed, frozen: DmlStatisticsEvidence) -> StatisticsFact {
+    use novarocks_connector_types::{
+        StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
     };
     let DmlStatisticsEvidence::Available {
         binding,
@@ -1561,53 +1572,42 @@ fn answer_frozen_statistics(
     else {
         unreachable!()
     };
-    let facts = needs
+    assert_eq!(need.binding(), binding);
+    // Answer exactly the requested metrics; unavailable column metrics
+    // remain missing instead of borrowing defaults from another query.
+    let metrics = need
+        .metrics()
         .iter()
-        .map(|need| {
-            assert_eq!(need.binding(), binding);
-            // Answer exactly the requested metrics; unavailable column metrics
-            // remain missing instead of borrowing defaults from another query.
-            let metrics = need
-                .metrics()
-                .iter()
-                .map(|metric| {
-                    (
-                        metric.clone(),
-                        evidence.metrics().get(metric).cloned().unwrap_or_else(|| {
-                            StatisticsMetricState::Missing(StatisticsMissing {
-                                kind: StatisticsMissingKind::NotCollected,
-                                message: "not part of the frozen fixture".into(),
-                            })
-                        }),
-                    )
-                })
-                .collect();
-            let answer = novarocks_connector_types::StatisticsEvidence::try_new(
-                evidence.data_version().clone(),
-                evidence.evidence_revision().clone(),
-                evidence.row_coverage(),
-                metrics,
+        .map(|metric| {
+            (
+                metric.clone(),
+                evidence.metrics().get(metric).cloned().unwrap_or_else(|| {
+                    StatisticsMetricState::Missing(StatisticsMissing {
+                        kind: StatisticsMissingKind::NotCollected,
+                        message: "not part of the frozen fixture".into(),
+                    })
+                }),
             )
-            .expect("complete requested metrics");
-            StatisticsFact::try_new(
-                need,
-                need.metrics().to_vec(),
-                DmlStatisticsEvidence::Available {
-                    binding,
-                    label: label.clone(),
-                    columns: columns.clone(),
-                    evidence: answer,
-                },
-            )
-            .expect("statistics fact")
         })
-        .collect::<Vec<_>>();
-    SqlCompiler::finish(
-        compilation,
-        SqlFactBatch::Statistics(facts.into_boxed_slice()),
-        &SqlCompileControl::unbounded(),
+        .collect();
+    let answer = novarocks_connector_types::StatisticsEvidence::try_new(
+        evidence.data_version().clone(),
+        evidence.evidence_revision().clone(),
+        evidence.row_coverage(),
+        metrics,
     )
-    .expect("statistics round")
+    .expect("complete requested metrics");
+    StatisticsFact::try_new(
+        need,
+        need.metrics().to_vec(),
+        DmlStatisticsEvidence::Available {
+            binding,
+            label,
+            columns,
+            evidence: answer,
+        },
+    )
+    .expect("statistics fact")
 }
 
 pub(super) fn complete_with_exact_statistics(
@@ -1625,8 +1625,12 @@ pub(super) fn complete_with_exact_statistics(
         )
         .expect("catalog need"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
-    let connector = incomplete(answer_exact_statistics(statistics, rows));
+    let step = incomplete(answer_catalog(catalog));
+    let connector = if matches!(step.needs(), SqlNeedBatch::Statistics(_)) {
+        incomplete(answer_exact_statistics(step, rows))
+    } else {
+        step
+    };
     answer_connector(connector)
         .into_complete()
         .expect("completed plan")
@@ -2427,6 +2431,7 @@ fn query_and_explain_read_temporal_bounds_before_optimization() {
         },
     ] {
         let control = SqlCompileControl::unbounded();
+        let ordinary = matches!(intent, SqlCompileIntent::Query);
         let seed = request(
             installed![Identity],
             "SELECT k, d, ts, tz FROM orders",
@@ -2439,6 +2444,10 @@ fn query_and_explain_read_temporal_bounds_before_optimization() {
             resolved_with_columns(need, temporal_columns())
         });
         let stats = incomplete(SqlCompiler::finish(catalog, facts, &control).unwrap());
+        if ordinary {
+            assert!(matches!(stats.needs(), SqlNeedBatch::ConnectorReads(_)));
+            continue;
+        }
         let SqlNeedBatch::Statistics(needs) = stats.needs() else {
             panic!("Expected table statistics")
         };
@@ -2467,9 +2476,11 @@ fn select_and_explain_estimate_scans_from_the_supplied_row_count() {
         let bytes = rows * 9;
         let expected =
             format!("{{rows: {rows} ({bytes}B), cpu: {bytes}, memory: 0B, network: 0B}}");
-        for plan in [query.plan(), explain.plan()] {
-            assert_eq!(scan_estimates(plan), [expected.as_str()]);
-        }
+        assert_eq!(
+            scan_estimates(query.plan()),
+            ["{rows: ? (?), cpu: ?, memory: 0B, network: 0B}"]
+        );
+        assert_eq!(scan_estimates(explain.plan()), [expected.as_str()]);
     }
 }
 
@@ -2506,7 +2517,10 @@ fn a_missing_row_count_is_never_fabricated() {
             request(
                 installed![Identity],
                 "select order_key from orders",
-                SqlCompileIntent::Query,
+                SqlCompileIntent::Explain {
+                    level: crate::explain::ExplainLevel::Verbose,
+                    analyze: false,
+                },
             )
             .try_into_completion()
             .expect("seed"),
@@ -2726,8 +2740,7 @@ fn same_value_view_fields_survive_access_and_physical_completion() {
         ["order_key".to_owned()].into()
     );
     let allowed = SqlFactBatch::RelationAccess(*id);
-    let stats = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
-    let reads = incomplete(answer_statistics(stats));
+    let reads = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
     let SqlNeedBatch::ConnectorReads(needs) = reads.needs() else {
         panic!("connector reads")
     };

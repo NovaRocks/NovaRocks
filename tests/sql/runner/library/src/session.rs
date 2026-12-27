@@ -2299,7 +2299,7 @@ mod session_tests {
                 },
             )),
             publication_catalog_control: None,
-            private_mv_rest_uri: None,
+            private_mv_rest: None,
             publication_service_control: None,
             results: None,
         };
@@ -3963,7 +3963,8 @@ mod session_tests {
                 Some("-- query 1\n-- types\tbigint\nv\n7\n"),
                 (Box::new(BoundaryServer), |ctx| {
                     ctx.suite_name = "mv-storage".into();
-                    ctx.private_mv_rest_uri = Some(rest_uri);
+                    ctx.private_mv_rest =
+                        Some((rest_uri, crate::config::FixtureStorageKind::Minio));
                     ctx.publication_catalog_control = control;
                 }),
             );

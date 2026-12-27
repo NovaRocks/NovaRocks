@@ -17,6 +17,8 @@
 
 //! Thompson graph construction with observed, host-owned storage and patching.
 
+pub(super) mod joni;
+
 #[cfg(test)]
 use super::parse::parse;
 use super::parse::{ClassTerm, Node, Parsed, PatternRejection, parse_with_width};

@@ -2713,7 +2713,7 @@ pub(crate) mod tests {
             host.statement_service()
                 .statement(None)
                 .submit(
-                    novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                    novarocks_query_admission::StatementScheduling::for_default_group(),
                     None
                 )
                 .is_err()
@@ -2758,7 +2758,7 @@ pub(crate) mod tests {
                 host.statement_service()
                     .statement(None)
                     .submit(
-                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                        novarocks_query_admission::StatementScheduling::for_default_group(),
                         None
                     )
                     .is_err()

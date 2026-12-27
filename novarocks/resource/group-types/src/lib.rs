@@ -76,3 +76,40 @@ impl QueryPriority {
         origin: PriorityOrigin::Default,
     };
 }
+
+/// Immutable actual name. Parent contexts share the allocation but expose only their prefix.
+#[derive(Clone)]
+pub struct ResourceGroupPath {
+    segments: std::sync::Arc<[String]>,
+    depth: usize,
+}
+
+impl ResourceGroupPath {
+    pub fn new(segments: std::sync::Arc<[String]>, depth: usize) -> Self {
+        assert!(depth > 0 && depth <= segments.len());
+        Self { segments, depth }
+    }
+
+    pub fn segments(&self) -> &[String] {
+        &self.segments[..self.depth]
+    }
+
+    pub fn is_parent_of(&self, child: &Self) -> bool {
+        self.depth + 1 == child.depth && std::sync::Arc::ptr_eq(&self.segments, &child.segments)
+    }
+}
+
+impl PartialEq for ResourceGroupPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.segments() == other.segments()
+    }
+}
+impl Eq for ResourceGroupPath {}
+
+impl std::fmt::Debug for ResourceGroupPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResourceGroupPath")
+            .field("depth", &self.depth)
+            .finish_non_exhaustive()
+    }
+}

@@ -892,6 +892,16 @@ impl<'a> super::AnalyzerContext<'a> {
             self.check_control()?;
             scope.add_field(Some(&alias_name), col);
         }
+        // A CTE consume owns new IDs. Recheck visible names after aliases
+        // so star retains occurrences but a single reference stays ambiguous.
+        if producer_column_ids.iter().any(|id| {
+            self.factory
+                .borrow()
+                .ambiguous_table_function_columns()
+                .contains(id)
+        }) {
+            scope.mark_table_function_name_collisions();
+        }
         Ok((
             Relation::CTEConsume {
                 cte_id: entry_id,
@@ -1208,7 +1218,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.control,
             )?;
             scope.apply_column_aliases(&column_aliases, alias_span)?;
-            scope.mark_table_changes_name_collisions();
+            scope.mark_table_function_name_collisions();
             self.factory.borrow_mut().access.bind_ordinary_table();
             return Ok((
                 Relation::Scan(ScanRelation {
@@ -1221,6 +1231,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 }),
                 scope,
             ));
+        }
+        if let Some(entry) = super::table_expansion::Expansion::lookup(&invocation.name)? {
+            return self.expand_table_function(entry, invocation, alias);
         }
         if !invocation.copartitioning.is_empty() {
             return Err(AnalyzeError::unsupported_expression(

@@ -134,7 +134,7 @@ impl Checks {
             let mut facts = scenario.bind_run_inputs(&mut |name| self.inspect(name))?;
             self.programs(&declaration, &mut facts)?;
             let fixture = match declaration.fixture {
-                ScenarioFixture::PrivateAggregateRest if OssConfig::selected()? => {
+                fixture if fixture.uses_selected_object_store() && OssConfig::selected()? => {
                     self.input = "private OSS catalog".into();
                     OssConfig::check_inputs()?;
                     facts["storage"] = json!("aliyun-oss");
@@ -307,11 +307,11 @@ fn executable(path: &Path) -> bool {
 fn private_profile(fixture: ScenarioFixture) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
-        PrivateRest | PrivateAggregateRest => Some(PrivateRestInputs::Compose),
+        PrivateRest | PrivateMvRest | PrivateAggregateRest => Some(PrivateRestInputs::Compose),
         PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
-        PrivateLocalWarehouseRest | PublishedDatasetWithPrivateLocalWarehouseRest => {
-            Some(PrivateRestInputs::Local)
-        }
+        PrivateWarehouseRest
+        | PrivateLocalWarehouseRest
+        | PublishedDatasetWithPrivateLocalWarehouseRest => Some(PrivateRestInputs::Local),
         PrivateLocalMvRest => Some(PrivateRestInputs::LocalMv),
         PublicationRest => Some(PrivateRestInputs::Publication),
         _ => Option::None,

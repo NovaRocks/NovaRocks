@@ -119,37 +119,87 @@ pub(crate) fn same_immutable_data_facts(a: &IcebergReadFile, b: &IcebergReadFile
 pub(crate) fn delete_closure_changed(from: &IcebergReadFile, to: &IcebergReadFile) -> bool {
     let before = from.logical_delete_set();
     let after = to.logical_delete_set();
-    !before.same_addresses(after) || !before.same_applications(after)
+    !before.same_applications(after)
 }
 
-fn index_endpoint_files<'a>(
-    files: &'a [IcebergReadFile],
-    context: &ConnectorRequestContext,
-) -> Result<BTreeMap<&'a str, &'a IcebergReadFile>, ConnectorError> {
-    let mut indexed = BTreeMap::new();
-    for file in files {
-        check_active(context)?;
-        if indexed.insert(file.path.as_str(), file).is_some() {
-            return Err(corrupt(format!(
-                "Iceberg endpoint contains duplicate data file {}",
-                file.path
-            )));
+/// The endpoint pair owns exactly one decision per immutable data file.
+#[derive(Debug)]
+pub(crate) enum FileChange<'a, T> {
+    Added(&'a T),
+    Removed(&'a T),
+    Visibility { from: &'a T, to: &'a T },
+}
+
+pub(crate) fn compare_window_files<'a, T>(
+    from: &'a [T],
+    to: &'a [T],
+    read: impl Fn(&T) -> &IcebergReadFile,
+    check: impl Fn() -> Result<(), ConnectorError>,
+    mut changed: impl FnMut(FileChange<'a, T>) -> Result<(), ConnectorError>,
+) -> Result<(), ConnectorError> {
+    let index = |files: &'a [T]| {
+        let mut indexed = BTreeMap::new();
+        for item in files {
+            check()?;
+            let path = read(item).path.as_str();
+            if indexed.insert(path, item).is_some() {
+                return Err(corrupt(format!(
+                    "Iceberg endpoint contains duplicate data file {path}"
+                )));
+            }
+        }
+        Ok(indexed)
+    };
+    let from = index(from)?;
+    let to = index(to)?;
+    for (&path, &file) in &to {
+        check()?;
+        if let Some(&previous) = from.get(path) {
+            if !same_immutable_data_facts(read(previous), read(file)) {
+                return Err(corrupt(format!(
+                    "Iceberg data file {path} changes immutable facts across endpoints"
+                )));
+            }
+            if delete_closure_changed(read(previous), read(file)) {
+                changed(FileChange::Visibility {
+                    from: previous,
+                    to: file,
+                })?;
+            }
+        } else {
+            changed(FileChange::Added(file))?;
         }
     }
-    Ok(indexed)
+    for (path, file) in from {
+        check()?;
+        if !to.contains_key(path) {
+            changed(FileChange::Removed(file))?;
+        }
+    }
+    Ok(())
 }
 
-/// Compare original endpoints and collect their fixed facts and optional impact
-/// independently. A full impact budget cannot stop the comparison.
+#[cfg(test)]
 pub(crate) fn finish_change_window(
     metadata: &TableMetadata,
     from: &[IcebergReadFile],
     to: &[IcebergReadFile],
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
+    analyze_change_window(metadata, from, to, |file| file, context, |_| Ok(()))
+}
+
+/// Publish file decisions to the same consumer that freezes the window.
+/// Exhausting the optional impact budget never ends the comparison.
+pub(crate) fn analyze_change_window<'a, T>(
+    metadata: &TableMetadata,
+    from: &'a [T],
+    to: &'a [T],
+    read: impl Fn(&T) -> &IcebergReadFile,
+    context: &ConnectorRequestContext,
+    mut collect: impl FnMut(FileChange<'a, T>) -> Result<(), ConnectorError>,
+) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
     check_active(context)?;
-    let from = index_endpoint_files(from, context)?;
-    let to = index_endpoint_files(to, context)?;
     let unpartitioned = metadata
         .partition_specs_iter()
         .all(|spec| spec.is_unpartitioned());
@@ -162,22 +212,27 @@ pub(crate) fn finish_change_window(
         source_data_file_bytes: 0,
     };
 
-    for (path, file) in &to {
-        check_active(context)?;
-        if let Some(previous) = from.get(path) {
-            if !same_immutable_data_facts(previous, file) {
-                return Err(corrupt(format!(
-                    "Iceberg data file {path} changes immutable facts across endpoints"
-                )));
-            }
-            if delete_closure_changed(previous, file) {
-                has_difference = true;
-                negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
-                file_partition(metadata, file)?;
-                let record_count = required_record_count(file)?;
-                let before = dv_cardinality(previous, record_count)?;
-                let after = dv_cardinality(file, record_count)?;
-                let rows = match (before, after) {
+    compare_window_files(
+        from,
+        to,
+        &read,
+        || check_active(context),
+        |change| {
+            has_difference = true;
+            match &change {
+                FileChange::Visibility {
+                    from: previous,
+                    to: file,
+                } => {
+                    let previous = read(previous);
+                    let file = read(file);
+                    let path = &file.path;
+                    negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
+                    file_partition(metadata, file)?;
+                    let record_count = required_record_count(file)?;
+                    let before = dv_cardinality(previous, record_count)?;
+                    let after = dv_cardinality(file, record_count)?;
+                    let rows = match (before, after) {
                     (Some(before), Some(after)) => after.checked_sub(before).ok_or_else(|| {
                         corrupt(format!(
                             "Iceberg deletion vector cardinality decreased for data file {path}"
@@ -185,38 +240,41 @@ pub(crate) fn finish_change_window(
                     })?,
                     _ => record_count,
                 };
-                add_source_volume(&mut volume, file, rows)?;
-                if let Some(builder) = &mut impact {
-                    builder.mark_row_deletes();
+                    add_source_volume(&mut volume, file, rows)?;
+                    if let Some(builder) = &mut impact {
+                        builder.mark_row_deletes();
+                    }
+                }
+
+                FileChange::Added(file) => {
+                    let file = read(file);
+                    let record_count = required_record_count(file)?;
+                    add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
+                    collect_partition(
+                        &mut impact,
+                        metadata,
+                        file,
+                        ConnectorChangeWindowPartitionImpactBuilder::add,
+                    )?;
+                }
+
+                FileChange::Removed(file) => {
+                    let file = read(file);
+                    negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
+                    let record_count = required_record_count(file)?;
+                    add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
+                    collect_partition(
+                        &mut impact,
+                        metadata,
+                        file,
+                        ConnectorChangeWindowPartitionImpactBuilder::remove,
+                    )?;
                 }
             }
-        } else {
-            has_difference = true;
-            let record_count = required_record_count(file)?;
-            add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
-            collect_partition(
-                &mut impact,
-                metadata,
-                file,
-                ConnectorChangeWindowPartitionImpactBuilder::add,
-            )?;
-        }
-    }
-    for (path, file) in &from {
-        check_active(context)?;
-        if !to.contains_key(path) {
-            has_difference = true;
-            negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
-            let record_count = required_record_count(file)?;
-            add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
-            collect_partition(
-                &mut impact,
-                metadata,
-                file,
-                ConnectorChangeWindowPartitionImpactBuilder::remove,
-            )?;
-        }
-    }
+
+            collect(change)
+        },
+    )?;
     if !has_difference {
         return Ok(ConnectorChangeWindowFacts::NetZero(
             ConnectorChangeWindowNetZeroBasis::EqualEndpoints,

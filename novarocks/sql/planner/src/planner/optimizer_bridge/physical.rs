@@ -1042,7 +1042,7 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
         row_layout: node.stats.row_layout.clone(),
         output_row_count: node.stats.output_row_count,
-        output_size_bytes: node.stats.compute_size(),
+        output_size_bytes: node.stats.bytes_known().then(|| node.stats.compute_size()),
         rows_known: node.stats.rows_known(),
         row_count_confidence: planner_confidence(node.stats.row_count_confidence),
         column_statistics: node

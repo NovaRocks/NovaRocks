@@ -1067,7 +1067,7 @@ fn ordered_regexp_predicate_and_split_preserve_sparse_error_ordinals() {
                 Some("tail"),
             ])),
             Arc::new(StringArray::from(vec![
-                "[", "a{2,4}", "a{2,4}", ",", "[", "z", "[",
+                "[", "[", "[", ",{1,2}", "a{2,1}", "(?=z)", "[",
             ])),
         ],
     )

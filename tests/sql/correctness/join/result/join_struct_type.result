@@ -140,31 +140,31 @@ NULL	NULL
 -- query 34
 -- types	row(c0 integer, c1 varchar)	row(c0 integer, c1 varchar)
 s0	s0
+[0,"ab"]	[0,"ab"]
+[3,""]	[3,""]
 NULL	[1,null]
 NULL	[null,null]
 NULL	NULL
-[0,"ab"]	[0,"ab"]
-[3,""]	[3,""]
 
 -- query 35
 -- types	row(c0 integer, c1 varchar)	row(c0 integer, c1 varchar)
 s0	s0
+[0,"ab"]	[0,"ab"]
+[3,""]	[3,""]
 NULL	[1,null]
 NULL	[null,null]
 NULL	NULL
-[0,"ab"]	[0,"ab"]
-[3,""]	[3,""]
 
 -- query 36
 -- types	row(c0 integer, c1 varchar)	row(c0 integer, c1 varchar)
 s0	s0
-NULL	[1,null]
-NULL	[null,null]
-NULL	NULL
 [0,"ab"]	[0,"ab"]
 [1,null]	NULL
 [null,null]	NULL
 [3,""]	[3,""]
+NULL	NULL
+NULL	[1,null]
+NULL	[null,null]
 NULL	NULL
 
 -- query 38

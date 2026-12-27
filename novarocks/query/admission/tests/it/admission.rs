@@ -34,13 +34,16 @@ async fn only_the_original_cut_returns_a_claimed_position() {
     let first = control.statement();
     let history = first.observation();
     let original = first
-        .submit(StatementScheduling::GLOBAL_DEFAULT, Some(count.clone()))
+        .submit(
+            StatementScheduling::for_default_group(),
+            Some(count.clone()),
+        )
         .unwrap()
         .await
         .unwrap();
     let second = control.statement();
     let waiting = second
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     assert!(
         first
@@ -74,11 +77,14 @@ async fn unclaimed_grant_is_retracted_once_without_waiting_for_a_poll() {
     let first = control.statement();
     let count = PositionCount::default();
     let grant = first
-        .submit(StatementScheduling::GLOBAL_DEFAULT, Some(count.clone()))
+        .submit(
+            StatementScheduling::for_default_group(),
+            Some(count.clone()),
+        )
         .unwrap();
     let second = control.statement();
     let next = second
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     assert_eq!(count.get(), 1);
     assert!(!first.record_if_waiting(CancellationReason::ClientDisconnected));
@@ -104,7 +110,7 @@ async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
     use std::time::Duration;
     use tokio::time::Instant;
     let schedule = |value| StatementScheduling {
-        group: ResourceGroup::Global,
+        group: ResourceGroup::Default,
         priority: QueryPriority {
             value,
             origin: PriorityOrigin::Statement,
@@ -128,7 +134,7 @@ async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
         let result = place.submit(schedule(value), None);
         assert!(matches!(result, Err(actual) if actual == error));
         let history = place.observation();
-        assert_eq!(history.group(), ResourceGroup::Global);
+        assert_eq!(history.group().unwrap().segments(), &["global"]);
         assert!(history.queued_at().is_none());
         assert!(history.dequeued_at().is_none());
         assert!(history.granted_at().is_none());
@@ -145,7 +151,7 @@ async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
     let late = control.statement();
     let one = early.submit(schedule(1), None).unwrap();
     let mut two = late.submit(schedule(i32::MAX), None).unwrap();
-    refuse(0, AdmissionError::QueryQueueFull(ResourceGroup::Global));
+    refuse(0, AdmissionError::QueryQueueFull(QueueLimit::Default));
     assert_eq!(control.snapshot().queued_queries, 2);
     assert!(held.settle());
     assert!(early.is_granted());
@@ -160,4 +166,57 @@ async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
     assert!(late.settle());
     assert_eq!(control.snapshot().queued_queries, 0);
     assert_eq!(control.snapshot().admitted_queries, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn observations_freeze_per_read_and_preserve_the_original_cancellation_time() {
+    let control = QueryAdmission::new(
+        AdmissionConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        Waker::wake,
+    )
+    .unwrap();
+    control.open();
+    let first = control.statement();
+    first
+        .submit(StatementScheduling::for_default_group(), None)
+        .unwrap()
+        .await
+        .unwrap();
+    let second = control.statement();
+    let source = second.observation();
+    let before = source.snapshot();
+    let claim = second
+        .submit(StatementScheduling::for_default_group(), None)
+        .unwrap();
+    let queued = source.snapshot();
+    assert_eq!(queued.group().unwrap().segments(), &["global"]);
+    let cut = tokio::time::Instant::now();
+    assert!(
+        second
+            .record_cancel(CancellationReason::Requested, Some(cut))
+            .0
+    );
+    let delay = std::time::Duration::from_millis(20);
+    tokio::time::advance(delay).await;
+    second.withdraw_failed();
+    let removed = source.snapshot();
+    assert!(before.group().is_none());
+    assert!(queued.dequeued_at().is_none());
+    assert_eq!(
+        removed.rejection(),
+        Some((
+            &AdmissionError::Cancelled(CancellationReason::Requested),
+            cut
+        ))
+    );
+    assert_eq!(removed.dequeued_at(), Some(cut + delay));
+    assert_eq!(removed.wait_duration(cut + delay), delay);
+    assert!(matches!(
+        claim.await,
+        Err(AdmissionError::Cancelled(CancellationReason::Requested))
+    ));
+    assert!(first.settle());
 }

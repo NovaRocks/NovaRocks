@@ -67,6 +67,13 @@ pub struct FileSelection {
 }
 
 impl FileSelection {
+    pub fn shared_path(&self) -> novarocks_resource_group_types::ResourceGroupPath {
+        novarocks_resource_group_types::ResourceGroupPath::new(
+            self.segments.clone(),
+            self.context.depth,
+        )
+    }
+
     pub fn path(&self) -> &[String] {
         &self.segments[..self.context.depth]
     }

@@ -503,7 +503,97 @@ fn actual_prepared_split_rejects_replaced_uuid_from_the_fresh_catalog_callback()
 }
 
 #[test]
-fn actual_from_avro_failure_wins_over_to_fresh_descriptor_drift() {
+fn delta_opens_twice_after_list_loss_but_full_from_still_needs_it() {
+    let (executor, _warehouse, connector) = connector();
+    executor.block_on(async {
+        let fixture = fixture(&connector).await;
+        let preparation = fixture.io.reads.events();
+        assert_eq!(preparation.iter().filter(|(k, _)| *k == "list").count(), 2);
+        assert!(preparation.iter().any(|(k, _)| *k == "decoded"));
+        fixture.corrupt_from_list().await;
+        let reads = fixture.io.owned_reads.load(Ordering::SeqCst);
+        for _ in 0..2 {
+            let mut owner = None;
+            let mut source = fixture
+                .io
+                .reads
+                .observe(fixture.opening(
+                    ConnectorReadSourceProjection::Delta,
+                    fixture.cpu.clone(),
+                    &mut owner,
+                ))
+                .await
+                .unwrap();
+            let batch = source
+                .next_batch(2, &ConnectorReadDynamicFilterSnapshot::all_complete())
+                .unwrap();
+            assert!(batch.no_more_splits());
+            assert_eq!(batch.into_splits().len(), 1);
+            fixture.assert_actual_all();
+            fixture.catalog.reads.lock().unwrap().clear();
+            fixture.close_source(source, owner, &fixture.cpu).await;
+            assert_eq!(fixture.io.reads.events(), preparation);
+            assert_eq!(fixture.io.owned_reads.load(Ordering::SeqCst), reads);
+        }
+        let mut owner = None;
+        let Err(error) = fixture
+            .opening(
+                ConnectorReadSourceProjection::From,
+                fixture.cpu.clone(),
+                &mut owner,
+            )
+            .await
+        else {
+            panic!("full From must still discover files");
+        };
+        assert_eq!(error.message(), "original snapshot metadata I/O failed");
+        fixture.assert_actual_all();
+        std::future::poll_fn(|cx| fixture.cpu.poll_closed(cx))
+            .await
+            .unwrap();
+        drop(owner);
+    });
+}
+
+#[test]
+fn missing_from_precedes_drift_in_the_to_descriptor() {
+    let (executor, _warehouse, connector) = connector();
+    executor.block_on(async {
+        let fixture = fixture(&connector).await;
+        fixture.observe(|value| {
+            snapshot_mut(value, fixture.to)["manifest-list"] =
+                serde_json::json!("file:///drift.avro");
+            value["snapshots"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|s| s["snapshot-id"] != fixture.from);
+        });
+        let mut owner = None;
+        let Err(error) = fixture
+            .opening(
+                ConnectorReadSourceProjection::Delta,
+                fixture.cpu.clone(),
+                &mut owner,
+            )
+            .await
+        else {
+            panic!("missing From was accepted");
+        };
+        assert_eq!(error.kind(), ConnectorErrorKind::NotFound);
+        assert_eq!(
+            error.message(),
+            "Iceberg prepared endpoint is no longer visible"
+        );
+        fixture.assert_actual_all();
+        std::future::poll_fn(|cx| fixture.cpu.poll_closed(cx))
+            .await
+            .unwrap();
+        drop(owner);
+    });
+}
+
+#[test]
+fn actual_delta_checks_to_descriptor_without_reading_the_original_from_list() {
     let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
         let fixture = fixture(&connector).await;
@@ -537,8 +627,7 @@ fn actual_from_avro_failure_wins_over_to_fresh_descriptor_drift() {
             .unwrap();
         drop(proof_owner);
         fixture.catalog.reads.lock().unwrap().clear();
-        // With the same To proof fault still present, the original From Avro
-        // failure must now win; the second open also observes exactly All once.
+        // From metadata remains visible. The failed object is outside this open.
         fixture.corrupt_from_list().await;
         let mut owner = None;
         let error = match fixture
@@ -555,8 +644,7 @@ fn actual_from_avro_failure_wins_over_to_fresh_descriptor_drift() {
         assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
         assert_eq!(
             error.message(),
-            "original snapshot metadata I/O failed",
-            "To descriptor failure must not hide the real From Avro failure"
+            "Iceberg prepared endpoint descriptor changed"
         );
         fixture.assert_actual_all();
         std::future::poll_fn(|cx| fixture.cpu.poll_closed(cx))
@@ -836,6 +924,8 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
         let io = Arc::new(IoFixture {
             in_cpu: active.clone(),
             owned_reads: AtomicUsize::new(0),
+        retained: Default::default(),
+        reads: Default::default(),
         });
         let cpu: Arc<dyn ConnectorMetadataCpuPort> = Arc::new(PhasePort {
             in_cpu: active,

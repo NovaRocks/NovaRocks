@@ -1239,7 +1239,8 @@ fn timed_envelope<'a>(
         .saturating_duration_since(entry.created);
     let state = if state == "RUNNING"
         && admission.is_some_and(|a| {
-            a.admission.queued_at().is_some() && a.admission.dequeued_at().is_none()
+            let facts = a.admission.snapshot();
+            facts.queued_at().is_some() && facts.dequeued_at().is_none()
         }) {
         "QUEUED"
     } else {

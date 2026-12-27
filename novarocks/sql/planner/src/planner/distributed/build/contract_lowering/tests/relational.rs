@@ -99,7 +99,7 @@ fn completed_plan_freezes_costs_as_node_annotations() {
     let output = column(1, "number", DataType::Int64, false);
     let mut plan = values(vec![output], vec![vec![literal_int(7)]]);
     plan.stats.output_row_count = 3.0;
-    plan.stats.output_size_bytes = 27.0;
+    plan.stats.output_size_bytes = Some(27.0);
     plan.stats.rows_known = true;
     plan.stats.cost_estimate = Some(PlannerCostEstimate {
         cpu_cost: 1.0,

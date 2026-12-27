@@ -3059,6 +3059,74 @@ fn cte_consume_remaps_produce_column_statistics_to_consume_columns() {
 }
 
 #[test]
+fn pruned_cte_consume_uses_only_the_mapped_producer_statistics() {
+    use crate::optimizer::cost::grounded_bytes;
+    use crate::optimizer::memo::LogicalProperties;
+    use crate::optimizer::operator::{CTEConsumeOp, ValuesOp};
+
+    let mut memo = Memo::new();
+    let text = OutputColumn {
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
+        ..stats_output_column(2, "txt")
+    };
+    let columns = vec![stats_output_column(1, "id"), text.clone()];
+    let producer = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalValues(ValuesOp {
+            rows: vec![],
+            columns: columns.clone(),
+        }),
+        children: vec![],
+    });
+    memo.cte_produce_groups.insert(1, producer);
+    let mut props = LogicalProperties::new(columns, 200_000.);
+    props.grounded_rows = GroundedRows::UpperBound(200_000.);
+    props.column_statistics.insert(
+        ColumnId::new_for_test(1),
+        set_op_column_stat(0., 100., 0., 9., 100., Confidence::Estimated),
+    );
+    memo.groups[producer].logical_props = Some(props);
+
+    // Another consumer needs id. This one only retained txt.
+    let output_id = ColumnId::new_for_test(7);
+    let consume = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalCTEConsume(CTEConsumeOp {
+            cte_id: 1,
+            alias: "q".into(),
+            producer_column_ids: vec![text.column_id],
+            output_columns: vec![OutputColumn {
+                column_id: output_id,
+                ..text
+            }],
+        }),
+        children: vec![],
+    };
+    let sparse = derive_statistics(&consume, &memo, &empty_stats_input());
+    assert_eq!(sparse.grounded_rows, GroundedRows::UpperBound(200_000.));
+    assert_eq!(sparse.column_statistics[&output_id].ndv_value(), None);
+    assert_eq!(grounded_bytes(&sparse), None);
+
+    let props = memo.groups[producer].logical_props.as_mut().unwrap();
+    props.column_statistics.insert(
+        ColumnId::new_for_test(2),
+        ColumnStatistic {
+            width: ColumnWidth::Variable {
+                non_null_average: 12.,
+            },
+            reported_width_source: Some(StatsSource::TestFixture),
+            ..ColumnStatistic::for_test_with_ndv(42., Confidence::Estimated)
+        },
+    );
+    let reported = derive_statistics(&consume, &memo, &empty_stats_input());
+    assert_eq!(
+        reported.column_statistics[&output_id].ndv_value(),
+        Some(42.)
+    );
+    assert_eq!(grounded_bytes(&reported), Some(200_000. * 17.));
+}
+
+#[test]
 fn cte_self_join_on_key_does_not_explode_to_cross_product() {
     // Reproduces the tpc-ds q4/q11/q31/q74 shape: a `year_total`-style CTE
     // consumed twice and self-joined on its grouping key (customer_id).

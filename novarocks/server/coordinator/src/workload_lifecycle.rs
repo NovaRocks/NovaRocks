@@ -490,7 +490,7 @@ mod tests {
         control.admission.close();
         assert!(matches!(
             control.statement(None).submit(
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
                 None
             ),
             Err(novarocks_query_admission::AdmissionError::Closed)

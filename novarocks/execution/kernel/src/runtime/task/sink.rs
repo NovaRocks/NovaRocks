@@ -188,7 +188,7 @@ fn materialize_stream_branch(
         plan_node_id,
         transmitter,
         send_buffer,
-        StreamOutputPolicy::new(work_pages, branch.contract().order, graph),
+        StreamOutputPolicy::new(work_pages, branch, graph),
     )
     .with_frozen_output(output_layout)
     .with_profile_sources(graph.nodes()[root].physical_sources());

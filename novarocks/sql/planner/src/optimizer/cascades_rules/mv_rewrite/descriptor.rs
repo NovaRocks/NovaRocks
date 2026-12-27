@@ -35,7 +35,23 @@ use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::walk::any_scalar;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode, SortKey};
 use crate::optimizer::scalar_expr;
+use crate::planner::logical::LogicalPlanKind;
 use crate::planner::table::TableDef;
+
+/// A grouped MV must match the same subtree as the aggregate. These
+/// operators survive normalization and cannot occur on its SPJG spine.
+/// An independent scan or aggregate beneath them can still match on its own.
+pub(crate) fn may_feed_aggregate(kind: &LogicalPlanKind) -> bool {
+    !matches!(
+        kind,
+        LogicalPlanKind::Limit(_)
+            | LogicalPlanKind::TableFunction(_)
+            | LogicalPlanKind::Repeat(_)
+            | LogicalPlanKind::Union(_)
+            | LogicalPlanKind::Intersect(_)
+            | LogicalPlanKind::Except(_)
+    )
+}
 
 /// What the alternative must reproduce at the matched group's top.
 ///

@@ -163,6 +163,8 @@ pub(super) async fn prepare_read(
             compiler::ReadStatementInput {
                 query,
                 timing: input.timing,
+                #[cfg(novarocks_dev_controls)]
+                observation: input.observation,
             },
             input.purpose,
             &context,

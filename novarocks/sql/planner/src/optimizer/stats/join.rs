@@ -390,11 +390,7 @@ fn grounded_join_rows(
     let mut keys: Vec<_> = keys.collect();
     let product = !has_keys && matches!(kind, JoinKind::Inner | JoinKind::Cross);
     if keys.is_empty() && !product {
-        return if [left, right].contains(&GroundedRows::MissingBase) {
-            GroundedRows::MissingBase
-        } else {
-            GroundedRows::Unbounded
-        };
+        return GroundedRows::without_bound(&[left, right]);
     }
     let selectivity = crate::optimizer::estimate::join_keys::combine_keys(&mut keys) * residual;
     left.combine(right, |l, r| {

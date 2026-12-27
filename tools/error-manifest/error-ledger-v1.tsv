@@ -10,6 +10,7 @@ query.execution.date_result_out_of_range	Execution	Deprecated
 query.execution.deadline_exceeded	Execution	Active
 query.execution.dependency	Execution	Active
 query.execution.division_by_zero	Execution	Active
+query.execution.empty_resource_group_segment	Execution	Active
 query.execution.exceeded_function_memory_limit	Execution	Active
 query.execution.exceeded_global_memory_limit	Execution	Active
 query.execution.exceeded_local_memory_limit	Execution	Active
@@ -17,15 +18,21 @@ query.execution.invalid_arguments	Execution	Active
 query.execution.invalid_cast_argument	Execution	Active
 query.execution.invalid_data	Execution	Active
 query.execution.invalid_function_argument	Execution	Active
+query.execution.invalid_resource_group	Execution	Active
+query.execution.invalid_resource_group_context	Execution	Active
 query.execution.invalid_window_frame	Execution	Active
 query.execution.invariant	Execution	Active
 query.execution.merge_target_row_multiple_matches	Execution	Active
+query.execution.missing_resource_group_capture	Execution	Active
+query.execution.no_matching_resource_group	Execution	Active
 query.execution.non_positive_query_priority	Execution	Active
 query.execution.numeric_out_of_range	Execution	Active
 query.execution.query_queue_full	Execution	Active
 query.execution.recursion_depth_exceeded	Execution	Active
 query.execution.representation	Execution	Active
 query.execution.resource_exhausted	Execution	Active
+query.execution.resource_group_parent_has_waiters	Execution	Active
+query.execution.resource_group_policy_conflict	Execution	Active
 query.execution.unexpected	Execution	Active
 query.execution.unknown_epoch_time_zone	Execution	Active
 query.execution.unsupported	Execution	Active
@@ -87,6 +94,7 @@ sql.analyze.ambiguous_function_call	Analyze	Active
 sql.analyze.ambiguous_name	Analyze	Active
 sql.analyze.duplicate_column_name	Analyze	Active
 sql.analyze.duplicate_parameter_name	Analyze	Active
+sql.analyze.duplicate_range_variable	Analyze	Active
 sql.analyze.expression_not_aggregate	Analyze	Active
 sql.analyze.expression_not_constant	Analyze	Active
 sql.analyze.expression_not_in_distinct	Analyze	Active
@@ -97,6 +105,7 @@ sql.analyze.internal	Analyze	Active
 sql.analyze.invalid_analyze_property	Analyze	Active
 sql.analyze.invalid_argument	Analyze	Active
 sql.analyze.invalid_column_mask	Analyze	Active
+sql.analyze.invalid_copartitioning	Analyze	Active
 sql.analyze.invalid_function_argument	Analyze	Active
 sql.analyze.invalid_grace_period	Analyze	Active
 sql.analyze.invalid_json_path	Analyze	Active
@@ -115,6 +124,7 @@ sql.analyze.missing_argument	Analyze	Active
 sql.analyze.missing_column_name	Analyze	Active
 sql.analyze.missing_order_by	Analyze	Active
 sql.analyze.missing_over	Analyze	Active
+sql.analyze.missing_schema_name	Analyze	Active
 sql.analyze.nested_window	Analyze	Active
 sql.analyze.null_treatment_not_allowed	Analyze	Active
 sql.analyze.numeric_out_of_range	Analyze	Active

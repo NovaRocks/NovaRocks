@@ -54,6 +54,15 @@ pub(crate) struct MetadataBackingProbe {
     refuse: Option<usize>,
 }
 
+impl MetadataBackingProbe {
+    pub(crate) fn refusing(request: usize) -> Self {
+        Self {
+            refuse: Some(request),
+            ..Self::default()
+        }
+    }
+}
+
 pub(crate) struct MetadataProbePort(pub(crate) Arc<std::sync::Mutex<MetadataBackingProbe>>);
 
 struct MetadataProbeReceipt {
@@ -168,10 +177,7 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
     assert_eq!(probe.lock().unwrap().live, 0);
 
     for prepared in [true, false] {
-        *probe.lock().unwrap() = MetadataBackingProbe {
-            refuse: Some(2),
-            ..MetadataBackingProbe::default()
-        };
+        *probe.lock().unwrap() = MetadataBackingProbe::refusing(2);
         let error = if prepared {
             PreparedReadManifestList::prepare_original(&table, 77, Some(&context), true)
                 .await
@@ -291,10 +297,7 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
         delete_read + 1,
         delete_read + 2,
     ] {
-        *probe.lock().unwrap() = MetadataBackingProbe {
-            refuse: Some(refusal),
-            ..MetadataBackingProbe::default()
-        };
+        *probe.lock().unwrap() = MetadataBackingProbe::refusing(refusal);
         assert_eq!(
             run().await.unwrap_err().kind(),
             ConnectorErrorKind::ResourceExhausted,
