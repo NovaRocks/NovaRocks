@@ -5,6 +5,9 @@ use novarocks_access_control::{
     AccessError, AccessSubject, CatalogAction, StatementAccess, TableName,
 };
 use novarocks_access_control_testkit::{Call, TestPolicy};
+use novarocks_query::query_control::{
+    ClientQueryConclusion, ClientQueryRegistration, ClientQueryStart, ClientQueryTime,
+};
 use novarocks_query_admission::AdmissionConfig;
 
 mod operation_access;
@@ -485,12 +488,120 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
     .await;
 }
 
+fn claimed_session(
+    service: &CoordinatorQueryService,
+    request: StatementSessionRequest,
+    policy: Arc<TestPolicy>,
+) -> (ClientQueryRegistration, Arc<CoordinatorQuerySession>) {
+    let control = &service.query_control;
+    let (id, identity, value) = request.into_parts();
+    let registration = control
+        .register_client_query(
+            id.clone(),
+            identity.clone(),
+            None,
+            None,
+            ClientQueryTime::now(),
+        )
+        .unwrap();
+    let ClientQueryStart::Claimed(claim) =
+        control.claim_client_query(&registration, ClientQueryTime::now())
+    else {
+        panic!("original claim missing");
+    };
+    let input =
+        StatementSessionRequest::new(id, identity, value, policy).with_client_query_claim(claim);
+    let session = service.open_coordinator_statement_session(input).unwrap();
+    (registration, session)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claimed_property_failures_keep_selection_inputs_without_admission_events() {
+    use novarocks_access_control::SystemAction;
+    use novarocks_query::query_control::ClientQueryFailure;
+    use novarocks_resource_group_types::QueryType;
+
+    crate::server::with_statement_service(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |mut service, workload, request| {
+            service.topology = crate::query::tests::ready_statement_topology();
+            let control = &service.query_control;
+            for (sql, expected_property) in [
+                ("WITH SESSION required_workers_count = NULL SELECT 1", None),
+                (
+                    "WITH SESSION query_priority = 7 SELECT 1",
+                    Some("query_priority"),
+                ),
+            ] {
+                let policy = Arc::new(TestPolicy::default());
+                policy.decide(|_, call| match call {
+                    Call::System(SystemAction::SetSystemSessionProperty(_)) => {
+                        Err(AccessError::Denied("assignment".into()))
+                    }
+                    _ => Ok(()),
+                });
+                let (registration, session) =
+                    claimed_session(&service, request(control, "alice"), policy.clone());
+                let error = finish_rejected_statement(session.execute_statement(sql).await);
+                assert_eq!(
+                    *session.selected_queries.lock().unwrap(),
+                    [(sql.to_owned(), Some(QueryType::Select))]
+                );
+                let calls = policy.calls();
+                let checks: Vec<_> = calls
+                    .iter()
+                    .filter_map(|(_, call)| match call {
+                        Call::System(SystemAction::SetSystemSessionProperty(name)) => {
+                            Some(name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(checks, expected_property.as_slice(), "{sql}");
+                let (code, name) = if expected_property.is_none() {
+                    assert_eq!(
+                        error.user_error().unwrap().code().as_str(),
+                        "sql.admit.invalid_session_property"
+                    );
+                    (14, "INVALID_SESSION_PROPERTY")
+                } else {
+                    assert_eq!(error.kind(), QueryServiceErrorKind::PermissionDenied);
+                    (4, "PERMISSION_DENIED")
+                };
+                let admission = &registration
+                    .admission()
+                    .expect("claimed statement")
+                    .admission;
+                assert!(admission.queued_at().is_none());
+                assert!(admission.granted_at().is_none());
+                assert!(admission.released_at().is_none());
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+                assert_eq!(workload.admission.snapshot().queued_queries, 0);
+                session.close();
+                let failure = ClientQueryConclusion::Failed(ClientQueryFailure {
+                    code,
+                    name,
+                    error_type: "USER_ERROR",
+                });
+                assert_eq!(
+                    control.settle_client_query(
+                        &registration,
+                        failure.clone(),
+                        ClientQueryTime::now(),
+                    ),
+                    Some(failure)
+                );
+            }
+        },
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claimed_query_property_authorization_cancels_before_queue() {
     use novarocks_access_control::SystemAction;
-    use novarocks_query::query_control::{
-        ClientQueryConclusion, ClientQueryStart, ClientQueryTime, ManagementCancellationRequest,
-    };
+    use novarocks_query::query_control::ManagementCancellationRequest;
     crate::server::with_statement_service(
         AdmissionConfig {
             query_concurrency_limit: 1,
@@ -508,25 +619,8 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                 ),
             ] {
                 let policy = Arc::new(TestPolicy::default());
-                let (id, identity, value) = request(control, "alice").into_parts();
-                let registration = control
-                    .register_client_query(
-                        id.clone(),
-                        identity.clone(),
-                        None,
-                        None,
-                        ClientQueryTime::now(),
-                    )
-                    .unwrap();
-                let ClientQueryStart::Claimed(claim) =
-                    control.claim_client_query(&registration, ClientQueryTime::now())
-                else {
-                    panic!("original claim missing");
-                };
-                let input =
-                    StatementSessionRequest::new(id.clone(), identity, value, policy.clone())
-                        .with_client_query_claim(claim);
-                let session = service.open_coordinator_statement_session(input).unwrap();
+                let (registration, session) =
+                    claimed_session(&service, request(control, "alice"), policy.clone());
                 let property =
                     |name: &str| Call::System(SystemAction::SetSystemSessionProperty(name.into()));
                 let (entered, release) = policy.suspend(property(blocked));
@@ -548,7 +642,7 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                 let checked = control
                     .authorize_query_cancellation(
                         &session.access,
-                        id.as_str(),
+                        registration.id().as_str(),
                         ManagementCancellationRequest::Cancel {
                             user: "alice".into(),
                         },
