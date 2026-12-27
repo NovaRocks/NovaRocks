@@ -1204,24 +1204,26 @@ fn verify_lost_receipt(
 }
 
 #[derive(Clone, Copy)]
-enum LateFullBasis {
+pub(super) enum LateFullBasis<'a> {
+    AutoExpired(&'a novarocks_cluster_harness::CrossProcessCluster),
     Retained,
     Expired,
     BothExpired,
     BothExpiredFull,
 }
 
-fn verify_late_full(
+pub(super) fn verify_late_full(
     context: &mut ScenarioContext,
     a: &mut SqlSession,
     b: &mut SqlSession,
     oracle: (&str, &StorageRowOracle),
     actor_a: &Actor<'_>,
     actor_b: &Actor<'_>,
-    variant: LateFullBasis,
+    variant: LateFullBasis<'_>,
 ) -> Result<()> {
     let (rest, row_reader) = oracle;
     let label = match variant {
+        LateFullBasis::AutoExpired(_) => "late_auto_expired",
         LateFullBasis::Retained => "late_full",
         LateFullBasis::Expired => "late_expired",
         LateFullBasis::BothExpired => "late_expired_both",
@@ -1288,7 +1290,35 @@ fn verify_late_full(
         one_commit(&first_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&first_request, &first)?;
 
-    let historical_state = if matches!(variant, LateFullBasis::Expired) {
+    let historical_state = if let LateFullBasis::AutoExpired(peer) = variant {
+        let current = load_metadata(context, rest, "ns", &race.state)?;
+        let removed = super::snapshot_expiration::committed(
+            &peer.fe_log_contents()?,
+            &first_terminal.query_id,
+            &race.state,
+            &current,
+            &first_trace.catalog,
+        )?;
+        let old = snapshot_ids(&state_t6)?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let new = snapshot_ids(&current)?.into_iter().collect::<BTreeSet<_>>();
+        write_json(
+            context,
+            "late-auto-expired-before-release",
+            &json!({
+                "before": state_t6,"after":current,"removed":removed,
+                "query":first_terminal.query_id,"requests":first_trace,
+            }),
+        )?;
+        ensure!(
+            removed == old.difference(&new).copied().collect::<BTreeSet<_>>()
+                && removed.contains(&t6)
+                && new.contains(&first.t)
+                && window_snapshot(&current)? == first.t
+        );
+        Some(&state_t6)
+    } else if matches!(variant, LateFullBasis::Expired) {
         let s = load_metadata(context, rest, "ns", &race.storage)?;
         let old_results = snapshot_ids(&s)?
             .into_iter()
@@ -1471,6 +1501,23 @@ fn verify_late_full(
         count_commits(&after_trace, &race.state, RetainedMvCommit::AggregateState)
             == usize::from(force)
     );
+    if let LateFullBasis::AutoExpired(peer) = variant {
+        ensure!(
+            after.t == first.t
+                && after.source == to
+                && after.view_version_id == first.view_version_id
+                && after.binding == first.binding
+        );
+        ensure!(count_commits(&after_trace, &race.storage, RetainedMvCommit::Publication) == 1);
+        let removed = super::snapshot_expiration::committed(
+            &peer.fe_log_contents()?,
+            &after_terminal.query_id,
+            &race.storage,
+            &current,
+            &after_trace.catalog,
+        )?;
+        ensure!(removed.contains(&late.s));
+    }
     let done = actor_b.offset()?;
     require_no_change_refresh(context, b, &refresh)?;
     require_read_only_catalog_requests(actor_b.proxy, done.catalog)?;
