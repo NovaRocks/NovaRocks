@@ -443,6 +443,7 @@ fn aligned_but_ineligible_publication_does_not_lend_its_progress_to_the_state() 
     let fixture = Fixture::new(5, 8, AggregateStateUpdate::Complete);
     let mut baseline = fixture.observe().unwrap();
     assert_eq!(baseline.from, Some(endpoints(&fixture.binding, 10)));
+    assert!(baseline.aligned());
     // P gained a mapping and advanced. Removing it restores T's original B.
     baseline
         .require_view_generation(
@@ -455,6 +456,7 @@ fn aligned_but_ineligible_publication_does_not_lend_its_progress_to_the_state() 
         )
         .unwrap();
     assert_eq!(baseline.from, Some(endpoints(&fixture.binding, 8)));
+    assert!(!baseline.aligned());
     assert_eq!(baseline.head, Some(6));
     for write in [Write::None, Write::Incremental] {
         assert_eq!(

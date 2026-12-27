@@ -459,7 +459,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let published_version = publication
         .and_then(|publication| publication.refresh_state.as_ref())
         .map(|state| state.view_version_id);
-    let aligned = baseline.aligned();
+    let publication_at_head = baseline.aligned();
     let prior_marked = input.observed_current.publication_policy_applied();
     if prior_marked {
         baseline.disallow_aligned_reuse();
@@ -474,7 +474,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             unchanged,
         )
         .map_err(document_error)?;
-    if aligned
+    if publication_at_head
         && !rebuild_state
         && super::fresh_result(
             &input.observed_current,
@@ -604,7 +604,9 @@ pub(crate) async fn plan_private_aggregate_refresh(
     use novarocks_mv::refresh_strategy::{
         Equivalence, RefreshAction, RefreshFacts, RefreshReason, StateProgress,
     };
-    let leading = !aligned && baseline.from.is_some() && !rebuild_state;
+    // A visible publication can still reference this physical head after
+    // losing its binding. Only the verified T record can then supply From.
+    let leading = !baseline.aligned() && baseline.from.is_some() && !rebuild_state;
     let state = if rebuild_state {
         StateProgress::Rebuild
     } else if leading && same_source_endpoints {
@@ -630,7 +632,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
         shape_supported: leading || !candidate.restricted,
         source_capable: baseline.from.is_some(),
     };
-    if aligned
+    if publication_at_head
+        && !leading
         && matches!(
             facts.decide(),
             RefreshAction::NeedWindow | RefreshAction::Complete(RefreshReason::UnsupportedShape)
