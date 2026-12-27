@@ -17,17 +17,8 @@
 
 //! Fixed write computation. Publication and its Connector checks remain later.
 
-use super::{
-    attempt_handoff::{AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox},
-    decoded::DecodedConsumerRuntime,
-    domain_cpu::{DomainCpuCustody, DomainOutput, domain_error},
-    domain_state::{CheckedRecords, InternalDomainFailure, RecordDecoder},
-};
-use crate::query_execution::write_session::{SessionDecodedWriteSegment, WriteReceivingPort};
-use crate::query_execution::{
-    logical_execution::{
-        InitialComputationCredentials, InitialComputationReservation, PreparedLogicalComputation,
-    },
+use crate::write_session::{SessionDecodedWriteSegment, WriteReceivingPort};
+use crate::{
     write_result::{RootWriteDecodeContract, RootWriteResultDecoder},
     write_session::{AcceptedWriteSegment, ConnectorWriteSession, WriteComputationDecode},
 };
@@ -47,10 +38,23 @@ use novarocks_query::{
     execution_error::ExecutionFailureInput,
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
+use novarocks_query::{
+    attempt_handoff::resources::{
+        AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox,
+    },
+    internal_consumer::{
+        domain_cpu::{DomainCpuCustody, DomainOutput, domain_error},
+        domain_state::{CheckedRecords, InternalDomainFailure, RecordDecoder},
+    },
+    logical_execution::{
+        InitialComputationCredentials, InitialComputationReservation, PreparedLogicalComputation,
+    },
+    statement_computation::DecodedConsumerRuntime,
+};
 use novarocks_result_types::{InternalResultDomain, RootOutputKind};
 use std::sync::{Arc, Mutex};
-impl From<crate::query_execution::write_result::RootWriteDecodeFailure> for InternalDomainFailure {
-    fn from(error: crate::query_execution::write_result::RootWriteDecodeFailure) -> Self {
+impl From<crate::write_result::RootWriteDecodeFailure> for InternalDomainFailure {
+    fn from(error: crate::write_result::RootWriteDecodeFailure) -> Self {
         let (message, source) = error.into_parts();
         match source {
             Some(source) => Self::Source(source),
@@ -96,7 +100,7 @@ impl CheckedRecords for CheckedWrite {
 
 /// Only frozen-plan facts and the original session create this seed. The
 /// initial credential collector remains the original one throughout planning.
-pub(crate) struct WriteComputationSeed {
+pub struct WriteComputationSeed {
     session: Arc<ConnectorWriteSession>,
     initial: Arc<InitialComputationCredentials>,
     contract: RootWriteDecodeContract,
@@ -107,7 +111,7 @@ pub(crate) struct WriteComputationSeed {
     )>,
 }
 impl WriteComputationSeed {
-    pub(crate) fn from_frozen(
+    pub fn from_frozen(
         template: &PreparedDistributedAttemptTemplate,
         session: Arc<ConnectorWriteSession>,
         initial: Arc<InitialComputationCredentials>,
@@ -184,11 +188,11 @@ enum Receiving {
     Taken(ComputationReadyToken),
 }
 struct Holder {
-    #[cfg(all(test, novarocks_dev_controls))]
-    pre_union_gate: Mutex<Option<Arc<tests::OriginalPreUnionGate>>>,
-    #[cfg(all(test, novarocks_dev_controls))]
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
+    pre_union_gate: Mutex<Option<Arc<test_support::OriginalPreUnionGate>>>,
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
     body_applied: std::sync::OnceLock<()>,
-    #[cfg(all(test, novarocks_dev_controls))]
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
     decoded_end: std::sync::OnceLock<RootResultEnd>,
     receiving: Mutex<Receiving>,
     cpu: DomainOutput<AcceptedWriteSegment>,
@@ -246,17 +250,17 @@ pub struct WriteComputationOutput {
     holder: Arc<Holder>,
 }
 pub struct ReadyWriteComputation {
-    pub(crate) accepted: AcceptedWriteSegment,
-    pub(crate) session: Arc<ConnectorWriteSession>,
-    pub(crate) _credentials: Arc<AttemptCredentialStorage>,
+    pub accepted: AcceptedWriteSegment,
+    pub session: Arc<ConnectorWriteSession>,
+    pub _credentials: Arc<AttemptCredentialStorage>,
     // The actual statement/result holder retains the initial weak entry point.
     _initial: Arc<InitialComputationCredentials>,
 }
 impl WriteComputationOutput {
-    pub(crate) fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
+    pub fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
         Arc::clone(&self.holder.cpu)
     }
-    pub(crate) fn take_ready(
+    pub fn take_ready(
         &mut self,
         token: ComputationReadyToken,
     ) -> Result<ReadyWriteComputation, QueryExecutionError> {
@@ -282,7 +286,7 @@ impl std::fmt::Debug for WriteComputationConsumer {
             .finish_non_exhaustive()
     }
 }
-pub(crate) fn write_computation_consumer(
+pub fn write_computation_consumer(
     description: &FrozenExecutionDescription,
     plan: PlanSeal,
     seed: WriteComputationSeed,
@@ -337,11 +341,11 @@ pub(crate) fn write_computation_consumer(
         runtime.cancellation.clone(),
     )?;
     let holder = Arc::new(Holder {
-        #[cfg(all(test, novarocks_dev_controls))]
+        #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
         pre_union_gate: Mutex::new(None),
-        #[cfg(all(test, novarocks_dev_controls))]
+        #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
         body_applied: std::sync::OnceLock::new(),
-        #[cfg(all(test, novarocks_dev_controls))]
+        #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
         decoded_end: std::sync::OnceLock::new(),
         receiving: Mutex::new(Receiving::Vacant),
         cpu,
@@ -358,7 +362,7 @@ pub(crate) fn write_computation_consumer(
     Ok((consumer, offers, WriteComputationOutput { holder }))
 }
 
-pub(crate) fn prepare_write_computation(
+pub fn prepare_write_computation(
     description: FrozenExecutionDescription,
     template: PreparedDistributedAttemptTemplate,
     options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
@@ -389,7 +393,7 @@ pub(crate) fn prepare_write_computation(
         options,
         consumer,
         offers,
-        crate::query_execution::logical_execution::ComputationDiagnostics::None,
+        novarocks_query::logical_execution::ComputationDiagnostics::None,
     )
     .map_err(|_| domain_error("write preparation differs from its original Template"))?;
     let (prepared, reservation) = prepared
@@ -604,15 +608,15 @@ impl novarocks_query::internal_consumer::Completion<AcceptedWriteSegment> for Co
             credentials: self.credentials,
         })
     }
-    #[cfg(all(test, novarocks_dev_controls))]
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
     fn body_applied(&self) {
         let _ = self.holder.body_applied.set(());
     }
-    #[cfg(all(test, novarocks_dev_controls))]
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
     fn end_consumed(&self, end: RootResultEnd) {
         let _ = self.holder.decoded_end.set(end);
     }
-    #[cfg(all(test, novarocks_dev_controls))]
+    #[cfg(all(any(test, feature = "test-support"), novarocks_dev_controls))]
     async fn before_finish(&self) {
         let gate = { self.holder.pre_union_gate.lock().unwrap().clone() };
         if let Some(gate) = gate {
@@ -621,5 +625,108 @@ impl novarocks_query::internal_consumer::Completion<AcceptedWriteSegment> for Co
     }
 }
 
-#[cfg(all(test, novarocks_dev_controls))]
-mod tests;
+#[cfg(all(novarocks_dev_controls, any(test, feature = "test-support")))]
+pub mod test_support {
+    impl WriteComputationSeed {
+        pub fn for_test(
+            targets: &[novarocks_connector_types::WriteTargetOrdinal],
+            session: Arc<ConnectorWriteSession>,
+            initial: Arc<InitialComputationCredentials>,
+        ) -> Self {
+            Self {
+                contract: RootWriteDecodeContract::try_new(
+                    targets,
+                    session.targets(),
+                    novarocks_result_types::PerKind::empty(),
+                )
+                .unwrap(),
+                decode: session.computation_decode(targets).unwrap(),
+                session,
+                initial,
+                production_execution: None,
+            }
+        }
+    }
+
+    use super::*;
+    // A passive per-original-consumer test latch, never a CPU/Scope authority.
+    #[derive(Default)]
+    pub struct OriginalPreUnionGate {
+        entered: std::sync::atomic::AtomicBool,
+        released: std::sync::atomic::AtomicBool,
+        changed: tokio::sync::Notify,
+    }
+    impl OriginalPreUnionGate {
+        pub(super) async fn wait(&self) {
+            self.entered
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.changed.notify_waiters();
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self.released.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                changed.await;
+            }
+        }
+        pub fn entered(&self) -> bool {
+            self.entered.load(std::sync::atomic::Ordering::Acquire)
+        }
+        pub fn release(&self) {
+            if !self
+                .released
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                self.changed.notify_waiters();
+            }
+        }
+    }
+
+    impl WriteComputationOutput {
+        pub fn reserved_for(
+            &self,
+            activation: AttemptActivationIdentity,
+            root: TaskIdentity,
+            plan: PlanSeal,
+        ) -> bool {
+            let held = self.holder.receiving.lock().unwrap();
+            matches!(&*held, Receiving::Reserved(binding) if binding.activation == activation && binding.root == root && binding.plan == plan)
+        }
+        pub fn body_applied(&self) -> bool {
+            self.holder.body_applied.get().is_some()
+        }
+        pub fn decoded_end(&self) -> Option<&RootResultEnd> {
+            self.holder.decoded_end.get()
+        }
+        pub fn entered_union(&self) -> bool {
+            self.holder
+                .pre_union_gate
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|gate| gate.entered())
+        }
+        pub fn install_gate(&self, gate: Arc<OriginalPreUnionGate>) -> bool {
+            self.holder
+                .pre_union_gate
+                .lock()
+                .unwrap()
+                .replace(gate)
+                .is_none()
+        }
+    }
+}
+impl novarocks_query::statement_computation::StatementComputationOutput for WriteComputationOutput {
+    type Ready = ReadyWriteComputation;
+    fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
+        self.cpu_custody()
+    }
+    fn take_ready(
+        &mut self,
+        token: ComputationReadyToken,
+    ) -> Result<Self::Ready, QueryExecutionError> {
+        self.take_ready(token)
+    }
+}

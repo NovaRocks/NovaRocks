@@ -38,8 +38,9 @@ use novarocks_connector_types::{
 use novarocks_physical_plan as p;
 use novarocks_sql::compiler::SqlCompileControl;
 
-use super::*;
+use novarocks_physical_plan::WriteTargetOrdinal;
 use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
+use novarocks_query::preparation::package_writes::WriteRecipeSession;
 use novarocks_query::preparation::package_writes::author_frozen_writes;
 use novarocks_query::preparation::writer_fixture::{
     extract, insert_values_plan, insert_values_plan_writing,
@@ -309,10 +310,11 @@ fn a_compiled_root_relation_passes_the_coordinator_exact_schema_decoder() {
         )
         .expect("decode contract"),
     );
+    let chunk = root_chunk(
+        ChunkSchema::from_compiled_layout(root_result_layout).expect("compiled root schema"),
+    );
     decoder
-        .apply_chunk(&root_chunk(
-            ChunkSchema::from_compiled_layout(root_result_layout).expect("compiled root schema"),
-        ))
+        .apply_relation(chunk.schema().as_ref(), chunk.columns(), chunk.len())
         .expect("the compiled Root relation decodes");
     decoder.observe_root_eof().expect("eof");
     let set = decoder.finish().expect("a complete prepared write set");
@@ -340,5 +342,10 @@ fn a_compiled_root_relation_passes_the_coordinator_exact_schema_decoder() {
         )
         .expect("decode contract"),
     );
-    assert!(decoder.apply_chunk(&root_chunk(drifted)).is_err());
+    let chunk = root_chunk(drifted);
+    assert!(
+        decoder
+            .apply_relation(chunk.schema().as_ref(), chunk.columns(), chunk.len())
+            .is_err()
+    );
 }

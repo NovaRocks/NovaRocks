@@ -18,12 +18,12 @@
 //! Coordinator DML statement-family facade.
 
 pub mod add_files;
-pub(crate) mod attempt;
+pub(crate) use novarocks_table_write::attempt;
 mod delete;
 pub mod error;
 pub mod insert;
 pub mod mutation;
-pub(crate) mod observability;
+
 pub mod service;
 pub mod truncate;
 

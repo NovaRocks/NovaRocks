@@ -21,18 +21,18 @@ use sha2::{Digest, Sha256};
 
 use novarocks_connector_types::LakePublicationTerminal;
 
-use crate::dml::attempt::{
+use crate::attempt::{
     DmlPublicationFinalization, DmlPublicationPhase, publication_disposition_name,
     publication_next_action_name,
 };
 
-pub(crate) fn record_terminal(
+pub fn record_terminal(
     terminal: &LakePublicationTerminal,
     phase: DmlPublicationPhase,
     finalization: DmlPublicationFinalization,
 ) {
     let header = terminal.header();
-    crate::metrics::dml_publication::observe_terminal(
+    crate::dml_publication::observe_terminal(
         header.family(),
         phase,
         terminal.disposition(),
@@ -52,7 +52,7 @@ pub(crate) fn record_terminal(
 
 /// Produces a stable, non-reversible log correlation token without recording
 /// target components, connector evidence, or payloads.
-pub(crate) fn safe_target_fingerprint(terminal: &LakePublicationTerminal) -> String {
+pub fn safe_target_fingerprint(terminal: &LakePublicationTerminal) -> String {
     let target = terminal.target();
     let mut digest = Sha256::new();
     digest.update(target.catalog().as_bytes());

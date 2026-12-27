@@ -18,7 +18,7 @@
 //! Pure generation decoding and the original session's bounded receiving side.
 
 use super::*;
-use crate::query_execution::write_result::{
+use crate::write_result::{
     DecodedPreparedWriteSet, RootWriteDecodeFailure, RootWriteResultDecoder,
 };
 use novarocks_connector_api::connector::write_stack::{
@@ -33,20 +33,20 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Weak;
 
 /// Decode and receive complete root records against their original session.
-pub(crate) struct WriteComputationDecode {
+pub struct WriteComputationDecode {
     origin: Arc<()>,
     decoder: Arc<dyn ConnectorWriteFragmentWireDecoder>,
     receiving: WriteReceivingPort,
     #[cfg(novarocks_dev_controls)]
     observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     query_targets: Arc<[WriteTargetOrdinal]>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     local_query: Option<ConnectorWriteQueryIdentity>,
 }
 
 /// Complete root facts ready for the original task and cancellation barrier.
-pub(crate) struct SessionDecodedWriteSegment {
+pub struct SessionDecodedWriteSegment {
     origin: Arc<()>,
     production_execution: Option<(
         novarocks_execution_types::QueryExecutionId,
@@ -55,15 +55,15 @@ pub(crate) struct SessionDecodedWriteSegment {
     query: Option<ConnectorWriteQueryIdentity>,
     row_count: u64,
     fragment_count: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pending_fragments: Vec<(WriteTargetOrdinal, ConnectorCommitFragment)>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pending_author: Option<ConnectorPayloadRetentionGuard>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     local_targets: Arc<[WriteTargetOrdinal]>,
     delete_verification: Option<DeleteVerificationCounts>,
     statistics: Vec<WriteStatisticsArtifact>,
-    retention: Option<crate::query_execution::internal_result_cpu::InternalResultRetention>,
+    retention: Option<novarocks_query::internal_result_cpu::InternalResultRetention>,
 }
 
 #[derive(Debug)]
@@ -86,7 +86,7 @@ impl novarocks_failure_types::FailureProjection for OriginalFragmentCodecFailure
 
 impl WriteComputationDecode {
     #[cfg(novarocks_dev_controls)]
-    pub(crate) fn with_observation(
+    pub fn with_observation(
         mut self,
         observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
     ) -> Self {
@@ -95,12 +95,7 @@ impl WriteComputationDecode {
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub(crate) fn observe_segment(
-        &self,
-        root: &RootWriteResultDecoder,
-        sequence: u64,
-        bytes: usize,
-    ) {
+    pub fn observe_segment(&self, root: &RootWriteResultDecoder, sequence: u64, bytes: usize) {
         if let Some(observation) = &self.observation
             && let Some((execution, _)) = root.relay_production_execution()
         {
@@ -108,7 +103,7 @@ impl WriteComputationDecode {
         }
     }
 
-    pub(crate) fn apply_body(
+    pub fn apply_body(
         &mut self,
         root: &mut RootWriteResultDecoder,
         body: &[u8],
@@ -134,7 +129,7 @@ impl WriteComputationDecode {
         })
     }
 
-    pub(crate) fn complete_root(
+    pub fn complete_root(
         &self,
         root: DecodedPreparedWriteSet,
     ) -> Result<SessionDecodedWriteSegment, RootWriteDecodeFailure> {
@@ -143,7 +138,7 @@ impl WriteComputationDecode {
             .map(|(execution, plan)| write_query_identity(execution, plan))
             .transpose()
             .map_err(RootWriteDecodeFailure::source)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let query = query.or(self.local_query);
         Ok(SessionDecodedWriteSegment {
             origin: Arc::clone(&self.origin),
@@ -154,11 +149,11 @@ impl WriteComputationDecode {
             delete_verification: root.delete_verification,
             statistics: root.statistics,
             retention: root.retention,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pending_fragments: Vec::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pending_author: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             local_targets: Arc::clone(&self.query_targets),
         })
     }
@@ -173,7 +168,7 @@ impl WriteComputationDecode {
         if let Some((execution, plan)) = production {
             return write_query_identity(execution, plan).map_err(RootWriteDecodeFailure::source);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if let Some(query) = self.local_query {
                 return Ok(query);
@@ -188,7 +183,7 @@ impl WriteComputationDecode {
             self.local_query = Some(query);
             Ok(query)
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         Err(RootWriteDecodeFailure::source(
             production::production_error("write root record has no original production identity"),
         ))
@@ -199,8 +194,7 @@ impl WriteComputationDecode {
         bytes: &[u8],
         author: &ConnectorPayloadRetentionGuard,
     ) -> Result<ConnectorCommitFragment, RootWriteDecodeFailure> {
-        use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-        use prost::Message;
+        use novarocks_rpc_codec::FieldPath;
         // The borrowed relay stays live. For Vec-backed bytes Prost also
         // stages one temporary Bytes copy of a length-delimited field.
         let scratch = author
@@ -208,20 +202,12 @@ impl WriteComputationDecode {
             .map_err(RootWriteDecodeFailure::source)?;
         let (raw, receipt) = author
             .allocate_owned(bytes.len(), || {
-                write_dto::ConnectorCommitFragment::decode(bytes)
+                ValidatedCommitFragment::decode(bytes, FieldPath::root("prepared_write_fragment"))
             })
             .map_err(RootWriteDecodeFailure::source)?
             .into_parts();
         drop(scratch);
-        let path = FieldPath::root("prepared_write_fragment");
-        let raw = raw.map_err(|error| {
-            RootWriteDecodeFailure::source(ProtocolError::new(
-                path.clone(),
-                ProtocolErrorKind::InvalidValue,
-                format!("invalid commit fragment protobuf: {error}"),
-            ))
-        })?;
-        let validated = ValidatedCommitFragment::parse(raw, path)
+        let validated = raw
             .map_err(RootWriteDecodeFailure::source)?
             .retain_connector_payload(receipt);
         self.decoder
@@ -230,8 +216,8 @@ impl WriteComputationDecode {
     }
 
     /// Enter through the same decoder from explicit relation/packet fixtures.
-    #[cfg(test)]
-    pub(crate) fn interpret(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn interpret(
         &self,
         mut root: DecodedPreparedWriteSet,
     ) -> Result<SessionDecodedWriteSegment, RootWriteDecodeFailure> {
@@ -264,7 +250,7 @@ impl WriteComputationDecode {
             .map(|(fragments, _)| fragments)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn interpret_borrowed_with_author(
         &self,
         root: &DecodedPreparedWriteSet,
@@ -293,26 +279,26 @@ impl WriteComputationDecode {
 
 /// An exact one-time receiving fact, with no publication permission. Payloads
 /// and their original allowance already belong to the session receiving state.
-pub(crate) struct AcceptedWriteSegment {
+pub struct AcceptedWriteSegment {
     origin: Arc<()>,
     row_count: u64,
     delete_verification: Option<DeleteVerificationCounts>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     empty: bool,
 }
 impl AcceptedWriteSegment {
     /// Evidence from this exact computation cut, never the Session's query union.
-    pub(crate) const fn delete_verification(&self) -> Option<DeleteVerificationCounts> {
+    pub const fn delete_verification(&self) -> Option<DeleteVerificationCounts> {
         self.delete_verification
     }
-    pub(crate) fn row_count(&self) -> u64 {
+    pub fn row_count(&self) -> u64 {
         self.row_count
     }
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_empty(&self) -> bool {
         self.empty
     }
-    pub(crate) fn belongs_to(&self, session: &ConnectorWriteSession) -> bool {
+    pub fn belongs_to(&self, session: &ConnectorWriteSession) -> bool {
         Arc::ptr_eq(&self.origin, &session.decode_origin)
     }
 }
@@ -320,7 +306,7 @@ impl AcceptedWriteSegment {
 /// A concrete receiving-only endpoint. It cannot finish, abort or reconcile.
 /// The session itself remains in stable custody outside every CPU future.
 #[derive(Clone)]
-pub(crate) struct WriteReceivingPort {
+pub struct WriteReceivingPort {
     session: Weak<ConnectorWriteSession>,
 }
 impl WriteReceivingPort {
@@ -359,7 +345,7 @@ impl WriteReceivingPort {
         }
     }
 
-    pub(crate) fn accept(
+    pub fn accept(
         &self,
         segment: SessionDecodedWriteSegment,
     ) -> Result<AcceptedWriteSegment, ConnectorError> {
@@ -370,9 +356,9 @@ impl WriteReceivingPort {
 impl ConnectorWriteSession {
     /// Register this actual stage without replacing any previous stage's
     /// terminal capability. Publication still belongs to this one Session.
-    pub(crate) fn retain_computation_credentials(
+    pub fn retain_computation_credentials(
         self: &Arc<Self>,
-        credentials: &crate::query_execution::logical_execution::InitialComputationCredentials,
+        credentials: &novarocks_query::logical_execution::InitialComputationCredentials,
     ) -> Result<(), ConnectorError> {
         if !credentials.bound_to(self) {
             return Err(ConnectorError::new(
@@ -404,11 +390,11 @@ impl ConnectorWriteSession {
         *storage = Some(router);
         Ok(())
     }
-    pub(crate) fn computation_decode(
+    pub fn computation_decode(
         self: &Arc<Self>,
         query_targets: &[WriteTargetOrdinal],
     ) -> Result<WriteComputationDecode, ConnectorError> {
-        crate::query_execution::write_result::RootWriteDecodeContract::try_new(
+        crate::write_result::RootWriteDecodeContract::try_new(
             query_targets,
             self.targets(),
             novarocks_result_types::PerKind::empty(),
@@ -420,13 +406,13 @@ impl ConnectorWriteSession {
             receiving: self.receiving_port(),
             #[cfg(novarocks_dev_controls)]
             observation: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             query_targets: Arc::from(query_targets),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             local_query: None,
         })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn begin_local_query(
         &self,
         targets: &[WriteTargetOrdinal],
@@ -443,7 +429,7 @@ impl ConnectorWriteSession {
         Ok(query)
     }
 
-    pub(crate) fn receiving_port(self: &Arc<Self>) -> WriteReceivingPort {
+    pub fn receiving_port(self: &Arc<Self>) -> WriteReceivingPort {
         WriteReceivingPort {
             session: Arc::downgrade(self),
         }
@@ -500,11 +486,11 @@ impl ConnectorWriteSession {
             delete_verification,
             statistics,
             retention,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pending_fragments,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pending_author,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             local_targets,
             ..
         } = segment;
@@ -545,7 +531,7 @@ impl ConnectorWriteSession {
         }
         // All FE-side checks have passed. Provisional fragment arrivals
         // remain insufficient for publication until this original barrier.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let query = match query {
             Some(query) => Some(query),
             None => Some(self.begin_local_query(&local_targets)?),
@@ -556,7 +542,7 @@ impl ConnectorWriteSession {
             )
         })?;
         let control = self.write_stack_pin.session();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if !pending_fragments.is_empty() {
             control.arrive_write_fragments(
                 self.plan.commit_session(),
@@ -597,7 +583,7 @@ impl ConnectorWriteSession {
             origin: Arc::clone(&self.decode_origin),
             row_count,
             delete_verification,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             empty,
         })
     }

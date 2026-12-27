@@ -52,7 +52,9 @@ pub(crate) mod outcome;
 pub(crate) mod package_freeze;
 #[cfg(test)]
 pub(crate) mod package_reads;
-pub(crate) mod package_writes;
+#[cfg(test)]
+#[path = "package_writes/tests.rs"]
+mod package_writes;
 #[cfg(test)]
 pub(crate) mod physical_encoding;
 pub(crate) mod pinned_connector_read;
@@ -70,8 +72,9 @@ pub(crate) mod static_fragment;
 #[cfg(test)]
 pub use novarocks_statistics::collection as statistics;
 pub(crate) mod table_exists_source;
-pub(crate) mod write_result;
-pub(crate) mod write_session;
+#[cfg(test)]
+pub(crate) use novarocks_table_write::write_result;
+pub(crate) use novarocks_table_write::write_session;
 
 pub mod compiler;
 #[cfg(test)]

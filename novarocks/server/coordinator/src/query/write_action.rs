@@ -31,10 +31,14 @@ use crate::query_execution::{
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
 use novarocks_connector_api::connector::{
-    ConnectorMetadataCleanupResponsibility, ConnectorRequestContext, ExternalMutationEffect,
-    ExternalMutationFinalization,
+    ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationDisposition};
+#[cfg(test)]
+use novarocks_connector_api::connector::{
+    ExternalMutationEffect, ExternalMutationFinalization,
+    write_stack::ConnectorWritePublicationCompletion,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
@@ -45,18 +49,11 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
+pub(crate) use novarocks_table_write::selection::*;
 use std::{
     sync::Mutex,
     task::{Context, Poll},
 };
-
-/// Protocol completion nature selected by the original typed statement family.
-/// It does not change the domain's received row count or publication outcome.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WriteCompletion {
-    Counted,
-    Empty,
-}
 
 /// Internal statement-family authors provide preparation and compilation;
 /// the shared action retains the original governed execution policy.
@@ -117,11 +114,6 @@ type Compilation = Pin<
 >;
 type ConnectorClose =
     Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
-use novarocks_connector_api::connector::write_stack::{
-    ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
-};
-pub(super) type WriteOutcome = Result<ConnectorWritePublicationCompletion, ConnectorError>;
-
 async fn close_original(
     source: Arc<CoordinatorCompletionCustody>,
 ) -> Result<(), StatementBackendHealthFailure> {
@@ -511,103 +503,6 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
     }
 }
 
-/// Only an already selected business success may expose the original count.
-/// A missing count is a contract refusal, never an implicit zero-row success.
-pub(super) fn selected_command_completion(
-    selected: Result<(), QueryServiceError>,
-    affected_rows: Option<u64>,
-) -> Result<StatementActionValue, QueryServiceError> {
-    selected_write_completion(selected, affected_rows, WriteCompletion::Counted)
-}
-
-fn selected_write_completion(
-    selected: Result<(), QueryServiceError>,
-    affected_rows: Option<u64>,
-    completion: WriteCompletion,
-) -> Result<StatementActionValue, QueryServiceError> {
-    selected?;
-    // Control statements still keep and validate their actual domain count;
-    // only the original typed family's protocol completion nature differs.
-    let rows = affected_rows
-        .ok_or_else(|| internal_error("successful write has no original affected-row count"))?;
-    Ok(StatementActionValue::Ok(match completion {
-        WriteCompletion::Counted => {
-            novarocks_query::session_control::StatementCommandCompletion::new(rows)
-        }
-        WriteCompletion::Empty => {
-            novarocks_query::session_control::StatementCommandCompletion::empty()
-        }
-    }))
-}
-
-pub(super) fn disposition(outcome: &WriteOutcome) -> LakePublicationDisposition {
-    match outcome {
-        Ok(ConnectorWritePublicationCompletion::KnownCommitted { .. }) => {
-            LakePublicationDisposition::KnownCommitted
-        }
-        Ok(ConnectorWritePublicationCompletion::KnownUncommitted { .. }) => {
-            LakePublicationDisposition::KnownUncommitted
-        }
-        Ok(ConnectorWritePublicationCompletion::CommitUnknown { .. }) | Err(_) => {
-            LakePublicationDisposition::CommitUnknown
-        }
-    }
-}
-/// Keep the originating connector fact and same shared source. A Connector
-/// refusal is not a compiler-control result, even when its cause is control.
-pub(super) fn publication_failure<E>(error: &E) -> QueryServiceError
-where
-    E: novarocks_failure_types::FailureProjection
-        + std::error::Error
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-{
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(actual) = source {
-        if let Some(cause) = actual.downcast_ref::<novarocks_failure_types::SharedFailureCause>() {
-            return QueryServiceError::from_failure_cause(cause.clone());
-        }
-        source = actual.source();
-    }
-    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-        error.clone(),
-    ))
-}
-
-pub(super) fn select_needed_publication(
-    needed: &ConnectorWriteNeededReady,
-    finalization: Option<&Result<(), String>>,
-    cancellation: Option<QueryCancellationReason>,
-) -> Result<(), QueryServiceError> {
-    if let ExternalMutationFinalization::Failed(failure) = needed.finalization() {
-        return Err(publication_failure(failure));
-    }
-    if let Some(Err(error)) = finalization {
-        return Err(internal_error(error.clone()));
-    }
-    match (needed.effect(), cancellation) {
-        (ExternalMutationEffect::NoOp, Some(reason)) => Err(cancellation_error(reason)),
-        _ => Ok(()),
-    }
-}
-pub(super) fn select_publication(
-    outcome: &WriteOutcome,
-    finalization: Option<&Result<(), String>>,
-    cancellation: Option<QueryCancellationReason>,
-) -> Result<(), QueryServiceError> {
-    match outcome {
-        Ok(ConnectorWritePublicationCompletion::KnownCommitted { needed, .. }) => {
-            select_needed_publication(needed, finalization, cancellation)
-        }
-        Ok(ConnectorWritePublicationCompletion::KnownUncommitted { failure, .. })
-        | Ok(ConnectorWritePublicationCompletion::CommitUnknown { failure, .. }) => {
-            Err(publication_failure(failure))
-        }
-        Err(error) => Err(publication_failure(error)),
-    }
-}
 impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P> {
     fn poll_action(
         &mut self,

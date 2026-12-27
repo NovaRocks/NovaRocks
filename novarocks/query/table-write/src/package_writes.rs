@@ -16,10 +16,10 @@
 // under the License.
 
 //! Access to the writer payload held by the admitted write session.
-use crate::query_execution::write_session::ConnectorWriteSession;
+use crate::write_session::ConnectorWriteSession;
 use novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan;
 use novarocks_connector_types::ConnectorEncodedPayload;
-use novarocks_physical_plan::WriteTargetOrdinal;
+use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_query::preparation::package_writes::WriteRecipeSession;
 use std::sync::Arc;
 impl WriteRecipeSession for ConnectorWriteSession {
@@ -34,6 +34,3 @@ impl WriteRecipeSession for ConnectorWriteSession {
             .map_err(|error| error.to_string())
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

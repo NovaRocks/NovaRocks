@@ -77,7 +77,7 @@ fn observed_decoder(
 #[test]
 fn connector_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
     let (_control, root, binding, _) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let window = binding.window_alias();
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let bytes = super::super::tests::commit_fragment_bytes();
@@ -106,9 +106,9 @@ fn connector_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
 
 #[test]
 fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
-    use crate::query_execution::write_session::tests::{fixture_with_outcome, known_committed};
+    use crate::write_session::tests::{fixture_with_outcome, known_committed};
     let (_control, root, binding, _) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let window = binding.window_alias();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let target = WriteTargetOrdinal::try_new(0).unwrap();
@@ -117,9 +117,9 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
     // without allocating another copy of the write set.
     let retained_per_value = 65536;
     fixture.recorded.lock().unwrap().decoded_fragment_charge = Some(retained_per_value);
-    use crate::query_execution::write_result::{
+    use crate::write_result::{
         RootWriteDecodeContract,
-        tests::{fragment_record, row_count_record},
+        records::{fragment_record, row_count_record},
     };
     let record = fragment_record(super::super::tests::commit_fragment_bytes());
     let mut root_decoder = RootWriteResultDecoder::new_with_capacity(
@@ -161,9 +161,9 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
 
 #[test]
 fn decoded_objects_keep_original_data_across_handoff() {
-    use crate::query_execution::write_session::tests::{fixture_with_outcome, known_committed};
+    use crate::write_session::tests::{fixture_with_outcome, known_committed};
     let (_control, root, binding, _) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let window = binding.window_alias();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let target = WriteTargetOrdinal::try_new(0).unwrap();
@@ -190,7 +190,7 @@ fn decoded_objects_keep_original_data_across_handoff() {
 
 #[test]
 fn verification_value_follows_only_its_original_received_computation_cut() {
-    use crate::query_execution::write_session::tests::{fixture_with_outcome, known_committed};
+    use crate::write_session::tests::{fixture_with_outcome, known_committed};
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let value = DeleteVerificationCounts::try_new(7, 5, 1, u128::MAX).unwrap();
     for (rows, verification) in [(3, Some(value)), (5, None)] {
@@ -215,10 +215,10 @@ fn verification_value_follows_only_its_original_received_computation_cut() {
 
 #[test]
 fn arrival_refusal_keeps_original_resource_failure_and_leaves_query_unconfirmed() {
-    use crate::query_execution::write_result::{RootWriteDecodeContract, tests::fragment_record};
+    use crate::write_result::{RootWriteDecodeContract, records::fragment_record};
     use novarocks_failure_types::{FailureClass, FailureProjection};
     let (_control, root, binding, _) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let window = binding.window_alias();
     let fixture =
         super::super::tests::fixture_with_outcome(1, 1, super::super::tests::known_committed());

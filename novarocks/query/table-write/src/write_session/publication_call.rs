@@ -124,7 +124,7 @@ impl std::error::Error for PublicationExitUnproven {}
 
 /// The outer statement Source must retain this call through actual local exit.
 /// A ready business result is recorded before any foreign future destructor runs.
-pub(crate) struct WritePublicationCall {
+pub struct WritePublicationCall {
     future: Option<PublicationFuture>,
     needed_receiving: Arc<ConnectorWriteNeededReadyReceiving>,
     close_needed_ready: Option<Arc<ConnectorWriteNeededReady>>,
@@ -307,8 +307,8 @@ impl WritePublicationCall {
         self.inflight_outcome
             .receive_finalization_context(&self.session, needed.effect());
     }
-    #[cfg(test)]
-    pub(crate) fn existing_finalization_context(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn existing_finalization_context(
         &self,
     ) -> Result<Option<&ConnectorRequestContext>, ConnectorError> {
         match self.inflight_outcome.finalization_context.get() {
@@ -335,7 +335,7 @@ impl WritePublicationCall {
     }
     /// Whole original F/Drop completion. A failure or cancelled caller still
     /// retains the ACTUAL committed fact before permitting its same GC tail.
-    pub(crate) fn poll_completed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn poll_completed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if self.poll_poisoned {
             return Poll::Pending;
         }
@@ -361,7 +361,7 @@ impl WritePublicationCall {
     }
     /// Business receipt readiness is independent of safe GC. This polls the
     /// original F only until it has yielded with its typed fact installed.
-    pub(crate) fn poll_needed_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn poll_needed_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if self.poll_poisoned {
             return Poll::Pending;
         }
@@ -380,7 +380,7 @@ impl WritePublicationCall {
         self.poll_poisoned = false;
         Poll::Ready(())
     }
-    pub(crate) fn needed_ready(&self) -> Option<Arc<ConnectorWriteNeededReady>> {
+    pub fn needed_ready(&self) -> Option<Arc<ConnectorWriteNeededReady>> {
         if self.poll_poisoned || !self.needed_polled {
             return None;
         }
@@ -388,7 +388,7 @@ impl WritePublicationCall {
     }
     /// Only a fact transfer and the original cleanup permission occur here.
     /// Source retirement still requires poll_retirement and Connector disposal.
-    pub(crate) fn take_needed_ready_in(
+    pub fn take_needed_ready_in(
         &mut self,
         target: &mut Option<Arc<ConnectorWriteNeededReady>>,
     ) -> Result<(), ConnectorError> {
@@ -404,7 +404,7 @@ impl WritePublicationCall {
         self.poll_poisoned = false;
         Ok(())
     }
-    pub(crate) fn poll_retirement(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn poll_retirement(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.poll_completed(cx)
     }
 
@@ -427,7 +427,7 @@ impl WritePublicationCall {
     /// Publication evidence is independent of local future/port exit. In
     /// particular the child may have published a real verdict before Drop
     /// panicked; observing that verdict does not authorize repoll or release.
-    pub(crate) fn publication_disposition(
+    pub fn publication_disposition(
         &self,
     ) -> Option<novarocks_connector_types::LakePublicationDisposition> {
         use novarocks_connector_types::LakePublicationDisposition as D;
@@ -468,7 +468,7 @@ impl WritePublicationCall {
 
     /// Observe only the canonical received effect, even if child Drop or
     /// handoff notification panicked. This grants no cleanup or replay right.
-    pub(crate) fn received_committed_effect(
+    pub fn received_committed_effect(
         &self,
     ) -> Option<novarocks_connector_api::connector::ExternalMutationEffect> {
         fn publication(
@@ -512,24 +512,24 @@ impl WritePublicationCall {
             .or_else(|| self.abort_outcome.as_ref().and_then(abort))
     }
 
-    pub(crate) fn local_health_failure(
+    pub fn local_health_failure(
         &self,
     ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.poll_poisoned.then(|| self.health.clone())
     }
-    pub(crate) fn outcome(&self) -> Option<&Outcome> {
+    pub fn outcome(&self) -> Option<&Outcome> {
         if !self.drop_completed || self.poll_poisoned || self.taken {
             return None;
         }
         self.secondary_outcome.as_ref().or(self.outcome.as_ref())
     }
-    pub(crate) fn abort_outcome(&self) -> Option<&AbortOutcome> {
+    pub fn abort_outcome(&self) -> Option<&AbortOutcome> {
         if !self.drop_completed || self.poll_poisoned || self.taken || self.reconciliation_started {
             return None;
         }
         self.abort_outcome.as_ref()
     }
-    pub(crate) fn take_abort_outcome_in(
+    pub fn take_abort_outcome_in(
         &mut self,
         target: &mut Option<AbortOutcome>,
     ) -> Result<(), ConnectorError> {
@@ -540,10 +540,7 @@ impl WritePublicationCall {
         self.taken = true;
         Ok(())
     }
-    pub(crate) fn take_outcome_in(
-        &mut self,
-        target: &mut Option<Outcome>,
-    ) -> Result<(), ConnectorError> {
+    pub fn take_outcome_in(&mut self, target: &mut Option<Outcome>) -> Result<(), ConnectorError> {
         if target.is_some() || self.outcome().is_none() {
             return Err(invalid("write publication outcome is not transferable"));
         }
@@ -555,7 +552,7 @@ impl WritePublicationCall {
         self.taken = true;
         Ok(())
     }
-    pub(crate) fn start_reconciliation(
+    pub fn start_reconciliation(
         &mut self,
         evidence: ExternalMutationEvidence,
         context: ConnectorRequestContext,

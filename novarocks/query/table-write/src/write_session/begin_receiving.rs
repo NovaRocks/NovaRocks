@@ -38,7 +38,7 @@ impl std::error::Error for BeginExitUnproven {}
 
 /// One fixed original Source. It adds no execution authority, future or task.
 /// The caller must retain this owner until the borrowed begin actually exits.
-pub(crate) struct WriteBeginReceiving {
+pub struct WriteBeginReceiving {
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     claimed: AtomicBool,
     in_poll_or_drop: AtomicBool,
@@ -50,12 +50,12 @@ pub(crate) struct WriteBeginReceiving {
     health: novarocks_query::api::StatementBackendHealthFailure,
 }
 impl WriteBeginReceiving {
-    #[cfg(test)]
-    pub(crate) fn new(original: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>) -> Arc<Self> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(original: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>) -> Arc<Self> {
         Self::for_statement(original, Arc::default())
     }
 
-    pub(crate) fn for_statement(
+    pub fn for_statement(
         original: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     ) -> Arc<Self> {
@@ -224,14 +224,14 @@ impl WriteBeginReceiving {
     }
     /// This is the constructed original session after the Connector future actually dropped.
     /// It is available for original source custody, not proof of completed begin.
-    pub(crate) fn session(&self) -> Option<Arc<ConnectorWriteSession>> {
+    pub fn session(&self) -> Option<Arc<ConnectorWriteSession>> {
         self.outcome
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .and_then(|outcome| outcome.as_ref().ok().cloned())
     }
-    pub(crate) fn local_health_failure(
+    pub fn local_health_failure(
         &self,
     ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.in_poll_or_drop

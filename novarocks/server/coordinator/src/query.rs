@@ -120,7 +120,7 @@ pub(crate) mod session_property_computation;
 mod set_action;
 mod statement_action;
 pub(crate) mod statement_computation;
-pub(crate) mod statement_publication;
+pub(crate) use novarocks_table_write::statement_publication;
 mod table_create_action;
 pub(crate) mod table_mutation_action;
 pub(crate) mod table_property_computation;

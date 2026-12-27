@@ -26,17 +26,17 @@
 //!
 //! Design: ADR-0372 (docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)
 
-use crate::query_execution::internal_result_cpu::InternalResultRetention;
+use novarocks_query::internal_result_cpu::InternalResultRetention;
 use novarocks_result_types::{DeleteVerificationCounts, PerKind, SummaryKind};
 use novarocks_rpc_codec::root_record_assembly::{
     RootRecordAssembly, RootRecordAssemblyError, RootRecordFramingError,
 };
 use std::collections::BTreeMap;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use arrow::array::{Array, BinaryArray, FixedSizeBinaryArray, Int8Array, Int32Array, Int64Array};
 use novarocks_connector_api::connector::StatisticsArtifactIdentity;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use novarocks_connector_api::connector::write_stack::{
     ROOT_WRITE_RESULT_FRAGMENT_INDEX, ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_INDEX,
     ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_INDEX, ROOT_WRITE_RESULT_KIND_INDEX,
@@ -58,12 +58,12 @@ use novarocks_rpc_codec::root_write_commit_codec::WriteCommitRecordView;
 
 /// Source-preserving rejection from the original write decoder.
 #[derive(Debug)]
-pub(crate) struct RootWriteDecodeFailure {
+pub struct RootWriteDecodeFailure {
     message: String,
     source: Option<novarocks_failure_types::SharedFailureCause>,
 }
 impl RootWriteDecodeFailure {
-    pub(crate) fn source<E>(error: E) -> Self
+    pub fn source<E>(error: E) -> Self
     where
         E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
@@ -73,7 +73,7 @@ impl RootWriteDecodeFailure {
             source: Some(source),
         }
     }
-    pub(crate) fn context(mut self, context: &'static str) -> Self {
+    pub fn context(mut self, context: &'static str) -> Self {
         self.message = format!("{context}: {}", self.message);
         self
     }
@@ -124,13 +124,11 @@ impl std::error::Error for RootWriteDecodeFailure {
     }
 }
 impl RootWriteDecodeFailure {
-    pub(crate) fn into_parts(
-        self,
-    ) -> (String, Option<novarocks_failure_types::SharedFailureCause>) {
+    pub fn into_parts(self) -> (String, Option<novarocks_failure_types::SharedFailureCause>) {
         (self.message, self.source)
     }
-    #[cfg(test)]
-    pub(crate) fn into_connector_error(self) -> novarocks_connector_types::ConnectorError {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn into_connector_error(self) -> novarocks_connector_types::ConnectorError {
         let (message, source) = self.into_parts();
         match source {
             Some(source) => novarocks_connector_types::ConnectorError::from_domain(
@@ -148,14 +146,14 @@ impl RootWriteDecodeFailure {
 /// Root facts after EOF. The production decoder has already handed every
 /// fragment to the Connector. Test fixtures can also supply canonical fragments.
 #[derive(Debug)]
-pub(crate) struct DecodedPreparedWriteSet {
+pub struct DecodedPreparedWriteSet {
     pub(super) row_count: u64,
     pub(super) delete_verification: Option<DeleteVerificationCounts>,
     pub(super) fragment_count: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fragments: Vec<(WriteTargetOrdinal, Vec<u8>)>,
     pub(super) statistics: Vec<WriteStatisticsArtifact>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     local_decode: bool,
     pub(super) retention: Option<InternalResultRetention>,
     pub(super) production_execution: Option<(
@@ -168,11 +166,8 @@ impl DecodedPreparedWriteSet {
     /// Build a set directly, for tests that need a complete set without
     /// driving a whole root relation through the decoder. Production code has
     /// no such constructor: the only way to obtain one is to observe EOF.
-    #[cfg(test)]
-    pub(crate) const fn for_test(
-        row_count: u64,
-        fragments: Vec<(WriteTargetOrdinal, Vec<u8>)>,
-    ) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn for_test(row_count: u64, fragments: Vec<(WriteTargetOrdinal, Vec<u8>)>) -> Self {
         Self {
             row_count,
             delete_verification: None,
@@ -185,8 +180,8 @@ impl DecodedPreparedWriteSet {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) const fn for_test_with_statistics(
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn for_test_with_statistics(
         row_count: u64,
         fragments: Vec<(WriteTargetOrdinal, Vec<u8>)>,
         statistics: Vec<WriteStatisticsArtifact>,
@@ -203,14 +198,14 @@ impl DecodedPreparedWriteSet {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_delete_verification(mut self, value: DeleteVerificationCounts) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_delete_verification(mut self, value: DeleteVerificationCounts) -> Self {
         self.delete_verification = Some(value);
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_capacity(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_capacity(
         mut self,
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Self {
@@ -221,18 +216,18 @@ impl DecodedPreparedWriteSet {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) const fn row_count(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn row_count(&self) -> u64 {
         self.row_count
     }
 
-    #[cfg(test)]
-    pub(crate) fn fragments(&self) -> &[(WriteTargetOrdinal, Vec<u8>)] {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fragments(&self) -> &[(WriteTargetOrdinal, Vec<u8>)] {
         &self.fragments
     }
 
-    #[cfg(test)]
-    pub(crate) fn fragment_decode_author(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fragment_decode_author(
         &self,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
@@ -255,7 +250,7 @@ fn fragment_decode_author(
             .try_spi_guard()
             .map_err(RootWriteDecodeFailure::source);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if _explicit_local {
         use novarocks_connector_api::connector::{
             ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
@@ -283,14 +278,14 @@ fn fragment_decode_author(
 /// FE-only expectations frozen from this query's TableFinish and the exact
 /// write session generation. It is never reconstructed from RPC wire data.
 #[derive(Clone, Debug)]
-pub(crate) struct RootWriteDecodeContract {
+pub struct RootWriteDecodeContract {
     expected_targets: BTreeMap<WriteTargetOrdinal, std::ops::Range<usize>>,
     expected_artifacts: Vec<StatisticsArtifactIdentity>,
     declared_summary_kinds: PerKind<()>,
 }
 
 impl RootWriteDecodeContract {
-    pub(crate) fn try_new(
+    pub fn try_new(
         query_targets: &[WriteTargetOrdinal],
         session_targets: &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan],
         declared_summary_kinds: PerKind<()>,
@@ -367,7 +362,7 @@ struct RootWriteRow<'a> {
     fingerprint: Option<[u8; 16]>,
 }
 
-pub(crate) struct RootWriteResultDecoder {
+pub struct RootWriteResultDecoder {
     relay_assembly: RootRecordAssembly<ConnectorPayloadRetentionGuard>,
     relayed_record_count: u64,
     #[cfg(novarocks_dev_controls)]
@@ -378,7 +373,7 @@ pub(crate) struct RootWriteResultDecoder {
     rows: WriteRowCountAccumulator,
     delete_verification: Option<DeleteVerificationCounts>,
     fragment_count: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fragments: Vec<(WriteTargetOrdinal, Vec<u8>)>,
     statistics: Vec<WriteStatisticsArtifact>,
     statistics_seen: Vec<bool>,
@@ -386,7 +381,7 @@ pub(crate) struct RootWriteResultDecoder {
     membership: RootWriteResultMembershipValidator,
     root_eof: bool,
     retention: Option<InternalResultRetention>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     local_assembly: bool,
     production_execution: Option<(
         novarocks_execution_types::QueryExecutionId,
@@ -395,7 +390,7 @@ pub(crate) struct RootWriteResultDecoder {
 }
 
 impl RootWriteResultDecoder {
-    pub(crate) fn new(contract: RootWriteDecodeContract) -> Self {
+    pub fn new(contract: RootWriteDecodeContract) -> Self {
         let artifacts = contract.expected_artifacts.len();
         Self {
             relayed_record_count: 0,
@@ -408,7 +403,7 @@ impl RootWriteResultDecoder {
             rows: WriteRowCountAccumulator::new(),
             delete_verification: None,
             fragment_count: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fragments: Vec::new(),
             statistics: Vec::with_capacity(artifacts),
             statistics_seen: vec![false; artifacts],
@@ -416,20 +411,20 @@ impl RootWriteResultDecoder {
             membership: RootWriteResultMembershipValidator::default(),
             root_eof: false,
             retention: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             local_assembly: false,
             production_execution: None,
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test_local(contract: RootWriteDecodeContract) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test_local(contract: RootWriteDecodeContract) -> Self {
         let mut decoder = Self::new(contract);
         decoder.local_assembly = true;
         decoder
     }
 
-    pub(crate) fn new_with_capacity(
+    pub fn new_with_capacity(
         contract: RootWriteDecodeContract,
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Result<Self, RootWriteDecodeFailure> {
@@ -458,7 +453,7 @@ impl RootWriteResultDecoder {
     }
 
     /// Original attempt identity only; it grants no capacity or completeness.
-    pub(crate) fn bind_production_execution(
+    pub fn bind_production_execution(
         &mut self,
         execution: novarocks_execution_types::QueryExecutionId,
         plan: novarocks_coordination::PlanSeal,
@@ -467,11 +462,21 @@ impl RootWriteResultDecoder {
     }
 
     #[cfg(test)]
-    pub(crate) fn apply_chunk(&mut self, chunk: &Chunk) -> Result<(), RootWriteDecodeFailure> {
+    pub fn apply_chunk(&mut self, chunk: &Chunk) -> Result<(), RootWriteDecodeFailure> {
+        self.apply_relation(chunk.schema().as_ref(), chunk.columns(), chunk.len())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_relation(
+        &mut self,
+        schema: &arrow::datatypes::Schema,
+        columns: &[arrow::array::ArrayRef],
+        row_count: usize,
+    ) -> Result<(), RootWriteDecodeFailure> {
         if self.root_eof {
             return Err("write Root emitted a trailing batch after EOF".into());
         }
-        let schema = chunk.schema();
+
         let width = self
             .contract
             .expected_targets
@@ -479,10 +484,10 @@ impl RootWriteResultDecoder {
             .map(|range| range.len())
             .max()
             .unwrap_or(0);
-        if !RootWriteResultSchema::new(width).matches_arrow_schema(schema.as_ref()) {
+        if !RootWriteResultSchema::new(width).matches_arrow_schema(schema) {
             return Err(format!("write Root schema mismatch: received {schema:?}").into());
         }
-        let columns = chunk.columns();
+
         let kinds = downcast::<Int8Array>(&columns[ROOT_WRITE_RESULT_KIND_INDEX], "kind")?;
         let targets = downcast::<Int32Array>(&columns[ROOT_WRITE_RESULT_TARGET_INDEX], "target")?;
         let counts =
@@ -503,7 +508,7 @@ impl RootWriteResultDecoder {
             "insufficient fingerprint",
         )?;
 
-        for row in 0..chunk.len() {
+        for row in 0..row_count {
             if kinds.is_null(row) {
                 return Err("root write result row has no kind".to_string().into());
             }
@@ -554,7 +559,7 @@ impl RootWriteResultDecoder {
 
     /// Validate complete local domain consumption before the coordinator
     /// records End. Count complete records, including each individual draft.
-    pub(crate) fn check_relay_end(&self, output_rows: u64) -> Result<(), RootWriteDecodeFailure> {
+    pub fn check_relay_end(&self, output_rows: u64) -> Result<(), RootWriteDecodeFailure> {
         self.relay_assembly.finish()?;
         if output_rows != self.relayed_record_count {
             return Err("internal root End differs from decoded record count".into());
@@ -565,11 +570,11 @@ impl RootWriteResultDecoder {
     /// Reserve partial record backing against the original result byte budget.
     /// A complete borrowed record needs no assembly copy.
     #[cfg(novarocks_dev_controls)]
-    pub(crate) fn relay_record_extent(&self) -> (u64, usize) {
+    pub fn relay_record_extent(&self) -> (u64, usize) {
         self.relay_record_extent
     }
 
-    pub(crate) fn apply_relay_body_with(
+    pub fn apply_relay_body_with(
         &mut self,
         body: &[u8],
         mut arrive: impl FnMut(
@@ -581,7 +586,7 @@ impl RootWriteResultDecoder {
         if self.root_eof {
             return Err("write Root emitted a trailing body after EOF".into());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let explicit_local = self.local_assembly;
         let author = self
             .retention
@@ -620,7 +625,7 @@ impl RootWriteResultDecoder {
                 },
                 consume,
             ),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             None if explicit_local => assembly.push(
                 body,
                 |_| Ok(ConnectorPayloadRetentionGuard::new(())),
@@ -655,20 +660,20 @@ impl RootWriteResultDecoder {
         novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
         RootWriteDecodeFailure,
     > {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let explicit_local = self.local_assembly;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let explicit_local = false;
         fragment_decode_author(self.retention.as_ref(), explicit_local)
     }
 
-    #[cfg(test)]
-    pub(crate) fn apply_relay_body(&mut self, body: &[u8]) -> Result<(), RootWriteDecodeFailure> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_relay_body(&mut self, body: &[u8]) -> Result<(), RootWriteDecodeFailure> {
         self.apply_relay_body_with(body, Self::retain_test_fragment)
     }
 
-    #[cfg(test)]
-    pub(crate) fn apply_record(&mut self, record: &[u8]) -> Result<(), RootWriteDecodeFailure> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_record(&mut self, record: &[u8]) -> Result<(), RootWriteDecodeFailure> {
         if let Some((target, fragment)) = self.parse_record(record)? {
             self.record_fragment_arrival()?;
             self.retain_test_fragment(target, fragment)?;
@@ -676,7 +681,7 @@ impl RootWriteResultDecoder {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn retain_test_fragment(
         &mut self,
         target: WriteTargetOrdinal,
@@ -880,7 +885,7 @@ impl RootWriteResultDecoder {
         Ok(None)
     }
 
-    pub(crate) fn observe_root_eof(&mut self) -> Result<(), RootWriteDecodeFailure> {
+    pub fn observe_root_eof(&mut self) -> Result<(), RootWriteDecodeFailure> {
         self.relay_assembly.finish()?;
         if std::mem::replace(&mut self.root_eof, true) {
             return Err("write Root emitted duplicate EOF".into());
@@ -888,7 +893,7 @@ impl RootWriteResultDecoder {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<DecodedPreparedWriteSet, RootWriteDecodeFailure> {
+    pub fn finish(mut self) -> Result<DecodedPreparedWriteSet, RootWriteDecodeFailure> {
         if !self.root_eof {
             return Err("write Root EOF was not observed".into());
         }
@@ -922,11 +927,11 @@ impl RootWriteResultDecoder {
             row_count: self.rows.get(),
             delete_verification: self.delete_verification,
             fragment_count: self.fragment_count,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fragments: self.fragments,
             statistics: self.statistics,
             retention: self.retention,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             local_decode: self.local_assembly,
             production_execution: self.production_execution,
         })
@@ -940,7 +945,7 @@ fn write_artifact_size_overflow() -> ConnectorError {
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn downcast<'a, T: 'static>(
     column: &'a arrow::array::ArrayRef,
     label: &str,
@@ -951,5 +956,7 @@ fn downcast<'a, T: 'static>(
         .ok_or_else(|| format!("root write result {label} column has the wrong Arrow type"))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod records;
 #[cfg(test)]
-pub(crate) mod tests;
+pub mod tests;

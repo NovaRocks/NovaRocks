@@ -18,26 +18,12 @@
 use super::*;
 use crate::query_execution::{
     compiler::PreparedDmlWriteAssembly,
-    internal_consumer::write::{ReadyWriteComputation, WriteComputationOutput},
+    internal_consumer::write::WriteComputationOutput,
     logical_execution::{InitialComputationReservation, PreparedLogicalComputation},
 };
 pub(crate) use novarocks_query::statement_computation::*;
 
-use novarocks_coordination::delivery::ComputationReadyToken;
 use novarocks_query::api::ReservedExecutionIdentity;
-use novarocks_query::internal_consumer::domain_cpu::DomainCpuCustody;
-impl StatementComputationOutput for WriteComputationOutput {
-    type Ready = ReadyWriteComputation;
-    fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
-        self.cpu_custody()
-    }
-    fn take_ready(
-        &mut self,
-        token: ComputationReadyToken,
-    ) -> Result<Self::Ready, QueryExecutionError> {
-        self.take_ready(token)
-    }
-}
 
 impl StatementComputationAssembly for PreparedDmlWriteAssembly {
     type Output = WriteComputationOutput;

@@ -22,7 +22,7 @@ use prometheus::{IntCounterVec, Opts, Registry};
 
 use novarocks_connector_types::{LakePublicationDisposition, LakePublicationFamily};
 
-use crate::dml::attempt::{
+use crate::attempt::{
     DmlPublicationFinalization, DmlPublicationPhase, publication_disposition_name,
 };
 
@@ -37,13 +37,13 @@ static DML_PUBLICATION_TERMINALS: Lazy<IntCounterVec> = Lazy::new(|| {
     .expect("register novarocks_dml_publication_terminal_total")
 });
 
-pub(crate) fn register_collectors(registry: &Registry) -> Result<(), String> {
+pub fn register_collectors(registry: &Registry) -> Result<(), String> {
     registry
         .register(Box::new(DML_PUBLICATION_TERMINALS.clone()))
         .map_err(|error| format!("register DML publication metrics failed: {error}"))
 }
 
-pub(crate) fn observe_terminal(
+pub fn observe_terminal(
     family: LakePublicationFamily,
     phase: DmlPublicationPhase,
     disposition: LakePublicationDisposition,
@@ -59,7 +59,7 @@ pub(crate) fn observe_terminal(
         .inc();
 }
 
-pub(crate) fn ensure_label_families() {
+pub fn ensure_label_families() {
     for family in [
         LakePublicationFamily::Write,
         LakePublicationFamily::DataMutation,
@@ -98,26 +98,32 @@ pub(crate) fn ensure_label_families() {
 }
 
 #[cfg(test)]
-pub(crate) struct TerminalSamples {
-    registry: std::sync::Arc<super::CoordinatorMetricsRegistry>,
+pub struct TerminalSamples {
+    registry: Registry,
     family: &'static str,
     previous: std::collections::BTreeMap<String, u64>,
 }
 
 #[cfg(test)]
 impl TerminalSamples {
-    pub(crate) fn new(family: &'static str) -> Self {
+    pub fn new(family: &'static str) -> Self {
         let mut samples = Self {
-            registry: super::CoordinatorMetricsRegistry::new().unwrap(),
+            registry: Registry::new(),
             family,
             previous: Default::default(),
         };
+        register_collectors(&samples.registry).unwrap();
         samples.previous = samples.read();
         samples
     }
 
     fn read(&self) -> std::collections::BTreeMap<String, u64> {
-        let body = super::render_metrics(&self.registry).unwrap();
+        use prometheus::Encoder;
+        let mut bytes = Vec::new();
+        prometheus::TextEncoder::new()
+            .encode(&self.registry.gather(), &mut bytes)
+            .unwrap();
+        let body = String::from_utf8(bytes).unwrap();
         let family = format!("family=\"{}\"", self.family);
         body.lines()
             .filter(|line| {
@@ -132,7 +138,7 @@ impl TerminalSamples {
             .collect()
     }
 
-    pub(crate) fn assert_one(&mut self, phase: &str, disposition: &str) {
+    pub fn assert_one(&mut self, phase: &str, disposition: &str) {
         let next = self.read();
         let mut expected = self.previous.clone();
         let mut found = 0;

@@ -17,15 +17,12 @@
 
 //! The original write Call and publication evidence across statement phases.
 
-use super::write_action::{
-    WriteOutcome, disposition, select_needed_publication, select_publication,
-};
-use super::*;
-use crate::dml::attempt::{
+use crate::attempt::{
     DmlPublicationAdjudication, DmlPublicationAdjudicationOutcome, DmlPublicationAttempt,
     DmlPublicationFinalization,
 };
-use crate::query_execution::write_session::{ConnectorWriteSession, WritePublicationCall};
+use crate::selection::{WriteOutcome, disposition, select_needed_publication, select_publication};
+use crate::write_session::{ConnectorWriteSession, WritePublicationCall};
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
 };
@@ -35,22 +32,27 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, LakePublicationDisposition};
 use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::{
+    cancellation::QueryCancellationReason, command_result::internal_error,
+    session_error::QueryServiceError, session_outcome::cancellation_error,
+};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 /// Borrowed exact effect of the original committed business fact.
-pub(crate) enum CommittedWriteEffect<'a> {
+pub enum CommittedWriteEffect<'a> {
     Applied(&'a novarocks_connector_api::connector::ConnectorWriteReceipt),
     NoOp,
 }
 
-pub(crate) struct StatementPublication {
-    pub(crate) attempt: DmlPublicationAttempt,
-    pub(crate) call: Option<WritePublicationCall>,
-    pub(crate) refusal: Option<ConnectorError>,
-    pub(crate) outcome: Option<WriteOutcome>,
+pub struct StatementPublication {
+    pub attempt: DmlPublicationAttempt,
+    pub call: Option<WritePublicationCall>,
+    pub refusal: Option<ConnectorError>,
+    pub outcome: Option<WriteOutcome>,
     needed: Option<Arc<ConnectorWriteNeededReady>>,
-    pub(crate) abort_outcome: Option<Result<ConnectorWriteAbortOutcome, ConnectorError>>,
-    pub(crate) local_finalization: Option<Result<(), String>>,
+    pub abort_outcome: Option<Result<ConnectorWriteAbortOutcome, ConnectorError>>,
+    pub local_finalization: Option<Result<(), String>>,
     adjudication: Option<DmlPublicationAdjudication>,
     reconciled: bool,
     finished: bool,
@@ -59,7 +61,7 @@ pub(crate) struct StatementPublication {
     health: Option<StatementBackendHealthFailure>,
 }
 impl StatementPublication {
-    pub(crate) fn new(attempt: DmlPublicationAttempt) -> Self {
+    pub fn new(attempt: DmlPublicationAttempt) -> Self {
         Self {
             attempt,
             call: None,
@@ -76,7 +78,7 @@ impl StatementPublication {
             health: None,
         }
     }
-    pub(crate) fn disposition(&self) -> Option<LakePublicationDisposition> {
+    pub fn disposition(&self) -> Option<LakePublicationDisposition> {
         match self.verdict {
             Some(
                 LakePublicationDisposition::KnownCommitted
@@ -89,7 +91,7 @@ impl StatementPublication {
                 .or(self.verdict),
         }
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
+    pub fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health.clone().or_else(|| {
             self.call
                 .as_ref()
@@ -105,7 +107,7 @@ impl StatementPublication {
     }
     /// Caller has already observed local CPU exit and stores every refusal in
     /// its original source. This never invents another session or operation.
-    pub(crate) fn poll_settle(
+    pub fn poll_settle(
         &mut self,
         session: Option<&Arc<ConnectorWriteSession>>,
         context: &ConnectorRequestContext,
@@ -222,7 +224,7 @@ impl StatementPublication {
         Poll::Ready(())
     }
     /// The business fact does not retire the original Call, cleanup or Drop.
-    pub(crate) fn poll_retirement(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn poll_retirement(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if self.poisoned {
             return Poll::Pending;
         }
@@ -242,7 +244,7 @@ impl StatementPublication {
         Poll::Ready(())
     }
     /// Exact original canonical business frontier, independent of actual GC.
-    pub(crate) fn committed_needed(&self) -> Option<&ConnectorWriteNeededReady> {
+    pub fn committed_needed(&self) -> Option<&ConnectorWriteNeededReady> {
         self.needed
             .as_deref()
             .or_else(|| match (&self.outcome, &self.abort_outcome) {
@@ -260,7 +262,7 @@ impl StatementPublication {
     }
     /// Clone only the same received fact's Arc; this does not settle the Call
     /// or mint another publication/cleanup authority.
-    pub(crate) fn committed_needed_arc(&self) -> Option<Arc<ConnectorWriteNeededReady>> {
+    pub fn committed_needed_arc(&self) -> Option<Arc<ConnectorWriteNeededReady>> {
         self.needed
             .clone()
             .or_else(|| match (&self.outcome, &self.abort_outcome) {
@@ -277,10 +279,10 @@ impl StatementPublication {
             })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     /// Borrow the original Connector's already-received finite context. This
     /// observation grants no work and does not extend its absolute deadline.
-    pub(crate) fn existing_finalization_context(
+    pub fn existing_finalization_context(
         &self,
     ) -> Result<Option<&ConnectorRequestContext>, ConnectorError> {
         match self.call.as_ref() {
@@ -290,7 +292,7 @@ impl StatementPublication {
     }
 
     /// None means no committed fact; only actual NoOp proves no external effect.
-    pub(crate) fn committed_effect(&self) -> Option<CommittedWriteEffect<'_>> {
+    pub fn committed_effect(&self) -> Option<CommittedWriteEffect<'_>> {
         self.committed_needed().map(|needed| match needed.effect() {
             novarocks_connector_api::connector::ExternalMutationEffect::Applied => {
                 CommittedWriteEffect::Applied(needed.receipt())
@@ -302,7 +304,7 @@ impl StatementPublication {
     }
     /// Same canonical effect before a borrowed child/notice has actually exited.
     /// This observation is independent of custody transfer and cleanup permission.
-    pub(crate) fn received_committed_effect(
+    pub fn received_committed_effect(
         &self,
     ) -> Option<novarocks_connector_api::connector::ExternalMutationEffect> {
         self.committed_effect()
@@ -320,7 +322,7 @@ impl StatementPublication {
                     .and_then(WritePublicationCall::received_committed_effect)
             })
     }
-    pub(crate) fn unknown_evidence(
+    pub fn unknown_evidence(
         &self,
     ) -> Option<(
         &ExternalMutationEvidence,
@@ -342,15 +344,15 @@ impl StatementPublication {
         }
     }
 
-    pub(crate) fn committed(&self) -> bool {
+    pub fn committed(&self) -> bool {
         self.disposition() == Some(LakePublicationDisposition::KnownCommitted)
     }
-    pub(crate) fn select(
+    pub fn select(
         &self,
         cancellation: Option<QueryCancellationReason>,
     ) -> Result<(), QueryServiceError> {
         if let Some(error) = &self.refusal {
-            return Err(super::write_action::publication_failure(error));
+            return Err(crate::selection::publication_failure(error));
         }
         if let Some(needed) = &self.needed {
             return select_needed_publication(
@@ -366,9 +368,9 @@ impl StatementPublication {
             return Err(internal_error(error.clone()));
         }
         match &self.abort_outcome {
-            Some(Err(error)) => Err(super::write_action::publication_failure(error)),
+            Some(Err(error)) => Err(crate::selection::publication_failure(error)),
             Some(Ok(ConnectorWriteAbortOutcome::CommitUnknown { failure, .. })) => {
-                Err(super::write_action::publication_failure(failure))
+                Err(crate::selection::publication_failure(failure))
             }
             Some(Ok(ConnectorWriteAbortOutcome::KnownCommitted { needed, .. })) => {
                 select_needed_publication(needed, self.local_finalization.as_ref(), cancellation)
@@ -376,7 +378,7 @@ impl StatementPublication {
             _ => cancellation.map(cancellation_error).map_or(Ok(()), Err),
         }
     }
-    pub(crate) fn freeze_terminal(&mut self) -> Result<(), QueryServiceError> {
+    pub fn freeze_terminal(&mut self) -> Result<(), QueryServiceError> {
         if self.attempt.terminal().is_some() {
             return Ok(());
         }
@@ -486,8 +488,8 @@ impl StatementPublication {
 #[cfg(all(test, novarocks_dev_controls))]
 mod tests {
     use super::*;
-    use crate::query_execution::write_result::{RootWriteDecodeContract, RootWriteResultDecoder};
-    use crate::query_execution::write_session::tests::{
+    use crate::write_result::{RootWriteDecodeContract, RootWriteResultDecoder};
+    use crate::write_session::tests::{
         commit_fragment_bytes, fixture_with_outcome, known_committed, request_context,
     };
     use novarocks_connector_api::connector::ExternalMutationOutcome;
@@ -496,7 +498,7 @@ mod tests {
     #[test]
     fn complete_receiving_segments_feed_one_original_session_and_one_actual_call() {
         let (_control, root, binding, _capacity) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            novarocks_query::internal_result_cpu::admitted_internal_fixture();
         let fixture = fixture_with_outcome(1, 16, known_committed());
         let target = WriteTargetOrdinal::try_new(0).unwrap();
         for _ in 0..2 {
@@ -511,11 +513,9 @@ mod tests {
             )
             .unwrap();
             decoder
-                .apply_relay_body(
-                    &crate::query_execution::write_result::tests::component_write_body(
-                        commit_fragment_bytes(),
-                    ),
-                )
+                .apply_relay_body(&crate::write_result::records::component_write_body(
+                    commit_fragment_bytes(),
+                ))
                 .unwrap();
             // A body/summary prefix cannot authorize a publication.
             assert_eq!(fixture.recorded.lock().unwrap().finish, 0);
@@ -568,7 +568,7 @@ mod tests {
     }
     #[test]
     fn actual_needed_ready_returns_before_gc_and_same_publication_retires_later() {
-        use crate::query_execution::write_result::DecodedPreparedWriteSet;
+        use crate::write_result::DecodedPreparedWriteSet;
         let fixture = fixture_with_outcome(1, 16, known_committed());
         fixture
             .session
@@ -681,7 +681,7 @@ mod tests {
                 .poll_settle(Some(&fixture.session), &request_context(), true, &mut cx)
                 .is_ready()
         );
-        let mut samples = crate::metrics::dml_publication::TerminalSamples::new("data_mutation");
+        let mut samples = crate::dml_publication::TerminalSamples::new("data_mutation");
         publication.freeze_terminal().unwrap();
         samples.assert_one("initial", "known_uncommitted");
         assert_eq!(fixture.session.finish_invocations(), 0);
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn direct_connector_release_keeps_pending_until_same_original_gc_exits() {
-        use crate::query_execution::write_result::DecodedPreparedWriteSet;
+        use crate::write_result::DecodedPreparedWriteSet;
         use novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState;
         use novarocks_connector_api::connector::{
             ConnectorMetadataCleanupResponsibility, ExternalMutationEffect,
@@ -785,7 +785,7 @@ mod tests {
             ExternalMutationEffect::NoOp,
         ] {
             let (_control, root, binding, _capacity) =
-                crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+                novarocks_query::internal_result_cpu::admitted_internal_fixture();
             let ExternalMutationOutcome::KnownCommitted {
                 receipt,
                 finalization,
@@ -872,8 +872,8 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-pub(super) fn original_attempt() -> DmlPublicationAttempt {
+#[cfg(any(test, feature = "test-support"))]
+pub fn original_attempt() -> DmlPublicationAttempt {
     DmlPublicationAttempt::new(
         novarocks_connector_types::testkit::lake_publication_id(),
         novarocks_connector_types::LakePublicationFamily::DataMutation,
@@ -891,9 +891,7 @@ pub(super) fn original_attempt() -> DmlPublicationAttempt {
 #[cfg(test)]
 mod selection_migration_tests {
     use super::*;
-    use crate::query_execution::write_session::tests::{
-        fixture_with_outcome, known_committed, request_context,
-    };
+    use crate::write_session::tests::{fixture_with_outcome, known_committed, request_context};
     fn assert_original_rows_reach_actual_selection(
         outcome: novarocks_connector_api::connector::ExternalMutationOutcome<
             novarocks_connector_api::connector::ConnectorWriteReceipt,
@@ -903,8 +901,7 @@ mod selection_migration_tests {
         cancellation: Option<QueryCancellationReason>,
     ) {
         let fixture = fixture_with_outcome(1, 16, outcome);
-        let prepared =
-            crate::query_execution::write_result::DecodedPreparedWriteSet::for_test(7, Vec::new());
+        let prepared = crate::write_result::DecodedPreparedWriteSet::for_test(7, Vec::new());
         let decoded = fixture
             .session
             .computation_decode(&fixture.session.expected_targets())
@@ -927,12 +924,11 @@ mod selection_migration_tests {
         );
         assert_eq!(publication.disposition(), Some(expected));
         if expected == LakePublicationDisposition::KnownUncommitted {
-            let mut samples =
-                crate::metrics::dml_publication::TerminalSamples::new("data_mutation");
+            let mut samples = crate::dml_publication::TerminalSamples::new("data_mutation");
             publication.freeze_terminal().unwrap();
             samples.assert_one("initial", "known_uncommitted");
         }
-        let completion = super::super::write_action::selected_command_completion(
+        let completion = crate::selection::selected_command_completion(
             publication.select(cancellation),
             Some(rows),
         );
@@ -969,7 +965,7 @@ mod selection_migration_tests {
     #[test]
     fn a_commit_unknown_outcome_reports_no_affected_rows() {
         assert_original_rows_reach_actual_selection(
-            crate::query_execution::write_session::tests::commit_unknown(),
+            crate::write_session::tests::commit_unknown(),
             LakePublicationDisposition::CommitUnknown,
             None,
             None,

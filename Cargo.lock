@@ -3618,6 +3618,7 @@ dependencies = [
  "novarocks-statistics",
  "novarocks-string-functions",
  "novarocks-table-maintenance",
+ "novarocks-table-write",
  "novarocks-trino-http",
  "novarocks-user-error",
  "novarocks-value-arrays",
@@ -4979,6 +4980,41 @@ dependencies = [
  "novarocks-query",
  "novarocks-scalar-types",
  "tokio",
+]
+
+[[package]]
+name = "novarocks-table-write"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "bytes",
+ "futures",
+ "hex",
+ "novarocks-attempt",
+ "novarocks-catalog",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-coordination",
+ "novarocks-coordination-types",
+ "novarocks-execution",
+ "novarocks-execution-types",
+ "novarocks-failure-types",
+ "novarocks-local-program",
+ "novarocks-mv",
+ "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-scalar-types",
+ "novarocks-secret",
+ "once_cell",
+ "prometheus",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

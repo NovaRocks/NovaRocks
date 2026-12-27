@@ -17,8 +17,8 @@
 
 //! Real original metadata/decoder/session boundaries, without starting BE writers.
 use super::*;
-use crate::query_execution::write_result::{RootWriteDecodeContract, RootWriteResultDecoder};
-use crate::query_execution::write_session::tests::{
+use crate::write_result::{RootWriteDecodeContract, RootWriteResultDecoder};
+use crate::write_session::tests::{
     commit_fragment_bytes, fixture_with_outcome, known_committed, request_context,
 };
 use novarocks_query::cancellation::deadlines::StatementService;
@@ -194,9 +194,7 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
     decode
         .apply_body(
             &mut root,
-            &crate::query_execution::write_result::tests::component_write_body(
-                commit_fragment_bytes(),
-            ),
+            &crate::write_result::records::component_write_body(commit_fragment_bytes()),
         )
         .unwrap();
     assert_eq!(fixture.received_fragment_count(), 1);
@@ -317,11 +315,9 @@ fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_com
         let (execution, plan) = register_original(&session, None);
         let mut decoder = decoder(&session, execution, plan);
         decoder
-            .apply_relay_body(
-                &crate::query_execution::write_result::tests::component_write_body(
-                    commit_fragment_bytes(),
-                ),
-            )
+            .apply_relay_body(&crate::write_result::records::component_write_body(
+                commit_fragment_bytes(),
+            ))
             .unwrap();
         assert!(
             decoder.finish().is_err(),
@@ -387,11 +383,9 @@ fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposi
     ));
     let mut decoder = decoder(&session, execution, plan);
     decoder
-        .apply_relay_body(
-            &crate::query_execution::write_result::tests::component_write_body(
-                commit_fragment_bytes(),
-            ),
-        )
+        .apply_relay_body(&crate::write_result::records::component_write_body(
+            commit_fragment_bytes(),
+        ))
         .unwrap();
     decoder.check_relay_end(2).unwrap();
     decoder.observe_root_eof().unwrap();
@@ -459,11 +453,9 @@ fn complete_original_end_transfers_same_union_to_abort_call_and_retires_canonica
     let (execution, plan) = register_original(&session, None);
     let mut decoder = decoder(&session, execution, plan);
     decoder
-        .apply_relay_body(
-            &crate::query_execution::write_result::tests::component_write_body(
-                commit_fragment_bytes(),
-            ),
-        )
+        .apply_relay_body(&crate::write_result::records::component_write_body(
+            commit_fragment_bytes(),
+        ))
         .unwrap();
     decoder.check_relay_end(2).unwrap();
     decoder.observe_root_eof().unwrap();
@@ -513,11 +505,9 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
     let (execution, plan) = register_original(&session, None);
     let mut decoder = decoder(&session, execution, plan);
     decoder
-        .apply_relay_body(
-            &crate::query_execution::write_result::tests::component_write_body(
-                commit_fragment_bytes(),
-            ),
-        )
+        .apply_relay_body(&crate::write_result::records::component_write_body(
+            commit_fragment_bytes(),
+        ))
         .unwrap();
     decoder.check_relay_end(2).unwrap();
     decoder.observe_root_eof().unwrap();

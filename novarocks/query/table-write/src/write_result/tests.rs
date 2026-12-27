@@ -24,26 +24,7 @@ use novarocks_local_program::SlotId;
 use super::*;
 
 mod record_handoff;
-
-struct Row {
-    kind: i8,
-    target: Option<i32>,
-    row_count: Option<i64>,
-    fragment: Option<Vec<u8>>,
-    ordinal: usize,
-    body: Option<Vec<u8>>,
-}
-
-fn summary(row_count: i64) -> Row {
-    Row {
-        kind: RootRowKind::ROW_COUNT,
-        target: None,
-        row_count: Some(row_count),
-        fragment: None,
-        ordinal: 0,
-        body: None,
-    }
-}
+use super::records::*;
 
 fn fragment(target: i32, bytes: usize) -> Row {
     Row {
@@ -109,29 +90,6 @@ fn chunk(rows: Vec<Row>) -> Chunk {
     Chunk::try_new_with_columns(schema, columns).unwrap()
 }
 
-/// Backend record encoder with the original session's real outer envelope.
-#[cfg(novarocks_dev_controls)]
-pub(crate) fn component_write_body(fragment: Vec<u8>) -> Vec<u8> {
-    [fragment_record(fragment), row_count_record(3)].concat()
-}
-
-pub(crate) fn row_count_record(rows: i64) -> Vec<u8> {
-    records(vec![summary(rows)]).pop().unwrap()
-}
-
-pub(crate) fn fragment_record(fragment: Vec<u8>) -> Vec<u8> {
-    records(vec![Row {
-        kind: RootRowKind::PREPARED_FRAGMENT,
-        target: Some(0),
-        row_count: None,
-        fragment: Some(fragment),
-        ordinal: 0,
-        body: None,
-    }])
-    .pop()
-    .unwrap()
-}
-
 fn targets(count: u32) -> Vec<WriteTargetOrdinal> {
     (0..count)
         .map(|ordinal| WriteTargetOrdinal::try_new(ordinal).expect("bounded ordinal"))
@@ -161,56 +119,6 @@ fn exact_decoder() -> RootWriteResultDecoder {
     ))
 }
 
-// Construct the documented payload independently of the Worker cursor.
-fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
-    use novarocks_rpc_codec::root_write_commit_codec::WriteCommitRecordHeader as Header;
-    let mut stream = Vec::new();
-    for row in rows {
-        match row.kind {
-            RootRowKind::ROW_COUNT => stream.extend(
-                Header::row_count_record(row.row_count.unwrap())
-                    .unwrap()
-                    .bytes(),
-            ),
-            RootRowKind::PREPARED_FRAGMENT => {
-                let payload = row.fragment.unwrap();
-                stream.extend(
-                    Header::fragment(row.target.unwrap(), payload.len())
-                        .unwrap()
-                        .bytes(),
-                );
-                stream.extend(payload);
-            }
-            RootRowKind::ARTIFACT_DRAFT => {
-                let body = row.body.unwrap();
-                stream.extend(
-                    Header::artifact(row.target.unwrap(), row.ordinal, body.len())
-                        .unwrap()
-                        .bytes(),
-                );
-                stream.extend(body);
-            }
-            kind => panic!("unexpected record kind {kind}"),
-        }
-    }
-    let mut assembly = RootRecordAssembly::<()>::write_commit();
-    let mut out = Vec::new();
-    for body in stream.chunks(5) {
-        assembly
-            .push(
-                body,
-                |_| Ok(()),
-                |record| {
-                    out.push(record.to_vec());
-                    Ok::<(), std::convert::Infallible>(())
-                },
-            )
-            .unwrap();
-    }
-    assembly.finish().unwrap();
-    out
-}
-
 #[test]
 fn relayed_record_sink_keeps_original_resource_fact_through_domain_projection() {
     use novarocks_failure_types::FailureProjection;
@@ -231,13 +139,10 @@ fn relayed_record_sink_keeps_original_resource_fact_through_domain_projection() 
     let failure = RootWriteDecodeFailure::from(rejected);
     assert_eq!(failure.source.as_ref().unwrap().failure_fact(), expected);
     let domain =
-        crate::query_execution::internal_consumer::domain_state::InternalDomainFailure::from(
-            failure,
-        );
+        novarocks_query::internal_consumer::domain_state::InternalDomainFailure::from(failure);
     assert_eq!(domain.execution_input().unwrap().fact(), expected);
-    let crate::query_execution::internal_consumer::domain_state::InternalDomainFailure::Source(
-        source,
-    ) = domain
+    let novarocks_query::internal_consumer::domain_state::InternalDomainFailure::Source(source) =
+        domain
     else {
         unreachable!()
     };
@@ -462,7 +367,7 @@ fn complete_borrowed_record_charges_only_its_retained_fragment_and_hands_receipt
 #[test]
 fn prepared_payload_and_last_statistics_body_clone_retain_actual_capacity() {
     let (_control, root, binding, capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let contract = RootWriteDecodeContract::for_test(
         [target],
@@ -491,7 +396,7 @@ fn prepared_payload_and_last_statistics_body_clone_retain_actual_capacity() {
 #[test]
 fn fragment_only_prepared_set_retains_capacity_until_its_payload_exits() {
     let (_control, root, binding, capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let mut decoder = RootWriteResultDecoder::new_with_capacity(
         RootWriteDecodeContract::for_test(targets(1), std::iter::empty()),
         &binding,

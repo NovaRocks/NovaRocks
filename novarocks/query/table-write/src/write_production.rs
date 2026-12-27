@@ -36,14 +36,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 const CREATION_PREFIX_BYTES: usize = 48;
 const COHORT_BYTES: usize = 96;
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct WriterIndexLayout {
+pub struct WriterIndexLayout {
     bytes: NonZeroUsize,
 }
 impl WriterIndexLayout {
     /// Derived from the actual immutable manifest, never scope/cache capacity.
-    pub(crate) fn from_manifest(
-        manifest: &TaskManifestBinding,
-    ) -> Result<Option<Self>, ConnectorError> {
+    pub fn from_manifest(manifest: &TaskManifestBinding) -> Result<Option<Self>, ConnectorError> {
         Self::for_occurrences(manifest.writer_cohorts().count())
     }
     fn for_occurrences(count: usize) -> Result<Option<Self>, ConnectorError> {
@@ -59,11 +57,11 @@ impl WriterIndexLayout {
             .ok_or_else(|| production_error("writer occurrence metadata overflow"))?;
         Ok(Some(Self { bytes }))
     }
-    pub(crate) fn metadata_bytes(self) -> usize {
+    pub fn metadata_bytes(self) -> usize {
         self.bytes.get()
     }
     #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) fn occurrences(self) -> u64 {
+    pub fn occurrences(self) -> u64 {
         (self.bytes.get() / COHORT_BYTES) as u64
     }
 }
@@ -90,7 +88,7 @@ pub(super) fn production_work_error(error: StatementError) -> ConnectorError {
 }
 
 impl ConnectorWriteSession {
-    pub(crate) fn register_manifest_productions(
+    pub fn register_manifest_productions(
         &self,
         manifest: &TaskManifestBinding,
         scope: &StatementContext,

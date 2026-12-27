@@ -21,9 +21,7 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::ConnectorControlWriteBinding;
 use novarocks_connector_api::connector::document_storage::{
-    ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-    ConnectorDocumentPublicationDeclaration, ConnectorDocumentStorageBinding,
-    ConnectorDocumentStorageManagement, KeyedPublicationIntent,
+    ConnectorDocumentPublicationDeclaration, KeyedPublicationIntent,
 };
 use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteProductionProof,
@@ -32,8 +30,7 @@ use novarocks_connector_api::connector::write_stack::{
 };
 use novarocks_connector_api::connector::{
     ConnectorPayloadRetentionGuard, ConnectorWriteControl as LegacyWriteControl,
-    ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, CredentialLeaseId,
-    ResolvedVendedS3Access, StatisticsArtifactDraft, StorageAccessRequest,
+    ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, StorageAccessRequest,
 };
 use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
@@ -42,11 +39,18 @@ use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
     ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, LocalConnectorBindingKey,
-    StorageAccessDomainId, StorageCredentialScopePrefix,
 };
-use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 use super::*;
+#[cfg(test)]
+use novarocks_connector_api::connector::{
+    CredentialLeaseId, ResolvedVendedS3Access,
+    document_storage::{
+        ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentStorageManagement,
+    },
+};
+#[cfg(test)]
+use novarocks_connector_types::{StorageAccessDomainId, StorageCredentialScopePrefix};
 
 // ---- a minimal connector whose only job is to be recoverable -----------
 
@@ -143,56 +147,55 @@ type RecordedQueryRegistration = (
 );
 
 #[derive(Default)]
-pub(crate) struct Recorded {
-    pub(crate) decoded_fragments: usize,
-    pub(crate) begin: usize,
+pub struct Recorded {
+    pub decoded_fragments: usize,
+    pub begin: usize,
     begin_async: usize,
     begin_declaration: Option<ConnectorDocumentPublicationDeclaration>,
     capture_begin_context: bool,
     begin_context: Option<ConnectorRequestContext>,
     begin_catalog_session: novarocks_connector_api::connector::read_stack::ConnectorCatalogSession,
-    pub(crate) finish_future_drops: usize,
-    pub(crate) finalization_context:
-        Option<Result<Option<ConnectorRequestContext>, ConnectorError>>,
-    pub(crate) finalization_context_reads: usize,
+    pub finish_future_drops: usize,
+    pub finalization_context: Option<Result<Option<ConnectorRequestContext>, ConnectorError>>,
+    pub finalization_context_reads: usize,
     begin_future_drops: usize,
     panic_begin_future_drop: bool,
     source_drops: usize,
-    pub(crate) finish_rows: u64,
+    pub finish_rows: u64,
     panic_finish_future_drop: bool,
-    pub(crate) defer_finish_cleanup: bool,
-    pub(crate) allow_cleanup_exit: bool,
-    pub(crate) cleanup_started: usize,
-    pub(crate) fail_safe_cleanup: bool,
+    pub defer_finish_cleanup: bool,
+    pub allow_cleanup_exit: bool,
+    pub cleanup_started: usize,
+    pub fail_safe_cleanup: bool,
     reconcile_committed: bool,
     abort_future_drops: usize,
     panic_abort_future_drop: bool,
-    pub(crate) finish: usize,
-    pub(crate) abort: usize,
-    pub(crate) abort_outcome: Option<ConnectorWriteAbortOutcome>,
-    pub(crate) enforce_cleanup_responsibility: bool,
+    pub finish: usize,
+    pub abort: usize,
+    pub abort_outcome: Option<ConnectorWriteAbortOutcome>,
+    pub enforce_cleanup_responsibility: bool,
     terminal_committed: Option<(
         Arc<novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady>,
         novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState,
     )>,
-    pub(crate) abort_production:
+    pub abort_production:
         Option<novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction>,
-    pub(crate) abort_received_fragments: Option<usize>,
-    pub(crate) received_query_registrations: Vec<RecordedQueryRegistration>,
-    pub(crate) received_rewritten_targets: Vec<
+    pub abort_received_fragments: Option<usize>,
+    pub received_query_registrations: Vec<RecordedQueryRegistration>,
+    pub received_rewritten_targets: Vec<
         Option<
             novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
         >,
     >,
-    pub(crate) query_registration_failure: Option<ConnectorError>,
-    pub(crate) panic_query_registration: bool,
-    pub(crate) fragment_arrivals: usize,
-    pub(crate) write_confirmations: usize,
-    pub(crate) arrival_refusal: Option<ConnectorError>,
+    pub query_registration_failure: Option<ConnectorError>,
+    pub panic_query_registration: bool,
+    pub fragment_arrivals: usize,
+    pub write_confirmations: usize,
+    pub arrival_refusal: Option<ConnectorError>,
     finish_fragments: usize,
-    pub(crate) reconcile: usize,
-    pub(crate) statistics: Vec<WriteStatisticsArtifact>,
-    pub(crate) publication: Option<ConnectorWriteFinishPublication>,
+    pub reconcile: usize,
+    pub statistics: Vec<WriteStatisticsArtifact>,
+    pub publication: Option<ConnectorWriteFinishPublication>,
     row_change:
         Option<Option<novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange>>,
     row_change_queries: usize,
@@ -202,13 +205,13 @@ pub(crate) struct Recorded {
     row_change_receiving_address: Option<usize>,
     finish_receiving_address: Option<usize>,
     retain_decoded_payload: bool,
-    pub(crate) decoded_fragment_charge: Option<usize>,
+    pub decoded_fragment_charge: Option<usize>,
     row_change_payload: Option<bytes::Bytes>,
     /// What the last terminal request could actually read object storage
     /// with. A real connector resolves this before it reloads table metadata
     /// or writes a manifest, so recording it here is recording whether the
     /// commit could have happened at all.
-    pub(crate) terminal_storage: Option<Result<String, String>>,
+    pub terminal_storage: Option<Result<String, String>>,
     expected_finish_capacity: Option<novarocks_query_results::QueryResults>,
 }
 
@@ -924,7 +927,7 @@ impl LegacyWriteControl for UnusedLegacyControl {
     }
 }
 
-pub(crate) fn begin_for_test(
+pub fn begin_for_test(
     write_stack_pin: ConnectorWriteStackPin,
     properties: novarocks_connector_types::CatalogProperties,
     request: ConnectorWriteBeginRequest,
@@ -942,7 +945,7 @@ pub(crate) fn begin_for_test(
     result
 }
 
-pub(crate) fn begin_pending_for_test(
+pub fn begin_pending_for_test(
     write_stack_pin: ConnectorWriteStackPin,
     properties: novarocks_connector_types::CatalogProperties,
     request: ConnectorWriteBeginRequest,
@@ -962,7 +965,7 @@ pub(crate) fn begin_pending_for_test(
     result
 }
 
-pub(crate) fn drain_call_for_test(
+pub fn drain_call_for_test(
     call: &mut WritePublicationCall,
 ) -> Result<
     novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion,
@@ -975,19 +978,17 @@ pub(crate) fn drain_call_for_test(
 }
 
 impl ConnectorWriteSession {
-    pub(crate) fn receive_for_test(
+    pub fn receive_for_test(
         self: &Arc<Self>,
         prepared: DecodedPreparedWriteSet,
     ) -> Result<(), ConnectorError> {
         let segment = self
             .computation_decode(&self.expected_targets())?
             .interpret(prepared)
-            .map_err(
-                crate::query_execution::write_result::RootWriteDecodeFailure::into_connector_error,
-            )?;
+            .map_err(crate::write_result::RootWriteDecodeFailure::into_connector_error)?;
         self.receiving_port().accept(segment).map(|_| ())
     }
-    pub(crate) fn publish_for_test(
+    pub fn publish_for_test(
         self: &Arc<Self>,
         context: ConnectorRequestContext,
     ) -> Result<
@@ -997,7 +998,7 @@ impl ConnectorWriteSession {
         let mut call = self.prepare_finish_call(context)?;
         drain_call_for_test(&mut call)
     }
-    pub(crate) fn publish_prepared_for_test(
+    pub fn publish_prepared_for_test(
         self: &Arc<Self>,
         prepared: DecodedPreparedWriteSet,
         context: ConnectorRequestContext,
@@ -1008,7 +1009,7 @@ impl ConnectorWriteSession {
         self.receive_for_test(prepared)?;
         self.publish_for_test(context)
     }
-    pub(crate) fn abort_for_test(
+    pub fn abort_for_test(
         self: &Arc<Self>,
         context: ConnectorRequestContext,
     ) -> Result<ConnectorWriteAbortOutcome, ConnectorError> {
@@ -1020,9 +1021,9 @@ impl ConnectorWriteSession {
     }
 }
 
-pub(crate) struct Fixture {
-    pub(crate) session: Arc<ConnectorWriteSession>,
-    pub(crate) recorded: Arc<Mutex<Recorded>>,
+pub struct Fixture {
+    pub session: Arc<ConnectorWriteSession>,
+    pub recorded: Arc<Mutex<Recorded>>,
 }
 
 impl Fixture {
@@ -1046,11 +1047,11 @@ impl Fixture {
         }))
     }
 
-    pub(crate) fn received_fragment_count(&self) -> usize {
+    pub fn received_fragment_count(&self) -> usize {
         self.with_received_fragments(<[_]>::len)
     }
 
-    pub(crate) async fn release_connector_direct(
+    pub async fn release_connector_direct(
         &self,
         context: ConnectorRequestContext,
     ) -> Result<ConnectorWriteAbortOutcome, ConnectorError> {
@@ -1066,6 +1067,7 @@ impl Fixture {
     }
 }
 
+#[cfg(test)]
 fn fixture(targets: usize, payload_bytes: usize) -> Fixture {
     fixture_with_outcome(
         targets,
@@ -1082,7 +1084,7 @@ fn fixture(targets: usize, payload_bytes: usize) -> Fixture {
 
 /// A write session on a scripted control, for tests in the statement flows
 /// that need a real session but no real connector.
-pub(crate) fn fixture_with_outcome(
+pub fn fixture_with_outcome(
     targets: usize,
     payload_bytes: usize,
     outcome: ExternalMutationOutcome<ConnectorWriteReceipt>,
@@ -1166,6 +1168,7 @@ fn unopened_fixture_with_encoder(
     (write_stack_pin, recorded)
 }
 
+#[cfg(test)]
 fn fixture_with_statistics(targets: usize) -> Fixture {
     fixture_with_statistics_fields(
         (1..=targets)
@@ -1174,6 +1177,7 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
     )
 }
 
+#[cfg(test)]
 fn fixture_with_statistics_fields(statistics_fields: Vec<Option<i32>>) -> Fixture {
     let adapter = adapter();
     let binding_key = LocalConnectorBindingKey {
@@ -1214,10 +1218,11 @@ fn fixture_with_statistics_fields(statistics_fields: Vec<Option<i32>>) -> Fixtur
     Fixture { session, recorded }
 }
 
+#[cfg(test)]
 fn statistics_artifact(target: u32, field_id: i32, body: &'static [u8]) -> WriteStatisticsArtifact {
     WriteStatisticsArtifact::new(
         WriteTargetOrdinal::try_new(target).expect("target"),
-        StatisticsArtifactDraft::try_new(
+        novarocks_connector_api::connector::StatisticsArtifactDraft::try_new(
             vec![field_id],
             "test/blob",
             bytes::Bytes::from_static(body),
@@ -1253,11 +1258,13 @@ fn begin_request() -> ConnectorWriteBeginRequest {
     }
 }
 
+#[cfg(test)]
 struct FakeDocumentManagement {
     descriptor: CatalogConnectorBinding,
     incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
 }
 
+#[cfg(test)]
 impl ConnectorDocumentStorageManagement for FakeDocumentManagement {
     fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
@@ -1275,6 +1282,7 @@ impl ConnectorDocumentStorageManagement for FakeDocumentManagement {
     }
 }
 
+#[cfg(test)]
 fn application_document_publication() -> (
     ConnectorDocumentPublicationDeclaration,
     KeyedPublicationIntent,
@@ -1284,12 +1292,16 @@ fn application_document_publication() -> (
     )
 }
 
+#[cfg(test)]
 fn application_document_publication_for(
     technique: novarocks_connector_api::connector::ConnectorManagedPublicationTechnique,
 ) -> (
     ConnectorDocumentPublicationDeclaration,
     KeyedPublicationIntent,
 ) {
+    use novarocks_connector_api::connector::document_storage::{
+        ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding,
+    };
     use novarocks_connector_api::connector::mv_storage_table_name;
     use novarocks_connector_types::ConnectorMutationOperationId;
     use novarocks_mv::{
@@ -1406,7 +1418,7 @@ fn application_document_begin_request(
     }
 }
 
-pub(crate) fn request_context() -> ConnectorRequestContext {
+pub fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         novarocks_resource_api::stop::StopSource::new().view(),
@@ -1421,6 +1433,7 @@ pub(crate) fn request_context() -> ConnectorRequestContext {
 /// resolves object-store access for it before it can reload metadata or
 /// write a manifest.
 const TABLE_LOCATION: &str = "s3://warehouse/db/t/metadata/v2.metadata.json";
+#[cfg(test)]
 const TABLE_PREFIX: &str = "s3://warehouse/db/t";
 
 /// What a connector does at commit time. A terminal request that cannot
@@ -1442,6 +1455,7 @@ fn probe_vended_storage(context: &ConnectorRequestContext) -> Result<String, Str
 /// terminal capability resolves only after the attempt finalized, an
 /// outstanding hold defers the lease cleanup that finalization would
 /// otherwise perform, and releasing the last hold performs it.
+#[cfg(test)]
 #[derive(Default)]
 struct TerminalCredentialAccounting {
     holds: AtomicUsize,
@@ -1449,6 +1463,7 @@ struct TerminalCredentialAccounting {
     leases_cleared: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(test)]
 impl TerminalCredentialAccounting {
     fn finalize(&self) {
         self.finalized.store(true, Ordering::SeqCst);
@@ -1472,10 +1487,12 @@ impl TerminalCredentialAccounting {
     }
 }
 
+#[cfg(test)]
 struct TerminalCredentialCapability {
     accounting: Arc<TerminalCredentialAccounting>,
 }
 
+#[cfg(test)]
 impl ConnectorStorageResolver for TerminalCredentialCapability {
     fn resolve_vended_s3(
         &self,
@@ -1520,12 +1537,14 @@ impl ConnectorStorageResolver for TerminalCredentialCapability {
     }
 }
 
+#[cfg(test)]
 impl Drop for TerminalCredentialCapability {
     fn drop(&mut self) {
         self.accounting.release_hold();
     }
 }
 
+#[cfg(test)]
 impl TerminalCredentialAccounting {
     /// Hands out the same terminal-only capability a real vended-credential
     /// attempt hands the session, taking a hold for it.
@@ -1541,6 +1560,7 @@ impl TerminalCredentialAccounting {
 /// credential leases and a write's external commit: retain the terminal
 /// capability while the attempt still owns its leases, then finish the
 /// attempt.
+#[cfg(test)]
 fn finalize_attempt_retaining_terminal_storage(
     session: &Arc<ConnectorWriteSession>,
 ) -> Arc<TerminalCredentialAccounting> {
@@ -1554,18 +1574,14 @@ fn finalize_attempt_retaining_terminal_storage(
 
 /// A canonical connector-neutral commit-fragment envelope. The fake connector
 /// owns the private payload and the session exercises the real outer codec.
-pub(crate) fn fragment_bytes(path: &str) -> Vec<u8> {
-    use prost::Message;
-    write_dto::ConnectorCommitFragment {
-        connector_payload: Some(encode_connector_payload_message(&encoded_payload(
-            ConnectorCodecCategory::CommitFragment,
-            bytes::Bytes::copy_from_slice(path.as_bytes()),
-        ))),
-    }
-    .encode_to_vec()
+pub fn fragment_bytes(path: &str) -> Vec<u8> {
+    novarocks_rpc_codec::connector_write::ValidatedCommitFragment::encode_payload(&encoded_payload(
+        ConnectorCodecCategory::CommitFragment,
+        bytes::Bytes::copy_from_slice(path.as_bytes()),
+    ))
 }
 
-pub(crate) fn empty_prepared() -> DecodedPreparedWriteSet {
+pub fn empty_prepared() -> DecodedPreparedWriteSet {
     DecodedPreparedWriteSet::for_test(0, Vec::new())
 }
 
@@ -1586,11 +1602,11 @@ fn evidence() -> ExternalMutationEvidence {
 
 /// Bytes a producer could actually emit, so a test that hands a fragment
 /// to a session exercises the real decode path rather than a stub.
-pub(crate) fn commit_fragment_bytes() -> Vec<u8> {
+pub fn commit_fragment_bytes() -> Vec<u8> {
     fragment_bytes("s3://bucket/db/t/data/new.parquet")
 }
 
-pub(crate) fn known_committed() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
+pub fn known_committed() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
     ExternalMutationOutcome::KnownCommitted {
         cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         effect: novarocks_connector_api::connector::ExternalMutationEffect::Applied,
@@ -1600,7 +1616,7 @@ pub(crate) fn known_committed() -> ExternalMutationOutcome<ConnectorWriteReceipt
     }
 }
 
-pub(crate) fn commit_unknown() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
+pub fn commit_unknown() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
     ExternalMutationOutcome::CommitUnknown {
         failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
             novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
@@ -1810,7 +1826,7 @@ fn received_projection_refusal_or_panic_keeps_original_payload_for_abort() {
 #[test]
 fn received_input_validation_refusal_moves_no_original_inventory() {
     let (_control, _root, binding, _capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let fixture = fixture_with_statistics(1);
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     fixture
@@ -1836,11 +1852,10 @@ fn received_input_validation_refusal_moves_no_original_inventory() {
     let fragment = fixture
         .fake_adapter()
         .wrap_commit_fragment(FakeFragment(0, None));
-    let author =
-        crate::query_execution::internal_result_cpu::InternalResultRetention::try_new(&binding)
-            .unwrap()
-            .try_spi_guard()
-            .unwrap();
+    let author = novarocks_query::internal_result_cpu::InternalResultRetention::try_new(&binding)
+        .unwrap()
+        .try_spi_guard()
+        .unwrap();
     let failure = control
         .arrive_write_fragments(commit, &query, vec![(foreign, fragment)], &author)
         .unwrap_err();
@@ -1920,7 +1935,7 @@ fn unknown_publication_retains_the_same_projected_packet() {
 #[test]
 fn received_packet_and_last_buffer_alias_keep_only_the_original_receipts() {
     let (_control, root, legacy_binding, capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     drop(legacy_binding);
     let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::preparation(
         &root.statement,
@@ -2256,6 +2271,7 @@ fn pending_application_publication_refuses_finish_before_connector_invocation() 
 }
 
 #[test]
+#[cfg(test)]
 fn application_document_publication_rejects_a_second_bind() {
     let (declaration, publication) = application_document_publication();
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
@@ -2383,7 +2399,7 @@ fn application_document_pending_bind_rejects_a_mismatched_intent_without_finishi
         .expect("mismatched intent leaves the exact bind available");
 }
 
-pub(crate) fn refusing_writer() -> (Fixture, novarocks_connector_types::ConnectorCodecError) {
+pub fn refusing_writer() -> (Fixture, novarocks_connector_types::ConnectorCodecError) {
     use novarocks_connector_types::{
         ConnectorCodecError, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
     };
@@ -2550,7 +2566,7 @@ fn a_session_reaches_exactly_one_terminal_decision() {
 #[test]
 fn computation_receiving_decodes_once_and_retains_original_window_until_commit() {
     let (_control, root, binding, capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let fixture = fixture(1, 16);
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let encoded = commit_fragment_bytes();
@@ -2672,9 +2688,9 @@ fn the_coordinator_write_path_composes_from_begin_to_commit() {
 #[test]
 fn write_union_reuses_one_exact_window_and_rejects_foreign_admission() {
     let (_control, root, binding, capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let (_foreign_control, foreign_root, foreign_binding, foreign_capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let fixture = fixture(1, 16);
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     for path in ["s3://b/a.parquet", "s3://b/b.parquet"] {
@@ -2761,7 +2777,7 @@ fn a_session_commits_the_union_of_every_query_it_drove() {
 #[test]
 fn finish_callback_retains_fragment_only_capacity_after_root_logical_exit() {
     let (_control, root, binding, capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let fixture = fixture(1, 1);
     fixture.recorded.lock().unwrap().expected_finish_capacity = Some(capacity.clone());
     fixture
@@ -3101,6 +3117,7 @@ fn a_session_that_never_decides_releases_its_hold_when_dropped() {
     assert_eq!(accounting.holds(), 0);
     assert!(accounting.leases_cleared());
 }
+#[cfg(test)]
 mod begin_context_tests;
 
 #[tokio::test]
@@ -3122,10 +3139,12 @@ async fn async_begin_uses_the_original_session_plan_and_context() {
     assert!(recorded.lock().unwrap().begin_context.is_some());
 }
 
+#[cfg(test)]
 fn publication_fixture() -> Fixture {
     publication_fixture_with_outcome(known_committed())
 }
 
+#[cfg(test)]
 fn publication_fixture_with_outcome(
     outcome: ExternalMutationOutcome<ConnectorWriteReceipt>,
 ) -> Fixture {
@@ -3825,7 +3844,7 @@ fn one_query_can_publish_only_the_last_target_of_a_large_session() {
     }
     fixture.session.writer_payload(last).unwrap();
     let (_control, root, binding, capacity) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        novarocks_query::internal_result_cpu::admitted_internal_fixture();
     let prepared = DecodedPreparedWriteSet::for_test(7, vec![(last, commit_fragment_bytes())])
         .with_test_capacity(&binding);
     let result = fixture

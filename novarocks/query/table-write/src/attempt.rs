@@ -28,14 +28,14 @@ use novarocks_connector_types::{
 // Design: ADR-0331 (docs/adr/ADR-0331-name-sends-by-observed-facts.md)
 /// The only publication phases a DML statement may retain locally.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DmlPublicationPhase {
+pub enum DmlPublicationPhase {
     Initial,
     PublicationPossible,
     Terminal,
 }
 
 impl DmlPublicationPhase {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Initial => "initial",
             Self::PublicationPossible => "publication_possible",
@@ -46,14 +46,14 @@ impl DmlPublicationPhase {
 
 /// The finalization observation associated with a terminal result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DmlPublicationFinalization {
+pub enum DmlPublicationFinalization {
     NotApplicable,
     Succeeded,
     Failed,
 }
 
 impl DmlPublicationFinalization {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotApplicable => "not_applicable",
             Self::Succeeded => "succeeded",
@@ -62,9 +62,7 @@ impl DmlPublicationFinalization {
     }
 }
 
-pub(crate) const fn publication_disposition_name(
-    disposition: LakePublicationDisposition,
-) -> &'static str {
+pub const fn publication_disposition_name(disposition: LakePublicationDisposition) -> &'static str {
     match disposition {
         LakePublicationDisposition::KnownUncommitted => "known_uncommitted",
         LakePublicationDisposition::CommitUnknown => "commit_unknown",
@@ -72,9 +70,7 @@ pub(crate) const fn publication_disposition_name(
     }
 }
 
-pub(crate) const fn publication_next_action_name(
-    action: LakePublicationNextAction,
-) -> &'static str {
+pub const fn publication_next_action_name(action: LakePublicationNextAction) -> &'static str {
     match action {
         LakePublicationNextAction::RetryStatement => "retry_statement",
         LakePublicationNextAction::InspectPublishedState => "inspect_published_state",
@@ -83,7 +79,7 @@ pub(crate) const fn publication_next_action_name(
 
 /// Read-only adjudication outcomes possible after a provisional unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DmlPublicationAdjudicationOutcome {
+pub enum DmlPublicationAdjudicationOutcome {
     KnownCommitted,
     /// The original journal has an authoritative non-publication verdict.
     KnownUncommitted,
@@ -92,14 +88,14 @@ pub(crate) enum DmlPublicationAdjudicationOutcome {
 
 /// A one-use capability returned only after a possible external publication.
 #[derive(Debug)]
-pub(crate) struct DmlPublicationAdjudication {
+pub struct DmlPublicationAdjudication {
     _private: (),
 }
 
 /// Invalid state-machine transitions are programming errors in a family route,
 /// not connector publication outcomes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DmlPublicationAttemptError {
+pub enum DmlPublicationAttemptError {
     TerminalAlreadyAssigned,
     PublicationAlreadyPossible,
     PublicationAfterTerminal,
@@ -146,7 +142,7 @@ impl std::error::Error for DmlPublicationAttemptError {}
 /// publication-possible adjudication. Family-specific handles, receipts, and
 /// evidence remain in the family call stack.
 #[derive(Debug)]
-pub(crate) struct DmlPublicationAttempt {
+pub struct DmlPublicationAttempt {
     header: LakePublicationMarkerHeader,
     target: LakePublicationTarget,
     statement_tag: Option<LakePublicationStatementTag>,
@@ -157,7 +153,7 @@ pub(crate) struct DmlPublicationAttempt {
 }
 
 impl DmlPublicationAttempt {
-    pub(crate) fn new(
+    pub fn new(
         publication_id: LakePublicationId,
         family: LakePublicationFamily,
         target: LakePublicationTarget,
@@ -174,35 +170,35 @@ impl DmlPublicationAttempt {
         }
     }
 
-    pub(crate) const fn phase(&self) -> DmlPublicationPhase {
+    pub const fn phase(&self) -> DmlPublicationPhase {
         self.phase
     }
 
-    #[cfg(test)]
-    pub(crate) const fn header(&self) -> LakePublicationMarkerHeader {
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn header(&self) -> LakePublicationMarkerHeader {
         self.header
     }
 
-    #[cfg(test)]
-    pub(crate) fn target(&self) -> &LakePublicationTarget {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn target(&self) -> &LakePublicationTarget {
         &self.target
     }
 
-    #[cfg(test)]
-    pub(crate) fn statement_tag(&self) -> Option<&LakePublicationStatementTag> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn statement_tag(&self) -> Option<&LakePublicationStatementTag> {
         self.statement_tag.as_ref()
     }
 
-    pub(crate) fn terminal(&self) -> Option<&LakePublicationTerminal> {
+    pub fn terminal(&self) -> Option<&LakePublicationTerminal> {
         self.terminal.as_ref()
     }
 
-    #[cfg(test)]
-    pub(crate) const fn finalization(&self) -> Option<DmlPublicationFinalization> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn finalization(&self) -> Option<DmlPublicationFinalization> {
         self.finalization
     }
 
-    pub(crate) fn mark_publication_possible(&mut self) -> Result<(), DmlPublicationAttemptError> {
+    pub fn mark_publication_possible(&mut self) -> Result<(), DmlPublicationAttemptError> {
         match self.phase {
             DmlPublicationPhase::Initial => {
                 self.phase = DmlPublicationPhase::PublicationPossible;
@@ -217,7 +213,7 @@ impl DmlPublicationAttempt {
         }
     }
 
-    pub(crate) fn terminal_initial_uncommitted(
+    pub fn terminal_initial_uncommitted(
         &mut self,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
         if self.phase != DmlPublicationPhase::Initial {
@@ -233,7 +229,7 @@ impl DmlPublicationAttempt {
     /// an outer error, this may follow the conservative publication boundary:
     /// the connector's explicit outcome, rather than the call boundary, is
     /// what makes retry safe.
-    pub(crate) fn terminal_known_uncommitted(
+    pub fn terminal_known_uncommitted(
         &mut self,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
         if self.phase == DmlPublicationPhase::Terminal {
@@ -245,7 +241,7 @@ impl DmlPublicationAttempt {
         )
     }
 
-    pub(crate) fn terminal_known_committed(
+    pub fn terminal_known_committed(
         &mut self,
         finalization: DmlPublicationFinalization,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
@@ -256,7 +252,7 @@ impl DmlPublicationAttempt {
         self.assign_terminal(LakePublicationDisposition::KnownCommitted, finalization)
     }
 
-    pub(crate) fn terminal_commit_unknown(
+    pub fn terminal_commit_unknown(
         &mut self,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
         if self.phase != DmlPublicationPhase::PublicationPossible {
@@ -269,7 +265,7 @@ impl DmlPublicationAttempt {
     }
 
     /// Consumes the sole same-statement, read-only adjudication allowance.
-    pub(crate) fn begin_adjudication(
+    pub fn begin_adjudication(
         &mut self,
     ) -> Result<DmlPublicationAdjudication, DmlPublicationAttemptError> {
         if self.phase != DmlPublicationPhase::PublicationPossible {
@@ -284,7 +280,7 @@ impl DmlPublicationAttempt {
 
     /// Completes the one allowed adjudication. Its type cannot represent a
     /// negative observation as permission to retry or clean up.
-    pub(crate) fn finish_adjudication(
+    pub fn finish_adjudication(
         &mut self,
         _adjudication: DmlPublicationAdjudication,
         outcome: DmlPublicationAdjudicationOutcome,
@@ -337,7 +333,7 @@ impl DmlPublicationAttempt {
             .terminal
             .as_ref()
             .expect("DML terminal was just assigned");
-        crate::dml::observability::record_terminal(terminal, phase, finalization);
+        crate::observability::record_terminal(terminal, phase, finalization);
         Ok(terminal)
     }
 }
@@ -547,7 +543,7 @@ mod tests {
 
     #[test]
     fn explicit_terminals_preserve_before_and_after_publication_uncertainty() {
-        let mut samples = crate::metrics::dml_publication::TerminalSamples::new("write");
+        let mut samples = crate::dml_publication::TerminalSamples::new("write");
         let mut before_publication = attempt();
         let before = before_publication
             .terminal_initial_uncommitted()
