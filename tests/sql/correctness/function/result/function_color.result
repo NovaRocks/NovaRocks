@@ -43,3 +43,8 @@ red	1B5B33383B353B316D781B5B306D	4
 -- types	bigint	bigint	map(color, bigint)
 colors	palettes	frequencies
 2	2	{"#ff0000":2,"red":4}
+
+-- query 20
+-- types	bigint	map(bigint, smallint)	boolean
+n	hits	matches_bigint
+2	{"5130709641254664428":1,"8713132775609512186":2}	true

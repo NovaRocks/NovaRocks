@@ -41,6 +41,9 @@ impl InputKind {
                 | DataType::Int64
                 | DataType::Date32,
             ) => Self::Long,
+            // Trino feeds COLOR to the long specialization. Palette names
+            // are negative Int32 values, distinct from their RGB equivalents.
+            ValueKind::Nominal(ValueLogicalType::Color) => Self::Long,
             ValueKind::Scalar(DataType::Decimal128(p, _)) if *p <= 18 => Self::Long,
             ValueKind::Scalar(DataType::Float32) => Self::Real,
             ValueKind::String => Self::Text {

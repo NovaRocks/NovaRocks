@@ -107,3 +107,8 @@ FROM palette GROUP BY c ORDER BY n;
 WITH palette AS (SELECT color(name) AS c FROM ${case_db}.color_samples)
 SELECT count(DISTINCT c) AS colors, count(DISTINCT ARRAY[c]) AS palettes,
        histogram(c) AS frequencies FROM palette;
+
+-- query 20
+SELECT cardinality(d) AS n, hash_counts(d) AS hits, hash_counts(d) = hash_counts(b) AS matches_bigint
+FROM (SELECT make_set_digest(c) AS d, make_set_digest(i) AS b
+      FROM (VALUES (color('red'), BIGINT '-2'), (rgb(255,0,0), BIGINT '16711680'), (color('red'), BIGINT '-2')) t(c, i));
