@@ -2005,6 +2005,7 @@ Scalar function binding, admission, and general evaluation
 - `sql-case:function/function_binary_functions`
 - `sql-case:function/function_binary_type`
 - `sql-case:function/function_call_visibility`
+- `sql-case:function/function_color`
 - `sql-case:function/function_filter_same_columns`
 - `sql-case:function/function_intrinsic_admission`
 - `sql-case:function/function_named_arguments`
@@ -2324,6 +2325,7 @@ Table function binding, output rows, and use as a relation
 - `sql-case:table-function/table_function_unnest_multi_array_uneven_left_join`
 - `sql-case:table-function/table_function_unnest_multi_array_zip`
 - `sql-case:table-function/table_function_unnest_outer_if`
+- `sql-case:table-function/trino_exclude_columns`
 - `sql-case:table-function/trino_table_sequence`
 - `sql-case:table-function/trino_table_sequence_cte`
 - `sql-case:table-function/trino_table_sequence_insert`
