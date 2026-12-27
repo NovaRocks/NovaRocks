@@ -16,7 +16,6 @@
 // under the License.
 
 //! Cross-domain fixtures for encoding completed statements with real sessions.
-use crate::query_execution::completion_facts::test_support::FinalPlanCompletionDriverTestExt;
 use novarocks_execution_types::ExchangeEdgeId;
 use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, Distribution, FragmentId, FragmentSink, NodeKind, PhysicalPlan,
@@ -43,7 +42,7 @@ mod tests {
 
     #[test]
     fn write_root_kinds_are_taken_from_the_original_finish_declaration() {
-        let (plan, _session) = crate::query_execution::package_writes::tests::insert_values_plan();
+        let (plan, _session) = novarocks_query::preparation::writer_fixture::insert_values_plan();
         let root = completed_plan_write_root_facts(&plan, true)
             .unwrap()
             .unwrap();
@@ -2079,7 +2078,7 @@ mod tests {
         )
         .expect("a completed plan encodes");
         let template =
-            crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+            novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(
                 encoded, version,
             );
 

@@ -18,8 +18,6 @@
 //! Original frozen graph and manifest contracts, preserved through logical cutover.
 
 use super::creation::tests as creation_tests;
-use crate::query_execution::artifact::{FragmentId, TaskManifestBinding};
-use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use novarocks_attempt::{effect::OperationIntent, input::OperationReply};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination::error::TaskExecutionError;
@@ -27,6 +25,7 @@ use novarocks_coordination::graph::StaticSinkTarget;
 use novarocks_coordination::graph::{
     TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,
 };
+use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
 use novarocks_coordination::{
     activation::{AttemptActivationInputs, AttemptPlanPolicy},
     header::CreationHeaderMaterialPreparation,
@@ -36,6 +35,7 @@ use novarocks_execution::task_execution::{OperationKind, TaskIdentity};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, TaskId};
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto::novarocks as wire;
+use novarocks_query::preparation::artifact::{FragmentId, TaskManifestBinding};
 use novarocks_query::preparation::attempt_plan_facts::AttemptPartitionKind;
 use novarocks_query::preparation::frozen::FragmentArtifact;
 use novarocks_query::preparation::frozen::test_support as frozen_tests;
@@ -1189,8 +1189,13 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
         })
         .collect::<Vec<_>>();
     let mut next = NonZeroU64::new(10).unwrap();
-    let mut inputs =
-        ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT).unwrap();
+    let mut inputs = ManifestAttemptInputs::freeze(
+        &manifest,
+        &mut plans,
+        novarocks_coordinator_rpc::pricing::transport_limits(TransportBudget::DEFAULT),
+        &crate::task_execution::creation::CREATION,
+    )
+    .unwrap();
     let prices = inputs
         .graph
         .price_creations(wait_caps.for_kind(OperationKind::CreateTask))
@@ -1384,7 +1389,7 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
                 let field = |control| {
                     let method = novarocks_coordinator_rpc::wire::apply_method(control);
                     novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
-                        crate::rpc::transport::apply_response_limit(limits, method),
+                        novarocks_coordinator_rpc::transport::apply_response_limit(limits, method),
                     )
                 };
                 FrozenTransportLimits {

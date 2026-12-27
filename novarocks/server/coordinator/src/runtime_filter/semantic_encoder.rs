@@ -4,10 +4,6 @@
 //! Runtime-filter plan-contract construction used by both fragment
 //! bindings and participant deployment/install contributions.
 
-use crate::query_execution::preparation::runtime_filter_view::{
-    RuntimeFilterLogicalDomainFacts, RuntimeFilterNullOrder, RuntimeFilterNullSemantics,
-    RuntimeFilterSortDirection,
-};
 use arrow::datatypes::{DECIMAL128_MAX_PRECISION, DECIMAL128_MAX_SCALE, DataType, TimeUnit};
 use novarocks_execution::runtime_filter::{
     RuntimeFilterMembershipSchema,
@@ -19,6 +15,10 @@ use novarocks_plan_codec::execution_type_table::{
 };
 use novarocks_proto::{common, plan};
 use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_query::preparation::runtime_filter_view::{
+    RuntimeFilterLogicalDomainFacts, RuntimeFilterNullOrder, RuntimeFilterNullSemantics,
+    RuntimeFilterSortDirection,
+};
 use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use sha2::{Digest, Sha256};
@@ -381,7 +381,7 @@ fn contract_error(message: impl Into<String>) -> DistributedQueryError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query_execution::preparation::runtime_filter_view::RuntimeFilterOrderKeyFacts;
+    use novarocks_query::preparation::runtime_filter_view::RuntimeFilterOrderKeyFacts;
 
     fn assert_complete_domain(
         encoded: &EncodedRuntimeFilterDomain,

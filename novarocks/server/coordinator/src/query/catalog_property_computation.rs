@@ -91,7 +91,7 @@ mod tests {
         ) -> CatalogPropertyCpuInput {
             let frozen = SessionSqlState::default();
             let (interpreter, functions) =
-                crate::query_execution::required_constant_eval::test_constant_functions(&[
+                novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                     &crate::fixtures::functions::Identity,
                 ]);
             CatalogPropertyCpuInput {

@@ -1554,7 +1554,9 @@ mod tests {
                     current_database: "db".into(),
                     optimizer_settings: execution.optimizer_settings().clone(),
                 },
-                crate::query_execution::planning::sql_compile_control_from_execution(&execution),
+                novarocks_query::preparation::planning::sql_compile_control_from_execution(
+                    &execution,
+                ),
                 SqlCompileIntent::IcebergWrite {
                     root_distribution: RootDistributionRequirement::Any,
                 },

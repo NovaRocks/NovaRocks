@@ -34,7 +34,7 @@ impl DdlPropertyConstantPort for StringConstant {
             Arc::new(Field::new("argument", DataType::Utf8, false)),
             FunctionValueType::new(DataType::Utf8, false),
             data,
-            crate::completed_plan_fixture::test_constant_policy(),
+            crate::preparation::completion_fixture::test_constant_policy(),
             CompilePhase::Validate,
             &SqlCompileControl::unbounded(),
         )

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::query_execution::artifact::FragmentId;
+use novarocks_query::preparation::artifact::FragmentId;
 use novarocks_query::preparation::frozen::{FragmentArtifact, FragmentAttachment};
 use std::collections::BTreeMap;
 use std::sync::Arc;

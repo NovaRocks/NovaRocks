@@ -84,12 +84,8 @@ pub mod test_session;
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
-pub use query_execution::required_constant_eval::RequiredConstantInterpreter;
-
 #[cfg(test)]
 pub(crate) mod fixtures;
-
-pub mod task_wire;
 
 /// Exercise the FE's actual encoders in cross-role component tests.
 #[cfg(any(test, novarocks_dev_controls))]

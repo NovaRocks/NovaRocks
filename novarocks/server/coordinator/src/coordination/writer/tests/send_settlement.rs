@@ -19,15 +19,13 @@
 
 use super::*;
 use crate::{
-    rpc::{
-        data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback,
-        transport::ApplyEvent,
-    },
+    rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
     task_execution::send::tests::{bind, creation, env, roster, shutdown},
 };
 use novarocks_attempt::{effect::OperationIntent, port_projection::project_failure};
 use novarocks_coordination::send::PreparedSendBatch;
 use novarocks_coordination_types::QueryFailureReason;
+use novarocks_coordinator_rpc::transport::ApplyEvent;
 use novarocks_execution_types::failure::FailureProjection;
 
 #[tokio::test]

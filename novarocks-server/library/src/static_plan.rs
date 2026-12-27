@@ -56,7 +56,7 @@ impl ServerStaticPlan {
 
     pub fn coordinator_required_constant_interpreter(
         &self,
-    ) -> novarocks_coordinator::RequiredConstantInterpreter {
+    ) -> novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter {
         self.compiled.coordinator_required_constant_interpreter()
     }
 }

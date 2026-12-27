@@ -755,7 +755,8 @@ async fn capture_view_definition(
     let capacity = execution
         .result_capacity()
         .ok_or_else(|| internal("CREATE VIEW has no admitted result capacity".into()))?;
-    let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
+    let control =
+        novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
     let bindings = Arc::new(
         crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
             .map_err(internal)?,
@@ -933,7 +934,7 @@ impl CoordinatorQuerySession {
                 &node,
                 &novarocks_sql::compiler::SqlCompileControl::new(
                     input.deadline,
-                    crate::query_execution::planning::sql_cancellation_observation(
+                    novarocks_query::preparation::planning::sql_cancellation_observation(
                         input.cancellation.clone(),
                     ),
                 ),
@@ -948,7 +949,7 @@ impl CoordinatorQuerySession {
                 &node,
                 &novarocks_sql::compiler::SqlCompileControl::new(
                     input.deadline,
-                    crate::query_execution::planning::sql_cancellation_observation(
+                    novarocks_query::preparation::planning::sql_cancellation_observation(
                         input.cancellation.clone(),
                     ),
                 ),
@@ -1286,9 +1287,10 @@ impl CoordinatorQuerySession {
                 .command
                 .result_window_alias()
                 .ok_or_else(|| internal_error("Prepared INSERT has no original result window"))?;
-            let control = crate::query_execution::planning::sql_compile_control_from_execution(
-                input.request.execution(),
-            );
+            let control =
+                novarocks_query::preparation::planning::sql_compile_control_from_execution(
+                    input.request.execution(),
+                );
             let context = self.service.query_compiler.property_cpu_context(
                 input.request.session().current_database().to_owned(),
                 input.request.execution().sql_semantics().clone(),
@@ -1733,7 +1735,9 @@ impl CoordinatorQuerySession {
             })?;
             let control = novarocks_sql::compiler::SqlCompileControl::new(
                 input.deadline,
-                crate::query_execution::planning::sql_cancellation_observation(input.cancellation),
+                novarocks_query::preparation::planning::sql_cancellation_observation(
+                    input.cancellation,
+                ),
             );
             let compiler = &self.service.query_compiler;
             let context = compiler.property_cpu_context(
@@ -1781,7 +1785,7 @@ impl CoordinatorQuerySession {
         };
         let control = novarocks_sql::compiler::SqlCompileControl::new(
             input.deadline,
-            crate::query_execution::planning::sql_cancellation_observation(
+            novarocks_query::preparation::planning::sql_cancellation_observation(
                 input.cancellation.clone(),
             ),
         );
@@ -1844,7 +1848,7 @@ impl CoordinatorQuerySession {
         };
         let control = novarocks_sql::compiler::SqlCompileControl::new(
             input.deadline,
-            crate::query_execution::planning::sql_cancellation_observation(
+            novarocks_query::preparation::planning::sql_cancellation_observation(
                 input.cancellation.clone(),
             ),
         );
@@ -1904,7 +1908,7 @@ impl CoordinatorQuerySession {
         };
         let control = novarocks_sql::compiler::SqlCompileControl::new(
             input.deadline,
-            crate::query_execution::planning::sql_cancellation_observation(
+            novarocks_query::preparation::planning::sql_cancellation_observation(
                 input.cancellation.clone(),
             ),
         );

@@ -27,9 +27,7 @@ use crate::query_execution::dml::delete::{
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
-use crate::task_execution::blocking_io::{
-    ConnectorBlockingIoAdmission, ConnectorBlockingIoResponsibility, ConnectorOperationJob,
-};
+use crate::task_execution::blocking_io::ConnectorOperationJob;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_connector_types::{
     ConnectorMutationOperationId, LakePublicationFamily, LakePublicationId, LakePublicationTarget,
@@ -450,3 +448,7 @@ impl GovernedStatementAction for DeleteChoice {
         Poll::Ready(answer.map(StatementActionValue::Ok))
     }
 }
+
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
+
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoAdmission;

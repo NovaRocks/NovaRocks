@@ -23,17 +23,13 @@ use std::sync::Arc;
 use novarocks_connector_types::ConnectorError;
 use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
 
-use crate::query_execution::artifact::FragmentId;
-use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::attempt_initialization::DeferredRoundSplitSource;
-use crate::query_execution::split_assignment::source::{
-    FilterBindings, OwnedSource, RetiredSource, SourceCloseCause,
-};
-use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
-use crate::task_execution::blocking_io::{
-    ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor, ConnectorIoJob,
-};
+use crate::query_execution::split_assignment::source::RetiredSource;
+use crate::task_execution::blocking_io::{ConnectorBlockingIoSupervisor, ConnectorIoJob};
 use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
+use novarocks_query::preparation::artifact::FragmentId;
+use novarocks_query::preparation::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 
 /// The admitted tasks that will read each connector scan node.
 ///
@@ -460,3 +456,7 @@ impl Drop for RoundSplitAssignmentPlan {
 
 #[cfg(test)]
 mod tests;
+
+use novarocks_query::preparation::scan_source::{FilterBindings, OwnedSource, SourceCloseCause};
+
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;

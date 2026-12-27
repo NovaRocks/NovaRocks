@@ -27,7 +27,7 @@ use novarocks_node_management::management_http::{
 use novarocks_node_management::role_test_control;
 use std::sync::Arc;
 
-pub(crate) mod control_rpc;
+use novarocks_coordinator_rpc::control_rpc;
 pub(crate) mod result_handoff;
 pub(crate) mod split_open;
 

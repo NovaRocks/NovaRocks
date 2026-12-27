@@ -37,8 +37,8 @@ impl WorkerRuntimeFilterFixture {
             contract,
         )
         .expect("membership producer contract is valid");
-        let domain = contribution::ValueDomainDelta::new(
-            contribution::MembershipValues::int64([3, 9]),
+        let domain = novarocks_execution_types::filter_domain::ValueDomainDelta::new(
+            novarocks_execution_types::filter_domain::MembershipValues::int64([3, 9]),
             false,
         );
         let encoded = contribution::encode_contribution(
@@ -83,8 +83,8 @@ impl WorkerRuntimeFilterFixture {
         };
         let encoded = contribution::encode_contribution(
             &contribution::RuntimeFilterContribution::membership(
-                contribution::ValueDomainDelta::new(
-                    contribution::MembershipValues::int64(values),
+                novarocks_execution_types::filter_domain::ValueDomainDelta::new(
+                    novarocks_execution_types::filter_domain::MembershipValues::int64(values),
                     false,
                 ),
             ),

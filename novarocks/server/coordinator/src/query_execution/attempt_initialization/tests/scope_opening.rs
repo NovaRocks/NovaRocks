@@ -25,21 +25,21 @@ use crate::fixtures::splits::{
     FILTER, ScriptedSource, Splits, Turn, admit_empty_filter, awaited_channel, owned_source,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::runtime_filter::{
-    feedback::{RuntimeFilterFeedbackAdmission, TaskRuntimeFilterFeedback},
-    install_encoder::{
+use novarocks_cluster_types::UniqueId;
+use novarocks_query::filter::{
+    declaration::{
         CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
         CoordinatorRuntimeFilterFeedbackPublisherOwner,
         CoordinatorRuntimeFilterFeedbackPublisherSlot,
-        CoordinatorRuntimeFilterFeedbackWaitEligibility,
     },
+    feedback::RuntimeFilterFeedbackAdmission,
 };
-use novarocks_cluster_types::UniqueId;
-use novarocks_execution::runtime_filter::{
-    contribution::{MembershipValues, ValueDomainDelta},
-    feedback_domain::RuntimeFilterFeedbackDomain,
-};
+
 use novarocks_execution_types::{StageId, TaskId, TaskIdentity};
+use novarocks_execution_types::{
+    feedback_domain::RuntimeFilterFeedbackDomain, filter_domain::MembershipValues,
+    filter_domain::ValueDomainDelta,
+};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
@@ -88,7 +88,7 @@ fn report(execution: QueryExecutionId, end: End) -> TaskRuntimeFilterFeedback {
     ))
     .encode(DOMAIN_BYTES)
     .unwrap();
-    TaskRuntimeFilterFeedback::parse(&RuntimeFilterEnvelope {
+    novarocks_coordinator_rpc::reads::parse_feedback(&RuntimeFilterEnvelope {
         kind: match end {
             End::Unavailable => RuntimeFilterEnvelopeKind::Unavailable,
             _ => RuntimeFilterEnvelopeKind::DegradedLogical,
@@ -342,7 +342,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         awaited.publisher.task_key = producer_key;
         channels.push(awaited);
     }
-    let mapping = crate::runtime_filter::feedback::PreparedFeedback::new(
+    let mapping = novarocks_query::filter::feedback::PreparedFeedback::new(
         &CoordinatorRuntimeFilterFeedbackDeclaration::new(channels).unwrap(),
         |key| (key == producer_key).then_some(producer),
     )
@@ -583,3 +583,7 @@ fn assert_no_connector_work(probe: &Probe) {
     assert_eq!(probe.source_drops.load(Ordering::SeqCst), 0);
     assert!(probe.child.lock().unwrap().is_some());
 }
+
+use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
+
+use novarocks_execution_types::filter_feedback::TaskRuntimeFilterFeedback;

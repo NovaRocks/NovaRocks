@@ -119,7 +119,7 @@ pub(crate) struct Publications {
     #[cfg(novarocks_dev_controls)]
     root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
-    split_observer: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
+    split_observer: Option<Arc<novarocks_coordinator_rpc::control_rpc::ControlRpc>>,
 }
 
 impl Publications {
@@ -130,7 +130,7 @@ impl Publications {
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
         #[cfg(novarocks_dev_controls)] split_observer: Option<
-            Arc<crate::test_session::control_rpc::ControlRpc>,
+            Arc<novarocks_coordinator_rpc::control_rpc::ControlRpc>,
         >,
     ) -> Self {
         Self {

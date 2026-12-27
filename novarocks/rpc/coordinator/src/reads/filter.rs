@@ -83,7 +83,7 @@ pub fn decode_dynamic_filter_response(
             ))
         })?;
         feedback.push(
-            TaskRuntimeFilterFeedback::parse(envelope)
+            parse_feedback(envelope)
                 .map_err(|error| DynamicFilterReadError::Refused(format!("{address}: {error}")))?,
         );
     }

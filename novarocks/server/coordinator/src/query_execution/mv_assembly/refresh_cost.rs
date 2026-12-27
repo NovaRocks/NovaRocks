@@ -81,7 +81,7 @@ pub(crate) async fn cost_candidate(
         .transpose()?;
     let overlays = freeze_captured_source_overlays(&sources)?;
     let query = Box::new((*rewrite.canonical_select_query).clone());
-    let control = crate::query_execution::planning::sql_compile_control_from_statement(
+    let control = novarocks_query::preparation::planning::sql_compile_control_from_statement(
         context,
         io.cancellation(),
     );

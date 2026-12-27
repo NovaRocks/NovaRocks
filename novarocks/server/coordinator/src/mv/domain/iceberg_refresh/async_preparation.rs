@@ -386,7 +386,9 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         build_mv_refresh_private_aggregate_interpretation(definition, &sql, exact)
     } else {
         let control =
-            crate::query_execution::planning::sql_compile_control_from_connector_request(context);
+            novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                context,
+            );
         let property = derive_fragment_property(&analysis, &control)?;
         build_mv_refresh_interpretation(
             MvInterpretationFacts {

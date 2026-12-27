@@ -20,11 +20,11 @@
 
 use super::*;
 use crate::fixtures::recipe::HoldGate;
-use crate::query_execution::lifecycle_plan::AttemptCredentialStorage;
 use crate::task_execution::activation::release::ResourceExit;
 use novarocks_coordination::send::job::HeaderPause;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::TaskIdentity;
+use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -49,7 +49,7 @@ pub(crate) struct OriginalInstallRow {
     pub(crate) node_executions: Vec<NodeExecutionRef>,
     pub(crate) credentials: Weak<AttemptCredentialStorage>,
     pub(crate) read_observation:
-        Arc<crate::rpc::task_result_transport::OriginalRootReadObservation>,
+        Arc<novarocks_coordinator_rpc::task_result_transport::OriginalRootReadObservation>,
     released: AtomicBool,
     changed: tokio::sync::Notify,
     actual_exit: Mutex<Option<ResourceExit>>,
@@ -82,8 +82,10 @@ impl OriginalInstallProbe {
             assert!(Weak::ptr_eq(&row.credentials, &credentials));
             return row.clone();
         }
-        let read_observation =
-            Arc::new(crate::rpc::task_result_transport::OriginalRootReadObservation::default());
+        let read_observation = Arc::new(
+            novarocks_coordinator_rpc::task_result_transport::OriginalRootReadObservation::default(
+            ),
+        );
         original_root_port
             .upgrade()
             .expect("same original Root port")

@@ -258,7 +258,9 @@ impl CatalogServiceMaterializer<'_> {
             return Ok(fact);
         };
         let control =
-            crate::query_execution::planning::sql_compile_control_from_connector_request(context);
+            novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                context,
+            );
         let candidates =
             novarocks_sql::compiler::quoted_metadata_catalogs_for_view(definition, &control)?;
         if candidates.is_empty() {

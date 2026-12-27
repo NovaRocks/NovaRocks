@@ -21,10 +21,7 @@
 
 use super::internal_consumer::attempt_handoff::AttemptHandoffOfferPort;
 use crate::query_execution::{
-    artifact::PreparedDistributedAttemptTemplate,
-    attempt_initialization::RoundCredentialLeaseSource,
-    completion::QueryAttemptReservation,
-    lifecycle_plan::{AttemptCredentialStorage, AttemptTerminalCredentialResolver},
+    attempt_initialization::RoundCredentialLeaseSource, completion::QueryAttemptReservation,
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_execution_types::QueryExecutionId;
@@ -33,8 +30,12 @@ use novarocks_query::api::{
     ReservedExecutionIdentity,
 };
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate;
 use novarocks_query::preparation::contract::{
     DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions,
+};
+use novarocks_query::preparation::credentials::{
+    AttemptCredentialStorage, AttemptTerminalCredentialResolver,
 };
 use novarocks_query::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 use std::sync::{Arc, Mutex};

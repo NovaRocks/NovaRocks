@@ -27,10 +27,7 @@ use super::{
 };
 use crate::{
     connector::mutation::{command_error_from_connector, namespace_already_exists},
-    query_execution::{
-        completion_facts::CoordinatorPlanningCpuSource, planning::sql_cancellation_observation,
-        required_constant_eval::RequiredConstantInterpreter,
-    },
+    query_execution::completion_facts::CoordinatorPlanningCpuSource,
 };
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
@@ -352,3 +349,7 @@ impl GovernedStatementAction for Action {
         result.map(|result| result.map_err(|error| self.present(error)))
     }
 }
+
+use novarocks_query::preparation::planning::sql_cancellation_observation;
+
+use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;

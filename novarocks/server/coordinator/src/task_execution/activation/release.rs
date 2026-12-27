@@ -19,16 +19,18 @@
 
 use crate::{
     query_execution::{
-        artifact::{ManifestBoundAttemptOriginals, TaskExecutionPreparedQuery},
         attempt_initialization::AttemptReady,
         internal_consumer::attempt_handoff::AttemptHandoffProducer,
-        lifecycle_plan::AttemptCredentialStorage,
     },
     task_execution::profile_diagnostics::ProfileDiagnosticObserver,
 };
 #[cfg(test)]
 pub(crate) use novarocks_coordination::runtime::release::Release;
 pub(crate) use novarocks_coordination::runtime::release::ResourceExit;
+use novarocks_query::preparation::artifact::{
+    ManifestBoundAttemptOriginals, TaskExecutionPreparedQuery,
+};
+use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use std::sync::Arc;
 #[cfg(test)]
 pub(crate) type ReleaseInputs =
@@ -40,7 +42,8 @@ pub(crate) struct BackendOriginals {
     #[cfg(test)]
     pub(crate) disposal_gate: Option<std::sync::Weak<crate::fixtures::recipe::HoldGate>>,
     pub(crate) inputs: Option<ManifestBoundAttemptOriginals>,
-    pub(crate) prepared: Option<TaskExecutionPreparedQuery>,
+    pub(crate) prepared:
+        Option<TaskExecutionPreparedQuery<novarocks_proto::novarocks::RuntimeFilterContribution>>,
     pub(crate) credentials: Option<Arc<AttemptCredentialStorage>>,
     pub(crate) ready: Option<AttemptReady>,
     pub(crate) handoff: Option<AttemptHandoffProducer>,

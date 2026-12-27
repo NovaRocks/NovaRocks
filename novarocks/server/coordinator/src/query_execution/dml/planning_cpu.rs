@@ -35,7 +35,7 @@ use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::{
     compiler::PreparedDmlWriteAssembly, completion_facts::CoordinatorCompletionCustody,
-    kernels::DmlExecutionKernel, planning::sql_compile_control_from_execution,
+    kernels::DmlExecutionKernel,
 };
 
 pub(crate) struct WritePlanningCpu {
@@ -212,3 +212,5 @@ impl WritePlanningCpu {
 }
 #[cfg(test)]
 pub(crate) mod tests;
+
+use novarocks_query::preparation::planning::sql_compile_control_from_execution;

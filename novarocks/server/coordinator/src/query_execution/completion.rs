@@ -21,13 +21,13 @@
 //! completion. It cannot construct a replacement completion for a different
 //! query intent or rehydrate planning inputs after admission.
 
-use crate::query_execution::lifecycle_plan::{
-    AttemptCredentialLeaseCollector, AttemptTerminalCredentialResolver, QueryCredentialLeases,
-};
 use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorRequestScope};
 use novarocks_execution_types::QueryExecutionId;
 #[cfg(test)]
 use novarocks_execution_types::{AttemptId, QueryId};
+use novarocks_query::preparation::credentials::{
+    AttemptCredentialLeaseCollector, AttemptTerminalCredentialResolver, QueryCredentialLeases,
+};
 use std::sync::Arc;
 
 /// FE-local identity for one distributed attempt.
@@ -191,14 +191,14 @@ pub enum PreparedQueryOperation {
 /// different attempt template or resolved option set.
 pub struct PreparedLogicalRead {
     description: novarocks_query::preparation::FrozenExecutionDescription,
-    attempt_template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+    attempt_template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
     options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
 }
 
 impl PreparedLogicalRead {
     pub(crate) fn new(
         description: novarocks_query::preparation::FrozenExecutionDescription,
-        attempt_template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+        attempt_template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
         options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     ) -> Self {
         Self {
@@ -231,7 +231,7 @@ impl PreparedLogicalRead {
         self,
     ) -> (
         novarocks_query::preparation::FrozenExecutionDescription,
-        crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+        novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
         Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     ) {
         (self.description, self.attempt_template, self.options)
@@ -680,7 +680,7 @@ mod tests {
         };
         use std::sync::Arc;
 
-        let (plan, _session) = crate::query_execution::package_writes::tests::insert_values_plan();
+        let (plan, _session) = novarocks_query::preparation::writer_fixture::insert_values_plan();
         let (&fragment, definition) = plan.fragments().iter().next().unwrap();
         let node = i32::try_from(definition.nodes().keys().next().unwrap().get()).unwrap();
         let execution =

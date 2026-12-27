@@ -16,10 +16,10 @@
 // under the License.
 
 //! Concrete receiving capabilities bound to the fixed internal consumer.
-use crate::query_execution::lifecycle_plan::AttemptCredentialStorage;
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
 use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;
 use novarocks_query::attempt_handoff as handoff;
+use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use std::sync::Arc;
 
 /// These are the original attempt's concrete receiving capabilities. This

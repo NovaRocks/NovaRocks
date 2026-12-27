@@ -268,7 +268,7 @@ impl DmlExecutionKernel {
                 blocking.clone(),
                 Arc::clone(&self.view_service),
                 self.system_relations.clone(),
-                Arc::new(crate::RequiredConstantInterpreter::new(
+                Arc::new(novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter::new(
                     Arc::clone(&self.sealed_functions),
                     self.constant_policy,
                 )),

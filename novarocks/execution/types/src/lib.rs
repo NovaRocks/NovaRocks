@@ -28,6 +28,9 @@ pub mod descriptor;
 pub mod domain;
 pub mod exchange_flow;
 mod exchange_input_order;
+pub mod execution_reason;
+pub mod feedback_domain;
+pub mod filter_domain;
 
 pub mod exchange_stream;
 pub mod identity;
@@ -99,3 +102,5 @@ pub use query_identity::*;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
+
+pub mod filter_feedback;

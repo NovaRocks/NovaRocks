@@ -117,7 +117,9 @@ fn controlled(owner: &DispatchExecutorOwner, source: &QueryCancellationSource) -
         dispatcher: owner.executor(),
         control: SqlCompileControl::new(
             None,
-            crate::query_execution::planning::sql_cancellation_observation(cancellation.clone()),
+            novarocks_query::preparation::planning::sql_cancellation_observation(
+                cancellation.clone(),
+            ),
         ),
         cancellation,
     }

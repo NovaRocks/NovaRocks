@@ -245,7 +245,7 @@ impl SourceFixture {
             locale: TemporalLocale::English,
         }));
         let (constants, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &crate::fixtures::functions::Value,
             ]);
         let owners = CompletionFactOwners::new(

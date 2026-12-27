@@ -591,7 +591,8 @@ pub struct CoordinatorApplicationHost {
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
-    required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+    required_constant_interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
 }
 
@@ -774,7 +775,8 @@ pub struct CoordinatorExecutionConfig {
     /// into. It travels with the function catalog to every owner that
     /// encodes a plan, and is never chosen per statement.
     static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
-    required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+    required_constant_interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     /// Cost budget frozen from `[runtime]` and handed to statement admission.
     ///
@@ -824,7 +826,9 @@ impl CoordinatorExecutionConfig {
         logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
-        required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+        required_constant_interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     ) -> Self {
         Self {
@@ -884,7 +888,7 @@ impl CoordinatorExecutionConfig {
             constant_policy,
             novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
             Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
+                novarocks_query::preparation::required_constant_eval::test_required_constant_interpreter(
                 ),
             ),
             Arc::new(
@@ -1681,7 +1685,10 @@ impl CoordinatorApplicationHost {
         self.constant_policy
     }
 
-    pub(crate) fn required_constant_interpreter(&self) -> Arc<crate::RequiredConstantInterpreter> {
+    pub(crate) fn required_constant_interpreter(
+        &self,
+    ) -> Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>
+    {
         Arc::clone(&self.required_constant_interpreter)
     }
     pub(crate) fn session_properties(
@@ -2341,7 +2348,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_drain_retains_the_same_admitted_connector_call_until_actual_join() {
-        use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
+        use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
         let mut host = blocking_test_host().await;
         let (root, window) = host
             .execution_runtime_owner

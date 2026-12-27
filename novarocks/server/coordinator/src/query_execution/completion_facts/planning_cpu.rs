@@ -147,7 +147,8 @@ pub(crate) struct LogicalFinishInput {
     pub(crate) logical: SqlLogicalExplainCatalog,
     pub(crate) table_argument_capacity:
         novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    pub(crate) required_constants: Arc<crate::RequiredConstantInterpreter>,
+    pub(crate) required_constants:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     pub(crate) functions: Arc<dyn SqlFunctionCatalog>,
     pub(crate) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub(crate) policy: novarocks_functions::ConstantValidation,
@@ -174,7 +175,8 @@ struct LogicalCatalogInput {
     control: SqlCompileControl,
 }
 struct TableSequenceArgumentsInput {
-    interpreter: Arc<crate::RequiredConstantInterpreter>,
+    interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     needs: Vec<novarocks_sql::compiler::TableSequenceArgumentNeed>,
 }
@@ -187,7 +189,7 @@ impl TableSequenceArgumentsInput {
         let window = self
             .capacity
             .try_window_alias()
-            .map_err(super::super::required_constant_eval::work_error_to_compile)?;
+            .map_err(novarocks_query::preparation::required_constant_eval::work_error_to_compile)?;
         let scope = self.capacity.scope();
         self.needs
             .into_iter()
@@ -210,7 +212,8 @@ impl TableSequenceArgumentsInput {
 }
 
 struct TableChangesArgumentsInput {
-    interpreter: Arc<crate::RequiredConstantInterpreter>,
+    interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     need: novarocks_sql::compiler::TableChangesNeed,
 }
@@ -262,7 +265,7 @@ impl TableChangesArgumentsInput {
         let window = self
             .capacity
             .try_window_alias()
-            .map_err(super::super::required_constant_eval::work_error_to_compile)?;
+            .map_err(novarocks_query::preparation::required_constant_eval::work_error_to_compile)?;
         let scope = self.capacity.scope();
         let evaluate = |prepared| {
             self.interpreter
@@ -459,7 +462,7 @@ struct PlanningCpuBody {
     >,
     started: bool,
     ready_read: Option<crate::query_execution::completion::PreparedQueryOperation>,
-    template: Option<crate::query_execution::artifact::PreparedDistributedAttemptTemplate>,
+    template: Option<novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate>,
     profile_parts:
         Option<crate::query_execution::internal_consumer::profile::PreparedProfileComputationParts>,
     profile_received: Option<(
@@ -1163,7 +1166,7 @@ impl CoordinatorPlanningCpuSource {
                         .take()
                         .expect("same original access after actual CPU exit"),
                 );
-                let template = crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(encoded,parts.version);
+                let template = novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(encoded,parts.version);
                 body.ready_read = Some(
                     crate::query_execution::completion::PreparedQueryOperation::LogicalRead(
                         crate::query_execution::completion::PreparedLogicalRead::new(
@@ -1240,7 +1243,7 @@ impl CoordinatorPlanningCpuSource {
                         .take()
                         .expect("same original Profile access after actual CPU exit"),
                 );
-                body.template = Some(crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(encoded,parts.version));
+                body.template = Some(novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(encoded,parts.version));
                 match crate::query_execution::internal_consumer::profile::PreparedProfileComputationParts::move_in(
                     &mut body.profile_parts, &mut body.template, &mut body.profile_received,
                 ) {
@@ -1391,7 +1394,9 @@ impl CoordinatorPlanningCpuSource {
     }
     pub(super) async fn table_sequence_arguments(
         &self,
-        interpreter: Arc<crate::RequiredConstantInterpreter>,
+        interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         needs: Vec<novarocks_sql::compiler::TableSequenceArgumentNeed>,
     ) -> Result<
@@ -1414,7 +1419,9 @@ impl CoordinatorPlanningCpuSource {
 
     pub(super) async fn table_changes_arguments(
         &self,
-        interpreter: Arc<crate::RequiredConstantInterpreter>,
+        interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         need: novarocks_sql::compiler::TableChangesNeed,
     ) -> Result<

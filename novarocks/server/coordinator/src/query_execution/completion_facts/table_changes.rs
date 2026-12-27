@@ -149,11 +149,9 @@ impl CoordinatorTableChangesFacts {
         let selectors = cpu
             .table_changes_arguments(
                 Arc::clone(&self.owners.required_constants),
-                self.scope
-                    .access
-                    .capacity()
-                    .try_clone()
-                    .map_err(super::super::required_constant_eval::work_error_to_compile)?,
+                self.scope.access.capacity().try_clone().map_err(
+                    novarocks_query::preparation::required_constant_eval::work_error_to_compile,
+                )?,
                 need.clone(),
             )
             .await

@@ -15,104 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Where one attempt's frozen facts come from.
-//!
-//! The graph builder and the node execution owners ask for facts by identity; this is
-//! the one place that answers from what the planner and encoder already
-//! produced. Nothing here plans, schedules, or encodes: it indexes sealed
-//! output so a builder never has to know which artifact a fact came from.
-
-use crate::query_execution::artifact::{FragmentId, TaskManifestBinding, ValidatedSubmission};
+//! Exercise the Task index with actual frozen fragments and query manifests.
 use novarocks_coordination::error::TaskExecutionError;
-use novarocks_coordination::graph::{TaskPlanFacts, TaskPlanSource};
+use novarocks_coordination::graph::TaskPlanSource;
+use novarocks_query::preparation::artifact::{
+    FragmentId, TaskManifestBinding, ValidatedSubmission,
+};
 use std::collections::BTreeMap;
-/// The sealed submissions of one attempt, indexed the way the graph asks.
-///
-/// The encoder emits one submission per fragment instance, each holding its
-/// fragment's shared frozen plan and that instance's own assignment. Nothing
-/// here parses a plan: the frozen fragment already carries the typed facts
-/// the graph binds with. The graph builder asks by
-/// `(fragment_id, instance_index)`, and the schedule is what maps an index to
-/// the instance identity a submission names, so the two are correlated here
-/// once rather than at every lookup.
-#[derive(Debug)]
-pub struct SubmissionTaskPlans {
-    plans: BTreeMap<(FragmentId, usize), TaskPlanFacts>,
-}
-
-impl SubmissionTaskPlans {
-    /// Indexes sealed plans against the exact Task manifest without consulting
-    /// the scheduling plan that preceded it.
-    pub(crate) fn index_manifest(
-        submissions: Vec<ValidatedSubmission>,
-        manifest: &TaskManifestBinding,
-    ) -> Result<Self, TaskExecutionError> {
-        let expected = manifest
-            .tasks()
-            .iter()
-            .map(|task| (task.task_key(), (task.fragment_id(), task.instance_index())))
-            .collect::<BTreeMap<_, _>>();
-        let mut plans = BTreeMap::new();
-        for submission in submissions {
-            let task_key = submission.task_key();
-            let fragment_id = submission.fragment_id();
-            let &(scheduled_fragment, instance_index) = expected.get(&task_key).ok_or_else(|| {
-                TaskExecutionError::Schedule(format!(
-                    "fragment {fragment_id} submission names instance {task_key} absent from the Task manifest"
-                ))
-            })?;
-            if scheduled_fragment != fragment_id {
-                return Err(TaskExecutionError::Schedule(format!(
-                    "manifest instance {task_key} belongs to fragment {scheduled_fragment} but its submission names {fragment_id}"
-                )));
-            }
-            let execution = submission.execution_id();
-            let (fragment, pipeline_dop) = submission.into_creation_parts();
-            manifest
-                .validate_submission_fragment(execution, &fragment)
-                .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?;
-            if plans
-                .insert(
-                    (fragment_id, instance_index),
-                    TaskPlanFacts {
-                        fragment,
-                        pipeline_dop,
-                    },
-                )
-                .is_some()
-            {
-                return Err(TaskExecutionError::Schedule(format!(
-                    "manifest fragment {fragment_id} instance {instance_index} was submitted twice"
-                )));
-            }
-        }
-        if plans.len() != expected.len() {
-            return Err(TaskExecutionError::Schedule(format!(
-                "the Task manifest contains {} tasks but {} plans were submitted",
-                expected.len(),
-                plans.len()
-            )));
-        }
-        Ok(Self { plans })
-    }
-}
-
-impl TaskPlanSource for SubmissionTaskPlans {
-    fn take_plan(
-        &mut self,
-        fragment_id: FragmentId,
-        instance_index: usize,
-    ) -> Result<TaskPlanFacts, novarocks_coordination::creation::GraphError> {
-        self.plans
-            .remove(&(fragment_id, instance_index))
-            .ok_or_else(|| {
-                novarocks_coordination::creation::GraphError::Schedule(format!(
-                    "fragment {fragment_id} instance {instance_index} has no submitted plan"
-                ))
-            })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,7 +34,7 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_physical_plan::PipelineDopDomain;
 
-    use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+    use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
     use novarocks_query::preparation::frozen::FragmentArtifact;
 
     const ROOT: FragmentId = 1;
@@ -245,8 +154,9 @@ mod tests {
         // and carries only its own assignment. Taking an instance moves its
         // facts out, so the index keeps no second copy of what a task owns.
         let (submissions, manifest, _) = submission_fixture(3);
-        let mut plans =
-            SubmissionTaskPlans::index_manifest(submissions, &manifest).expect("a full index");
+        let mut plans = manifest
+            .index_submissions(submissions)
+            .expect("a full index");
 
         let first = plans.take_plan(LEAF, 0).expect("instance zero");
         let second = plans.take_plan(LEAF, 1).expect("instance one");
@@ -271,7 +181,8 @@ mod tests {
         // expect.
         let (mut submissions, manifest, leaf) = submission_fixture(2);
         submissions.push(submission_of(&leaf, 7));
-        let error = SubmissionTaskPlans::index_manifest(submissions, &manifest)
+        let error = manifest
+            .index_submissions(submissions)
             .expect_err("an unplaced instance is refused");
         let TaskExecutionError::Schedule(error) = error else {
             panic!("unplaced submission keeps the original schedule error category");
@@ -292,7 +203,8 @@ mod tests {
         // query would wait forever for output nobody was asked to produce.
         let (mut submissions, manifest, _) = submission_fixture(3);
         submissions.truncate(2);
-        let error = SubmissionTaskPlans::index_manifest(submissions, &manifest)
+        let error = manifest
+            .index_submissions(submissions)
             .expect_err("a missing submission is refused");
         let TaskExecutionError::Schedule(error) = error else {
             panic!("missing submission keeps the original schedule error category");

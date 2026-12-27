@@ -19,11 +19,13 @@
 //! This recipe has no catalog preparation, Ready or manifest-access
 //! owner. Its real protocol Sources use the sole production installer.
 
+use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
 use novarocks_coordination::{
     activation::{AttemptActivationInputs, AttemptPlanPolicy},
     header::CreationHeaderMaterialPreparation,
 };
 use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
+use novarocks_coordinator_rpc::task_result_transport::{RpcTaskResultTransport, TaskReadGrace};
 pub(crate) mod split;
 
 use super::CoordinatorFixture;
@@ -32,20 +34,11 @@ use super::drive_until_with_original_clock;
 use crate::coordination::install::Process;
 use crate::fixtures::static_fragments::frozen_package;
 use crate::query_execution::{
-    artifact::{TaskManifestBinding, ValidatedSubmission},
-    schedule::{SchedulingPlan, TaskPlacement},
-};
-use crate::query_execution::{
     internal_consumer::attempt_handoff::{AttemptHandoffProducer, AttemptHandoffResources},
     logical_binding::LogicalAttemptBindingCell,
 };
-use crate::rpc::{
-    data_runtime::CoordinatorDataRuntime,
-    task_result_transport::{RpcTaskResultTransport, TaskReadGrace},
-};
-use crate::task_execution::{
-    clock::ManualClock, manifest_projection::ManifestAttemptInputs, sources::SubmissionTaskPlans,
-};
+use crate::rpc::data_runtime::CoordinatorDataRuntime;
+use crate::task_execution::{clock::ManualClock, manifest_projection::ManifestAttemptInputs};
 use novarocks_attempt::ids::IdSeed;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination::delivery::{RootRelayBinding, RootRelayFrontier};
@@ -65,6 +58,7 @@ use novarocks_query::api::{
     AttemptPreparationPort, AttemptPreparationWork, DormantAttemptOwner,
 };
 use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
+use novarocks_query::preparation::artifact::{TaskManifestBinding, ValidatedSubmission};
 use novarocks_query_results::ResultWindowAlias;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::TransportBudget;
@@ -116,14 +110,17 @@ pub(crate) struct RecipeObservation {
     pub(crate) credentials_requested: AtomicBool,
     #[cfg(novarocks_dev_controls)]
     pub(crate) credentials: Mutex<
-        Option<std::sync::Weak<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
+        Option<
+            std::sync::Weak<novarocks_query::preparation::credentials::AttemptCredentialStorage>,
+        >,
     >,
     pub(crate) root: Mutex<Option<TaskIdentity>>,
     pub(crate) tasks: Mutex<Vec<TaskIdentity>>,
     pub(crate) node_executions: Mutex<Vec<novarocks_execution_types::NodeExecutionRef>>,
     pub(crate) activation: Mutex<Option<novarocks_coordination_types::AttemptActivationIdentity>>,
-    pub(crate) root_port:
-        Mutex<Option<Arc<crate::rpc::task_result_transport::RpcBoundedRootReadPort>>>,
+    pub(crate) root_port: Mutex<
+        Option<Arc<novarocks_coordinator_rpc::task_result_transport::RpcBoundedRootReadPort>>,
+    >,
     /// Holds the release of the attempt's own materials.
     pub(crate) disposal_gate: Mutex<Option<Arc<HoldGate>>>,
     /// Hold activation before its materials are prepared instead of after.
@@ -686,7 +683,7 @@ impl AttemptPreparationPort for ProtocolRecipe {
 /// supplies only its original final-info/filter I/O; Root relay keeps its
 /// independent RpcBoundedRootReadPort. This creates no task/Ready/Work.
 pub(crate) struct OriginalRecipeDiagnostics {
-    pub(crate) transport: Arc<dyn crate::rpc::task_result_transport::TaskResultTransport>,
+    pub(crate) transport: Arc<dyn novarocks_coordination::diagnostics::TaskResultTransport>,
 }
 
 pub(crate) struct RecipeDormant {
@@ -701,7 +698,7 @@ pub(crate) struct RecipeDormant {
     // Optional SAME original storage drained once by the domain credential
     // author, before activation. It is moved once into the Source handoff.
     pub(crate) original_credentials:
-        Option<Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
+        Option<Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage>>,
     pub(crate) plan: PlanSeal,
     pub(crate) root: RecipeRoot,
     pub(crate) diagnostics: Option<OriginalRecipeDiagnostics>,
@@ -824,14 +821,18 @@ impl DormantAttemptOwner for RecipeDormant {
                     )
                 })
                 .collect();
-            let mut plans = SubmissionTaskPlans::index_manifest(submissions, &manifest).unwrap();
+            let mut plans = manifest.index_submissions(submissions).unwrap();
             let binding = self
                 .logical
                 .writer_binding()
                 .expect("installed before activation");
-            let mut original_inputs =
-                ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT)
-                    .unwrap();
+            let mut original_inputs = ManifestAttemptInputs::freeze(
+                &manifest,
+                &mut plans,
+                novarocks_coordinator_rpc::pricing::transport_limits(TransportBudget::DEFAULT),
+                &crate::task_execution::creation::CREATION,
+            )
+            .unwrap();
             let prices = original_inputs
                 .graph
                 .price_creations(
@@ -868,17 +869,19 @@ impl DormantAttemptOwner for RecipeDormant {
             let results = Arc::new(
                 RpcTaskResultTransport::new(
                     backends.clone(),
-                    self.data.clone(),
+                    self.data.calls.clone(),
                     TaskReadGrace::new(Duration::from_secs(1)),
                 )
                 .unwrap(),
             );
             let root_port = Arc::new(
-                crate::rpc::task_result_transport::RpcBoundedRootReadPort::new(results.clone()),
+                novarocks_coordinator_rpc::task_result_transport::RpcBoundedRootReadPort::new(
+                    results.clone(),
+                ),
             );
             let retain_diagnostics = self.diagnostics.is_some();
             let diagnostic_results: Arc<
-                dyn crate::rpc::task_result_transport::TaskResultTransport,
+                dyn novarocks_coordination::diagnostics::TaskResultTransport,
             > = self
                 .diagnostics
                 .as_ref()
@@ -1487,7 +1490,7 @@ pub(crate) fn install_writer_recipe<O>(
         transport: Arc::new(
             RpcTaskResultTransport::new(
                 Arc::from([context.descriptor.clone()]),
-                context.data.clone(),
+                context.data.calls.clone(),
                 TaskReadGrace::new(Duration::from_secs(1)),
             )
             .unwrap(),
@@ -1505,7 +1508,7 @@ pub(crate) fn install_original_recipe_with_initial<O>(
     context: OriginalRecipeContext<'_>,
     originals: OriginalRecipeOperands<O>,
     initial: crate::query_execution::logical_execution::InitialComputationReservation,
-    storage: Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>,
+    storage: Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage>,
 ) -> (ActualLogicalCase, O) {
     let original_credentials = initial.credentials();
     original_credentials.verify_storage(&storage).unwrap();
@@ -1615,7 +1618,7 @@ fn install_original_recipe_parts<O>(
     diagnostics: Option<OriginalRecipeDiagnostics>,
     reserved: Option<novarocks_query::api::ReservedExecutionIdentity>,
     original_credentials: Option<
-        Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>,
+        Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage>,
     >,
     split: Option<Arc<split::OriginalSplitObservation>>,
 ) -> (ActualLogicalCase, O) {

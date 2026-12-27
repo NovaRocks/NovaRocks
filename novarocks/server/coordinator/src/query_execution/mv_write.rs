@@ -39,7 +39,7 @@ use novarocks_mv::publication::{MvRefreshCommittedFacts, MvRefreshPublicationInt
 /// cohort, or attempt identity reaches the writer data plane.
 pub struct PreparedMvWriteAssembly {
     description: novarocks_query::preparation::FrozenExecutionDescription,
-    template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+    template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
     query_options: Option<QueryOptions>,
     session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
 }
@@ -126,7 +126,7 @@ impl PreparedMvWriteParts {
         session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     ) -> PreparedMvWriteAssembly {
         let template =
-            crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+            novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(
                 self.encoded.bind_access(access),
                 self.version,
             );

@@ -56,10 +56,6 @@ use novarocks_query::execution_error::{
 use novarocks_query::statement_usage::StatementUsageWriter;
 use novarocks_rpc_codec::TransportBudget;
 
-use crate::query_execution::artifact::{
-    ManifestBoundAttemptInputs, PreparedDistributedAttemptTemplate, PreparedDistributedQuery,
-    SnapshotBoundDormantAttemptInputs, TaskExecutionPreparedQuery, TaskManifestBinding,
-};
 use crate::query_execution::attempt_initialization::{
     AttemptInitializing, AttemptReady, RoundCredentialLeaseSource,
 };
@@ -72,10 +68,6 @@ use crate::query_execution::logical_execution::{
     PreparedLogicalComputation, validate_initial_computation_start,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::rpc::task_result_transport::{
-    RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
-};
-use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::activation::{Activation, release::BackendOriginals};
 use crate::task_execution::manifest_projection::PreparedManifestAttempt;
 use crate::task_execution::profile_diagnostics::{
@@ -83,6 +75,14 @@ use crate::task_execution::profile_diagnostics::{
 };
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_coordination::{WorkerProcessObservationService, WorkerTopologyService};
+use novarocks_coordinator_rpc::task_result_transport::{
+    RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
+};
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
+use novarocks_query::preparation::artifact::{
+    ManifestBoundAttemptInputs, PreparedDistributedAttemptTemplate, PreparedDistributedQuery,
+    SnapshotBoundDormantAttemptInputs, TaskExecutionPreparedQuery, TaskManifestBinding,
+};
 use novarocks_query::preparation::contract::{DistributedQueryError, ResolvedQueryOptions};
 
 /// Stateless process adapter which consumes the exact Backend seed already
@@ -176,7 +176,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         let installer = {
             let mut installer = installer;
             installer.memory_observer = self.statement_observation.clone();
-            installer.control = self.data_runtime.control_rpc.clone();
+            installer.control = self.data_runtime.calls.control_rpc.clone();
             installer
         };
         let composition = novarocks_query::api::LogicalRuntimeComposition::new(
@@ -200,12 +200,12 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>,
         >,
         split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
-        control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
+        control_rpc: Option<Arc<novarocks_coordinator_rpc::control_rpc::ControlRpc>>,
     ) -> Self {
         self.data_runtime.calls.subscription_scope = control_rpc
             .as_ref()
             .and_then(|grant| grant.subscription_scope());
-        self.data_runtime.control_rpc = control_rpc;
+        self.data_runtime.calls.control_rpc = control_rpc;
         self.split_open_control = split_open_control;
         self.statement_observation = statement_observation;
         self.test_controls = Some(controls);
@@ -737,9 +737,10 @@ pub(crate) struct ProjectedManifestAttempt {
     original_root_port: Weak<RpcBoundedRootReadPort>,
     host: DormantManifest,
     rows: Option<CoordinatorRootRowsRuntime>,
-    _prepared: Option<TaskExecutionPreparedQuery>,
+    _prepared:
+        Option<TaskExecutionPreparedQuery<novarocks_proto::novarocks::RuntimeFilterContribution>>,
     _credential_storage:
-        Option<Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
+        Option<Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage>>,
     handoff: Option<AttemptHandoffProducer>,
     profile_observer: Option<ProfileDiagnosticObserver>,
 }
@@ -1328,7 +1329,7 @@ impl ProductionManifestAttemptProjection {
         .map_err(projection_failure)?;
         let initializing = self.pending_initializer.as_mut().unwrap();
         #[cfg(novarocks_dev_controls)]
-        if let Some(control) = &self.runtime.data_runtime.control_rpc
+        if let Some(control) = &self.runtime.data_runtime.calls.control_rpc
             && let Some(nomination) = self
                 .attempt_observation
                 .as_ref()
@@ -1407,7 +1408,11 @@ impl ProductionManifestAttemptProjection {
             writer: write_session
                 .as_ref()
                 .map(|session| session.catalog_properties().clone()),
-            transport: self.runtime.transport_budget(),
+            limits: novarocks_coordinator_rpc::pricing::transport_limits(
+                self.runtime.transport_budget(),
+            ),
+            creation: &crate::task_execution::creation::CREATION,
+            price_header: novarocks_coordinator_rpc::pricing::price_header,
             wait_caps: request.wait_caps,
             query_deadline,
             statement_detail_nodes,
@@ -1458,7 +1463,7 @@ impl ProductionManifestAttemptProjection {
         let result_transport = Arc::new(
             RpcTaskResultTransport::new(
                 inputs.backends.clone(),
-                result_runtime,
+                result_runtime.calls,
                 TaskReadGrace::DEFAULT,
             )
             .map_err(projection_message)?,

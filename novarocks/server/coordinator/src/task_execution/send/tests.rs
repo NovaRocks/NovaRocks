@@ -18,9 +18,7 @@
 //! Exercise private request binding, send progress and failure projection.
 
 use super::*;
-use crate::rpc::{
-    data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
-};
+use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use crate::task_execution::tests::start;
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core,
@@ -38,6 +36,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, MonotonicClock, MonotonicInstant,
 };
 use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
+use novarocks_coordinator_rpc::transport::Client;
 use novarocks_execution_types::{
     MaxWait, NodeExecutionRef, OperationEnvelope, OperationKind, OperationWaitCaps,
 };
@@ -64,7 +63,10 @@ pub(crate) fn env(
     runtime: &CoordinatorDataRuntime,
 ) -> SendEnv {
     SendEnv {
-        client: Client::for_backend(peer.descriptor(node.worker_process_id()), runtime.clone()),
+        client: Client::for_backend(
+            peer.descriptor(node.worker_process_id()),
+            runtime.calls.clone(),
+        ),
         apply: runtime.apply_send_port().clone(),
         transport: runtime.transport_budget(),
         clock: Arc::new(crate::task_execution::clock::ProcessMonotonicClock::new()),

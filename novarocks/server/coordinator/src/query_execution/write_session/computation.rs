@@ -392,12 +392,18 @@ impl ConnectorWriteSession {
         }
         let mut storage = self.lock_terminal_storage()?;
         if let Some(router) = storage.as_ref() {
-            return router.register(credentials);
+            return router.register_original(
+                credentials.execution(),
+                credentials.terminal_storage_resolver(),
+            );
         }
         let router = Arc::new(
-            crate::query_execution::lifecycle_plan::SessionTerminalCredentialRouter::default(),
+            novarocks_query::preparation::credentials::SessionTerminalCredentialRouter::default(),
         );
-        router.register(credentials)?;
+        router.register_original(
+            credentials.execution(),
+            credentials.terminal_storage_resolver(),
+        )?;
         *storage = Some(router);
         Ok(())
     }

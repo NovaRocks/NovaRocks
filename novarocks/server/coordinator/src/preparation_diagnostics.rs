@@ -2493,3 +2493,18 @@ mod session_owner_tests {
         );
     }
 }
+
+#[cfg(novarocks_dev_controls)]
+impl novarocks_coordinator_rpc::task_result_transport::RootReadObserver
+    for StatementObservationHandle
+{
+    fn observe_first_root_read(
+        &self,
+        request: &novarocks_execution_types::root_result::RootResultRead,
+    ) {
+        self.observe_first_root_read(request)
+    }
+    fn observe_root_delivery(&self, root: novarocks_execution_types::TaskIdentity, sequence: u64) {
+        self.observe_root_delivery(root, sequence)
+    }
+}

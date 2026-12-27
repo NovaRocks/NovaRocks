@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::query_execution::artifact::RuntimeFilterArtifactId;
 use novarocks_proto::{common, filter};
+use novarocks_query::preparation::artifact::RuntimeFilterArtifactId;
 
 /// How long one envelope may be retried, and how often, by every participant.
 const TRANSPORT_RETRY_INTERVAL_MS: u64 = 200;

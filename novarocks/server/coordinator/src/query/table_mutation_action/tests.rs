@@ -39,7 +39,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
             &DdlPropertyValue::Integer(2)
         );
         let (interpreter, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &crate::fixtures::functions::Identity,
             ]);
         let context = PropertyCpuContext {

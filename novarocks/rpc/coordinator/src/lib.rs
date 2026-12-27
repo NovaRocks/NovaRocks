@@ -105,13 +105,18 @@ mod coordinator_selected_origin_tests {
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
 pub mod apply;
+pub mod apply_send_owner;
+#[cfg(novarocks_dev_controls)]
+pub mod control_rpc;
 pub mod creation_header;
 pub mod data_runtime;
 pub mod membership;
 pub mod pricing;
 pub mod reads;
 mod root_result_codec;
+pub mod send;
 pub mod subscription;
+pub mod task_result_transport;
 pub mod transport;
 pub mod wire;
 

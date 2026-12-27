@@ -23,8 +23,9 @@ use crate::runtime_filter::artifact::ArtifactRetainedBudget;
 use crate::runtime_filter::materializer::{
     MaterializationAdmission, MaterializationOutcome, materialize_membership,
 };
-use novarocks_execution::runtime_filter::contribution::{MembershipValues, ValueDomainDelta};
+
 use novarocks_execution::runtime_filter::{KernelFailure, LogicalVersion};
+use novarocks_execution_types::{filter_domain::MembershipValues, filter_domain::ValueDomainDelta};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 struct Control {

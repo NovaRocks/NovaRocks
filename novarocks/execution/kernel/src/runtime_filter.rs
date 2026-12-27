@@ -31,7 +31,8 @@ pub use novarocks_local_program::{is_aggregate_topn_key_carrier, temporal_order_
 pub mod contribution;
 pub mod evaluator;
 mod failure;
-pub mod feedback_domain;
+#[cfg(test)]
+mod feedback_tests;
 mod order_contract;
 mod owned;
 pub use order_contract::RuntimeOrderContractRef;

@@ -93,7 +93,7 @@ async fn source_in_registry(
         Arc::new(novarocks_query::view::QueryViewService::new()),
         registry,
         Arc::new(
-            crate::query_execution::required_constant_eval::test_required_constant_interpreter(),
+            novarocks_query::preparation::required_constant_eval::test_required_constant_interpreter(),
         ),
     );
     CoordinatorSystemTableFacts::new(owners, scope).unwrap()

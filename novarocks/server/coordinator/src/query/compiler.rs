@@ -25,12 +25,12 @@ use crate::query_execution::compiler::query_catalog_service_snapshot;
 use crate::query_execution::completion::PreparedQueryOperation;
 use crate::query_execution::completion_facts::CompletionFactOwners;
 use crate::query_execution::kernels::QueryPreparationKernel;
-use crate::query_execution::planning::sql_compile_control_from_execution;
 use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorPlanningContext};
 use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::preparation::planning::sql_compile_control_from_execution;
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileError, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
@@ -281,7 +281,9 @@ impl CoordinatorQueryCompiler {
         staged: novarocks_query::sql::session::SessionSqlState,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
         registry: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
-        interpreter: Arc<crate::RequiredConstantInterpreter>,
+        interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         control: novarocks_sql::compiler::SqlCompileControl,
         scope: novarocks_query::cancellation::deadlines::StatementContext,
         window: novarocks_query_results::ResultWindowAlias,
@@ -308,7 +310,9 @@ impl CoordinatorQueryCompiler {
         statement: novarocks_sql_parser::ast::TrinoCreateCatalog,
         current_database: String,
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
-        interpreter: Arc<crate::RequiredConstantInterpreter>,
+        interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         control: novarocks_sql::compiler::SqlCompileControl,
         scope: novarocks_query::cancellation::deadlines::StatementContext,
         window: novarocks_query_results::ResultWindowAlias,
@@ -330,7 +334,9 @@ impl CoordinatorQueryCompiler {
         &self,
         current_database: String,
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
-        interpreter: Arc<crate::RequiredConstantInterpreter>,
+        interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         control: novarocks_sql::compiler::SqlCompileControl,
         scope: novarocks_query::cancellation::deadlines::StatementContext,
         window: novarocks_query_results::ResultWindowAlias,

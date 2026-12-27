@@ -6,26 +6,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::query_execution::artifact::RuntimeFilterScheduledView;
-use crate::query_execution::preparation::runtime_filter_view::{
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_proto::{common, filter, plan};
+use novarocks_query::preparation::artifact::RuntimeFilterScheduledView;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_query::preparation::runtime_filter_view::{
     RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation,
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
     RuntimeFilterLateApplyGranularity,
 };
-use novarocks_cluster_types::{UniqueId, WorkerProcessId};
-use novarocks_proto::{common, filter, plan};
-use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use sha2::{Digest, Sha256};
 
-use super::install_encoder::{
-    CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
-    CoordinatorRuntimeFilterFeedbackPublisherOwner, CoordinatorRuntimeFilterFeedbackPublisherSlot,
-    CoordinatorRuntimeFilterFeedbackScanBinding, CoordinatorRuntimeFilterFeedbackWaitEligibility,
-    EncodedRuntimeFilterDeployment, encode_install_contributions,
-};
+use super::install_encoder::{EncodedRuntimeFilterDeployment, encode_install_contributions};
 use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 use super::semantic_encoder;
 use novarocks_coordination::split::ScanNodeKey;
+use novarocks_query::filter::declaration::{
+    CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
+    CoordinatorRuntimeFilterFeedbackPublisherOwner, CoordinatorRuntimeFilterFeedbackPublisherSlot,
+    CoordinatorRuntimeFilterFeedbackScanBinding,
+};
 use novarocks_query::preparation::attempt_runtime_filter_facts::{
     RuntimeFilterProducerWait, feedback_value_type_supported,
 };
@@ -48,7 +48,13 @@ pub(crate) fn compile_scheduled_runtime_filter_deployment(
 
     let deployment = CoordinatorRuntimeFilterDeployment::new(
         view.clone().artifact_id(),
-        view.clone().query_id_wire(),
+        {
+            let id = view.clone().query_id();
+            novarocks_proto::common::UniqueId {
+                hi: id.high(),
+                lo: id.low(),
+            }
+        },
         view.clone().deployment_epoch(),
         view.scheduled_backend_ids(),
         std::iter::empty(),
@@ -274,7 +280,13 @@ fn compile_nonempty_deployment(
     }
     let deployment = CoordinatorRuntimeFilterDeployment::new(
         view.clone().artifact_id(),
-        view.clone().query_id_wire(),
+        {
+            let id = view.clone().query_id();
+            novarocks_proto::common::UniqueId {
+                hi: id.high(),
+                lo: id.low(),
+            }
+        },
         view.clone().deployment_epoch(),
         input.topology.keys().copied(),
         participants,
@@ -2040,7 +2052,7 @@ mod tests {
 
     #[test]
     fn a_completed_plan_deploys_its_partitioned_and_broadcast_filters() {
-        use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+        use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
         use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
         use novarocks_physical_plan::{
             FragmentCutDerivation,
@@ -2246,3 +2258,5 @@ mod tests {
         assert!(error.to_string().contains("missing from semantic encoding"));
     }
 }
+
+use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;

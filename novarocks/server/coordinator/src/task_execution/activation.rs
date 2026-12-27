@@ -22,24 +22,22 @@ use novarocks_coordination::{
     header::CreationHeaderMaterialPreparation,
     members::Members,
 };
+use novarocks_coordinator_rpc::send::SendEnv;
+use novarocks_coordinator_rpc::task_result_transport::RpcTaskResultTransport;
+use novarocks_coordinator_rpc::transport::Client;
 pub(crate) mod release;
 
 use super::{
     manifest_projection::{AttemptManifestProjection, PreparedManifestAttempt},
     profile_diagnostics::ProfileDiagnosticSnapshot,
     publish::Publications,
-    send::SendEnv,
 };
 use crate::{
     query_execution::{
         logical_binding::OriginalAttemptObservation,
         split_assignment_round::RoundSplitAssignmentPlan,
     },
-    rpc::{
-        data_runtime::CoordinatorDataRuntime, task_result_transport::RpcTaskResultTransport,
-        transport::Client,
-    },
-    runtime_filter::feedback::RuntimeFilterFeedbackState,
+    rpc::data_runtime::CoordinatorDataRuntime,
 };
 use novarocks_attempt::{AttemptCore, Core, start::PayloadRef};
 use novarocks_coordination::WorkerProcessObservationService;
@@ -70,7 +68,7 @@ pub(crate) struct Activation<'a> {
     pub(crate) process: WorkerProcessObservationService,
     pub(crate) data: &'a CoordinatorDataRuntime,
     pub(crate) clock: Arc<dyn MonotonicClock>,
-    pub(crate) transport: Arc<dyn crate::rpc::task_result_transport::TaskResultTransport>,
+    pub(crate) transport: Arc<dyn novarocks_coordination::diagnostics::TaskResultTransport>,
     pub(crate) rpc: Arc<RpcTaskResultTransport>,
     pub(crate) feedback: Option<Arc<RuntimeFilterFeedbackState>>,
     pub(crate) observation: Arc<OriginalAttemptObservation>,
@@ -169,7 +167,11 @@ impl Activation<'_> {
             clients.insert(
                 node,
                 SendEnv {
-                    client: Client::for_backend_in(backends.clone(), index, self.data.clone()),
+                    client: Client::for_backend_in(
+                        backends.clone(),
+                        index,
+                        self.data.calls.clone(),
+                    ),
                     apply: self.data.apply_send_port().clone(),
                     transport: self.data.transport_budget(),
                     clock: self.clock.clone(),
@@ -233,7 +235,7 @@ impl Activation<'_> {
             #[cfg(novarocks_dev_controls)]
             self.root_observer,
             #[cfg(novarocks_dev_controls)]
-            self.data.control_rpc.clone(),
+            self.data.calls.control_rpc.clone(),
         );
         // Sources leave the plan only after everything that can fail.
         let split = tasks.map(|tasks| {
@@ -267,3 +269,5 @@ impl Activation<'_> {
 
 #[cfg(test)]
 mod tests;
+
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;

@@ -1,12 +1,7 @@
 //! Coordinator-owned runtime-filter lifecycle contribution encoder.
 
-pub(crate) use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
-
 use std::collections::{BTreeMap, BTreeSet};
 
-use arrow::datatypes::DataType;
-use novarocks_cluster_types::{UniqueId, WorkerProcessId};
-use novarocks_coordination::split::ScanNodeKey;
 use novarocks_proto::novarocks as service;
 use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
@@ -18,6 +13,7 @@ fn encoding_error(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
 }
 
+use novarocks_query::filter::declaration::CoordinatorRuntimeFilterFeedbackDeclaration;
 /// A Coordinator-owned, deterministically ordered contribution table.  The caller
 /// seals it with the Core schedule view; this type cannot attach itself to an
 /// arbitrary query artifact.
@@ -27,97 +23,6 @@ pub(crate) struct EncodedRuntimeFilterDeployment {
     /// rule. They host no task and own no filter role.
     padded_backends: BTreeSet<usize>,
     feedback_declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
-}
-
-/// FE-private authority compiled from the same sealed deployment as the BE
-/// install.  It is intentionally not a protocol DTO: later lifecycle
-/// admission owns its mutable terminal state, while this value remains a
-/// query-attempt-local immutable declaration.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct CoordinatorRuntimeFilterFeedbackDeclaration {
-    channels: BTreeMap<u32, CoordinatorRuntimeFilterFeedbackChannel>,
-}
-
-impl CoordinatorRuntimeFilterFeedbackDeclaration {
-    pub(crate) fn new(
-        channels: impl IntoIterator<Item = CoordinatorRuntimeFilterFeedbackChannel>,
-    ) -> Result<Self, DistributedQueryError> {
-        let mut by_channel = BTreeMap::new();
-        for channel in channels {
-            if by_channel.insert(channel.channel_id, channel).is_some() {
-                return Err(encoding_error(
-                    "runtime filter feedback declaration repeats a channel",
-                ));
-            }
-        }
-        Ok(Self {
-            channels: by_channel,
-        })
-    }
-
-    pub(crate) fn channels(
-        &self,
-    ) -> impl ExactSizeIterator<Item = &CoordinatorRuntimeFilterFeedbackChannel> {
-        self.channels.values()
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct CoordinatorRuntimeFilterFeedbackChannel {
-    pub(crate) channel_id: u32,
-    pub(crate) contract_digest: [u8; 32],
-    pub(crate) max_encoded_domain_bytes: u64,
-    pub(crate) publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot,
-    pub(crate) scan_bindings: Vec<CoordinatorRuntimeFilterFeedbackScanBinding>,
-    pub(crate) wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility,
-    pub(crate) content_demand: bool,
-    pub(crate) required_scope_scans: BTreeSet<ScanNodeKey>,
-}
-
-impl CoordinatorRuntimeFilterFeedbackChannel {
-    pub(crate) const fn channel_id(&self) -> u32 {
-        self.channel_id
-    }
-
-    pub(crate) const fn contract_digest(&self) -> [u8; 32] {
-        self.contract_digest
-    }
-
-    pub(crate) const fn max_encoded_domain_bytes(&self) -> u64 {
-        self.max_encoded_domain_bytes
-    }
-
-    pub(crate) fn scan_bindings(&self) -> &[CoordinatorRuntimeFilterFeedbackScanBinding] {
-        &self.scan_bindings
-    }
-
-    pub(crate) const fn wait_eligibility(
-        &self,
-    ) -> &CoordinatorRuntimeFilterFeedbackWaitEligibility {
-        &self.wait_eligibility
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CoordinatorRuntimeFilterFeedbackPublisherOwner {
-    DirectSource,
-    Aggregator,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CoordinatorRuntimeFilterFeedbackPublisherSlot {
-    pub(crate) task_key: UniqueId,
-    pub(crate) participant_id: u32,
-    pub(crate) worker_process_id: WorkerProcessId,
-    pub(crate) owner: CoordinatorRuntimeFilterFeedbackPublisherOwner,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct CoordinatorRuntimeFilterFeedbackScanBinding {
-    pub(crate) fragment_id: u32,
-    pub(crate) plan_node_id: i32,
-    pub(crate) binding_id: u32,
-    pub(crate) data_type: DataType,
 }
 
 #[allow(

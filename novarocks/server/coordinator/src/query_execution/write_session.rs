@@ -144,8 +144,9 @@ pub(crate) struct ConnectorWriteSession {
     /// It is cleared as soon as no further external decision can need storage,
     /// and dropping the session clears it too, so a write that neither commits
     /// nor reconciles cannot pin credential material.
-    terminal_storage:
-        Mutex<Option<Arc<crate::query_execution::lifecycle_plan::SessionTerminalCredentialRouter>>>,
+    terminal_storage: Mutex<
+        Option<Arc<novarocks_query::preparation::credentials::SessionTerminalCredentialRouter>>,
+    >,
 }
 
 /// What a session has collected so far across the queries it drives.
@@ -821,7 +822,7 @@ impl ConnectorWriteSession {
             ));
         }
         *storage = Some(Arc::new(
-            crate::query_execution::lifecycle_plan::SessionTerminalCredentialRouter::for_test(
+            novarocks_query::preparation::credentials::SessionTerminalCredentialRouter::for_test(
                 resolver,
             ),
         ));
@@ -844,7 +845,7 @@ impl ConnectorWriteSession {
     ) -> Result<
         std::sync::MutexGuard<
             '_,
-            Option<Arc<crate::query_execution::lifecycle_plan::SessionTerminalCredentialRouter>>,
+            Option<Arc<novarocks_query::preparation::credentials::SessionTerminalCredentialRouter>>,
         >,
         ConnectorError,
     > {

@@ -24,8 +24,13 @@ use crate::fixtures::splits::{
     filtered_source, owned_source,
 };
 use novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilterSnapshot;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadSplit, ConnectorSplitBatch, ConnectorSplitSource, SplitSourceProfile,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn execution() -> QueryExecutionId {
@@ -37,7 +42,7 @@ fn scan() -> ScanNodeKey {
 }
 
 fn fetch_once(source: OwnedSource) -> SplitJobResult {
-    source.fetch(
+    source.fetch::<ConnectorBlockingIoSupervisor>(
         &novarocks_coordinator_rpc::split::SplitEncoding,
         &SplitAssignmentStop::default(),
         Waker::noop(),
@@ -154,7 +159,7 @@ fn a_stopped_fetch_closes_its_source_without_asking_for_splits() {
     let stop = SplitAssignmentStop::default();
     stop.stop();
     assert!(matches!(
-        source.fetch(
+        source.fetch::<ConnectorBlockingIoSupervisor>(
             &novarocks_coordinator_rpc::split::SplitEncoding,
             &stop,
             Waker::noop()

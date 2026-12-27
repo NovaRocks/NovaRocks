@@ -65,7 +65,8 @@ pub(crate) struct SessionPropertyCpuInput {
     pub(crate) staged: SessionSqlState,
     pub(crate) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     pub(crate) registry: Arc<SessionPropertyRegistry>,
-    pub(crate) interpreter: Arc<crate::RequiredConstantInterpreter>,
+    pub(crate) interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     pub(crate) control: SqlCompileControl,
     pub(crate) scope: StatementContext,
     pub(crate) window: ResultWindowAlias,
@@ -272,7 +273,8 @@ struct QueryContextsEnvironment {
     catalogs: novarocks_query::sql::catalog::SessionCatalogService,
     source: Arc<str>,
     compiler: super::compiler::CoordinatorQueryCompiler,
-    interpreter: Arc<crate::RequiredConstantInterpreter>,
+    interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     statement_time: novarocks_scalar_types::StatementTimeEnvironment,
 }
 
@@ -363,7 +365,8 @@ pub(super) struct QuerySessionPreparationInput {
     pub(super) compiler: super::compiler::CoordinatorQueryCompiler,
     pub(super) registry: Arc<SessionPropertyRegistry>,
     pub(super) catalogs: novarocks_query::sql::catalog::SessionCatalogService,
-    pub(super) interpreter: Arc<crate::RequiredConstantInterpreter>,
+    pub(super) interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
 }
 
 type QuerySessionComputation = std::pin::Pin<
@@ -495,7 +498,7 @@ impl QuerySessionPreparation {
                     .cancellation()
                     .deadline()
                     .map(tokio::time::Instant::into_std),
-                crate::query_execution::planning::sql_cancellation_observation(
+                novarocks_query::preparation::planning::sql_cancellation_observation(
                     cancellation.clone(),
                 ),
             );
@@ -634,7 +637,8 @@ fn session_query_work_error(
 }
 
 struct SessionPropertyEvaluation<'a> {
-    interpreter: &'a crate::RequiredConstantInterpreter,
+    interpreter:
+        &'a novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     control: &'a SqlCompileControl,
     scope: &'a StatementContext,
@@ -831,7 +835,7 @@ fn evaluation_error(error: SqlConstantEvaluationError, name: &str) -> QueryServi
         SqlConstantEvaluationError::Source(cause) => {
             let selected_data = cause.failure_fact().class() == FailureClass::Data
                 && cause.downcast_ref::<RequiredExpressionRowError>().is_some();
-            let required_capability = cause.downcast_ref::<crate::query_execution::required_constant_eval::RequiredConstantEligibilityFailure>().is_some();
+            let required_capability = cause.downcast_ref::<novarocks_query::preparation::required_constant_eval::RequiredConstantEligibilityFailure>().is_some();
             if selected_data || required_capability {
                 QueryServiceError::from_user_error_with_cause(
                     SessionAdmitError::InvalidSessionProperty.without_location(format!(

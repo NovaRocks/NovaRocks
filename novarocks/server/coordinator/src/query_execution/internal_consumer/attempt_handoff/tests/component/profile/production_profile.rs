@@ -414,7 +414,7 @@ async fn run_original(scenario: Scenario) {
     assert!(description.matches_plan_seal(plan));
     let novarocks_coordination::PlanSeal::Version(version) = plan;
     let template =
-        crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+        novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(
             encoded, version,
         );
     original.stage = Some(StatementStageAdmission::new(root.statement.clone()));

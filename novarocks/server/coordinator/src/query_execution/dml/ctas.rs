@@ -422,7 +422,8 @@ pub struct TrinoCtasInput {
     pub(crate) deadline: Option<std::time::Instant>,
     pub(crate) cancellation: novarocks_query::cancellation::QueryCancellationView,
     pub(crate) compiler: crate::query::compiler::CoordinatorQueryCompiler,
-    pub(crate) interpreter: Arc<crate::RequiredConstantInterpreter>,
+    pub(crate) interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
 }
 
 pub struct CtasDescriptionInput<'a> {
@@ -434,7 +435,8 @@ pub struct CtasDescriptionInput<'a> {
     pub(crate) control: novarocks_sql::compiler::SqlCompileControl,
     pub(crate) parameters: Arc<novarocks_sql::compiler::SqlPreparedParameters>,
     pub(crate) compiler: crate::query::compiler::CoordinatorQueryCompiler,
-    pub(crate) interpreter: Arc<crate::RequiredConstantInterpreter>,
+    pub(crate) interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     pub(crate) cpu: &'a crate::query_execution::completion_facts::CoordinatorPlanningCpuSource,
 }
 
@@ -1091,7 +1093,7 @@ async fn plan_query_for_ctas_source_async(
         connector_source,
         state.completion_fact_owners().map_err(internal_failure)?,
         scope.with_snapshot_planning_owned(
-            crate::query_execution::planning::sql_compile_control_from_execution(execution),
+            novarocks_query::preparation::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
         crate::query_execution::compiler::connector_session(connector_context)
@@ -1121,7 +1123,7 @@ async fn plan_query_for_ctas_source_async(
         )
         .await
         .map_err(CtasFailure::from_compile)?;
-    let workers = crate::query_execution::planning::wait_for_workers(execution)
+    let workers = novarocks_query::preparation::planning::wait_for_workers(execution)
         .await
         .map_err(CtasFailure::from_application)?;
     let planning = async {

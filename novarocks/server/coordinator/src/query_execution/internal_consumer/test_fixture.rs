@@ -16,11 +16,6 @@
 // under the License.
 
 //! Closed validated fixtures for actual fixed-consumer component tests.
-#[cfg(test)]
-use crate::query_execution::completion_facts::test_support::FinalPlanCompletionDriverTestExt;
-use crate::query_execution::lifecycle_plan::{
-    AttemptCredentialLeaseCollector, AttemptCredentialStorage,
-};
 use novarocks_connector_api::connector::{
     ConnectorVendedCredentialLeaseSink, VendedS3CredentialLeaseContribution,
     VendedS3CredentialLeaseEntry,
@@ -33,6 +28,9 @@ use novarocks_connector_types::{
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::api::QueryExecutionKind;
+use novarocks_query::preparation::credentials::{
+    AttemptCredentialLeaseCollector, AttemptCredentialStorage,
+};
 use novarocks_query::preparation::{
     CompletedPhysicalPlanCandidate, ExecutionResourceRequirements, FrozenCostEstimate,
     FrozenEstimateUnknownReason, FrozenExecutionDescription, OutputContract,

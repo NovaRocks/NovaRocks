@@ -491,9 +491,10 @@ async fn explain_original_inner(
             current_catalog: rewrite.current_catalog.clone(),
             current_database: rewrite.current_database.clone(),
             context: context.clone(),
-            control: crate::query_execution::planning::sql_compile_control_from_connector_request(
-                context,
-            ),
+            control:
+                novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                    context,
+                ),
             bindings,
             overlays,
         },
@@ -528,7 +529,7 @@ async fn explain_original_inner(
                     imv,
                     &captured.catalog,
                     input.level,
-                    crate::query_execution::planning::sql_compile_control_from_statement(
+                    novarocks_query::preparation::planning::sql_compile_control_from_statement(
                         context,
                         io.cancellation(),
                     ),

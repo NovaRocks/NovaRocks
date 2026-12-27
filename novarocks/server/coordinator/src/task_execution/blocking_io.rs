@@ -27,17 +27,18 @@ use std::time::Instant;
 
 use novarocks_coordination_types::ExecutorKind;
 use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_query::cancellation::deadlines::StatementContext;
+
 use novarocks_query::cpu::{ElasticExecutor, ElasticExecutorObservation, ElasticExecutorOwner};
 use novarocks_query::statement_error::StatementError;
-use novarocks_query_results::ResultWindowAlias;
 
 use tokio::runtime::Handle;
 
-mod admission;
+use novarocks_query::preparation::connector_io::{
+    ConnectorBlockingIoBacking, ConnectorBlockingIoJoinPin, ConnectorBlockingIoResponsibility,
+};
 mod io_job;
 mod stable_job;
-pub(crate) use admission::ConnectorBlockingIoAdmission;
+
 pub(crate) use io_job::ConnectorIoJob;
 pub(crate) use stable_job::ConnectorOperationJob;
 
@@ -119,58 +120,6 @@ impl FailureProjection for ConnectorBlockingIoError {
             OriginalFailureCause::Admission(error) => error.failure_fact(),
             OriginalFailureCause::Publication(error) => error.failure_fact(),
         }
-    }
-}
-
-/// A retained I/O input keeps its exact statement and window through the
-/// original worker exit, even when its caller has stopped waiting.
-pub(crate) struct ConnectorBlockingIoResponsibility(Arc<ResponsibilityCell>);
-
-struct ResponsibilityCell {
-    statement: StatementContext,
-    window: ResultWindowAlias,
-}
-
-impl ConnectorBlockingIoResponsibility {
-    pub(crate) fn admit(
-        scope: &StatementContext,
-        window: &ResultWindowAlias,
-    ) -> Result<Self, StatementError> {
-        if !window.belongs_to(scope.results()) {
-            return Err(StatementError::Conflict);
-        }
-        scope.check()?;
-        Ok(Self(Arc::new(ResponsibilityCell {
-            statement: scope.clone(),
-            window: window.clone(),
-        })))
-    }
-
-    pub(crate) fn scope(&self) -> Result<StatementContext, StatementError> {
-        Ok(self.0.statement.clone())
-    }
-    pub(crate) fn window(&self) -> Result<ResultWindowAlias, StatementError> {
-        Ok(self.0.window.clone())
-    }
-    /// Fixed backing alias, retained after all other fields of an enclosing
-    /// source/result have been destroyed. It cannot authorize another job.
-    pub(crate) fn retain_backing(&self) -> ConnectorBlockingIoBacking {
-        ConnectorBlockingIoBacking(Arc::clone(&self.0))
-    }
-
-    pub(crate) fn join_pin(&self) -> ConnectorBlockingIoJoinPin {
-        ConnectorBlockingIoJoinPin(self.0.clone())
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct ConnectorBlockingIoBacking(#[allow(dead_code)] Arc<ResponsibilityCell>);
-
-/// Held in the stable job header until the original join or withdrawal.
-pub(crate) struct ConnectorBlockingIoJoinPin(Arc<ResponsibilityCell>);
-impl ConnectorBlockingIoJoinPin {
-    pub(crate) fn joined(self) {
-        drop(self.0)
     }
 }
 

@@ -34,5 +34,4 @@ pub use execution_failure::{
     OperatorFailureSite, PipelineOperation,
 };
 
-mod execution_reason;
-pub(crate) use execution_reason::ExecutionReason;
+pub(crate) use novarocks_execution_types::execution_reason::ExecutionReason;

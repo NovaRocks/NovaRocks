@@ -238,8 +238,9 @@ impl MvWritePreparationCustody {
                 }
             },
         );
-        let control =
-            crate::query_execution::planning::sql_compile_control_from_execution(&self.execution);
+        let control = novarocks_query::preparation::planning::sql_compile_control_from_execution(
+            &self.execution,
+        );
         self.retire_transferred()?;
         // The original analyzed graph stays in its Action's stable field
         // while the async observer reads the exact captured binding set.

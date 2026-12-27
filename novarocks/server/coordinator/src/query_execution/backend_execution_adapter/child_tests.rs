@@ -43,9 +43,7 @@ pub(crate) fn finish(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_scan_receiving_cell_holds_window_through_original_close_job() {
-    use crate::task_execution::blocking_io::{
-        ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor,
-    };
+    use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
     let (control, capacity) = fixture();
     let (root, grant) = control.test_window(ResultWindowClass::Client);
     let scope = root.statement.clone();
@@ -86,3 +84,5 @@ async fn actual_scan_receiving_cell_holds_window_through_original_close_job() {
         .unwrap();
     finish(control, root);
 }
+
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;

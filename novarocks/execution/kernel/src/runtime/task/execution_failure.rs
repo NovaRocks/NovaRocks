@@ -730,13 +730,13 @@ mod tests {
     use super::*;
     use crate::exec::operators::OwnedTopNBoundaryError;
     use crate::runtime_filter::contribution::{
-        ContributionCodecError, ControlledContributionCodecError, ControlledOrderedTupleError,
-        OrderedTupleError,
+        ControlledContributionCodecError, ControlledOrderedTupleError, OrderedTupleError,
     };
     use crate::runtime_filter::{
         AggregateTopNBoundaryError, RuntimeFilterContractViolation,
         RuntimeFilterContractViolationKind, RuntimeFilterFailure,
     };
+    use novarocks_execution_types::filter_domain::ContributionCodecError;
 
     /// Short owner-local presentation/source-chain oracle; messages are literal
     /// original contract texts. There is no service, fixture, or controller.

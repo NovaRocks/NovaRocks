@@ -38,8 +38,7 @@ pub(crate) use planning_cpu::{
     ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,
 };
 pub(crate) use system_source::{PreparedShowQuery, ShowInput};
-#[cfg(test)]
-pub(crate) mod test_support;
+
 pub(crate) use connector_source::CoordinatorCompletionCustody;
 #[cfg(novarocks_dev_controls)]
 pub(crate) use planning_cpu::ReadRewriteInput;
@@ -90,7 +89,7 @@ use novarocks_query::preparation::bindings::{CatalogResolutionError, CatalogReso
 pub(crate) fn read_apply_operations_bytes(
     limits: novarocks_rpc_codec::TransportMessageLimits,
 ) -> Result<usize, &'static str> {
-    crate::rpc::transport::apply_operations_max_bytes(
+    novarocks_coordinator_rpc::transport::apply_operations_max_bytes(
         limits,
         novarocks_coordinator_rpc::wire::apply_method(false),
     )
@@ -119,7 +118,8 @@ pub(crate) struct CompletionFactOwners {
     view_read_functions: Option<view_storage::ViewReadFunctions>,
     dispatch_executor: novarocks_query::cpu::DispatchExecutor,
     blocking: ConnectorBlockingIoSupervisor,
-    required_constants: Arc<crate::RequiredConstantInterpreter>,
+    required_constants:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
 }
 
 impl CompletionFactOwners {
@@ -174,7 +174,9 @@ impl CompletionFactOwners {
         blocking: ConnectorBlockingIoSupervisor,
         view_service: Arc<dyn novarocks_query::view::ViewService>,
         system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-        required_constants: Arc<crate::RequiredConstantInterpreter>,
+        required_constants: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
     ) -> Self {
         Self {
             apply_operations_bytes,
@@ -811,7 +813,8 @@ pub(crate) fn install_coordinator_fact_source(
 }
 
 struct CoordinatorTableSequenceFacts {
-    interpreter: Arc<crate::RequiredConstantInterpreter>,
+    interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     scope: StatementFactScope,
 }
 
@@ -834,11 +837,9 @@ impl TableSequenceArgumentFactPort for CoordinatorTableSequenceFacts {
         planning
             .table_sequence_arguments(
                 Arc::clone(&self.interpreter),
-                self.scope
-                    .access
-                    .capacity()
-                    .try_clone()
-                    .map_err(super::required_constant_eval::work_error_to_compile)?,
+                self.scope.access.capacity().try_clone().map_err(
+                    novarocks_query::preparation::required_constant_eval::work_error_to_compile,
+                )?,
                 needs.to_vec(),
             )
             .await

@@ -25,6 +25,7 @@ use novarocks_coordination::delivery::{
 };
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
+use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{InternalComputationConsumer, InternalConsumerFuture, QueryExecutionError},
@@ -42,7 +43,6 @@ use super::{
 use crate::{
     query_execution::{
         internal_result_cpu::{InternalResultCpu, InternalResultValue},
-        lifecycle_plan::AttemptCredentialStorage,
         statistics::{
             StatisticsArtifactList, StatisticsCollectionProgram,
             completion::StatisticsProtocolTracker,
@@ -313,7 +313,7 @@ pub(crate) fn statistics_computation_consumer(
 
 pub(crate) fn prepare_statistics_computation(
     description: FrozenExecutionDescription,
-    template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+    template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
     options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     program: &StatisticsCollectionProgram,
     runtime: DecodedConsumerRuntime,

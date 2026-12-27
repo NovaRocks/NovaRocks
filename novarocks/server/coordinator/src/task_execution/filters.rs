@@ -17,17 +17,16 @@
 
 //! Dynamic filter reads and feedback.
 
+use novarocks_coordinator_rpc::{
+    reads::{DynamicFilterRead as HostRead, DynamicFilterReadError},
+    task_result_transport::RpcTaskResultTransport,
+};
 #[cfg(novarocks_dev_controls)]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{
-    rpc::task_result_transport::{
-        DynamicFilterRead as HostRead, DynamicFilterReadError, RpcTaskResultTransport,
-    },
-    runtime_filter::{
-        feedback::{RuntimeFilterFeedbackAdmission, RuntimeFilterFeedbackState},
-        scan_inquiry::ScanInquiry,
-    },
+use novarocks_query::filter::{
+    feedback::{RuntimeFilterFeedbackAdmission, RuntimeFilterFeedbackState},
+    scan_inquiry::ScanInquiry,
 };
 
 use novarocks_attempt::{
@@ -117,8 +116,8 @@ impl FilterOwner for Feedback {
             let admitted = self.feedback.admit_task_feedback_from(value, task);
             #[cfg(novarocks_dev_controls)]
             if let (Err(error), Some(observer)) = (&admitted, &self.observation) {
-                use crate::runtime_filter::feedback::FeedbackAdmissionError;
                 use novarocks_dev_controls::target_binding::FeedbackRejection;
+                use novarocks_query::filter::feedback::FeedbackAdmissionError;
                 match error {
                     FeedbackAdmissionError::ForeignAttempt => {
                         observer.observe_feedback_rejection(task, FeedbackRejection::ForeignAttempt)

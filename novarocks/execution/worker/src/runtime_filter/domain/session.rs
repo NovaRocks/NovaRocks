@@ -42,7 +42,9 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome, RuntimeFilterSubscriptionPin,
     RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer, SnapshotAcquireOutcome,
     UnavailableReason,
-    feedback_domain::{RuntimeFilterFeedbackDomain, RuntimeFilterFeedbackDomainError},
+};
+use novarocks_execution_types::{
+    feedback_domain::RuntimeFilterFeedbackDomain, feedback_domain::RuntimeFilterFeedbackDomainError,
 };
 
 use super::reduction_state::{BoundedMembershipCompletion, BoundedMembershipLimits};

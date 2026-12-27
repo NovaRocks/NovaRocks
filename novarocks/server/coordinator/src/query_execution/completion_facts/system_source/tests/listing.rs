@@ -124,7 +124,9 @@ impl Fixture {
         let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(1000));
         let compile = novarocks_sql::compiler::SqlCompileControl::new(
             Some(Instant::now() + compile_duration),
-            crate::query_execution::planning::sql_cancellation_observation(cancellation.clone()),
+            novarocks_query::preparation::planning::sql_cancellation_observation(
+                cancellation.clone(),
+            ),
         );
         let capacity = QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
         let scope = StatementFactScope::binding_only(

@@ -160,7 +160,8 @@ struct DescriptionPreparation {
     ctas_engine: Arc<dyn crate::query_execution::dml::ctas::CtasEngine>,
     registry: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     session_catalogs: novarocks_query::sql::catalog::SessionCatalogService,
-    interpreter: Arc<crate::RequiredConstantInterpreter>,
+    interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     original: SessionSqlState,
 }
 
@@ -308,7 +309,8 @@ async fn run_description(
     let capacity = execution
         .result_capacity()
         .ok_or_else(|| internal_error("Description lost its Local scope"))?;
-    let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
+    let control =
+        novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
     let source = job.source.sql();
     let sql_error = |error| {
         routed_execution_service_error(routed_compiler_failure(

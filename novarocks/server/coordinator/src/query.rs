@@ -1105,7 +1105,8 @@ pub struct CoordinatorQueryService {
     result_handoff: Option<Arc<crate::test_session::result_handoff::ResultHandoffControl>>,
     session_catalog_resolver: SessionCatalogService,
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
-    required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+    required_constant_interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     query_compiler: CoordinatorQueryCompiler,
     command_executor: Arc<TypedCommandRoute>,
     product_command_router: ProductCommandRouter,
@@ -1160,7 +1161,9 @@ impl CoordinatorQueryService {
         query_reaper: Arc<crate::query_reaper::QueryReaper>,
         session_catalog_resolver: SessionCatalogService,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
-        required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+        required_constant_interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         query_compiler: CoordinatorQueryCompiler,
         product_command_router: ProductCommandRouter,
         alter_mv_guard: table_mutation_action::AlterTableMvGuard,

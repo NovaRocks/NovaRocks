@@ -33,8 +33,6 @@ use crate::{
         },
         kernels::DmlExecutionKernel,
         maintenance::io_admission::MetadataIoAdmission,
-        planning::sql_cancellation_observation,
-        required_constant_eval::RequiredConstantInterpreter,
         table_exists_source::TableExistsSource,
     },
 };
@@ -610,3 +608,7 @@ mod tests {
         );
     }
 }
+
+use novarocks_query::preparation::planning::sql_cancellation_observation;
+
+use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;

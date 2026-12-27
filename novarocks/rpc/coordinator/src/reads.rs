@@ -65,99 +65,60 @@ impl DynamicFilterRead {
 pub use novarocks_coordination::filters::DynamicFilterReadError;
 use novarocks_execution_types::NodeExecutionRef;
 
-/// What one publisher reported for one channel, as the task carrier delivers it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TaskFeedbackOutcome {
-    CanonicalDomain(Vec<u8>),
-    /// This publisher will never produce a usable domain for this channel.
-    Unavailable,
-}
-
-/// One channel's terminal feedback, recovered from a task's dynamic filter
-/// domain.
+use novarocks_execution_types::filter_feedback::{TaskFeedbackOutcome, TaskRuntimeFilterFeedback};
+/// Recovers one channel's feedback from the envelope a task advertised.
 ///
-/// This is the read side of what a backend advertises through its task status
-/// and retains for a `FetchTaskDynamicFilters`. The FE admits the decoded feedback against its original channel.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TaskRuntimeFilterFeedback {
-    query_id: QueryId,
-    channel_id: u32,
-    deployment_epoch: u64,
-    contract_digest: [u8; 32],
-    outcome: TaskFeedbackOutcome,
-}
+/// Every field is required. A kind this carrier does not use, a digest of
+/// the wrong width, or a canonical domain with no payload is refused rather
+/// than read as an empty or default statement: an unusable envelope is a
+/// disagreement about the carrier, not a channel that reported nothing.
+pub fn parse_feedback(
+    envelope: &novarocks_proto::filter::RuntimeFilterEnvelope,
+) -> Result<TaskRuntimeFilterFeedback, String> {
+    use novarocks_proto::filter::RuntimeFilterEnvelopeKind;
 
-impl TaskRuntimeFilterFeedback {
-    /// Recovers one channel's feedback from the envelope a task advertised.
-    ///
-    /// Every field is required. A kind this carrier does not use, a digest of
-    /// the wrong width, or a canonical domain with no payload is refused rather
-    /// than read as an empty or default statement: an unusable envelope is a
-    /// disagreement about the carrier, not a channel that reported nothing.
-    pub fn parse(
-        envelope: &novarocks_proto::filter::RuntimeFilterEnvelope,
-    ) -> Result<Self, String> {
-        use novarocks_proto::filter::RuntimeFilterEnvelopeKind;
-
-        let kind = RuntimeFilterEnvelopeKind::try_from(envelope.kind).map_err(|_| {
-            format!(
-                "task runtime filter feedback kind {} is unknown",
-                envelope.kind
-            )
-        })?;
-        let outcome = match kind {
-            RuntimeFilterEnvelopeKind::DegradedLogical => {
-                if envelope.payload.is_empty() {
-                    return Err(
-                        "task runtime filter feedback claims a canonical domain but carries no \
+    let kind = RuntimeFilterEnvelopeKind::try_from(envelope.kind).map_err(|_| {
+        format!(
+            "task runtime filter feedback kind {} is unknown",
+            envelope.kind
+        )
+    })?;
+    let outcome = match kind {
+        RuntimeFilterEnvelopeKind::DegradedLogical => {
+            if envelope.payload.is_empty() {
+                return Err(
+                    "task runtime filter feedback claims a canonical domain but carries no \
                          payload"
-                            .into(),
-                    );
-                }
-                TaskFeedbackOutcome::CanonicalDomain(envelope.payload.clone())
+                        .into(),
+                );
             }
-            RuntimeFilterEnvelopeKind::Unavailable => TaskFeedbackOutcome::Unavailable,
-            other => {
-                return Err(format!(
-                    "task runtime filter feedback carries envelope kind {other:?}, which is not a \
+            TaskFeedbackOutcome::CanonicalDomain(envelope.payload.clone())
+        }
+        RuntimeFilterEnvelopeKind::Unavailable => TaskFeedbackOutcome::Unavailable,
+        other => {
+            return Err(format!(
+                "task runtime filter feedback carries envelope kind {other:?}, which is not a \
                      terminal logical outcome"
-                ));
-            }
-        };
-        let query_id = envelope
-            .query_id
-            .as_ref()
-            .map(|id| QueryId::new(id.hi, id.lo))
-            .ok_or("task runtime filter feedback carries no query id")?;
-        let contract_digest: [u8; 32] = envelope
-            .schema_digest
-            .as_slice()
-            .try_into()
-            .map_err(|_| "task runtime filter feedback contract digest is not 32 bytes")?;
-        Ok(Self {
-            query_id,
-            channel_id: envelope.channel_id,
-            deployment_epoch: envelope.deployment_epoch,
-            contract_digest,
-            outcome,
-        })
-    }
-
-    pub const fn query_id(&self) -> QueryId {
-        self.query_id
-    }
-    pub const fn deployment_epoch(&self) -> u64 {
-        self.deployment_epoch
-    }
-    pub const fn contract_digest(&self) -> &[u8; 32] {
-        &self.contract_digest
-    }
-    pub const fn outcome(&self) -> &TaskFeedbackOutcome {
-        &self.outcome
-    }
-    pub const fn channel_id(&self) -> u32 {
-        self.channel_id
-    }
+            ));
+        }
+    };
+    let query_id = envelope
+        .query_id
+        .as_ref()
+        .map(|id| QueryId::new(id.hi, id.lo))
+        .ok_or("task runtime filter feedback carries no query id")?;
+    let contract_digest: [u8; 32] = envelope
+        .schema_digest
+        .as_slice()
+        .try_into()
+        .map_err(|_| "task runtime filter feedback contract digest is not 32 bytes")?;
+    Ok(TaskRuntimeFilterFeedback {
+        query_id,
+        channel_id: envelope.channel_id,
+        deployment_epoch: envelope.deployment_epoch,
+        contract_digest,
+        outcome,
+    })
 }
 
 impl From<ChannelAcquisitionError> for FinalReadError {
@@ -625,3 +586,86 @@ impl Client {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod feedback_wire_tests {
+    use super::*;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId};
+    fn execution_id() -> QueryExecutionId {
+        QueryExecutionId::new(
+            QueryId::new(11, 12),
+            AttemptId::new(3).expect("valid attempt"),
+        )
+        .expect("valid execution id")
+    }
+
+    fn task_envelope(
+        execution_id: QueryExecutionId,
+        channel_id: u32,
+        digest: [u8; 32],
+        payload: Vec<u8>,
+    ) -> novarocks_proto::filter::RuntimeFilterEnvelope {
+        use novarocks_proto::filter;
+
+        filter::RuntimeFilterEnvelope {
+            kind: filter::RuntimeFilterEnvelopeKind::DegradedLogical as i32,
+            query_id: Some(novarocks_proto::common::UniqueId {
+                hi: execution_id.query_id().high(),
+                lo: execution_id.query_id().low(),
+            }),
+            channel_id,
+            deployment_epoch: execution_id.attempt_id().get(),
+            route_identity: None,
+            schema_digest: digest.to_vec(),
+            payload,
+            producer_open: None,
+        }
+    }
+
+    #[test]
+    fn a_task_envelope_this_carrier_cannot_mean_is_refused_rather_than_read_as_empty() {
+        use novarocks_proto::filter;
+
+        // Every field is required. An artifact envelope, a canonical domain
+        // with no payload, or a digest of the wrong width is a disagreement
+        // about the carrier, not a channel that reported nothing.
+        let execution_id = execution_id();
+        let mut artifact = task_envelope(execution_id, 7, [9; 32], vec![1]);
+        artifact.kind = filter::RuntimeFilterEnvelopeKind::Artifact as i32;
+        assert!(parse_feedback(&artifact).is_err());
+
+        let empty_domain = task_envelope(execution_id, 7, [9; 32], Vec::new());
+        let error = parse_feedback(&empty_domain)
+            .expect_err("a canonical domain with no payload says nothing");
+        assert!(error.contains("carries no payload"), "{error}");
+
+        let mut short_digest = task_envelope(execution_id, 7, [9; 32], vec![1]);
+        short_digest.schema_digest = vec![9; 16];
+        assert!(parse_feedback(&short_digest).is_err());
+
+        let mut no_query = task_envelope(execution_id, 7, [9; 32], vec![1]);
+        no_query.query_id = None;
+        assert!(parse_feedback(&no_query).is_err());
+    }
+
+    #[test]
+    fn feedback_preserves_the_original_identity_and_terminal_outcome() {
+        let id = execution_id();
+        let mut envelope = task_envelope(id, 7, [9; 32], vec![1]);
+        let parsed = parse_feedback(&envelope).unwrap();
+        assert_eq!(parsed.query_id(), id.query_id());
+        assert_eq!(parsed.channel_id(), 7);
+        assert_eq!(parsed.deployment_epoch(), id.attempt_id().get());
+        assert_eq!(parsed.contract_digest(), &[9; 32]);
+        assert_eq!(
+            parsed.outcome(),
+            &TaskFeedbackOutcome::CanonicalDomain(vec![1])
+        );
+        envelope.kind = novarocks_proto::filter::RuntimeFilterEnvelopeKind::Unavailable as i32;
+        envelope.payload.clear();
+        assert_eq!(
+            parse_feedback(&envelope).unwrap().outcome(),
+            &TaskFeedbackOutcome::Unavailable
+        );
+    }
+}

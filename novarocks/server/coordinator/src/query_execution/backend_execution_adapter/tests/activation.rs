@@ -29,12 +29,9 @@ use crate::{
         splits::{FILTER, ScriptedSource, Splits, awaited_feedback, owned_source},
     },
     query_execution::{
-        artifact::{ScheduleBoundDistributedQuery, TaskManifestBinding},
-        attempt_initialization::AttemptReady,
-        split_assignment_round::RoundSplitAssignmentPlan,
+        attempt_initialization::AttemptReady, split_assignment_round::RoundSplitAssignmentPlan,
     },
     rpc::data_runtime::CoordinatorDataRuntime,
-    runtime_filter::feedback::RuntimeFilterFeedbackState,
     task_execution::{
         creation::tests::{deployment_freezes_on_this_thread, pause_next_price},
         manifest_projection::AttemptManifestProjection,
@@ -52,6 +49,7 @@ use novarocks_execution_types::{
     AttemptId, CatalogManagementMode, OperationEnvelope, OperationKind, OperationWaitCaps,
     QueryExecutionId, QueryId, failure::FailureProjection,
 };
+use novarocks_query::preparation::artifact::{ScheduleBoundDistributedQuery, TaskManifestBinding};
 use novarocks_query::preparation::contract::ResolvedQueryOptions;
 use novarocks_query::{
     api::AttemptActivationFailure, cpu::DispatchExecutorOwner, execution_error::QueryFailureReason,
@@ -164,7 +162,9 @@ fn work(
         identity: novarocks_connector_types::testkit::statement_operation_identity(),
         descriptors: Vec::new(),
         writer: None,
-        transport: TransportBudget::DEFAULT,
+        limits: novarocks_coordinator_rpc::pricing::transport_limits(TransportBudget::DEFAULT),
+        creation: &crate::task_execution::creation::CREATION,
+        price_header: novarocks_coordinator_rpc::pricing::price_header,
         wait_caps: OperationWaitCaps::DEFAULT,
         query_deadline: None,
         statement_detail_nodes: None,
@@ -487,3 +487,5 @@ async fn cancellation_before_submission_and_dispatch_refusals_preserve_the_origi
     }
 }
 use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
+
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;

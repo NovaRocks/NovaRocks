@@ -80,8 +80,9 @@ pub(crate) async fn prepare_analysis(
     io: &MvRefreshPreparationIo,
 ) -> Result<MvWriteAnalysisPrepared, MvApplicationError> {
     let bindings = Arc::new(QueryTableBindingStore::try_new().map_err(contract_error)?);
-    let control =
-        crate::query_execution::planning::sql_compile_control_from_execution(&input.execution);
+    let control = novarocks_query::preparation::planning::sql_compile_control_from_execution(
+        &input.execution,
+    );
     let settings = input.execution.optimizer_settings().clone();
     let (artifact, sources, replacement_reads) = input.prepared.into_assembly_artifact();
     if let Some(views) = sources.views() {

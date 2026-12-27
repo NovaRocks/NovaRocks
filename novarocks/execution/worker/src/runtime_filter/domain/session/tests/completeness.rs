@@ -20,9 +20,9 @@
 //! session's local slot, outbound deliveries, and feedback sink, because a
 //! lost batch is only visible as a gap inside the session.
 
-use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::{BlockingSnapshotSubscription, LivePollOutcome};
 use novarocks_execution_types::failure::FailureProjection;
+use novarocks_execution_types::filter_domain::MembershipValues;
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, lane::CoverageError,
 };

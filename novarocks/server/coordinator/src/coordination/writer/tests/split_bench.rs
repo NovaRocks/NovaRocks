@@ -8,9 +8,7 @@ use crate::task_execution::profile_diagnostics::ProfileSplitDiagnostic;
 use crate::{
     coordination::jobs::{SplitJob, SplitJobKind},
     fixtures::splits::{ScriptedSource, Sent, Splits, owned_source},
-    query_execution::{
-        split_assignment::source::OwnedSource, split_assignment_round::RoundSplitAssignmentPlan,
-    },
+    query_execution::split_assignment_round::RoundSplitAssignmentPlan,
     rpc::data_runtime::CoordinatorDataRuntime,
     task_execution::tests::start,
 };
@@ -656,7 +654,7 @@ impl Bench {
     /// The job that admitted a feedback reports what it resolved.
     pub(crate) fn answer(
         &mut self,
-        feedback: &crate::runtime_filter::feedback::RuntimeFilterFeedbackState,
+        feedback: &novarocks_query::filter::feedback::RuntimeFilterFeedbackState,
     ) {
         let inquiries = self.splits.open_inquiries();
         let answers = inquiries
@@ -767,3 +765,5 @@ impl Bench {
         self.data.shutdown_connector_io_until(until).await.unwrap();
     }
 }
+
+use novarocks_query::preparation::scan_source::OwnedSource;

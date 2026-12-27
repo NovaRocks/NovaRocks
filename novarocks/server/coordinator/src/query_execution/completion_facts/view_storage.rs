@@ -32,7 +32,7 @@ use crate::mv::domain::{
         QualifiedMvStorageRead, connector_error, observe_mv_storage_candidate_in_query,
     },
 };
-use crate::query_execution::planning::sql_compile_control_from_connector_request;
+use novarocks_query::preparation::planning::sql_compile_control_from_connector_request;
 use novarocks_sql::planning::catalog::SqlViewDefinition;
 
 use super::CoordinatorCatalogFacts;

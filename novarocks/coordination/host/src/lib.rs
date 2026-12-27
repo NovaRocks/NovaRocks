@@ -28,6 +28,7 @@ pub mod intent;
 pub mod manifest;
 pub mod members;
 pub mod memory;
+pub mod placement;
 mod plan_scheduling;
 mod schedule;
 pub mod send;

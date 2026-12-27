@@ -22,7 +22,6 @@ use super::{
     contract_violation,
 };
 use crate::query_execution::{
-    artifact::PreparedDistributedAttemptTemplate,
     completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
     internal_consumer::decoded::{DecodedConsumerRuntime, StatisticsComputationOutput},
     logical_execution::{InitialComputationReservation, PreparedLogicalComputation},
@@ -30,6 +29,7 @@ use crate::query_execution::{
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate;
 use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
 use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
@@ -504,7 +504,7 @@ fn build_statistics_plan_parts(
     static_plan_carrier: &CompiledPackageCarrier,
 ) -> Result<StatisticsPlanParts, DistributedQueryError> {
     let completion_control =
-        crate::query_execution::planning::sql_compile_control_from_execution(execution);
+        novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
     let plan = novarocks_sql::planning::dml::build_final_statistics_connector_plan(
         scan,
         program.required_aggregations(),
@@ -598,7 +598,7 @@ fn finish_statistics_assembly(
     // The exact pairing was validated while borrowing this same access. No
     // fallible validation or Connector callback follows its one ownership move.
     let template =
-        crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+        novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(
             encoded.bind_access(access),
             version,
         );

@@ -21,7 +21,7 @@ use crate::{
     query_reaper::QueryReaper,
     task_execution::{
         activation::release::BackendOriginals, blocking_io::ConnectorBlockingIoSupervisor,
-        filters::Feedback, publish::Publications, send::SendEnv,
+        filters::Feedback, publish::Publications,
     },
 };
 use novarocks_attempt::effect::Publication;
@@ -30,6 +30,7 @@ use novarocks_coordination::{
     runtime::ports::*, subscription::reader::Reader,
 };
 use novarocks_coordination_types::{AttemptActionId, ExecutionFailureInput};
+use novarocks_coordinator_rpc::send::SendEnv;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::{query_control::StatementExecutionWriter, reclaim::QueryWorkKind};
 use std::sync::Arc;
@@ -49,9 +50,9 @@ impl Bindings for Coordinator {
     #[cfg(novarocks_dev_controls)]
     type Memory = crate::preparation_diagnostics::StatementObservationOwner;
     #[cfg(novarocks_dev_controls)]
-    type Control = crate::test_session::control_rpc::ControlRpc;
+    type Control = novarocks_coordinator_rpc::control_rpc::ControlRpc;
     fn read(backend: &SendEnv, reader: Reader) -> impl Future<Output = ()> + Send + 'static {
-        novarocks_coordinator_rpc::subscription::reader::run(reader, (*backend.client).clone())
+        novarocks_coordinator_rpc::subscription::reader::run(reader, backend.client.clone())
     }
 }
 impl Cleanup for QueryReaper {
@@ -76,12 +77,6 @@ impl MemoryObserver for crate::preparation_diagnostics::StatementObservationOwne
         if self.observed_memory_queries().contains(&facts.identity()) {
             crate::cluster_memory::observe_conclusion(facts);
         }
-    }
-}
-#[cfg(novarocks_dev_controls)]
-impl ControlObserver for crate::test_session::control_rpc::ControlRpc {
-    fn panic_after_acceptance(&self, observation: &novarocks_attempt::input::OperationObservation) {
-        self.panic_after_acceptance(observation)
     }
 }
 impl Publish<StatementExecutionWriter> for Publications {

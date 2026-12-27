@@ -24,8 +24,6 @@ use super::{
     domain_state::{InternalDomainFailure, InternalDomainState},
 };
 use crate::query_execution::{
-    artifact::PreparedDistributedAttemptTemplate,
-    lifecycle_plan::AttemptCredentialStorage,
     logical_execution::{
         InitialComputationCredentials, InitialComputationReservation, PreparedLogicalComputation,
     },
@@ -41,6 +39,8 @@ use novarocks_coordination::delivery::{
 use novarocks_coordination::protocol_facts::{AttemptProtocolFactsReceiver, WriteProtocolTracker};
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
+use novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate;
+use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use novarocks_query::{
     api::{InternalComputationConsumer, InternalConsumerFuture, QueryExecutionError},
     cancellation::QueryCancellationView,

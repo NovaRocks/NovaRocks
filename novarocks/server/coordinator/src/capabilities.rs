@@ -141,10 +141,12 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         ports.connector_blocking_io,
         ports.view_service,
         ports.system_relations,
-        Arc::new(crate::RequiredConstantInterpreter::new(
-            Arc::clone(&ports.sealed_functions),
-            ports.constant_policy,
-        )),
+        Arc::new(
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter::new(
+                Arc::clone(&ports.sealed_functions),
+                ports.constant_policy,
+            ),
+        ),
     )
     .with_mv_view_functions(Arc::clone(&ports.functions), ports.constant_policy);
     CoordinatorQueryCompiler::new(

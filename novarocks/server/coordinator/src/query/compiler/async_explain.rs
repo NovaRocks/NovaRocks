@@ -222,7 +222,7 @@ impl CoordinatorQueryCompiler {
                 .logical_finish(LogicalFinishInput {
                     logical,
                     table_argument_capacity,
-                    required_constants: Arc::new(crate::RequiredConstantInterpreter::new(
+                    required_constants: Arc::new(novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter::new(
                         self.sealed_functions(),
                         self.constant_policy(),
                     )),
@@ -361,7 +361,8 @@ impl CoordinatorQueryCompiler {
         else {
             return Ok(Err(bind_error(connector_source)));
         };
-        let workers = match crate::query_execution::planning::current_worker_count(execution) {
+        let workers = match novarocks_query::preparation::planning::current_worker_count(execution)
+        {
             Ok(workers) => workers,
             Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Application(error))),
         };

@@ -1254,7 +1254,8 @@ fn published_membership(events: &[ProducerEvent], digest: [u8; 32]) -> Published
                 else {
                     panic!("a membership producer submits membership: {decoded:?}");
                 };
-                let execution::contribution::MembershipValues::Int64(submitted) = domain.values()
+                let novarocks_execution_types::filter_domain::MembershipValues::Int64(submitted) =
+                    domain.values()
                 else {
                     panic!("an Int64 key submits Int64 values");
                 };
@@ -1359,8 +1360,10 @@ fn a_compiled_hash_join_publishes_the_exact_membership_of_its_build_keys() {
 #[test]
 fn compiled_semijoin_installs_the_required_scope_build_presence_site() {
     use execution::contribution::{
-        ContributionCodecExpectation, MembershipValues, RuntimeFilterContribution,
-        ValueDomainDelta, decode_contribution,
+        ContributionCodecExpectation, RuntimeFilterContribution, decode_contribution,
+    };
+    use novarocks_execution_types::{
+        filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
     };
 
     let spec = Spec::hash(JoinKind::LeftSemi, false);
@@ -2278,7 +2281,8 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
                 else {
                     panic!("original membership contribution");
                 };
-                let execution::contribution::MembershipValues::Int64(submitted) = domain.values()
+                let novarocks_execution_types::filter_domain::MembershipValues::Int64(submitted) =
+                    domain.values()
                 else {
                     panic!("original signed Int64 keys");
                 };

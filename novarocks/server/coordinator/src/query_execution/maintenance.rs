@@ -51,7 +51,7 @@ pub const TABLE_MAINTENANCE_SERVICE_UNAVAILABLE: &str = "table maintenance servi
 /// rows a commit never takes over.
 pub struct PreparedDistributedRewriteCohort {
     description: novarocks_query::preparation::FrozenExecutionDescription,
-    template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+    template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
     write_session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
 }
 
@@ -655,7 +655,7 @@ fn finish_rewrite_cohort_recipe(
 ) -> Result<PreparedDistributedRewriteCohort, novarocks_sql::compiler::SqlCompileError> {
     // Same access was already checked by prepare_access; bind is infallible.
     let template =
-        crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+        novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(
             parts.encoded.bind_access(access),
             parts.version,
         );

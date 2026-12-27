@@ -91,8 +91,8 @@ impl CompiledPackage {
     /// Live Root capacity is supplied separately for each actual computation.
     pub(crate) fn coordinator_required_constant_interpreter(
         &self,
-    ) -> novarocks_coordinator::RequiredConstantInterpreter {
-        novarocks_coordinator::RequiredConstantInterpreter::new(
+    ) -> novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter {
+        novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter::new(
             Arc::clone(&self.functions),
             novarocks_functions::ConstantValidation::INPUT_DERIVED,
         )

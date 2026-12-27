@@ -19,7 +19,6 @@
 //! drive the real protocol to distinguish an internal failure from a bad reply.
 
 use super::*;
-use crate::rpc::transport::{ApplyEvent, ChannelAcquisitionError};
 use futures::FutureExt;
 use novarocks_attempt::{
     failure::{HostFailureKind, HostFailureRef},
@@ -34,6 +33,7 @@ use novarocks_coordination::intent::{AckPayload, OperationAcknowledgement};
 use novarocks_coordination::send::job::{PreparationFailure, preparation_failed};
 use novarocks_coordination_types::OperationDispatchResult;
 use novarocks_coordination_types::QueryFailureReason;
+use novarocks_coordinator_rpc::transport::{ApplyEvent, ChannelAcquisitionError};
 use novarocks_coordinator_rpc::wire::{self, SentOperation};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, OperationOutcome, failure::FailureProjection,
@@ -150,7 +150,11 @@ async fn channel_failures_distinguish_fatal_rejection_from_retryable_unsent() {
         let mut roster = roster(target, env.clock.clone());
         let mut failures = SendFailures::default();
         let (mut state, report, mut rx) = scripted(&batch, &mut roster);
-        preparation_failed(&batch, &report, channel_failure(error));
+        preparation_failed(
+            &batch,
+            &report,
+            novarocks_coordinator_rpc::send::channel_failure(error),
+        );
         let outcome = signal(&mut state, &mut rx, &mut failures);
         if retry {
             assert!(

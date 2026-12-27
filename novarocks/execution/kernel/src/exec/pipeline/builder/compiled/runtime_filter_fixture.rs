@@ -615,7 +615,9 @@ impl execution::RuntimeFilterProducer for Producer {
         let execution::contribution::RuntimeFilterContribution::Membership(domain) = decoded else {
             panic!("a membership producer submits membership: {decoded:?}");
         };
-        let execution::contribution::MembershipValues::Int64(submitted) = domain.values() else {
+        let novarocks_execution_types::filter_domain::MembershipValues::Int64(submitted) =
+            domain.values()
+        else {
             panic!("an Int64 build key submits Int64 values");
         };
         self.values

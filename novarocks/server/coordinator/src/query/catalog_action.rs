@@ -26,9 +26,7 @@ use crate::query::{
     catalog_property_computation::CatalogPropertyCpuInput, compiler::CoordinatorQueryCompiler,
     property_action_tail::PropertyActionTail,
 };
-use crate::query_execution::{
-    planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
-};
+
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{CommandContext, StatementBackendHealthFailure},
@@ -287,3 +285,7 @@ async fn long_catalog_errors_retain_the_direct_cause_through_statement_selection
     })
     .await;
 }
+
+use novarocks_query::preparation::planning::sql_cancellation_observation;
+
+use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;

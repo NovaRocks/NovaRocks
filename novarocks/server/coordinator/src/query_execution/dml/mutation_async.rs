@@ -405,7 +405,7 @@ pub(crate) async fn compile_routed_mutation_write(
             |(_, _, assignments), _| Ok(assignments.clone()),
         )
         .await?;
-    let workers = crate::query_execution::planning::wait_for_workers(execution)
+    let workers = novarocks_query::preparation::planning::wait_for_workers(execution)
         .await
         .map_err(DmlError::from)?;
     let planning = async {
@@ -497,7 +497,7 @@ fn install_dml_fact_source(
         connector,
         state.completion_fact_owners()?,
         scope.with_snapshot_planning_owned(
-            crate::query_execution::planning::sql_compile_control_from_execution(execution),
+            novarocks_query::preparation::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
         crate::query_execution::compiler::connector_session(context)?,

@@ -295,7 +295,7 @@ impl RewritePlanCpuSource for RewriteCohortCpuOriginal {
                 carrier,
                 constant_policy,
             } => {
-                let control = crate::query_execution::planning::sql_compile_control_from_execution(
+                let control = novarocks_query::preparation::planning::sql_compile_control_from_execution(
                     &recipe.execution,
                 );
                 freeze_rewrite_cohort_recipe(

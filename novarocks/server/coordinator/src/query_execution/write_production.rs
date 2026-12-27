@@ -17,13 +17,13 @@
 
 //! Finite pre-dispatch FE metadata; unknown remote object bytes are not held here.
 use super::*;
-use crate::query_execution::artifact::TaskManifestBinding;
 use novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteProductionProof, ConnectorWriterPhysicalContext,
 };
 use novarocks_coordination::PlanSeal;
 use novarocks_execution_types::QueryExecutionId;
+use novarocks_query::preparation::artifact::TaskManifestBinding;
 
 use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::statement_error::StatementError;
@@ -249,7 +249,7 @@ fn encode_cohorts(
     encode_occurrences(manifest.writer_cohorts(), quote)
 }
 fn encode_occurrences(
-    cohorts: impl Iterator<Item = crate::query_execution::artifact::BoundWriterCohort>,
+    cohorts: impl Iterator<Item = novarocks_query::preparation::artifact::BoundWriterCohort>,
     quote: WriterIndexLayout,
 ) -> Result<Arc<[u8]>, ConnectorError> {
     // Allocate once for the actual manifest occurrences. Fill it

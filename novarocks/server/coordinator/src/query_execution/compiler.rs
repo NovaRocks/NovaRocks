@@ -931,7 +931,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         connector_source,
         state.completion_fact_owners()?,
         scope.with_snapshot_planning_owned(
-            crate::query_execution::planning::sql_compile_control_from_execution(execution),
+            novarocks_query::preparation::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
         connector_session(connector_context)?,
@@ -964,7 +964,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
             |sink, control| sink.root_write_assignments(control),
         )
         .await?;
-    let workers = crate::query_execution::planning::wait_for_workers(execution).await?;
+    let workers = novarocks_query::preparation::planning::wait_for_workers(execution).await?;
     let planning = async {
         use crate::query_execution::planning::statistics::QueryStatisticsContext;
         use novarocks_sql::compiler::SqlOptimizeRequest;
@@ -1030,7 +1030,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
 /// session sealed.
 pub(crate) struct PreparedDmlWriteAssembly {
     description: novarocks_query::preparation::FrozenExecutionDescription,
-    template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+    template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
     query_options: Option<QueryOptions>,
     write_session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
 }
@@ -1042,7 +1042,7 @@ impl PreparedDmlWriteAssembly {
         query_options: Option<QueryOptions>,
         write_session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     ) -> Result<Self, String> {
-        let (template, candidate) = crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding_with_candidate(encoded,version);
+        let (template, candidate) = novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding_with_candidate(encoded,version);
         let description =
             novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
                 novarocks_query::api::QueryExecutionKind::Write,

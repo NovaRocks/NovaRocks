@@ -401,7 +401,7 @@ impl OrderedTopNAllocationHost {
             let len = borrowed_ordered_bound_encoded_len(tuple, contract, control)?;
             if len > cap {
                 return Err(
-                    super::contribution::ContributionCodecError::EncodedSizeExceeded.into(),
+                    novarocks_execution_types::filter_domain::ContributionCodecError::EncodedSizeExceeded.into(),
                 );
             }
             work.flush()?;
@@ -413,7 +413,7 @@ impl OrderedTopNAllocationHost {
             // It supplies bounded slices and preserves the first sink/control cause.
             visit_borrowed_ordered_bound(tuple, contract, cap, control, |chunk| {
                 if chunk.len() > bytes.capacity() - bytes.len() {
-                    return Err(super::contribution::ContributionCodecError::LengthOverflow.into());
+                    return Err(novarocks_execution_types::filter_domain::ContributionCodecError::LengthOverflow.into());
                 }
                 bytes.extend_from_slice(chunk);
                 Ok(())

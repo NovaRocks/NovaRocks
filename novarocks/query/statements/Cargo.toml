@@ -11,6 +11,10 @@ workspace = true
 test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
+novarocks-expression.workspace = true
+novarocks-expression-types.workspace = true
+novarocks-functions.workspace = true
+sha2.workspace = true
 novarocks-query-admission.workspace = true
 novarocks-statement-context.workspace = true
 novarocks-query-results.workspace = true
@@ -53,16 +57,18 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+novarocks-string-functions.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-rpc-trust.workspace = true
+novarocks-secret.workspace = true
 novarocks-coordination = { workspace = true, features = ["test-support"] }
 loom.workspace = true
 novarocks-access-control-testkit.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true
-novarocks-functions.workspace = true
 novarocks-json-functions.workspace = true
 novarocks-numeric-functions.workspace = true
 novarocks-value-functions.workspace = true
-novarocks-expression-types.workspace = true
 novarocks-sql-testkit.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-sql = { workspace = true }

@@ -119,7 +119,7 @@ impl Fixture {
         };
         let frozen = novarocks_query::sql::session::SessionSqlState::default();
         let (interpreter, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &crate::fixtures::functions::Identity,
             ]);
 

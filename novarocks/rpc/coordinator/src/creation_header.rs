@@ -47,6 +47,14 @@ use novarocks_coordination::{
     header::{NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource},
 };
 
+/// Check a complete development catalog set at the original projection point.
+pub fn project_catalogs(
+    catalogs: Vec<novarocks_connector_types::CatalogProperties>,
+) -> Result<Arc<[novarocks_connector_types::CatalogProperties]>, String> {
+    let set = novarocks_rpc_codec::catalog::CatalogSet::new(catalogs).map_err(|e| e.to_string())?;
+    set.catalogs().map(Arc::from).map_err(|e| e.to_string())
+}
+
 /// The credential domain every attempt installs.
 ///
 /// One node execution has exactly one, so the value only has to be stable and
@@ -125,18 +133,17 @@ impl AttemptCreationHeaderFacts {
     pub fn freeze_managed<'a>(
         mode: CatalogManagementMode,
         required_by_node_execution: BTreeMap<NodeExecutionRef, BTreeSet<CatalogHandle>>,
-        development_catalogs: &novarocks_rpc_codec::catalog::CatalogSet,
+        development_catalogs: &[novarocks_connector_types::CatalogProperties],
         filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
-        query_options: QueryOptions,
+        query_options: &novarocks_execution_types::query_options::QueryOptions,
         leases: impl IntoIterator<Item = &'a CredentialLeaseDescriptor>,
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, TaskExecutionError> {
         let leases = leases.into_iter().collect::<Vec<_>>();
         let definitions = if mode == CatalogManagementMode::DevMemory {
             development_catalogs
-                .catalogs()
-                .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(|definition| (definition.handle().clone(), definition))
                 .collect::<BTreeMap<_, _>>()
         } else {
@@ -192,7 +199,7 @@ impl AttemptCreationHeaderFacts {
         Ok(Self::new(
             CatalogCreationHeaderFacts::Managed(managed),
             filters,
-            query_options,
+            crate::query_options::encode_query_options(query_options),
             identity,
         ))
     }
@@ -420,14 +427,14 @@ mod tests {
         let facts = AttemptCreationHeaderFacts::freeze_managed(
             CatalogManagementMode::Static,
             required,
-            &novarocks_rpc_codec::catalog::CatalogSet::new([]).unwrap(),
+            &[],
             tasks.iter().map(|(node_execution, _)| {
                 (
                     node_execution.worker_process_id(),
                     RuntimeFilterContribution::default(),
                 )
             }),
-            QueryOptions::default(),
+            &novarocks_execution_types::query_options::QueryOptions::default(),
             &leases,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )

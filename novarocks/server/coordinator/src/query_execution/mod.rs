@@ -15,17 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub mod artifact;
-/// Carrier-neutral payload validation and patch helpers consumed by the
-/// Coordinator-owned submission mapper.
-pub mod assembly;
+#[cfg(test)]
+mod artifact;
+#[cfg(test)]
+mod assembly;
 pub(crate) mod attempt_initialization;
 pub(crate) mod backend_execution_adapter;
 pub mod completion;
 pub(crate) mod completion_facts;
 
 pub(crate) mod connector_read_facts;
-pub(crate) mod ddl_properties;
+
 #[cfg(test)]
 mod dependency_artifact_records;
 #[cfg(test)]
@@ -36,7 +36,8 @@ pub(crate) mod internal_consumer;
 pub(crate) mod internal_result_cpu;
 pub mod kernels;
 pub(crate) mod lifecycle_diagnostics;
-pub mod lifecycle_plan;
+#[cfg(test)]
+mod lifecycle_plan;
 pub(crate) mod like_source_read;
 pub(crate) mod logical_binding;
 pub(crate) mod logical_execution;
@@ -57,12 +58,10 @@ pub(crate) mod physical_encoding;
 pub(crate) mod pinned_connector_read;
 pub mod planning;
 
-/// Completed read access and runtime-filter deployment facts.
-pub mod preparation;
 pub(crate) mod profile;
-pub mod required_constant_eval;
+
 pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_terminal_rollup;
-pub(crate) mod schedule;
+
 pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;
 #[cfg(test)]

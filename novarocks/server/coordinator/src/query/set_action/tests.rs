@@ -163,7 +163,7 @@ impl Fixture {
     ) -> SessionPropertyCpuInput {
         use crate::fixtures::functions::{Numeric, Text};
         let (interpreter, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &Numeric, &Text,
             ]);
 

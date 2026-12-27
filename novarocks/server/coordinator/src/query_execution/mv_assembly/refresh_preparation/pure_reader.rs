@@ -525,9 +525,10 @@ pub(crate) async fn capture_visible_refresh_analysis(
             current_catalog: current_catalog.map(str::to_owned),
             current_database: current_database.to_owned(),
             context: connector_context.clone(),
-            control: crate::query_execution::planning::sql_compile_control_from_connector_request(
-                connector_context,
-            ),
+            control:
+                novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                    connector_context,
+                ),
             bindings: Arc::new(QueryTableBindingStore::try_new()?),
             overlays: super::super::query_local_bindings::freeze_captured_source_overlays(
                 &io.captured_sources(),
@@ -552,7 +553,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ports.function_catalog().as_ref(),
         ports.sealed_functions().clone(),
         ports.constant_policy(),
-        crate::query_execution::planning::sql_compile_control_from_connector_request(
+        novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
             connector_context,
         ),
     )
@@ -602,7 +603,7 @@ pub(crate) fn validate_repartition_analysis(
     context: &ConnectorRequestContext,
 ) -> Result<(), PreparationError> {
     let control =
-        crate::query_execution::planning::sql_compile_control_from_connector_request(context);
+        novarocks_query::preparation::planning::sql_compile_control_from_connector_request(context);
     if derive_fragment_property(analysis, &control)?
         .is_composed_aggregate_schema_contract_fallback()
     {

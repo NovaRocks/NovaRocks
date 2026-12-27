@@ -17,7 +17,7 @@
 
 //! Frozen protocol facts and original payload ownership from one bound manifest.
 
-use crate::query_execution::artifact::TaskManifestBinding;
+use novarocks_attempt::config::FrozenTransportLimits;
 use novarocks_attempt::start::{AttemptStart, PayloadRef};
 use novarocks_coordination::activation::{
     ActivationManifest, AttemptActivationInputs, AttemptPlanPolicy, BoundAttempt,
@@ -31,8 +31,8 @@ use novarocks_coordination::{
 use novarocks_coordination::{header::CreationHeaderMaterialPreparation, members::FrozenMember};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::WorkerProcessDescriptor;
+use novarocks_query::preparation::artifact::TaskManifestBinding;
 use novarocks_result_types::PerKind;
-use novarocks_rpc_codec::TransportBudget;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -43,7 +43,7 @@ use std::{
 pub(crate) struct ManifestAttemptInputs {
     pub(crate) plan: PlanSeal,
     pub(crate) graph: TaskGraph,
-    pub(crate) transport: TransportBudget,
+    pub(crate) transport: FrozenTransportLimits,
     pub(crate) writers: BTreeSet<TaskIdentity>,
     pub(crate) summary_sources: PerKind<BTreeSet<TaskIdentity>>,
     pub(crate) members: Arc<[FrozenMember]>,
@@ -57,13 +57,10 @@ impl ManifestAttemptInputs {
     pub(crate) fn freeze(
         manifest: &TaskManifestBinding,
         plans: &mut dyn TaskPlanSource,
-        transport: TransportBudget,
+        transport: FrozenTransportLimits,
+        creation: &'static novarocks_coordination::creation::CreationServices,
     ) -> Result<Self, TaskExecutionError> {
-        let graph = build_task_graph_from_manifest(
-            manifest.graph_inputs(),
-            plans,
-            &super::creation::CREATION,
-        )?;
+        let graph = build_task_graph_from_manifest(manifest.graph_inputs(), plans, creation)?;
         let writers = manifest
             .writer_cohorts()
             .map(|cohort| cohort.task())
@@ -274,7 +271,7 @@ impl AttemptManifestProjection {
         } = ActivationManifest {
             graph,
             prices: prepared.prices,
-            transport: novarocks_coordinator_rpc::pricing::transport_limits(transport),
+            transport,
             writers,
             summary_sources,
             require_all_task_terminals,

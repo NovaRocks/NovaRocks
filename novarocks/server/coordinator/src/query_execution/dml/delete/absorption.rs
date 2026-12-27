@@ -126,7 +126,8 @@ async fn prove_delete_path(
         .ok_or_else(|| "DELETE predicate probe has no original result capacity".to_owned())?;
     let bindings = Arc::new(QueryTableBindingStore::try_new()?);
     let overlay = original_target_overlay(target, original)?;
-    let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
+    let control =
+        novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
     let scope = StatementFactScope::binding_only(
         execution.view_owners(),
         Arc::clone(&bindings),

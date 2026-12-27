@@ -31,33 +31,30 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use crate::query_execution::artifact::FragmentId;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope,
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_execution_types::failure::SharedFailureCause;
+use novarocks_query::preparation::artifact::FragmentId;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
-use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::completion::QueryAttemptReservation;
-use crate::query_execution::lifecycle_plan::{
-    AttemptCredentialLeaseCollector, QueryCredentialLeases,
-};
-use crate::query_execution::split_assignment::source::OwnedSource;
 use crate::query_execution::split_assignment_round::{
     OpenRoundSplitSources, RoundSplitAssignmentPlan, RoundSplitSourceRecipe, SourceCloseJob,
     SourceClosing, assignment_targets,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::runtime_filter::{feedback::RuntimeFilterFeedbackState, scan_inquiry::ScanInquiry};
-use crate::task_execution::blocking_io::{
-    ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
-    ConnectorBlockingIoSupervisor,
-};
+use crate::task_execution::blocking_io::{ConnectorBlockingIoError, ConnectorBlockingIoSupervisor};
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::filter::{feedback::RuntimeFilterFeedbackState, scan_inquiry::ScanInquiry};
+use novarocks_query::preparation::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_query::preparation::credentials::{
+    AttemptCredentialLeaseCollector, QueryCredentialLeases,
+};
+use novarocks_query::preparation::scan_source::OwnedSource;
 use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
 use novarocks_query_results::ResultWindowAlias;
 
@@ -461,31 +458,7 @@ impl crate::wake::StatusIntakeWake for SourcePreparationWake {
 /// The presence endpoint installed by the original scheduled Scope author.
 /// Empty is legal only after every exact producer's clean, empty terminal report.
 /// The answer can change only while a feedback is admitted.
-pub(crate) trait AttemptScopePresence: Send + Sync {
-    fn presence(&self) -> Option<Result<ScopePresence, DistributedQueryError>>;
-}
-
-use novarocks_coordination::split::supply::ScopePresence;
-pub(crate) struct DeferredScopeBinding {
-    execution: QueryExecutionId,
-    scan: ScanNodeKey,
-    presence: Arc<dyn AttemptScopePresence>,
-}
-
-impl DeferredScopeBinding {
-    pub(crate) fn new(
-        execution: QueryExecutionId,
-        scan: ScanNodeKey,
-        presence: Arc<dyn AttemptScopePresence>,
-    ) -> Self {
-        Self {
-            execution,
-            scan,
-            presence,
-        }
-    }
-}
-
+use novarocks_query::filter::feedback::DeferredScopeBinding;
 pub(crate) struct DeferredRoundSplitSource {
     binding: DeferredScopeBinding,
     original: ProductionSourceOpening,
@@ -499,7 +472,7 @@ pub(crate) enum DeferredSourceProgress {
 
 impl DeferredRoundSplitSource {
     pub(crate) fn scan(&self) -> ScanNodeKey {
-        self.binding.scan
+        self.binding.scan()
     }
 
     pub(crate) fn encoder(
@@ -522,9 +495,9 @@ impl DeferredRoundSplitSource {
 
     pub(crate) fn inquiry(&self) -> ScanInquiry {
         ScanInquiry::new(
-            self.binding.scan,
+            self.binding.scan(),
             self.recipe().source.dynamic_filters(),
-            Some(Arc::clone(&self.binding.presence)),
+            Some(self.binding.observer()),
         )
     }
 
@@ -1123,11 +1096,11 @@ impl AttemptInitializing {
         binding: DeferredScopeBinding,
     ) -> Result<(), DistributedQueryError> {
         let state = &mut self.progress.state;
-        let scan = binding.scan;
+        let scan = binding.scan();
         if state.next_scan != 0
             || self.progress.expected.is_some()
             || state.deferred_scopes.contains_key(&scan)
-            || state.execution_id != binding.execution
+            || state.execution_id != binding.execution()
         {
             return Err(failed("invalid deferred recomputation scope binding"));
         }
@@ -1374,7 +1347,7 @@ impl AttemptReady {
     /// table, including an empty one, stays here until installation succeeds.
     pub(crate) fn take_terminal_storage(
         &mut self,
-    ) -> Arc<super::lifecycle_plan::AttemptCredentialStorage> {
+    ) -> Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage> {
         self.credential_leases.take().unwrap().into_storage()
     }
 
@@ -1424,3 +1397,7 @@ impl AttemptReady {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
+
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoAdmission;

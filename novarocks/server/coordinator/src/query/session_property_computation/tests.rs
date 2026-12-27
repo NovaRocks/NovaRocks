@@ -92,7 +92,7 @@ impl Fixture {
         };
         use crate::fixtures::functions::{Numeric, Value};
         let (interpreter, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &Numeric, &Value,
             ]);
         SessionPropertyCpuInput {
@@ -146,7 +146,7 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
     let run = |phase, original, statement| {
         use crate::fixtures::functions::{Numeric, Text};
         let (interpreter, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &Numeric, &Text,
             ]);
         QuerySessionPropertyCpuInput {
@@ -338,7 +338,7 @@ pub(crate) fn capture_catalog_read_settings(
     ));
     let fixture = Fixture::new();
     let (interpreter, metadata) =
-        crate::query_execution::required_constant_eval::test_constant_functions(&[
+        novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
             &crate::fixtures::functions::Identity,
         ]);
     let catalog = Arc::new(RwLock::new(Default::default()));
@@ -601,7 +601,7 @@ fn declared_required_ineligibility_is_distinct_from_missing_execution_capability
             .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
     );
     let eligibility = SharedFailureCause::new(
-        crate::query_execution::required_constant_eval::RequiredConstantEligibilityFailure::new(),
+        novarocks_query::preparation::required_constant_eval::RequiredConstantEligibilityFailure::new(),
     );
     let error = evaluation_error(
         SqlConstantEvaluationError::Source(eligibility.clone()),

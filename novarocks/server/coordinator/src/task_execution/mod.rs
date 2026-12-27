@@ -37,8 +37,10 @@ pub(crate) mod filters;
 pub(crate) mod manifest_projection;
 pub(crate) use novarocks_coordination::diagnostics::profile as profile_diagnostics;
 pub(crate) mod publish;
+#[cfg(test)]
 pub(crate) mod send;
-pub(crate) mod sources;
+#[cfg(test)]
+mod sources;
 #[cfg(test)]
 pub(crate) mod statement;
 pub(crate) mod statement_plan;

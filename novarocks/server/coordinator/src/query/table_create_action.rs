@@ -30,7 +30,6 @@ use super::{
 use crate::query_execution::{
     completion_facts::CoordinatorPlanningCpuSource, internal_result_cpu::InternalResultCpu,
     like_source_read::LikeSourceRead, maintenance::io_admission::MetadataIoAdmission,
-    planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
     table_exists_source::TableExistsSource,
 };
 use novarocks_query::session_control::ResidualDisposition;
@@ -683,3 +682,7 @@ impl CoordinatorQuerySession {
             .await
     }
 }
+
+use novarocks_query::preparation::planning::sql_cancellation_observation;
+
+use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;

@@ -122,3 +122,5 @@ pub mod test_support;
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
 mod engine_error_codes;
+
+pub mod filter;

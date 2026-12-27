@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{rpc::data_runtime::CoordinatorDataRuntime, test_session::control_rpc::ControlRpc};
+use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_attempt::split_delivery::TaskSplitSnapshot;
 use novarocks_coordination::split::{WindowDecision, WindowObserver};
+use novarocks_coordinator_rpc::control_rpc::ControlRpc;
 use novarocks_execution_types::SplitProgress;
 use std::sync::Arc;
 pub struct WindowProbe {
@@ -28,8 +29,8 @@ pub struct WindowProbe {
 
 impl WindowProbe {
     pub fn granted(runtime: &CoordinatorDataRuntime) -> Option<Box<dyn WindowObserver>> {
-        let control = runtime.control_rpc.clone()?;
-        let limit = crate::rpc::transport::apply_response_limit(
+        let control = runtime.calls.control_rpc.clone()?;
+        let limit = novarocks_coordinator_rpc::transport::apply_response_limit(
             runtime.task_message_limits(),
             novarocks_coordinator_rpc::wire::apply_method(false),
         );

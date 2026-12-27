@@ -36,7 +36,8 @@ use std::sync::{Arc, RwLock};
 pub(crate) struct PropertyCpuContext {
     pub(super) current_database: String,
     pub(super) sql_semantics: SqlSemanticSettings,
-    pub(super) interpreter: Arc<crate::RequiredConstantInterpreter>,
+    pub(super) interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     pub(super) control: SqlCompileControl,
     pub(super) scope: StatementContext,
     pub(super) window: ResultWindowAlias,
@@ -72,17 +73,18 @@ impl DdlPropertyConstantPort for PropertyConstantPort<'_> {
         let input = self.context;
         let prepared = {
             let catalog = input.catalog.read().map_err(super::poisoned_state)?;
-            let evaluator = crate::query_execution::ddl_properties::DdlPropertyConstantEvaluator {
-                catalog: &SqlPlannerTableSnapshot::new(&*catalog),
-                current_database: &input.current_database,
-                functions: input.functions.clone(),
-                sql_semantics: &input.sql_semantics,
-                constant_policy: input.policy,
-                control: &input.control,
-                interpreter: &input.interpreter,
-                scope: &input.scope,
-                window: &input.window,
-            };
+            let evaluator =
+                novarocks_query::preparation::ddl_properties::DdlPropertyConstantEvaluator {
+                    catalog: &SqlPlannerTableSnapshot::new(&*catalog),
+                    current_database: &input.current_database,
+                    functions: input.functions.clone(),
+                    sql_semantics: &input.sql_semantics,
+                    constant_policy: input.policy,
+                    control: &input.control,
+                    interpreter: &input.interpreter,
+                    scope: &input.scope,
+                    window: &input.window,
+                };
             match self.parameters {
                 Some(parameters) => evaluator.prepare_input(
                     RequiredConstantInput::PreparedExpression {
@@ -98,6 +100,6 @@ impl DdlPropertyConstantPort for PropertyConstantPort<'_> {
         input
             .interpreter
             .evaluate(prepared, &input.scope, &input.window)
-            .map_err(crate::query_execution::ddl_properties::evaluation_error)
+            .map_err(novarocks_query::preparation::ddl_properties::evaluation_error)
     }
 }

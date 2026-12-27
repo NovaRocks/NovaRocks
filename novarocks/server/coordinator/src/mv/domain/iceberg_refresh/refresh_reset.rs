@@ -136,7 +136,7 @@ pub(super) async fn reset_to_current_view(
         .collect();
     let shape = prepare_mv_create_shape(target.clone(), analysis)?;
     let control =
-        crate::query_execution::planning::sql_compile_control_from_connector_request(context);
+        novarocks_query::preparation::planning::sql_compile_control_from_connector_request(context);
     let property = prepare_mv_create_properties(&shape, &control)?;
     let properties = planning
         .binding()

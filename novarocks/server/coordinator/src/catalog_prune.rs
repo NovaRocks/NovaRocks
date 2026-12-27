@@ -16,9 +16,9 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::rpc::transport::{CatalogPruneSendOutcome, prune_catalogs};
 use novarocks_catalog::CatalogApplicationService;
 use novarocks_coordination::WorkerTopologyService;
+use novarocks_coordinator_rpc::transport::{CatalogPruneSendOutcome, prune_catalogs};
 
 #[derive(Clone, Debug)]
 pub struct CatalogPruneConfig {

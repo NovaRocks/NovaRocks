@@ -684,7 +684,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         decoded_assertions, 1,
         "the real FE-authored package retains its declared assertion identity"
     );
-    crate::query_execution::artifact::TaskManifestBinding::assert_completed_router_placements_for_test(
+    novarocks_query::preparation::artifact::TaskManifestBinding::assert_completed_router_placements_for_test(
         encoded, router_fragment, expected_summary, &expected_writers,
     );
 }

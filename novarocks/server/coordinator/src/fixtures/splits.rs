@@ -23,16 +23,6 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use crate::fixtures::recipe::HoldGate;
-use crate::query_execution::split_assignment::source::OwnedSource;
-use crate::runtime_filter::{
-    feedback::{RuntimeFilterFeedbackState, TaskRuntimeFilterFeedback},
-    install_encoder::{
-        CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
-        CoordinatorRuntimeFilterFeedbackPublisherOwner,
-        CoordinatorRuntimeFilterFeedbackPublisherSlot, CoordinatorRuntimeFilterFeedbackScanBinding,
-        CoordinatorRuntimeFilterFeedbackWaitEligibility,
-    },
-};
 use novarocks_connector_api::connector::{
     self as spi, ConnectorReadWireEncoder, read_stack as read,
 };
@@ -40,6 +30,15 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_coordination::split::{MeasuredSplit, SplitUpdateSource};
 use novarocks_execution_types::{PlanNodeId, SplitOffer, TaskIdentity};
+use novarocks_query::filter::{
+    declaration::{
+        CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
+        CoordinatorRuntimeFilterFeedbackPublisherOwner,
+        CoordinatorRuntimeFilterFeedbackPublisherSlot, CoordinatorRuntimeFilterFeedbackScanBinding,
+    },
+    feedback::RuntimeFilterFeedbackState,
+};
+use novarocks_query::preparation::scan_source::OwnedSource;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 pub(crate) const MIB: u64 = 1 << 20;
@@ -460,9 +459,9 @@ pub(crate) fn admit_empty_filter(
     execution: QueryExecutionId,
     publisher: novarocks_cluster_types::WorkerProcessId,
 ) {
-    use novarocks_execution::runtime_filter::{
-        contribution::{MembershipValues, ValueDomainDelta},
-        feedback_domain::RuntimeFilterFeedbackDomain,
+    use novarocks_execution_types::{
+        feedback_domain::RuntimeFilterFeedbackDomain, filter_domain::MembershipValues,
+        filter_domain::ValueDomainDelta,
     };
     use novarocks_proto::filter;
     let payload = RuntimeFilterFeedbackDomain::Exact(ValueDomainDelta::new(
@@ -485,7 +484,7 @@ pub(crate) fn admit_empty_filter(
     };
     feedback
         .admit_task_feedback(
-            &TaskRuntimeFilterFeedback::parse(&envelope).unwrap(),
+            &novarocks_coordinator_rpc::reads::parse_feedback(&envelope).unwrap(),
             publisher,
         )
         .unwrap();
@@ -508,3 +507,5 @@ pub(crate) fn filtered_source(
         None,
     )
 }
+
+use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;

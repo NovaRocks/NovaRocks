@@ -124,7 +124,7 @@ pub struct BackendReducedLogicalSnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BackendReducedLogicalDomain {
-    Membership(contribution::ValueDomainDelta),
+    Membership(novarocks_execution_types::filter_domain::ValueDomainDelta),
     OrderedBound(contribution::OrderedTuple),
 }
 
@@ -132,7 +132,7 @@ impl BackendReducedLogicalSnapshot {
     pub const fn membership(
         channel_id: RuntimeFilterChannelId,
         logical_version: LogicalVersion,
-        domain: contribution::ValueDomainDelta,
+        domain: novarocks_execution_types::filter_domain::ValueDomainDelta,
     ) -> Self {
         Self {
             channel_id,

@@ -28,9 +28,9 @@ use crate::query::session_property_computation::{
     SessionPropertyMutation,
 };
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
-use crate::query_execution::planning::sql_cancellation_observation;
-use crate::query_execution::required_constant_eval::RequiredConstantInterpreter;
 use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::preparation::planning::sql_cancellation_observation;
+use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;
 use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,

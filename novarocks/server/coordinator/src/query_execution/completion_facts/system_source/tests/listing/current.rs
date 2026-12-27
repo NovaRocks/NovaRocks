@@ -172,7 +172,7 @@ async fn inventory_fixture(connector: &Arc<SourceFixture>) -> Fixture {
     .await;
     let original = fixture.source.take().unwrap();
     let (constants, functions) =
-        crate::query_execution::required_constant_eval::test_constant_functions(&[
+        novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
             &crate::fixtures::functions::Value,
         ]);
     let mut owners = original

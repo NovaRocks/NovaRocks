@@ -43,9 +43,9 @@ use novarocks_coordination::RuntimeSplitPlacement;
 #[cfg(test)]
 use super::internal_result_cpu::InternalResultCpu;
 use super::internal_result_cpu::{ConnectorCreatorCpuSource, ConnectorReadCpuJob};
-use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
 use crate::wake::StatusIntakeWake;
 use futures::task::AtomicWaker;
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::BTreeMap, sync::Arc};
 

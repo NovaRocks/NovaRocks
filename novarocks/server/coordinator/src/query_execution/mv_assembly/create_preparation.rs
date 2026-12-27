@@ -166,9 +166,10 @@ async fn prepare_create_inner(
         input.current_catalog.as_deref(),
         &input.current_database,
     )?;
-    let control = crate::query_execution::planning::sql_compile_control_from_connector_request(
-        &input.context,
-    );
+    let control =
+        novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+            &input.context,
+        );
     let captured = capture_catalog(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(canonical.clone())),

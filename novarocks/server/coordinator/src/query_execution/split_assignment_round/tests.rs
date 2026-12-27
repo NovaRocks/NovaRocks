@@ -32,7 +32,7 @@ use crate::fixtures::{
     recipe::HoldGate,
     splits::{CloseResult, PRIVATE_TEXT, ScriptedSource, SourceLog, Splits},
 };
-use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
 
 /// An opened source with the statement's own resources, or with none.
 fn round_source(

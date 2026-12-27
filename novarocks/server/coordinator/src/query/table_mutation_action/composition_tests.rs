@@ -329,7 +329,9 @@ impl Fixture {
         });
         use crate::fixtures::functions::Collection;
         let (interpreter, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[&Collection]);
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
+                &Collection,
+            ]);
         let context = PropertyCpuContext {
             current_database: "atomic".into(),
             sql_semantics: Default::default(),
@@ -439,7 +441,7 @@ impl Fixture {
         assert_eq!(pin.binding().incarnation(), self.key.incarnation);
         let command = self.command.as_ref().unwrap().clone();
         let (interpreter, functions) =
-            crate::query_execution::required_constant_eval::test_constant_functions(&[
+            novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &crate::fixtures::functions::Identity,
             ]);
         let input = TrinoTablePropertyCpuInput {

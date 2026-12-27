@@ -17,6 +17,8 @@
 
 //! Fixed CountOnly consumption and stable, activation-exact Profile receiving custody.
 
+use novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate;
+use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use std::sync::{Arc, Mutex};
 
 use novarocks_coordination::PlanSeal;
@@ -39,11 +41,7 @@ use super::attempt_handoff::{
     AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox,
 };
 use crate::{
-    query_execution::{
-        artifact::PreparedDistributedAttemptTemplate,
-        lifecycle_plan::AttemptCredentialStorage,
-        logical_execution::{ComputationDiagnostics, PreparedLogicalComputation},
-    },
+    query_execution::logical_execution::{ComputationDiagnostics, PreparedLogicalComputation},
     task_execution::profile_diagnostics::{ProfileDiagnosticObserver, ProfileDiagnosticSnapshot},
 };
 use novarocks_query::preparation::contract::ResolvedQueryOptions;

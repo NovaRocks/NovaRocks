@@ -577,8 +577,11 @@ impl RpcMembershipProducerStream {
         producer: &dyn execution::RuntimeFilterProducer,
     ) -> ExecutionResult<()> {
         use execution::contribution::{
-            ContributionCodecError, ContributionCodecExpectation, MembershipValues,
-            RuntimeFilterContribution, ValueDomainDelta, encode_contribution,
+            ContributionCodecExpectation, RuntimeFilterContribution, encode_contribution,
+        };
+        use novarocks_execution_types::{
+            filter_domain::ContributionCodecError, filter_domain::MembershipValues,
+            filter_domain::ValueDomainDelta,
         };
         let RuntimeFilterExecutionContract::Membership(schema) = self.binding.contract.contract()
         else {
@@ -885,8 +888,10 @@ mod tests {
     #[test]
     fn exact_build_presence_uses_actual_driver_eof_and_at_most_one_true() {
         use execution::contribution::{
-            ContributionCodecExpectation, MembershipValues, RuntimeFilterContribution,
-            ValueDomainDelta, decode_contribution,
+            ContributionCodecExpectation, RuntimeFilterContribution, decode_contribution,
+        };
+        use novarocks_execution_types::{
+            filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
         };
 
         let recording = Arc::new(RecordingProducer::default());
@@ -1150,8 +1155,8 @@ mod tests {
         assert_eq!(
             decoded,
             execution::contribution::RuntimeFilterContribution::membership(
-                execution::contribution::ValueDomainDelta::new(
-                    execution::contribution::MembershipValues::int32([2]),
+                novarocks_execution_types::filter_domain::ValueDomainDelta::new(
+                    novarocks_execution_types::filter_domain::MembershipValues::int32([2]),
                     true,
                 ),
             )

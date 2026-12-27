@@ -20,17 +20,17 @@
 //! table. Dropping a waiter never hands the worker an installation capability.
 
 use super::*;
-use crate::query_execution::artifact::ScheduleBoundDistributedQuery;
-use crate::query_execution::lifecycle_plan::QueryInitOptions;
-use crate::rpc::fragment_encoder::submission::encode_rpc_submission;
 use crate::runtime_filter::compiler::compile_scheduled_runtime_filter_deployment;
-use crate::runtime_filter::feedback::PreparedFeedback;
 use crate::task_execution::manifest_projection::ManifestAttemptInputs;
-use crate::task_execution::sources::SubmissionTaskPlans;
+
 use novarocks_connector_api::connector::CredentialLeaseDescriptor;
 use novarocks_connector_types::{CatalogProperties, OperationIdentity};
 use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
-use novarocks_coordinator_rpc::query_options::encode_query_options;
+use novarocks_query::filter::feedback::PreparedFeedback;
+use novarocks_query::preparation::artifact::ScheduleBoundDistributedQuery;
+use novarocks_query::preparation::artifact::submission::bind_task_placements;
+use novarocks_query::preparation::lifecycle_plan::QueryInitOptions;
+
 use novarocks_execution_types::{OperationKind, OperationWaitCaps};
 use novarocks_query::cancellation::QueryCancellationView;
 use novarocks_query::cpu::ExecutorRunError;
@@ -44,7 +44,9 @@ pub(super) struct ActivationWork {
     pub(super) identity: OperationIdentity,
     pub(super) descriptors: Vec<CredentialLeaseDescriptor>,
     pub(super) writer: Option<CatalogProperties>,
-    pub(super) transport: TransportBudget,
+    pub(super) limits: novarocks_attempt::config::FrozenTransportLimits,
+    pub(super) creation: &'static novarocks_coordination::creation::CreationServices,
+    pub(super) price_header: novarocks_coordination::header::HeaderPricing,
     pub(super) wait_caps: OperationWaitCaps,
     pub(super) query_deadline: Option<Instant>,
     pub(super) statement_detail_nodes: Option<Arc<StatementDetailNodes>>,
@@ -53,7 +55,8 @@ pub(super) struct ActivationWork {
 }
 
 pub(super) struct ComputedActivation {
-    pub(super) task_prepared: TaskExecutionPreparedQuery,
+    pub(super) task_prepared:
+        TaskExecutionPreparedQuery<novarocks_proto::novarocks::RuntimeFilterContribution>,
     pub(super) inputs: ManifestAttemptInputs,
     pub(super) prices: novarocks_coordination::graph::CreationPrices,
     pub(super) creation_header_preparation: CreationHeaderMaterialPreparation,
@@ -179,8 +182,9 @@ impl ActivationWork {
         let options = match (catalog_mode, self.writer.as_ref()) {
             (novarocks_execution_types::CatalogManagementMode::Static, _) => options,
             (_, Some(writer)) => {
-                let catalogs = crate::query_execution::artifact::merge_write_session_catalog(
+                let catalogs = novarocks_query::preparation::artifact::merge_write_session_catalog(
                     options.catalog_set(),
+                    novarocks_coordinator_rpc::creation_header::project_catalogs,
                     writer,
                 )
                 .map_err(projection_failure)?;
@@ -189,9 +193,13 @@ impl ActivationWork {
             (_, None) => options,
         };
         let task_prepared = ready
-            .prepare_task_execution(options, Some(catalog_mode))
+            .prepare_task_execution(
+                options,
+                Some(catalog_mode),
+                novarocks_coordinator_rpc::creation_header::project_catalogs,
+            )
             .map_err(projection_failure)?;
-        let submission = encode_rpc_submission(
+        let submission = bind_task_placements(
             &task_prepared
                 .submission_view()
                 .map_err(projection_failure)?,
@@ -223,7 +231,7 @@ impl ActivationWork {
             };
             runtime_filters.push((backend.process_id(), contribution));
         }
-        let query_options = encode_query_options(task_prepared.init_options().submission_options());
+        let query_options = task_prepared.init_options().submission_options();
         let creation_header = AttemptCreationHeaderFacts::freeze_managed(
             catalog_mode,
             manifest.node_execution_catalogs(),
@@ -236,20 +244,21 @@ impl ActivationWork {
         .map_err(|error| projection_message(error.to_string()))?
         .with_query_deadline(self.query_deadline);
 
-        let mut plans = SubmissionTaskPlans::index_manifest(submissions, manifest)
+        let mut plans = manifest
+            .index_submissions(submissions)
             .map_err(|error| projection_message(error.to_string()))?;
         #[cfg(all(test, novarocks_dev_controls))]
         if let Some(probe) = &self.probe {
             probe.graph();
         }
-        let mut inputs = ManifestAttemptInputs::freeze(manifest, &mut plans, self.transport)
-            .map_err(|error| projection_message(error.to_string()))?;
+        let mut inputs =
+            ManifestAttemptInputs::freeze(manifest, &mut plans, self.limits, self.creation)
+                .map_err(|error| projection_message(error.to_string()))?;
         inputs.statement_detail = self.statement_detail_nodes.and_then(|plan_nodes| {
             crate::task_execution::statement_plan::statement_detail_plan(&inputs.graph, &plan_nodes)
         });
-        let mut creation_header_preparation = CreationHeaderMaterialPreparation::new(
-            novarocks_coordinator_rpc::pricing::price_header,
-        );
+        let mut creation_header_preparation =
+            CreationHeaderMaterialPreparation::new(self.price_header);
         creation_header_preparation
             .freeze(
                 &creation_header,

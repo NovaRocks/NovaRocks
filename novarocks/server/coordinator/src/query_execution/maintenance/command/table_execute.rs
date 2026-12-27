@@ -166,7 +166,7 @@ impl MaintenanceCommandExecutor {
     ) -> Result<BoundMaintenanceProcedure, CommandError> {
         let descriptor = planning.binding().descriptor();
         let control =
-            crate::query_execution::planning::sql_compile_control_from_execution(execution);
+            novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
         let bound = bind_trino_materialized_view_execute(
             source,
             statement,
@@ -230,7 +230,7 @@ impl MaintenanceCommandExecutor {
             ));
         }
         let control =
-            crate::query_execution::planning::sql_compile_control_from_execution(execution);
+            novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
         let bound = bind_trino_table_execute(
             source,
             statement,

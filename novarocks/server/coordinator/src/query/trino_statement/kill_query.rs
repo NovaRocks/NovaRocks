@@ -36,7 +36,7 @@ impl CoordinatorQuerySession {
             self.service.required_constant_interpreter.clone(),
             SqlCompileControl::new(
                 input.deadline,
-                crate::query_execution::planning::sql_cancellation_observation(
+                novarocks_query::preparation::planning::sql_cancellation_observation(
                     input.cancellation.clone(),
                 ),
             ),

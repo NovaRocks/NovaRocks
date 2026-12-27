@@ -8,13 +8,9 @@ use super::{
     product_command_error, property_action_tail::PropertyActionTail,
     property_cpu_context::PropertyCpuContext, routed_execution_service_error,
 };
-use crate::{
-    RequiredConstantInterpreter,
-    mv::{
-        command::{MvCommandExecutor, TrinoMvPropertyPreparation},
-        domain::application::{MvAlterStatement, MvCreateStatement},
-    },
-    query_execution::planning::sql_cancellation_observation,
+use crate::mv::{
+    command::{MvCommandExecutor, TrinoMvPropertyPreparation},
+    domain::application::{MvAlterStatement, MvCreateStatement},
 };
 use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_query::{
@@ -268,3 +264,7 @@ impl CoordinatorQuerySession {
             .await
     }
 }
+
+use novarocks_query::preparation::{
+    planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
+};

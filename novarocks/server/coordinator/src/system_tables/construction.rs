@@ -408,7 +408,7 @@ impl SystemTableCpuStaging {
                 array_layout::<MaterializedSystemTableBatch>(old_capacity)?.size(),
             );
         }
-        let batch = crate::query_execution::required_constant_eval::with_root_value_creation(
+        let batch = novarocks_query::preparation::required_constant_eval::with_root_value_creation(
             &self.root,
             &self.window,
             &self.control,
@@ -467,7 +467,7 @@ impl SystemTableCpuStaging {
     }
     pub(crate) fn finish(mut self) -> Result<SystemTableSnapshot, SystemTableError> {
         self.flush()?;
-        crate::query_execution::required_constant_eval::with_root_value_creation(
+        novarocks_query::preparation::required_constant_eval::with_root_value_creation(
             &self.root,
             &self.window,
             &self.control,

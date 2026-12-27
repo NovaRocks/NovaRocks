@@ -99,7 +99,7 @@ fn make_work<T: Send + 'static>(header: Arc<Header<T>>) -> impl FnOnce() + Send 
 pub(crate) struct ConnectorOperationJob<T: Send + 'static> {
     header: Option<Arc<Header<T>>>,
     executor: ElasticExecutor,
-    direct_source: Option<DispatchSource>,
+    direct_source: Option<ConnectorBlockingIoBacking>,
     prepared: Option<ElasticPreparedJob>,
     receipt: Option<ExecutorJobReceipt<()>>,
     published: bool,
@@ -108,17 +108,6 @@ pub(crate) struct ConnectorOperationJob<T: Send + 'static> {
     withdrawn: bool,
     failure: Option<ConnectorBlockingIoError>,
     secondary: Option<ConnectorBlockingIoError>,
-}
-
-struct DispatchSource {
-    backing: ConnectorBlockingIoBacking,
-}
-
-impl DispatchSource {
-    fn check(&self) -> Result<(), StatementError> {
-        let parent = &self.backing.0;
-        parent.statement.check()
-    }
 }
 
 impl<T: Send + 'static> ConnectorOperationJob<T> {
@@ -142,9 +131,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
         if input.is_none() || destination.is_some() {
             return Err(StatementError::Conflict);
         }
-        let source = DispatchSource {
-            backing: responsibility.retain_backing(),
-        };
+        let source = responsibility.retain_backing();
         source.check()?;
         let mut job = Self::new(
             executor.submitter().clone(),
@@ -197,7 +184,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                     .header()
                     .pins
                     .iter()
-                    .map(|pin| ConnectorBlockingIoBacking(Arc::clone(&pin.0)))
+                    .map(|pin| pin.retain_backing())
                     .collect(),
             }),
         }
