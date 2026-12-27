@@ -405,7 +405,7 @@ mod lane_tests {
             9,
             vec![
                 endpoint("source", Box::new(ValuesSourceFactory::new(chunk, 21))),
-                endpoint("sink", Box::new(NoopSinkOperatorFactory::new())),
+                endpoint("sink", Box::<NoopSinkOperatorFactory>::default()),
             ],
             4,
         );

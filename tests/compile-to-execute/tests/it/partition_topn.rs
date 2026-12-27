@@ -209,13 +209,14 @@ fn unordered_row_number_binds_hash_slots_original_call_and_only_a_safe_upper_bou
         )
         .unwrap();
         let catalogue = installed_builtin_owner_catalogue();
-        let programs = programs_with_catalogue(&source, &catalogue);
+        let programs = crate::programs::programs_at_dop(&source, &catalogue, 4);
         let mut found = 0;
         for program in programs.values() {
             let nodes = program.graph().nodes();
             for node in nodes {
                 if let ProgramNodeKind::RowNumber { input, spec } = node.kind() {
                     found += 1;
+                    assert_eq!(program.graph().profile().pipeline_dop().get(), 4);
                     assert_eq!(spec.limit.map(|k| k.get()), bound);
                     assert_eq!(spec.partition_exprs.len(), 1);
                     assert_eq!(spec.function.return_type, DataType::Int64);

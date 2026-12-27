@@ -357,6 +357,7 @@ fn ledger(session: &mut SqlSession) -> Result<()> {
 }
 
 struct Case {
+    sort: &'static str,
     sql: String,
     expected: Vec<Value>,
     exchanges: usize,
@@ -381,6 +382,7 @@ fn queries() -> Vec<Case> {
             let mut tags = [left, right];
             tags.sort();
             cases.push(Case {
+                sort: "Full",
                 sql: format!(
                     "SELECT tag, count(*) OVER w, rank() OVER w FROM {SAMPLES}
                      WHERE tag IN ('{left}','{right}') WINDOW w AS (PARTITION BY {key})
@@ -396,6 +398,7 @@ fn queries() -> Vec<Case> {
         }
     }
     cases.push(Case {
+        sort: "Full",
         sql: format!(
             "SELECT tag, count(*) OVER w, rank() OVER w FROM {CHAR_INPUT}
              WINDOW w AS (PARTITION BY k) ORDER BY tag"
@@ -436,6 +439,7 @@ fn queries() -> Vec<Case> {
             })
             .collect();
         cases.push(Case {
+            sort: "Full",
             sql,
             expected,
             exchanges: if compatible { 1 } else { 2 },
@@ -443,25 +447,66 @@ fn queries() -> Vec<Case> {
         });
     }
     // Final TopN establishes a single, ordered producer without an H.
-    cases.push(Case{
+    cases.push(Case {
+        sort:"Full",
         sql:format!("SELECT id,sum(v) OVER (PARTITION BY tenant,account_id),sum(v) OVER (PARTITION BY tenant,merchant_id)
                      FROM (SELECT * FROM {LEDGER} ORDER BY id LIMIT 100) s ORDER BY id"),
-        expected:(0..100).map(|id|json!([id,([3,3,12,12][id%4]),([5,10,5,10][id%4])])).collect(),
+        expected:(0..100).map(|id| {
+            let account=[3,3,12,12][id%4];
+            let merchant=[5,10,5,10][id%4];
+            json!([id,account,merchant])
+        }).collect(),
         exchanges:0,distributed:false,
     });
-    cases.push(Case{
+    cases.push(Case {
+        sort:"None",
         sql:format!("SELECT tenant,n FROM (SELECT tenant,row_number() OVER (PARTITION BY tenant) AS n FROM {LEDGER}) s WHERE n <= 2 ORDER BY tenant,n"),
         expected:(0..TENANTS).flat_map(|t|[json!([t,1]),json!([t,2])]).collect(),exchanges:1,distributed:true,
     });
-    cases.push(Case{
-        sql:format!("SELECT tenant,id,r FROM (SELECT tenant,id,rank() OVER (PARTITION BY tenant ORDER BY v DESC) AS r FROM {LEDGER}) s WHERE r <= 2 ORDER BY tenant,r"),
-        expected:(0..TENANTS).flat_map(|t|[json!([t,4*t+3,1]),json!([t,4*t+2,2])]).collect(),exchanges:1,distributed:true,
+    // Even tenants have 100,95,95,90. Odd tenants have 100,100,95,90.
+    for function in ["rank", "dense_rank", "row_number"] {
+        let suffix = if function == "row_number" { ",id" } else { "" };
+        let mut expected = Vec::new();
+        for tenant in 0..TENANTS {
+            let tied_first = tenant % 2 == 1;
+            let ranks: &[i64] = match function {
+                "row_number" => &[1, 2],
+                "rank" if tied_first => &[1, 1],
+                _ if tied_first => &[1, 1, 2],
+                _ => &[1, 2, 2],
+            };
+            for (offset, rank) in ranks.iter().enumerate() {
+                expected.push(json!([tenant, 4 * tenant + offset as i64, rank]));
+            }
+        }
+        cases.push(Case {
+            sort:"PartitionTopN",
+            sql:format!("SELECT tenant,id,r FROM
+                (SELECT tenant,id,{function}() OVER (PARTITION BY tenant ORDER BY score DESC{suffix}) AS r FROM
+                 (SELECT tenant,id,CASE WHEN v=1 OR (v=2 AND tenant%2=1) THEN 100 WHEN v=8 THEN 90 ELSE 95 END AS score
+                  FROM {LEDGER}) scores) s WHERE r<=2 ORDER BY tenant,id"),
+            expected,exchanges:1,distributed:true,
+        });
+    }
+    cases.push(Case {
+        sort: "Full",
+        sql: format!(
+            "SELECT tenant,v,sum(CASE v WHEN 1 THEN 7 WHEN 2 THEN -2 ELSE 4 END)
+                      OVER (PARTITION BY tenant ORDER BY v ROWS UNBOUNDED PRECEDING)
+                      FROM {LEDGER} WHERE v<=4 ORDER BY tenant,v"
+        ),
+        expected: (0..TENANTS)
+            .flat_map(|t| [json!([t, 1, 7]), json!([t, 2, 5]), json!([t, 4, 9])])
+            .collect(),
+        exchanges: 1,
+        distributed: true,
     });
-    for (direction, prev) in [
-        ("ASC", [None, Some(1), None, Some(4)]),
-        ("DESC", [Some(2), None, Some(8), None]),
+    for (direction, sort, prev) in [
+        ("ASC", "Direct", [None, Some(1), None, Some(4)]),
+        ("DESC", "Incremental", [Some(2), None, Some(8), None]),
     ] {
-        cases.push(Case{
+        cases.push(Case {
+            sort,
             sql:format!("SELECT id,lag(v) OVER (PARTITION BY tenant,account_id ORDER BY id {direction})
                 FROM (SELECT * FROM {LEDGER} ORDER BY tenant,account_id,id LIMIT 100) s ORDER BY id"),
             expected:(0..100).map(|id|json!([id,prev[id%4]])).collect(),exchanges:0,distributed:false,
@@ -562,19 +607,7 @@ impl OrderedWindow {
             !plan.contains("lane-input ["),
             "plain plan contains runtime samples"
         );
-        let mode = if case.sql.contains("lag(v)") {
-            if case.sql.contains("id ASC") {
-                "Direct"
-            } else {
-                "Incremental"
-            }
-        } else if case.sql.contains("row_number()") {
-            "None"
-        } else if case.sql.contains("rank() OVER (PARTITION BY tenant") {
-            "PartitionTopN"
-        } else {
-            "Full"
-        };
+        let mode = case.sort;
         ensure!(
             plan.contains(&format!("sort={mode}")),
             "expected {mode}: {plan}"
@@ -755,6 +788,9 @@ fn verify_lanes(
     fs::write(root.join("lanes.json"), serde_json::to_vec(&details)?)?;
     let mut samples = BTreeMap::<_, Vec<u64>>::new();
     let mut tasks = BTreeMap::<_, BTreeMap<u64, u64>>::new();
+    let mut ranked = (0, 0);
+    let mut numbered = (0, 0);
+    let mut window_rows = 0;
     for r in &details {
         let label = r["operator"]
             .as_str()
@@ -762,6 +798,17 @@ fn verify_lanes(
             .replace("%3D", "=")
             .replace("%20", " ")
             .replace("%25", "%");
+        if label.starts_with("COMPILED_TOP_N") && case.sort == "PartitionTopN" {
+            ranked.0 += num(r, "input_rows")?;
+            ranked.1 += num(r, "output_rows")?;
+        }
+        if label == "ROW_NUMBER" {
+            numbered.0 += num(r, "input_rows")?;
+            numbered.1 += num(r, "output_rows")?;
+        }
+        if label.starts_with("COMPILED_ANALYTIC") {
+            window_rows += num(r, "input_rows")?;
+        }
         if !(label.starts_with("COMPILED_ANALYTIC") || label == "ROW_NUMBER") {
             continue;
         }
@@ -787,6 +834,18 @@ fn verify_lanes(
         !samples.is_empty(),
         "missing original operator measurements"
     );
+    let counts = ((4 * TENANTS) as u64, case.expected.len() as u64);
+    if case.sort == "PartitionTopN" {
+        ensure!(
+            ranked == counts && window_rows == ranked.1,
+            "unexpected ranking reduction {ranked:?}, window input {window_rows}"
+        );
+    } else if case.sort == "None" {
+        ensure!(
+            numbered == counts,
+            "unexpected numbering reduction {numbered:?}"
+        );
+    }
     let mut spread = false;
     for lanes in tasks.values() {
         ensure!(lanes.len() as u64 == dop, "incomplete lane population");

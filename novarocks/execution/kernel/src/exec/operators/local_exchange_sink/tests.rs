@@ -1024,3 +1024,65 @@ fn hot_destination_blocks_producers_without_stalling_ready_siblings() {
         assert!(matches!(source_step(source, &rt).next, NextStep::Finished));
     }
 }
+
+#[test]
+fn last_producer_exit_wakes_all_destinations_and_preserves_the_original_stop() {
+    use crate::runtime::task::ExecutionFailure;
+    use novarocks_functions::KernelFailure;
+    for (reason, failure) in [
+        (ExitReason::Failed, KernelFailure::ResourceExhausted),
+        (ExitReason::Canceled, KernelFailure::Cancelled),
+    ] {
+        let rt = RuntimeState::default();
+        let exchange = LocalExchange::with_watermark(
+            4,
+            2,
+            LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
+                SlotId::new(1),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
+            )]),
+            1 << 20,
+        );
+        let sinks = LocalExchangeSinkOperatorFactory::new(-1, exchange.clone());
+        let mut first = sinks.create(2, 0);
+        let mut last = sinks.create(2, 1);
+        install_actual_creator(first.as_mut(), &rt);
+        install_actual_creator(last.as_mut(), &rt);
+        push(&mut first, &rt, &[9, 9]);
+        finish_sink(&mut first, &rt);
+        assert_eq!(exchange.stats_snapshot().remaining_producers, 1);
+        push(&mut last, &rt, &[9, 9, 9]);
+        let routes = exchange.stats_snapshot().partitions;
+        assert_eq!(routes.iter().filter(|p| p.pushed_rows > 0).count(), 1);
+        assert_eq!(routes.iter().map(|p| p.pushed_rows).sum::<u64>(), 5);
+        let original = ExecutionFailure::from(failure);
+        let mut listeners = Vec::new();
+        for lane in 0..4 {
+            let control = rt.error_state();
+            let expected = original.clone();
+            let reader = exchange.source_observable(lane);
+            let registration = reader.subscribe(Arc::new(move || {
+                assert!(control.error().unwrap().same_occurrence(&expected));
+            }));
+            listeners.push((reader.generation(), reader, registration));
+        }
+        // Driver failure is reported before the sink releases its producer.
+        // Empty queues must observe the stop as well as the populated one.
+        rt.error_state().set_error(original.clone());
+        exit_now(last.as_mut(), reason).unwrap();
+        assert_eq!(exchange.stats_snapshot().remaining_producers, 0);
+        for (lane, (generation, reader, _subscription)) in listeners.into_iter().enumerate() {
+            assert!(reader.generation() > generation);
+            exchange.close_consumer(lane);
+            assert!(exchange.is_done(lane));
+        }
+        assert!(rt.error().unwrap().same_occurrence(&original));
+        assert!(
+            exchange
+                .stats_snapshot()
+                .partitions
+                .iter()
+                .all(|p| p.buffered_chunks == 0)
+        );
+    }
+}
