@@ -40,8 +40,8 @@ use crate::{
 use novarocks_coordination_types::{AttemptActionId, MonotonicClock, MonotonicInstant};
 use novarocks_coordinator_rpc::apply::ReadyApply;
 use novarocks_execution_types::MaxWait;
+use novarocks_query::statement_error::StatementError;
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_workload_control::WorkError;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -68,7 +68,7 @@ struct ReadyAction {
 }
 
 pub(super) enum PreparationFailure {
-    WorkloadAdmission(WorkError),
+    WorkloadAdmission(StatementError),
     Channel(ChannelAcquisitionError),
 }
 
@@ -240,7 +240,7 @@ impl SendJob {
                 observer.split_request(intent, bytes);
             }
         }
-        if let Err(dispatch) = send_operations_in(
+        match send_operations_in(
             #[cfg(any(test, novarocks_dev_controls))]
             &env.client,
             request.request,
@@ -251,7 +251,13 @@ impl SendJob {
         )
         .await
         {
-            receipts.uniform(dispatch);
+            Ok(()) => {}
+            // The selected connection was lost before submission, as it can be
+            // while waiting for readiness. Settle only this send.
+            Err(OperationDispatchResult::DefinitelyUnsent) => {
+                reports.result(SendOutcome::Withdrawn { unlaunched: false });
+            }
+            Err(dispatch) => receipts.uniform(dispatch),
         }
     }
 
@@ -317,12 +323,11 @@ pub(super) fn preparation_failed(
         PreparationFailure::WorkloadAdmission(error)
             if matches!(
                 error,
-                WorkError::Cancelled(_)
-                    | WorkError::Closed
-                    | WorkError::NotReady
-                    | WorkError::Released
-                    | WorkError::Capacity(_)
-                    | WorkError::CapacityWaitTimeout
+                StatementError::Cancelled(_)
+                    | StatementError::Closed
+                    | StatementError::NotReady
+                    | StatementError::Released
+                    | StatementError::Capacity(_)
             ) =>
         {
             Some(error)

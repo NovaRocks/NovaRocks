@@ -52,6 +52,8 @@ use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
     QueryExecutionError, StatisticsCommandConsumer,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationView};
 use novarocks_query::cpu::{DispatchExecutor, ElasticPublishRefusal};
 use novarocks_query::protocol_delivery::{
@@ -64,10 +66,9 @@ use novarocks_query::session::{
     StatementOutputShape, StatementSessionRequest,
 };
 use novarocks_query::session_control::{
-    ClientQueryTiming, GovernedQueryStatementBeginError, GovernedQueryStatementOwner,
-    GovernedStatementAction, QueryControlService, QuerySessionLease, SessionIdentity, SessionToken,
-    StatementActionReady, StatementActionValue, StatementCommandCompletion,
-    StatementCompletionProjection, StatementToken,
+    ClientQueryTiming, GovernedQueryStatementOwner, GovernedStatementAction, QueryControlService,
+    QuerySessionLease, SessionIdentity, SessionToken, StatementActionReady, StatementActionValue,
+    StatementCommandCompletion, StatementCompletionProjection, StatementToken,
 };
 use novarocks_query::session_effects::SessionEffects;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
@@ -82,14 +83,12 @@ use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
 use novarocks_query::statement_workers::StatementWorkers;
+use novarocks_query_admission::{ResourceGroup, StatementScheduling};
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
 use novarocks_user_error::UserError;
-#[cfg(test)]
-use novarocks_workload_control::WorkRequest;
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, RootAdmissionHandle};
-use novarocks_workload_control::{WorkError, WorkOwner};
 
 pub(crate) mod analyze_property_computation;
 mod catalog_action;
@@ -105,6 +104,7 @@ pub(crate) mod insert_action;
 mod maintenance_action;
 pub(crate) mod mutation_action;
 pub(crate) mod mv_action;
+mod mv_maintenance_action;
 pub(crate) mod mv_property_action;
 pub(crate) mod mv_read_action;
 mod property_action_tail;
@@ -846,14 +846,14 @@ fn selected_execution_or_worker_fallback(
 async fn execute_synchronous_stage<T, F>(
     executor: DispatchExecutor,
     cancellation: QueryCancellationView,
-    execution_owner: WorkOwner,
+    execution_owner: StatementContext,
     result_window: Option<ResultWindowAlias>,
     control_timing: Option<ClientQueryTiming>,
     call: F,
 ) -> Result<
     (
         Result<T, RoutedExecutionError>,
-        WorkOwner,
+        StatementContext,
         Option<ResultWindowAlias>,
     ),
     QueryServiceError,
@@ -939,7 +939,7 @@ where
             }
             let input = input.lock().unwrap().take();
             if let Some((owner, _window)) = input {
-                owner.complete_after_terminal_cancel_settled();
+                drop(owner);
             }
             error
         })
@@ -949,7 +949,10 @@ type TypedCommandWorker = Pin<
     Box<
         dyn Future<
                 Output = Result<
-                    (Result<StatementResult, RoutedExecutionError>, WorkOwner),
+                    (
+                        Result<StatementResult, RoutedExecutionError>,
+                        StatementContext,
+                    ),
                     QueryServiceError,
                 >,
             > + Send,
@@ -963,12 +966,18 @@ type TypedCommandWorker = Pin<
 async fn execute_prepared_dml_statement<P, Prepare, Execute>(
     executor: DispatchExecutor,
     cancellation: QueryCancellationView,
-    execution_owner: WorkOwner,
+    execution_owner: StatementContext,
     result_window: Option<ResultWindowAlias>,
     control_timing: Option<ClientQueryTiming>,
     prepare: Prepare,
     execute: Execute,
-) -> Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), QueryServiceError>
+) -> Result<
+    (
+        Result<StatementResult, RoutedExecutionError>,
+        StatementContext,
+    ),
+    QueryServiceError,
+>
 where
     P: Send + 'static,
     Prepare: FnOnce() -> Result<P, RoutedExecutionError> + Send + 'static,
@@ -1003,11 +1012,15 @@ async fn execute_product_statement(
     command: ProductSqlCommand,
     request_context: RequestContext,
     command_context: CommandContext,
-    execution_owner: WorkOwner,
+    execution_owner: StatementContext,
     control_timing: Option<ClientQueryTiming>,
-) -> Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), QueryServiceError> {
-    let execution_owner =
-        command_task::CommandRoot::new(execution_owner, request_context.execution().cancellation());
+) -> Result<
+    (
+        Result<StatementResult, RoutedExecutionError>,
+        StatementContext,
+    ),
+    QueryServiceError,
+> {
     if let Some(timing) = control_timing
         && command_context.scope().check().is_ok()
     {
@@ -1017,7 +1030,7 @@ async fn execute_product_statement(
         .execute(command, request_context, command_context)
         .await
         .map_err(product_command_error);
-    Ok((result, execution_owner.returned()))
+    Ok((result, execution_owner))
 }
 
 pub(crate) fn product_command_service_error(error: CommandError) -> QueryServiceError {
@@ -1103,7 +1116,7 @@ pub struct CoordinatorQueryService {
     maintenance_command: MaintenanceCommandExecutor,
     query_control: QueryControlService,
     logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
-    workload_root_admission: RootAdmissionHandle,
+    statement_service: StatementService,
     role: ClusterRole,
     topology: WorkerTopologyService,
     dml: Arc<DmlService>,
@@ -1159,7 +1172,7 @@ impl CoordinatorQueryService {
         mv_command_executor: MvCommandExecutor,
         query_control: QueryControlService,
         logical_execution_launcher: Arc<dyn LogicalExecutionLauncher>,
-        workload_root_admission: RootAdmissionHandle,
+        statement_service: StatementService,
         role: ClusterRole,
         topology: WorkerTopologyService,
         dml: Arc<DmlService>,
@@ -1196,7 +1209,7 @@ impl CoordinatorQueryService {
             maintenance_command,
             query_control,
             logical_execution_launcher,
-            workload_root_admission,
+            statement_service,
             role,
             topology,
             dml,
@@ -1216,13 +1229,13 @@ impl CoordinatorQueryService {
     // Design: ADR-0203 (docs/adr/ADR-0203-client-result-presentation-and-trino-paged-delivery.md)
     pub(crate) fn open_coordinator_statement_session(
         &self,
-        request: StatementSessionRequest,
+        mut request: StatementSessionRequest,
     ) -> Result<Arc<CoordinatorQuerySession>, StatementSessionError> {
         let admission = request.admission();
         let access = request.access();
         let execution_authorization = request.execution_authorization();
+        let selection_inputs = Arc::new(request.take_selection_inputs());
         let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
-        let principal = Arc::clone(statement.user());
         let prepared_statements = value.prepared_statements().clone();
         let state = SessionSqlState::from_session_value(
             value,
@@ -1230,7 +1243,7 @@ impl CoordinatorQueryService {
             self.session_catalog_resolver.as_ref(),
         )?
         .with_client_identity(statement.effective.clone());
-        let identity = SessionIdentity::client_statement(query_id.clone(), statement);
+        let identity = SessionIdentity::client_statement(query_id.clone(), statement.clone());
         let lease = self
             .serving_admission
             .register_session(|| match claim {
@@ -1252,7 +1265,10 @@ impl CoordinatorQueryService {
             state: Arc::new(Mutex::new(state)),
             prepared_statements: Mutex::new(prepared_statements),
 
-            principal,
+            identity: statement,
+            selection_inputs,
+            #[cfg(test)]
+            selected_queries: Mutex::default(),
             admission: Mutex::new(admission),
             output_shape: Mutex::new(None),
         }))
@@ -1300,10 +1316,23 @@ pub(crate) struct CoordinatorQuerySession {
     state: Arc<Mutex<SessionSqlState>>,
     prepared_statements: Mutex<PreparedStatementSnapshot>,
 
-    /// The original effective user, independent of connection or SQL arguments.
-    principal: Arc<str>,
+    identity: Arc<novarocks_query::identity::StatementIdentity>,
+    selection_inputs: Arc<novarocks_query::session::StatementSelectionInputs>,
+    #[cfg(test)]
+    selected_queries: Mutex<Vec<(String, Option<novarocks_resource_group_types::QueryType>)>>,
     admission: Mutex<novarocks_query::session::StatementAdmissionPublisher>,
     output_shape: Mutex<Option<novarocks_query::session::StatementOutputShape>>,
+}
+
+fn statement_scheduling(
+    group: ResourceGroup,
+    state: &SessionSqlState,
+) -> Result<StatementScheduling, QueryServiceError> {
+    let priority = state
+        .property_inputs()
+        .query_priority()
+        .map_err(novarocks_query::sql::session::session_property_error)?;
+    Ok(StatementScheduling { group, priority })
 }
 
 /// Keep the original SQL prefix for exact error locations.
@@ -1318,20 +1347,6 @@ impl CoordinatorQuerySession {
             Arc::clone(&self.service.logical_execution_launcher),
             id.clone(),
         )
-    }
-
-    fn governed_statement_begin_error(
-        &self,
-        error: GovernedQueryStatementBeginError,
-    ) -> QueryServiceError {
-        if matches!(
-            error,
-            GovernedQueryStatementBeginError::Admission(WorkError::Closed)
-        ) && let Some(admission) = self.service.serving_admission.admission_error()
-        {
-            return query_service_admission_error(admission);
-        }
-        governed_statement_begin_error(error)
     }
 
     fn token(&self) -> Result<SessionToken, QueryServiceError> {
@@ -1367,6 +1382,7 @@ impl CoordinatorQuerySession {
         &self,
         source: Arc<str>,
         action: TrinoSessionAction,
+        group: ResourceGroup,
         parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<QuerySessionStatement, QueryServiceError> {
@@ -1374,7 +1390,7 @@ impl CoordinatorQuerySession {
         let shape = StatementOutputShape::Empty;
         self.publish_admission(StatementAdmission { kind, shape })?;
 
-        let (governed, deadline) = self.begin_session_action(&source).await?;
+        let (governed, deadline) = self.begin_session_action(&source, group).await?;
         let output = match work {
             TrinoSessionWork::Use {
                 catalog,
@@ -1456,24 +1472,29 @@ impl CoordinatorQuerySession {
     async fn begin_session_action(
         &self,
         source: &Arc<str>,
+        group: ResourceGroup,
     ) -> Result<(GovernedQueryStatementOwner, Option<Instant>), QueryServiceError> {
-        let (deadline, timeout_ms) = {
+        let ((deadline, timeout_ms), scheduling) = {
             let state = self.state.lock().map_err(poisoned_state)?;
-            governed_query_deadline(&state)?
+            (
+                governed_query_deadline(&state)?,
+                statement_scheduling(group, &state)?,
+            )
         };
         let governed = self
             .service
             .query_control
             .begin_queued_governed_query_statement_with_result(
                 self.token()?,
-                &self.service.workload_root_admission,
+                &self.service.statement_service,
                 deadline.map(tokio::time::Instant::from_std),
                 timeout_ms,
                 Some(Arc::clone(source)),
                 ResultWindowClass::Local,
+                scheduling,
             )
             .await
-            .map_err(|error| self.governed_statement_begin_error(error))?;
+            .map_err(governed_statement_begin_error)?;
         Ok((governed, deadline))
     }
 
@@ -1549,7 +1570,7 @@ impl CoordinatorQuerySession {
             Err(error) => return Ok(self.governed_typed_error(error, statement)),
         };
         if statement.decision().is_frozen() {
-            execution_owner.complete_after_terminal_cancel_settled();
+            drop(execution_owner);
             drop(result);
             return Err(statement.decision().terminal_error());
         }
@@ -1630,8 +1651,7 @@ impl QuerySession for CoordinatorQuerySession {
         &self,
         statement: &str,
     ) -> Result<novarocks_query::session::QuerySessionStatement, QueryServiceError> {
-        self.execute_trino_one_statement(Arc::from(statement_execution_source(statement)))
-            .await
+        self.execute_trino_one_statement(statement).await
     }
 
     fn cancel_current(&self, reason: QueryCancellationReason) {
@@ -1982,7 +2002,6 @@ mod tests {
 
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_query::cancellation::QueryCancellationSource;
-    use novarocks_workload_control::ResourceConfig;
 
     #[test]
     fn coordinator_projects_query_application_session_settings_to_options() {
@@ -2397,32 +2416,19 @@ mod tests {
     }
 
     fn test_governed_cancellation() -> (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::RootWork,
+        novarocks_query::cancellation::deadlines::StatementService,
+        novarocks_query::test_support::AdmittedQuery,
         QueryCancellationView,
     ) {
-        let workload = novarocks_workload_control::WorkloadControl::try_new(
-            novarocks_workload_control::WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
+        let workload = novarocks_query::cancellation::deadlines::StatementService::new(
+            novarocks_query_admission::AdmissionConfig::default(),
+            std::task::Waker::wake,
         )
         .expect("test workload");
-        workload.mark_ready().expect("test workload ready");
-        let root = workload
-            .try_begin_root(WorkRequest::new(
-                novarocks_workload_control::WorkClass::Query,
-            ))
-            .expect("test root");
-        let cancellation = QueryCancellationView::governed(
-            root.owner
-                .scope()
-                .cancellation()
-                .expect("test cancellation"),
-            None,
-        );
+        workload.admission.open();
+        let root = workload.test_query();
+        let cancellation =
+            QueryCancellationView::governed(root.statement.clone().cancellation(), None);
         (workload, root, cancellation)
     }
 
@@ -2447,7 +2453,7 @@ mod tests {
             None,
         ));
         let command = CommandContext::new(
-            root.owner.scope(),
+            root.statement.clone(),
             crate::connector::statement_request_context(
                 cancellation,
                 novarocks_connector_types::testkit::statement_operation_identity(),
@@ -2504,7 +2510,7 @@ mod tests {
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
-        root.owner.complete();
+        root.statement.settle();
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -2516,7 +2522,7 @@ mod tests {
         use std::error::Error;
 
         let (_workload, root, cancellation) = test_governed_cancellation();
-        let original_scope = root.owner.scope();
+        let original_scope = root.statement.clone();
         let mut dispatcher = DispatchExecutorOwner::new();
         let executor = dispatcher.executor();
         executor
@@ -2528,7 +2534,7 @@ mod tests {
         let (result, owner, _) = execute_synchronous_stage(
             executor.clone(),
             cancellation.clone(),
-            root.owner,
+            root.statement,
             None,
             None,
             || -> Result<(), _> { panic!("a refused command must never execute") },
@@ -2560,7 +2566,7 @@ mod tests {
             service.execution_failure().unwrap().error_kind(),
             novarocks_query::api::QueryExecutionErrorKind::Rejected,
         );
-        assert!(owner.is_for_scope(&original_scope));
+        assert!(owner.same_statement(&original_scope));
         assert!(cancellation.reason().is_none());
 
         dispatcher
@@ -2582,9 +2588,9 @@ mod tests {
             closed.execution_failure().unwrap().fact(),
             QueryFailureReason::DispatchExecutorClosed.failure_fact(),
         );
-        assert!(owner.is_for_scope(&original_scope));
+        assert!(owner.same_statement(&original_scope));
         assert!(cancellation.reason().is_none());
-        owner.complete();
+        drop(owner);
     }
 
     #[tokio::test]
@@ -2599,7 +2605,7 @@ mod tests {
         let (result, owner, _) = execute_synchronous_stage(
             executor.clone(),
             cancellation.clone(),
-            root.owner,
+            root.statement,
             None,
             None,
             || {
@@ -2652,30 +2658,17 @@ mod tests {
     }
 
     async fn assert_abandoned_synchronous_window() {
+        use novarocks_query::cancellation::deadlines::StatementService;
         use novarocks_query::cpu::DispatchExecutorOwner;
-        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
+        use novarocks_query_admission::AdmissionConfig;
 
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
-        let (root, window) = workload
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(novarocks_workload_control::WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let (owner, business) = (root.owner, Some(root.business));
-        let cancellation =
-            QueryCancellationView::governed(owner.scope().cancellation().unwrap(), None);
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
+        let (root, window) = workload.test_window(ResultWindowClass::Local);
+        let owner = root.statement;
+        let cancellation = QueryCancellationView::governed(owner.clone().cancellation(), None);
         let mut dispatcher = DispatchExecutorOwner::new();
         let executor = dispatcher.executor();
         let alias = window.retain_alias();
@@ -2700,9 +2693,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        if let Some(business) = business {
-            business.release();
-        }
+
         drop(window);
         caller.abort();
         assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
@@ -2723,33 +2714,15 @@ mod tests {
     }
 
     async fn assert_cancelled_cpu_window_until_worker_exit(class: ResultWindowClass) {
+        use novarocks_query::cancellation::deadlines::StatementService;
         use novarocks_query::cpu::DispatchExecutorOwner;
-        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
+        use novarocks_query_admission::AdmissionConfig;
 
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
-        let root = workload
-            .root_admission()
-            .begin_query_root(WorkRequest::new(
-                novarocks_workload_control::WorkClass::Query,
-            ))
-            .unwrap();
-        let (permit, window) = root
-            .owner
-            .scope()
-            .admit_query_with_result(class)
-            .unwrap()
-            .await
-            .unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
+        let (root, window) = workload.test_window(class);
         let source = QueryCancellationSource::new();
         let cancellation = source.view();
         let mut dispatcher = DispatchExecutorOwner::new();
@@ -2785,8 +2758,8 @@ mod tests {
                 QueryCancellationReason::ClientDisconnected
             ))
         ));
-        drop(permit);
-        root.owner.complete();
+
+        root.statement.settle();
         drop(window);
         let expected = match class {
             ResultWindowClass::Client => [1, 0, 0, 0],
@@ -3018,9 +2991,9 @@ mod maintenance_failure_cause_tests {
     #[test]
     fn neutral_command_effect_preserves_non_lake_cause_without_domain_terminal() {
         use novarocks_query::api::StatementExternalEffectDisposition;
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original statement input",
-        ));
+        let cause = SharedFailureCause::new(
+            novarocks_query::statement_error::StatementError::Capacity("original statement input"),
+        );
         let fact = cause.failure_fact();
         for disposition in [
             StatementExternalEffectDisposition::KnownUncommitted,

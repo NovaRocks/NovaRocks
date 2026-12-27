@@ -32,7 +32,7 @@ under the License.
 | 为什么采用这个计划？ | [优化器](../../../../../novarocks/sql/planner/src/optimizer/) → [分布式规划](../../../../../novarocks/sql/planner/src/planner/distributed/) | 比较输入统计、物理计划和 fragment 划分 |
 | 任务发给了哪台 BE？ | [FE](../../../../../novarocks/server/coordinator/src/) → [FE 调用](../../../../../novarocks/rpc/coordinator/src/) → [BE 接收](../../../../../novarocks/rpc/worker/src/) → [Worker](../../../../../novarocks/worker/src/) | 查看节点资格、计划包和任务准入，区分协议确认与实际退出 |
 | 文件读错还是计算错误？ | [Iceberg](../../../../../novarocks/connector/iceberg/src/) → [本地编译](../../../../../novarocks/execution/local-compiler/src/)和[执行流水线](../../../../../novarocks/execution/kernel/src/exec/pipeline/) | 按表快照、列映射、表达式输入和算子输出逐段核对 |
-| 谁持有资源？ | [工作负载控制](../../../../../novarocks/resource/workload-control/src/)与[内存](../../../../../novarocks/resource/memory/src/) | 追到具体查询或 Task 的申请、保留和归还 |
+| 谁持有资源？ | [语句准入](../../../../../novarocks/query/admission/src/)、[结果窗口](../../../../../novarocks/query/results/src/)与[内存](../../../../../novarocks/resource/memory/src/) | 追到具体查询或 Task 的申请、保留和归还 |
 
 用[可复现的请求](request.md)分别跟踪成功结果和行错误。准备修改时，按[计划与执行](../development/plans.md)核对跨层影响。
 

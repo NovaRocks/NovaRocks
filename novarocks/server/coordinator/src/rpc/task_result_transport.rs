@@ -339,7 +339,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
     fn read(
         &self,
         request: novarocks_execution_types::root_result::RootResultRead,
-        physical_guard: novarocks_workload_control::ResultWindowAlias,
+        physical_guard: novarocks_query_results::ResultWindowAlias,
     ) -> Pin<
         Box<
             dyn Future<

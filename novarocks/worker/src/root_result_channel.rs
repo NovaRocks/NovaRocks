@@ -621,6 +621,38 @@ impl RootResultChannel {
     /// a reader sees either the old segment or the complete new one. A failed
     /// call leaves the published content, sequences and End unchanged.
     pub fn publish(&self, segment: &mut Vec<u8>, end: Option<u64>) -> Result<(), RootChannelError> {
+        self.publish_inner(
+            segment,
+            end,
+            #[cfg(novarocks_dev_controls)]
+            None,
+        )
+    }
+
+    /// Capture the position before another reader can retire the segment.
+    /// Only a bounded segment of a continuing row can be retained. Its next
+    /// emission already failed to fit, so it cannot join this tail.
+    #[cfg(novarocks_dev_controls)]
+    pub fn publish_observed(
+        &self,
+        segment: &mut Vec<u8>,
+        end: Option<u64>,
+        continuing: bool,
+        observation: &dyn novarocks_execution::runtime::memory_test_control::RootInputObservation,
+    ) -> Result<(), RootChannelError> {
+        let retain = continuing && observation.retain_segment();
+        self.publish_inner(segment, end, Some((observation, retain)))
+    }
+
+    fn publish_inner(
+        &self,
+        segment: &mut Vec<u8>,
+        end: Option<u64>,
+        #[cfg(novarocks_dev_controls)] observation: Option<(
+            &dyn novarocks_execution::runtime::memory_test_control::RootInputObservation,
+            bool,
+        )>,
+    ) -> Result<(), RootChannelError> {
         let added = segment.len();
         if added > RootProfileV1::SEGMENT_BYTES
             || (added != 0 && self.spec.contract.kind() == RootOutputKind::CountOnly)
@@ -710,10 +742,27 @@ impl RootResultChannel {
             state.stream.snapshot().consumed_through,
             state.queued_bytes,
         );
+        #[cfg(novarocks_dev_controls)]
+        let alias = (added != 0 && !extended && observation.is_some_and(|(_, retain)| retain))
+            .then(|| {
+                state
+                    .payloads
+                    .back_mut()
+                    .expect("published segment")
+                    .freeze()
+            });
         drop(guard);
         self.wake_readers();
         #[cfg(novarocks_dev_controls)]
         if added != 0 {
+            if let Some((observer, _)) = observation {
+                observer.published(
+                    position.0,
+                    published.data_sequence.expect("Data was published"),
+                    extended,
+                    alias,
+                );
+            }
             self.record_progress(
                 if extended { "extended" } else { "published" },
                 published.data_sequence.expect("Data was published"),

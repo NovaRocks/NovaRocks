@@ -183,6 +183,13 @@ impl OwnedSource {
                 .poll_next_batch(&mut Context::from_waker(waker), SPLIT_BATCH_SIZE, &filter)
                 .map(|batch| {
                     let batch = batch.map_err(|error| {
+                        // The statement keeps only a fact and a fixed text.
+                        tracing::warn!(
+                            execution = ?self.feedback.execution_id(),
+                            %scan,
+                            %error,
+                            "The connector could not enumerate splits"
+                        );
                         SplitAssignmentSchedulerError::SourceEnumeration {
                             scan,
                             fact: error.failure_fact(),
@@ -457,12 +464,29 @@ where
 }
 
 pub(crate) fn add_profile(total: &mut SplitSourceProfile, profile: SplitSourceProfile) {
-    total.files_considered = total
-        .files_considered
-        .saturating_add(profile.files_considered);
-    total.files_pruned = total.files_pruned.saturating_add(profile.files_pruned);
-    total.files_expanded = total.files_expanded.saturating_add(profile.files_expanded);
-    total.splits_emitted = total.splits_emitted.saturating_add(profile.splits_emitted);
+    let SplitSourceProfile {
+        manifests_selected,
+        manifests_pruned_static,
+        manifests_pruned_dynamic,
+        files_considered,
+        files_pruned,
+        files_expanded,
+        splits_emitted,
+    } = profile;
+    for (total, count) in [
+        (&mut total.manifests_selected, manifests_selected),
+        (&mut total.manifests_pruned_static, manifests_pruned_static),
+        (
+            &mut total.manifests_pruned_dynamic,
+            manifests_pruned_dynamic,
+        ),
+        (&mut total.files_considered, files_considered),
+        (&mut total.files_pruned, files_pruned),
+        (&mut total.files_expanded, files_expanded),
+        (&mut total.splits_emitted, splits_emitted),
+    ] {
+        *total = total.saturating_add(count);
+    }
 }
 
 #[derive(Clone, Copy)]

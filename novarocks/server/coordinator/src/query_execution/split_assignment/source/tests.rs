@@ -82,6 +82,9 @@ fn the_last_batch_comes_with_the_counters_read_before_the_close() {
         fn profile_snapshot(&self) -> SplitSourceProfile {
             assert_eq!(self.0.fetch_add(1, Ordering::SeqCst), 1);
             SplitSourceProfile {
+                manifests_selected: 5,
+                manifests_pruned_static: 2,
+                manifests_pruned_dynamic: 1,
                 files_considered: 7,
                 files_pruned: 7,
                 ..Default::default()
@@ -103,6 +106,9 @@ fn the_last_batch_comes_with_the_counters_read_before_the_close() {
     };
     assert!(splits.is_empty());
     assert_eq!((profile.files_considered, profile.files_pruned), (7, 7));
+    assert_eq!(profile.manifests_selected, 5);
+    assert_eq!(profile.manifests_pruned_static, 2);
+    assert_eq!(profile.manifests_pruned_dynamic, 1);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 

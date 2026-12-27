@@ -271,10 +271,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
             novarocks_connector_api::connector::KeyedDocumentReadError,
         >,
     > {
-        use novarocks_connector_api::connector::{
-            ConnectorSnapshotOperation, KeyedMvPublicationObservation, MV_RESULT_DOCUMENT_OWNER,
-            MV_STORAGE_RESET_RECORD_NAME,
-        };
+        use novarocks_connector_api::connector::KeyedMvPublicationObservation;
         Box::pin(async move {
             use crate::catalog::SnapshotLoading;
 
@@ -324,18 +321,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                     break;
                 };
                 let projected = super::keyed::view::project_snapshot_scope(snapshot, true, true)?;
-                let stop = projected.operation != ConnectorSnapshotOperation::Replace
-                    || projected
-                        .refresh_state
-                        .as_ref()
-                        .map_or(true, Option::is_some)
-                    || projected.records.iter().any(|record| {
-                        record.owner == MV_RESULT_DOCUMENT_OWNER
-                            && matches!(
-                                record.name.as_str(),
-                                "publication" | MV_STORAGE_RESET_RECORD_NAME
-                            )
-                    });
+                let stop = !projected.continues_mv_history();
                 if stop {
                     for record in &projected.records {
                         super::keyed::view::validate_record_binding(metadata, record)?;

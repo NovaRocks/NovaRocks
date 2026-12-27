@@ -169,10 +169,15 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::DeadlineExceeded
         } else if self.fact().class() == FailureClass::Resource
-            && self.fact().reason() == novarocks_workload_control::QUERY_QUEUE_FULL
+            && self.fact().reason() == novarocks_query_admission::QUERY_QUEUE_FULL
             && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator) {
             K::QueryQueueFull
+        } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_query_admission::NON_POSITIVE_QUERY_PRIORITY
+            && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
+            && matches!(self.site(), ExecutionFailureSite::Coordinator) {
+            K::NonPositiveQueryPriority
         } else if self.fact().evidence()
             == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
@@ -221,7 +226,15 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidArguments
         } else if self.fact().class() == FailureClass::Data
-            && matches!(self.fact().reason(), novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG | novarocks_failure_types::kernel_reason::INVALID_QDIGEST | novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE)
+            && matches!(
+                self.fact().reason(),
+                novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL
+                    | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE)
         {
             K::Unexpected
         } else if self.fact().class() == FailureClass::Data
@@ -508,6 +521,7 @@ pub enum SqlExecutionErrorKind {
     Unsupported,
     ResourceExhausted,
     QueryQueueFull,
+    NonPositiveQueryPriority,
     ExceededGlobalMemoryLimit,
     ClusterOutOfMemory,
     ExceededLocalMemoryLimit,
@@ -545,6 +559,9 @@ impl SqlExecutionErrorDescriptor {
             UnsupportedCompiledShape => ("UnsupportedCompiledShape", 1105, "HY000"),
             Unsupported => ("query.execution.unsupported", 1105, "HY000"),
             ResourceExhausted => ("query.execution.resource_exhausted", 1041, "HY000"),
+            NonPositiveQueryPriority => {
+                ("query.execution.non_positive_query_priority", 1105, "HY000")
+            }
             QueryQueueFull => ("query.execution.query_queue_full", 1041, "HY000"),
             ExceededGlobalMemoryLimit => (
                 "query.execution.exceeded_global_memory_limit",
@@ -611,6 +628,8 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Unsupported).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::QueryQueueFull).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NonPositiveQueryPriority)
+        .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededGlobalMemoryLimit)
         .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ClusterOutOfMemory).descriptor,
@@ -653,6 +672,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         Unsupported,
         ResourceExhausted,
         QueryQueueFull,
+        NonPositiveQueryPriority,
         ExceededGlobalMemoryLimit,
         ClusterOutOfMemory,
         ExceededLocalMemoryLimit,
@@ -1274,6 +1294,18 @@ pub(crate) mod boundary_tests {
             ),
             (
                 novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE,
                 SqlExecutionErrorKind::Unexpected,
             ),
         ] {

@@ -868,6 +868,23 @@ fn protocol_frozen_fragments(
     Ok(fragments)
 }
 
+#[cfg(novarocks_dev_controls)]
+pub(crate) fn activation_manifest(execution: QueryExecutionId) -> TaskManifestBinding {
+    let schedule = chain_schedule(&[0, 1], &[0, 1]);
+    let edges = chain_edges();
+    let mut plans = FakePlans::new(&schedule, &edges, 64);
+    let fragments = protocol_frozen_fragments(&schedule, &mut plans).unwrap();
+    TaskManifestBinding::protocol_fixture_for_test(
+        execution,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        &schedule,
+        &edges,
+        &backends(2),
+        fragments,
+    )
+    .unwrap()
+}
+
 fn build_protocol_graph(
     execution: QueryExecutionId,
     coordinator: CoordinatorProcessId,
@@ -1161,11 +1178,13 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
         })
         .collect::<Vec<_>>();
     let mut next = NonZeroU64::new(10).unwrap();
-    let mut prepared =
-        ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT)
-            .unwrap()
-            .prepare_publications()
-            .unwrap();
+    let mut inputs =
+        ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT).unwrap();
+    let prices = inputs
+        .graph
+        .price_creations(wait_caps.for_kind(OperationKind::CreateTask))
+        .unwrap();
+    let mut prepared = inputs.prepare_publications(prices).unwrap();
     let mut protocol_facts = prepared.publications.protocol_facts.take().unwrap();
     drop(manifest);
 

@@ -38,6 +38,7 @@ mod iceberg;
 mod implementation_availability;
 mod json_grouping;
 mod json_join;
+mod mv_aggregate_state_identity;
 mod mv_definition_effects;
 mod numeric_negation;
 mod numeric_operators;
@@ -58,5 +59,6 @@ mod connector_predicates;
 mod installed_domains;
 mod join_distribution;
 mod join_reordering;
+mod ordered_window;
 
 mod explain;

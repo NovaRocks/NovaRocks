@@ -676,7 +676,7 @@ fn writer_file_spec_counts(result: &StatementResult) -> Result<Vec<(i32, String,
         })
         .collect()
 }
-fn writer_file_row_counts(result: &StatementResult) -> Result<Vec<(String, i64)>> {
+pub(super) fn writer_file_row_counts(result: &StatementResult) -> Result<Vec<(String, i64)>> {
     writer_shape(result, &["varchar", "bigint"])?;
     result
         .rows
@@ -2558,7 +2558,7 @@ impl RestTableMetadata {
     }
 }
 
-fn local_file_path(location: &str) -> Result<std::path::PathBuf> {
+pub(super) fn local_file_path(location: &str) -> Result<std::path::PathBuf> {
     if location.starts_with("file:") {
         return reqwest::Url::parse(location)?
             .to_file_path()

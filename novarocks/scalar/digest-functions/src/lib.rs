@@ -34,7 +34,24 @@ use novarocks_functions::{
     public_hll::{EMPTY_DEFAULT, HllReadError, PublicHll},
 };
 
+macro_rules! digest_reader {
+    () => {
+        type State = ();
+        const REQUIRES_SCRATCH_HOST: bool = true;
+
+        fn prepare(
+            &self,
+            _: &ScalarCallContract,
+            _: FunctionBindingRequest<'_>,
+            _: &dyn PureCompileControl,
+        ) -> Result<(), KernelFailure> {
+            Ok(())
+        }
+    };
+}
+
 mod qdigest;
+mod tdigest;
 
 pub struct DigestFunctions;
 
@@ -57,7 +74,8 @@ impl FunctionBundleContributor for DigestFunctions {
             FunctionIntrinsicRowError::MayRaise,
             Cardinality,
         )?;
-        qdigest::register(builder)
+        qdigest::register(builder)?;
+        tdigest::register(builder)
     }
 }
 

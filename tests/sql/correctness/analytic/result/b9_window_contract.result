@@ -315,3 +315,13 @@ i	range_n	ties_n
 -- types	bigint	boolean
 num_rows	verified
 24588	true
+
+-- query 83
+-- types	integer	bigint
+i	others_sum
+1	62
+2	61
+4	59
+8	55
+16	47
+32	31

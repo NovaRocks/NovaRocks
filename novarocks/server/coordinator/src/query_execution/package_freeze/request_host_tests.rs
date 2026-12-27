@@ -32,14 +32,11 @@ use novarocks_plan_codec::{
     },
     physical_type_v2::{EncodedTypeTable, TypeProjectionLimits, encode_type_table_sources},
 };
+use novarocks_query::statement_error::StatementError;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use novarocks_sql::compiler::SessionOptimizerSettings;
-use novarocks_workload_control::{
-    Reservation, ResourceClass, ResourceConfig, WorkClass, WorkError, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-};
 use std::{convert::Infallible, sync::Mutex};
 #[derive(Default)]
 struct Control {
@@ -60,38 +57,6 @@ fn limits() -> CallRequestProjectionLimits {
         max_allocation_requests: usize::MAX,
         max_coexisting_source_and_request_bytes: usize::MAX,
         max_work: usize::MAX,
-    }
-}
-fn owner() -> WorkloadControl {
-    let owner = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 64 * 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 64 * 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
-    owner.mark_ready().unwrap();
-    owner
-}
-fn stock(
-    held: &mut Option<Reservation>,
-    authority: &novarocks_workload_control::LocalResourceAuthority,
-    scope: &novarocks_workload_control::WorkScope,
-    bytes: usize,
-) -> Result<(), WorkError> {
-    let bytes = u64::try_from(bytes).unwrap();
-    match held {
-        Some(current) if bytes > current.remaining_bytes() => {
-            current.grow(bytes - current.remaining_bytes())
-        }
-        Some(_) => Ok(()),
-        None if bytes > 0 => {
-            *held = Some(authority.reserve(scope, bytes, ResourceClass::Data)?);
-            Ok(())
-        }
-        None => Ok(()),
     }
 }
 // This helper borrows the one real SQL source. IDs are only namespace projection;
@@ -257,28 +222,15 @@ fn sql_dependency_request_host_abort_actual_sql_requests_match_original_full_wir
         .unwrap();
         let original = token.emit_in(&mut |_| Ok(()), &mut work).unwrap();
         work.finish().unwrap();
-        let actual = owner();
-        let resources = actual
-            .resources()
-            .expect("test workload resource authority");
-        let task = actual
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = task.owner.scope();
         let (same, callbacks, held) = {
-            let mut held = None;
+            let mut held = 0;
             let mut callbacks = 0;
             let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
             let mut admit =
-                |facts: &CallRequestProjectionFacts| -> Result<(), AdmissionRefusal<WorkError>> {
+                |facts: &CallRequestProjectionFacts| -> Result<(), AdmissionRefusal<StatementError>> {
                     callbacks += 1;
-                    stock(
-                        &mut held,
-                        &resources,
-                        &scope,
-                        facts.request_bytes_upper_bound,
-                    )
-                    .map_err(AdmissionRefusal::Host)
+                    held = held.max(facts.request_bytes_upper_bound);
+                    Ok(())
                 };
             let token = prepare_call_requests_encode_with_host_in(
                 requests,
@@ -297,16 +249,13 @@ fn sql_dependency_request_host_abort_actual_sql_requests_match_original_full_wir
         };
         assert_eq!(same, original);
         assert!(callbacks > 1);
-        assert!(resources.snapshot().data_reserved_bytes > 0);
-        assert_eq!(resources.snapshot().data_used_bytes, 0);
+        assert!(held > 0);
         drop(same);
         drop(original);
-        drop(held);
-        assert_eq!(resources.snapshot().held_bytes(), 0);
     })
 }
 #[test]
-fn sql_dependency_request_host_abort_every_admission_preserves_borrowed_cause_and_rolls_back() {
+fn sql_dependency_request_host_abort_every_admission_preserves_borrowed_cause() {
     let mut count = 0;
     run(&Control::default(), &mut |_| -> Result<
         (),
@@ -318,24 +267,9 @@ fn sql_dependency_request_host_abort_every_admission_preserves_borrowed_cause_an
     .unwrap();
     assert!(count > 1);
     for at in 1..=count {
-        let actual = owner();
-        let resources = actual
-            .resources()
-            .expect("test workload resource authority");
-        let task = actual
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = task.owner.scope();
-        let foreign = owner();
-        let cause = foreign
-            .resources()
-            .expect("test workload resource authority")
-            .reserve(&scope, 1, ResourceClass::Data)
-            .err()
-            .unwrap();
-        assert_eq!(cause, WorkError::ForeignAuthority);
+        let cause = StatementError::Conflict;
         let mut calls = 0;
-        let mut held = None;
+        let mut held = 0;
         let control = Control::default();
         let mut refusal_checkpoint = None;
         let error = run(&control, &mut |facts| {
@@ -344,13 +278,7 @@ fn sql_dependency_request_host_abort_every_admission_preserves_borrowed_cause_an
                 refusal_checkpoint = Some(control.calls.lock().unwrap().len());
                 return Err(AdmissionRefusal::Host(&cause));
             }
-            stock(
-                &mut held,
-                &resources,
-                &scope,
-                facts.request_bytes_upper_bound,
-            )
-            .unwrap();
+            held = held.max(facts.request_bytes_upper_bound);
             Ok(())
         })
         .unwrap_err();
@@ -359,16 +287,6 @@ fn sql_dependency_request_host_abort_every_admission_preserves_borrowed_cause_an
         assert_eq!(
             control.calls.lock().unwrap().len(),
             refusal_checkpoint.unwrap()
-        );
-        drop(held);
-        assert_eq!(resources.snapshot().held_bytes(), 0);
-        assert_eq!(
-            foreign
-                .resources()
-                .expect("test workload resource authority")
-                .snapshot()
-                .held_bytes(),
-            0
         );
     }
 }
@@ -388,17 +306,7 @@ fn sql_dependency_request_host_abort_emission_refuses_before_original_dto_work()
             &mut work,
         )
         .unwrap();
-        let actual = owner();
-        let foreign = owner();
-        let task = actual
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let cause = foreign
-            .resources()
-            .expect("test workload resource authority")
-            .reserve(&task.owner.scope(), 1, ResourceClass::Data)
-            .err()
-            .unwrap();
+        let cause = StatementError::Conflict;
         let before = control.calls.lock().unwrap().len();
         let mut called = 0;
         let error = token
@@ -417,18 +325,7 @@ fn sql_dependency_request_host_abort_emission_refuses_before_original_dto_work()
 }
 #[test]
 fn sql_dependency_request_host_abort_actual_capacity_projection_keeps_original_cause() {
-    let actual = owner();
-    let resources = actual
-        .resources()
-        .expect("test workload resource authority");
-    let task = actual
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let cause = resources
-        .reserve(&task.owner.scope(), u64::MAX, ResourceClass::Data)
-        .err()
-        .unwrap();
-    assert_eq!(cause, WorkError::Capacity("scope allocation bytes"));
+    let cause = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
     let mut original = None;
     let error = run(&Control::default(), &mut |_| -> Result<
         (),
@@ -447,5 +344,4 @@ fn sql_dependency_request_host_abort_actual_capacity_projection_keeps_original_c
         ))
     ));
     assert!(std::ptr::eq(original.unwrap(), &cause));
-    assert_eq!(resources.snapshot().held_bytes(), 0);
 }

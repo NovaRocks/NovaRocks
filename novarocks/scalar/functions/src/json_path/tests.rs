@@ -30,6 +30,85 @@ use novarocks_scalar_types::{
 use std::{alloc::Layout, cell::Cell, ptr::NonNull, sync::Arc};
 
 #[test]
+fn json_value_and_cast_store_the_same_character_prefix() {
+    use crate::{EvaluatedArgument, PreparedCastRecipe, Selection, testkit::EvaluationRecorder};
+    use arrow_array::{ArrayRef, StringArray};
+    use novarocks_scalar_types::{
+        CharacterKind::{Char, Varchar},
+        CharacterType, TrinoCastMode, ValueKind, ValueLayout, ValueTypeRef,
+    };
+
+    let character = |kind, width| {
+        let storage = ValueTypeStorageLifetime::pure();
+        let kind = ValueKind::BoundedCharacter(CharacterType::new(kind, width).unwrap());
+        FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
+            ValueLayout::try_new(&DataType::Utf8, storage).unwrap(),
+        )
+        .unwrap()
+    };
+    let control = EvaluationRecorder::new(false, None);
+    for (kind, width, input, expected) in [
+        (Char, 2, "a", "a"),
+        (Char, 2, "a x", "a"),
+        (Char, 2, "中 界", "中"),
+        (Char, 2, " a", " a"),
+        (Char, 2, "  ", ""),
+        (Char, 0, "a", ""),
+        (Char, 5, "a  b ", "a  b"),
+        (Char, 2, "a\t", "a\t"),
+        (Char, 2, "a\u{a0}", "a\u{a0}"),
+        (Varchar, 2, "a x", "a "),
+        (Varchar, 5, "a  ", "a  "),
+    ] {
+        let target = character(kind, width);
+        let cast = PreparedCastRecipe::try_new_trino(
+            &character(Varchar, 8),
+            &target,
+            TrinoCastMode::Explicit,
+            crate::binding_test_control(),
+        )
+        .unwrap();
+        let source: ArrayRef = Arc::new(StringArray::from(vec![input]));
+        let converted = cast
+            .evaluate_selected(
+                EvaluatedArgument::Column(&source),
+                Selection::all(1),
+                &[],
+                &control,
+            )
+            .unwrap();
+        assert!(converted.errors().is_empty());
+        let cast_value = converted
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap()
+            .value(0);
+        assert_eq!(cast_value, expected);
+
+        let ledger = Ledger::default();
+        let mut work = Work::new(&ledger);
+        let bytes = json_value::parse(&serde_json::to_string(input).unwrap(), &mut work).unwrap();
+        let before = ledger.live.get();
+        let super::PathScalarResult::Text(value) = super::scalar_result::convert_path_value(
+            &json_item(&bytes),
+            &target,
+            crate::temporal_cast::Facts::default(),
+            &control,
+            &mut work,
+        )
+        .unwrap() else {
+            panic!("expected text")
+        };
+        assert_eq!(value.as_bytes(), cast_value.as_bytes());
+        assert_eq!(ledger.live.get() - before, expected.len());
+        drop(value);
+        assert_eq!(ledger.live.get(), before);
+    }
+}
+
+#[test]
 fn returning_temporal_charges_one_borrow_and_observes_both_parser_boundaries() {
     use crate::KernelEvaluationControl;
     use novarocks_scalar_types::{

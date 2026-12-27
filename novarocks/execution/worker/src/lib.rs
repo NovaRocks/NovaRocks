@@ -19,7 +19,7 @@
     test,
     expect(
         clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0414."
     )
 )]
 
@@ -59,6 +59,8 @@ pub mod descriptor_snapshot;
 pub mod established_query_options;
 #[cfg(novarocks_dev_controls)]
 mod join_build_test_control;
+#[cfg(novarocks_dev_controls)]
+mod memory_test_control;
 pub mod query_options;
 pub mod query_resources;
 #[cfg(test)]

@@ -9,8 +9,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorDataSize, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention,
-    ConnectorMutationOperationId, ConnectorTableHandle, LocalConnectorBindingEpoch,
-    LocalConnectorBindingKey,
+    ConnectorMutationOperationId, ConnectorTableHandle, ConnectorTableObjectId,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use novarocks_resource_api::stop::StopSource;
 
@@ -95,4 +95,49 @@ fn expire_snapshots_v2_request_digest_retains_original_duration_unit() {
             "{text}",
         );
     }
+}
+
+#[test]
+fn metadata_request_binds_the_storage_object_and_role() {
+    use novarocks_connector_api::connector::{
+        ConnectorMvMaintenanceTarget, ConnectorMvStorageRole,
+    };
+    let catalog_name = CatalogName::parse("maintenance-values").unwrap();
+    let owner = LocalConnectorBindingKey {
+        catalog_name: catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
+    };
+    let table = ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"table")).unwrap();
+    let stop = StopSource::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    let digest = |operation| {
+        ConnectorMetadataMaintenancePlanningRequest::try_new(
+            ConnectorMutationOperationId::from_bytes([4; 16]),
+            owner.clone(),
+            operation,
+            context.clone(),
+        )
+        .unwrap()
+        .request_digest()
+    };
+    let ordinary = ConnectorMetadataMaintenanceOperation::optimize_manifests(table);
+    let private = |role, id| {
+        digest(
+            ordinary
+                .clone()
+                .with_mv_target(ConnectorMvMaintenanceTarget {
+                    role,
+                    object: ConnectorTableObjectId::try_new(Bytes::from(vec![id; 16])).unwrap(),
+                }),
+        )
+    };
+    let result = private(ConnectorMvStorageRole::Result, 1);
+    assert_ne!(result, digest(ordinary.clone()));
+    assert_ne!(result, private(ConnectorMvStorageRole::AggregateState, 1));
+    assert_ne!(result, private(ConnectorMvStorageRole::Result, 2));
 }

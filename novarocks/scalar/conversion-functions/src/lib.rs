@@ -29,6 +29,7 @@ use novarocks_functions::{
         row::{
             BorrowedBytes, Bytes, HyperLogLog, QDigestBigint, QDigestDouble, QDigestReal,
             RowFailure, RowFunction, RowInputs, RowKernelFactory, RowOutput, RowResult, RowWork,
+            TDigest,
         },
     },
     date_shift::preimage,
@@ -79,7 +80,7 @@ mod largeint;
 mod temporal;
 mod temporal_assignment;
 
-// Trino casts preserve the entire payload. Only sketch consumers decode it.
+// Byte-preserving sketch conversions. TDigest input requires eager decoding.
 macro_rules! sketch_cast {
     ($name:ident, $input:ty => $output:ty) => {
         unary!($name, $input => $output, (), |_contract| Ok(()),
@@ -204,6 +205,29 @@ impl FunctionBundleContributor for ConversionFunctions {
         register_sketch!(QDigestBigint);
         register_sketch!(QDigestReal);
         register_sketch!(QDigestDouble);
+
+        macro_rules! tdigest_input {
+            ($name:ident, $op:ident, $errors:ident, $safe:literal) => {{
+                unary!($name, BorrowedBytes => TDigest, (), |_contract| Ok(()),
+                |bytes, _state, writer, work| {
+                    let Some(prefix) = work.tdigest_prefix(bytes, $safe)? else {
+                        return Ok(RowResult::Null);
+                    };
+                    writer.append(prefix)?;
+                    Ok(RowResult::Value(()))
+                });
+                add($op(SketchDomain::TDigest), $errors, Row(RowKernelFactory::new($name)))?;
+            }};
+        }
+        tdigest_input!(ReadTDigest, BinaryToSketch, MayRaise, false);
+        tdigest_input!(TryReadTDigest, TryBinaryToSketch, NoRowError, true);
+        sketch_cast!(WriteTDigest, TDigest => Bytes);
+        for op in [
+            SketchToBinary(SketchDomain::TDigest),
+            TrySketchToBinary(SketchDomain::TDigest),
+        ] {
+            add(op, NoRowError, Row(RowKernelFactory::new(WriteTDigest)))?;
+        }
         for op in [TryTemporal, TryTemporalZone, TryTemporalClock] {
             add(op, NoRowError, Row(temporal::factory(true)))?;
         }

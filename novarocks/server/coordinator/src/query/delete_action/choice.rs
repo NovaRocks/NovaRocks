@@ -319,7 +319,7 @@ impl GovernedStatementAction for DeleteChoice {
             } else {
                 match owner.execution_owner_slot().as_ref() {
                     Some(original) => self.io.poll_progress(original, cx),
-                    None => Err(novarocks_workload_control::WorkError::Conflict),
+                    None => Err(novarocks_query::statement_error::StatementError::Conflict),
                 }
             };
             match progress {
@@ -363,6 +363,10 @@ impl GovernedStatementAction for DeleteChoice {
                 self.facts_closed = true;
             }
             let choice = self.chosen.take().expect("DELETE prefix produced a choice");
+            let choice = choice.and_then(|decision| match owner.query_cancellation().reason() {
+                Some(reason) => Err(cancellation_error(reason)),
+                None => Ok(decision),
+            });
             match choice {
                 Err(error) => self.answer = Some(Err(error)),
                 Ok((_, DeletePath::Empty)) => {
@@ -430,8 +434,10 @@ impl GovernedStatementAction for DeleteChoice {
                 return Ok(completion);
             };
             let disposition = self.external_effect_disposition();
-            if matches!(error, novarocks_workload_control::WorkError::Cancelled(_))
-                && disposition == Some(StatementExternalEffectDisposition::KnownCommitted)
+            if matches!(
+                error,
+                novarocks_query::statement_error::StatementError::Cancelled(_)
+            ) && disposition == Some(StatementExternalEffectDisposition::KnownCommitted)
             {
                 return Ok(completion);
             }

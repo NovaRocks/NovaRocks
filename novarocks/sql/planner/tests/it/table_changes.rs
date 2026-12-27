@@ -492,7 +492,7 @@ mod stored {
             let delegated = repeated || ordinal == 1;
             let context = if delegated {
                 CheckContext {
-                    subject: CheckSubject::Owner(owner()),
+                    subject: CheckSubject::Explicit(owner()),
                     delegated: true,
                 }
             } else {

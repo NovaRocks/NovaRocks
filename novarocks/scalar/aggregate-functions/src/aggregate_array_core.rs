@@ -34,9 +34,9 @@ use novarocks_functions::json_canonical::{JsonCanonicalKey, normalize_json_key_i
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use novarocks_functions::{
     aggregate_scalar::{
-        ScalarStateAllocator, ScalarWork, StateRows, TrackedAggScalarValue,
-        aggregate_vec_with_capacity, build_tracked_scalar_array, compare_tracked_scalar_values,
-        tracked_scalar_from_array, tracked_scalar_heap_capacity,
+        RetainedOrder, ScalarStateAllocator, ScalarWork, StateRows, TrackedAggScalarValue,
+        aggregate_vec_with_capacity, build_tracked_scalar_array, tracked_scalar_from_array,
+        tracked_scalar_heap_capacity,
     },
     aggregate_scalar_fingerprint::tracked_optional_key_fingerprint,
     largeint,
@@ -49,8 +49,7 @@ use std::{
 #[derive(Clone, Copy, Debug)]
 pub struct ArrayAggConfig<'a> {
     pub distinct: bool,
-    pub ascending: &'a [bool],
-    pub nulls_first: &'a [bool],
+    pub ordering: &'a [RetainedOrder],
     pub output_type: &'a DataType,
     pub intermediate_type: Option<&'a DataType>,
     pub input_arg_type: Option<&'a DataType>,
@@ -183,48 +182,12 @@ fn check_key<A: ScalarStateAllocator>(
     }
     Ok(())
 }
-fn compare_optional_values<A: ScalarStateAllocator>(
-    left: &Option<TrackedAggScalarValue<A>>,
-    right: &Option<TrackedAggScalarValue<A>>,
-    asc: bool,
-    nulls_first: bool,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<Ordering, KernelFailure> {
-    work.step()?;
-    let ord = match (left, right) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => {
-            if nulls_first {
-                Ordering::Less
-            } else {
-                Ordering::Greater
-            }
-        }
-        (Some(_), None) => {
-            if nulls_first {
-                Ordering::Greater
-            } else {
-                Ordering::Less
-            }
-        }
-        (Some(left), Some(right)) => {
-            check_key(left, work)?;
-            check_key(right, work)?;
-            let ord = compare_tracked_scalar_values(left, right, work)?;
-            if asc { ord } else { ord.reverse() }
-        }
-    };
-    Ok(ord)
-}
-
 fn sort_rows<A: ScalarStateAllocator>(
     rows: &mut [Row<'_, A>],
-    is_asc_order: &[bool],
-    nulls_first: &[bool],
+    ordering: &[RetainedOrder],
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<(), KernelFailure> {
-    let order_by_num = is_asc_order.len();
-    if order_by_num == 0 {
+    if ordering.is_empty() {
         return Ok(());
     }
     work.flush()?;
@@ -233,11 +196,8 @@ fn sort_rows<A: ScalarStateAllocator>(
         if error.is_some() {
             return Ordering::Equal;
         }
-        for key in 0..order_by_num {
-            let col = 1 + key;
-            let l = left.get(col).unwrap_or(&None);
-            let r = right.get(col).unwrap_or(&None);
-            match compare_optional_values(l, r, is_asc_order[key], nulls_first[key], work) {
+        for (index, key) in ordering.iter().enumerate() {
+            match key.compare(&left[index + 1], &right[index + 1], work) {
                 Ok(Ordering::Equal) => continue,
                 Ok(ord) => return ord,
                 Err(err) => {
@@ -265,7 +225,7 @@ fn extract_final_values<'s, A: ScalarStateAllocator>(
         work.step()?;
         rows.push(row);
     }
-    sort_rows(&mut rows, spec.ascending, spec.nulls_first, work)?;
+    sort_rows(&mut rows, spec.ordering, work)?;
     if spec.distinct {
         let mut seen = hashbrown::HashSet::new_in(state.allocator.clone());
         let mut count = 0;
@@ -1001,31 +961,27 @@ pub fn update_row<
 >(
     state: &mut ArrayAggState<A>,
     mut columns: I,
-    wrapped: bool,
-    parent_null: bool,
+    ordering: &[RetainedOrder],
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<(), KernelFailure> {
     work.step()?;
-    if !wrapped {
-        let (array, row) = columns
-            .next()
-            .ok_or_else(|| failure::contract("array_agg input missing"))?;
-        let value = tracked_scalar_from_array(array, row, &state.allocator, work)?;
-        return append_value(state, value, work);
+    let (array, row) = columns
+        .next()
+        .ok_or_else(|| failure::contract("array_agg input missing"))?;
+    let payload = tracked_scalar_from_array(array, row, &state.allocator, work)?;
+    if ordering.is_empty() {
+        return append_value(state, payload, work);
     }
     let mut row_values = aggregate_vec_with_capacity(
         &state.allocator,
-        columns.len(),
+        1 + columns.len(),
         "reserve array_agg input row",
         work,
     )?;
-    for (col, row) in columns {
+    row_values.push(payload);
+    for (key, (column, row)) in ordering.iter().zip(columns) {
         work.step()?;
-        if parent_null {
-            row_values.push(None)
-        } else {
-            row_values.push(tracked_scalar_from_array(col, row, &state.allocator, work)?)
-        }
+        row_values.push(key.read(column, row, &state.allocator, work)?);
     }
     state.push_row(row_values, work)
 }
@@ -1033,6 +989,7 @@ pub fn merge_row<A: ScalarStateAllocator>(
     state: &mut ArrayAggState<A>,
     array: &ArrayRef,
     row: usize,
+    ordering: &[RetainedOrder],
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<(), KernelFailure> {
     let (first_list, struct_arr) = merge_input_list_array(array)?;
@@ -1073,12 +1030,11 @@ pub fn merge_row<A: ScalarStateAllocator>(
                         col_idx
                     )));
                 }
-                row_values.push(tracked_scalar_from_array(
-                    list.values(),
-                    idx,
-                    &state.allocator,
-                    work,
-                )?);
+                row_values.push(if col_idx == 0 {
+                    tracked_scalar_from_array(list.values(), idx, &state.allocator, work)?
+                } else {
+                    ordering[col_idx - 1].read(list.values(), idx, &state.allocator, work)?
+                });
             }
             state.push_row(row_values, work)?;
         } else {

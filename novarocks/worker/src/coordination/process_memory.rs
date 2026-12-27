@@ -184,6 +184,19 @@ fn active_port(
     })
 }
 impl WorkerTaskControl {
+    /// Check live destinations only. No Task ports or execution rights
+    /// are retained by the physical pressure fixture.
+    #[cfg(novarocks_dev_controls)]
+    pub fn active_memory_participants(&self) -> Vec<novarocks_execution_types::QueryExecutionId> {
+        self.front
+            .routes
+            .addresses()
+            .into_iter()
+            .filter(|address| active_port(address, None).is_some())
+            .map(|address| address.identity.query_execution_id())
+            .collect()
+    }
+
     pub fn protect_process_memory(
         &self,
         process: WorkerProcessId,
@@ -208,7 +221,7 @@ impl WorkerTaskControl {
             return ProcessMemoryProtection::skipped(BalancesUnavailable);
         };
         let addresses = self.front.routes.addresses();
-        let (mut report, winner) = select(process, balances, |query| {
+        let (report, winner) = select(process, balances, |query| {
             addresses
                 .iter()
                 .filter(|a| a.identity.query_execution_id().query_id() == query)
@@ -225,26 +238,39 @@ impl WorkerTaskControl {
                 .collect()
         });
         let Some(address) = winner else { return report };
-        let Some((_, control, phase)) = active_port(&address, report.selected) else {
-            report.outcome = Stale;
-            return report;
-        };
-        if !still_open() || !self.front.serving.snapshot().accepts_work() {
-            report.outcome = Stopping;
-            return report;
-        }
-        let at = std::time::Instant::now();
-        let (transferred, discarded) =
-            control.propose(TaskConclusionProposal::Failed { cause, phase });
-        report.submission = Some(ProcessMemorySubmission {
-            at,
-            transferred,
-            discarded,
-            error: false,
-        });
-        report.outcome = Submitted;
-        report
+        submit(report, &address, cause, || {
+            still_open() && self.front.serving.snapshot().accepts_work()
+        })
     }
+}
+
+// Recheck the exact selected registration immediately before proposing.
+// A transfer receipt says nothing about what the original writer chose.
+fn submit(
+    mut report: ProcessMemoryProtection,
+    address: &Route,
+    cause: ExecutionFailure,
+    still_open: impl FnOnce() -> bool,
+) -> ProcessMemoryProtection {
+    use ProcessMemoryOutcome::*;
+    let Some((_, control, phase)) = active_port(address, report.selected) else {
+        report.outcome = Stale;
+        return report;
+    };
+    if !still_open() {
+        report.outcome = Stopping;
+        return report;
+    }
+    let at = std::time::Instant::now();
+    let (transferred, discarded) = control.propose(TaskConclusionProposal::Failed { cause, phase });
+    report.submission = Some(ProcessMemorySubmission {
+        at,
+        transferred,
+        discarded,
+        error: false,
+    });
+    report.outcome = Submitted;
+    report
 }
 #[cfg(test)]
 mod tests {
@@ -356,5 +382,70 @@ mod tests {
             select(process, balances, |q| vec![(q, attempt(replacement, q, 1))]);
         assert!(address.is_none() && report.selected.is_none() && report.submission.is_none());
         assert_eq!(report.outcome, ProcessMemoryOutcome::NoTarget);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn process_memory_proposal_competes_in_the_original_task_writer() {
+        use crate::coordination::writer::tests::{Fixture, task};
+        use novarocks_execution_types::{TerminationDetail, failure::FailureProjection};
+
+        for abort_first in [false, true] {
+            let mut fixture = Fixture::active(false).await;
+            fixture.running().await;
+            let route = fixture.writer.route.clone();
+            let process = task(1).worker_process_id();
+            let query = task(1).query_execution_id().query_id();
+            let balance = (
+                ExternalRef::new(query.high() as u64, query.low() as u64),
+                2048,
+                0,
+            );
+            let choose = || {
+                select(process, vec![balance], |_| {
+                    vec![(
+                        (),
+                        ProcessMemoryAttempt {
+                            node_execution: route.identity,
+                            target: active_port(&route, None).map(|(target, ..)| target),
+                        },
+                    )]
+                })
+            };
+            let (report, choice) = choose();
+            assert!(choice.is_some());
+            assert_eq!(report.selected.unwrap().task, task(1));
+            let cause = || ExecutionFailure::process_memory_limit(1024, 2048).unwrap();
+            let abort = abort_first.then(|| fixture.abort());
+            let sent = submit(report.clone(), &route, cause(), || true);
+            assert_eq!(sent.outcome, ProcessMemoryOutcome::Submitted);
+            assert!(sent.submission.unwrap().transferred);
+            let abort = abort.unwrap_or_else(|| fixture.abort());
+            fixture.host.finish();
+            fixture.until(|w| w.business.is_empty()).await;
+            assert!(abort.await.is_ok());
+            let snapshot = route
+                .published
+                .binding(task(1))
+                .unwrap()
+                .snapshot()
+                .unwrap();
+            if abort_first {
+                assert_eq!(snapshot.status.state(), TaskState::Aborted);
+            } else {
+                let Some(TerminationDetail::Failed(failure)) = snapshot.status.termination() else {
+                    panic!("expected process failure")
+                };
+                assert_eq!(failure.fact(), cause().failure_fact());
+            }
+            assert!(snapshot.convergence.actual_stopped());
+            let stale = submit(report, &route, cause(), || true);
+            assert_eq!(stale.outcome, ProcessMemoryOutcome::Stale);
+            assert!(stale.submission.is_none());
+            let (retry, choice) = choose();
+            assert!(choice.is_none());
+            assert_eq!(retry.candidates[0].estimated_bytes, 2048);
+            assert!(retry.selected.is_none());
+            fixture.shutdown().await;
+        }
     }
 }

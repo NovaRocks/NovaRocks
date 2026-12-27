@@ -487,7 +487,35 @@ fn window_accepts_singleton_coarser_hash_and_stronger_ordering() {
         end: WindowBound::CurrentRow,
         exclusion: WindowFrameExclusion::NoOthers,
     };
-    finish_window(frame, WindowFixtureLayout::Singleton).unwrap();
+    let (singleton, _) = finish_window(frame, WindowFixtureLayout::Singleton).unwrap();
+    let root = singleton.root();
+    let mut parts = singleton.into_parts();
+    // Placement alone cannot establish the missing suffix.
+    let node = parts.nodes.get_mut(&root).unwrap();
+    node.required_inputs[0].ordering = node.required_inputs[0].ordering[..1].into();
+    assert!(contains_error(
+        crate::validate_fragment_definition(&parts.into()),
+        "window child and output properties differ from its exact partition ordering",
+    ));
+    let (hash, _) = finish_window(frame, WindowFixtureLayout::Exact).unwrap();
+    let root = hash.root();
+    let mut parts = hash.into_parts();
+    let node = parts.nodes.get_mut(&root).unwrap();
+    let other = node.required_inputs[0].ordering[1].value;
+    let unrelated = distribution(SourceDistribution::Hash(73), other);
+    node.required_inputs[0].distribution = unrelated.clone();
+    node.output_properties.distribution = unrelated.clone();
+    let input = node.inputs[0];
+    parts
+        .nodes
+        .get_mut(&input)
+        .unwrap()
+        .output_properties
+        .distribution = unrelated;
+    assert!(contains_error(
+        crate::validate_fragment_definition(&parts.into()),
+        "window partition lacks its exact input and output distribution contract",
+    ));
     finish_window(frame, WindowFixtureLayout::HashKeySubset).unwrap();
     finish_window(frame, WindowFixtureLayout::StrongerOrdering).unwrap();
 }

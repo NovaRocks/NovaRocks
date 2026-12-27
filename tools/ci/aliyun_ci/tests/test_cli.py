@@ -16,7 +16,7 @@
 # under the License.
 
 """Offline commands stay usable without SDKs or credentials; identities round-trip."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
@@ -30,6 +30,14 @@ from .test_config import example
 
 
 class CliTests(unittest.TestCase):
+    def test_development_disk_id_and_creation_size_are_mutually_exclusive(self):
+        args = ['--config', 'unused', 'dev-run', '--task', 'B', '--source', '.', '--sha', '1' * 40]
+        selected = cli.parser().parse_args([*args, '--data-disk-id', 'd-requested'])
+        self.assertEqual(selected.data_disk_id, 'd-requested')
+        self.assertIsNone(selected.data_disk_size_gib)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            cli.parser().parse_args([*args, '--data-disk-id', 'd-other', '--data-disk-size-gib', '100'])
+
     def test_offline_commands_need_no_cloud_import_or_credentials(self):
         path = Path(__file__).parents[1] / 'config.example.json'
         for command in (['validate-config'], ['plan-run', '--run-id', '42', '--now', '2026-10-28T00:00:00Z', '--nonce', 'fixed'], ['deploy', 'render']):

@@ -281,7 +281,7 @@ fn caller_session_is_detected_before_current_syntax_becomes_a_constant() {
 
 #[test]
 fn starting_subject_is_recorded_without_supplying_a_session_value() {
-    let etl = CheckSubject::Owner(
+    let etl = CheckSubject::Explicit(
         novarocks_connector_types::ConnectorIdentity::new("7", vec!["writers".into()]).unwrap(),
     );
     let literal = StoredViewCatalog::new(

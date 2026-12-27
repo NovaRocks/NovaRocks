@@ -23,18 +23,27 @@ under the License.
 
 [语句索引](../sql-statements/README.md) · [客户端](../clients/README.md)
 
-本文以 Trino 484 方言为参照，核对 NovaRocks 源码版本 `8a8a46725f`。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
+本文以 Trino 484 方言为参照，其余迁移条目的核对基线为 NovaRocks `8a8a46725f`，排序行为见下文。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
 
 迁移含 `sorted_by` 的 DDL 时先查[普通表受限项](../connectors/iceberg/table-properties.md#sorted_by)，不要套用物化视图的存储属性。
 
-## 先复现一个结果差异
+## 用三行核对空值位置
 
 ```sql
 SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x;
 SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 ```
 
-第一条在当前 NovaRocks 上得到 NULL、1、3。[Trino 484 的排序规则](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md#order-by-clause)默认把 NULL 放在最后。第二条显式要求 NULL 置后，得到 1、3、NULL。若只取前两行，默认位置差异会直接改变入选记录。存在并列值时还要加能唯一定位行的排序键。
+两条都按 1、3、NULL 的顺序返回，与 [Trino 484 的排序规则](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md#order-by-clause)一致。升序和降序省略空值位置时都将 NULL 放在最后。若要保留旧版升序将空值放在最前的行为，写成 `ORDER BY x NULLS FIRST`。检查分页时比较[实际入选行](results.md#先确定哪几行会入选)，并在并列时增加能唯一定位行的排序键。
+
+### 升级后核对依赖排序的结果
+
+- 普通查询、窗口和聚合调用内的排序都采用上述缺省位置。检查 `LIMIT`、排名、`first_value`、`last_value`、`array_agg`、`listagg` 和 `multimap_agg`。含 NaN 或并列键时，首尾值和聚合成员顺序可能变化。需要固定列名时显式写别名。
+- MAP 不能直接用作排序键或窗口分区键，包括函数内的 `ORDER BY`。可以按其他可排序列排序并输出 MAP，普通 `GROUP BY` 仍可按 MAP 分组。
+- `JSON_VALUE` 返回 CHAR 时去掉存储值末尾的空格，显示时仍补足声明宽度。`min`、`max`、`min_by` 和 `max_by` 比较 CHAR 键时按补空格后的值决定顺序。
+- `qdigest_agg` 和 QDigest 的 `merge` 按调用内次序处理输入。不同顺序可能改变选用的精度或首先报告的解码错误。
+
+核对物化结果时，沿定义追踪上述函数、隐式类型转换以及经普通视图和物化视图间接引用的表达式。普通刷新可能保留旧行。按[物化视图发布规则](../../../../adr/ADR-0267-mv-publishes-bound-source-and-storage-facts.md)从上游到下游全量重算受影响的结果，逐个核对新发布的快照和数据后再继续。若采用 `CREATE OR REPLACE MATERIALIZED VIEW` 再 `REFRESH MATERIALIZED VIEW`，由原所有者执行，避免改变所有权。
 
 ## 逐类检查差异
 

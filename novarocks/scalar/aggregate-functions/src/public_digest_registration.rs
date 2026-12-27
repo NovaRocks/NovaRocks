@@ -21,6 +21,7 @@ use super::registration::{self, Aggregate};
 use super::{
     aggregate_basic_owner::{self, BasicOwner},
     aggregate_public_hll as hll, aggregate_public_qdigest as qdigest,
+    aggregate_public_tdigest as tdigest,
 };
 use arrow_schema::DataType;
 use novarocks_functions::*;
@@ -156,6 +157,41 @@ pub(super) fn register(
     registration::install(builder, builds, |name, declaration, resolver| {
         aggregate_basic_owner::build(name, declaration, resolver, qdigest::Operation::Build)
     })?;
+    let mut digests = Vec::new();
+    for (arity, signature, display) in [
+        (1, "(double)->tdigest", &[("double", "tdigest")]),
+        (
+            2,
+            "(double,double)->tdigest",
+            &[("double, double", "tdigest")],
+        ),
+    ] {
+        digests.push(
+            Aggregate::exact("tdigest_agg", arity, signature)
+                .meaning(AggregateSemantics::TDigestAgg)
+                .uniform(&Float64)
+                .display(display)
+                .required_state()
+                .state(tdigest::STATE_FORMAT)
+                .installed(
+                    aggregate_basic_owner::effects(),
+                    PureKernelAbi::AggregateWindowV1,
+                )?,
+        );
+    }
+    registration::install(builder, digests, |name, declaration, resolver| {
+        aggregate_basic_owner::build(name, declaration, resolver, tdigest::Operation::Build)
+    })?;
+    let tdigest_merge = Aggregate::exact("merge", 1, "(tdigest)->tdigest")
+        .meaning(AggregateSemantics::MergeTDigest)
+        .nominal_input(ValueLogicalType::TDigest)
+        .display(&[("tdigest", "tdigest")])
+        .required_state()
+        .state(tdigest::STATE_FORMAT)
+        .installed(
+            aggregate_basic_owner::effects(),
+            PureKernelAbi::AggregateWindowV1,
+        )?;
     let hll_merge = Aggregate::exact("merge", 1, "(hyperloglog)->hyperloglog")
         .meaning(AggregateSemantics::MergeHyperLogLog)
         .nominal_input(ValueLogicalType::HyperLogLog)
@@ -180,9 +216,14 @@ pub(super) fn register(
         )?;
     registration::install(
         builder,
-        [hll_merge, qdigest_merge],
+        [hll_merge, qdigest_merge, tdigest_merge],
         |name, declaration, resolver| {
             let hll = BasicOwner::new(declaration.clone(), resolver.clone(), hll::Operation::Merge);
+            let tdigest = BasicOwner::new(
+                declaration.clone(),
+                resolver.clone(),
+                tdigest::Operation::Merge,
+            );
             let qdigest = BasicOwner::new(declaration, resolver.clone(), qdigest::Operation::Merge);
             let invalid = |error: PureCatalogError| FunctionCatalogError::InvalidStableIdentity {
                 subject: "digest merge overloads",
@@ -197,6 +238,11 @@ pub(super) fn register(
                 PureAggregateWindowRoute::try_new(
                     resolver.overload_for(AggregateSemantics::MergeQDigest),
                     qdigest,
+                )
+                .map_err(invalid)?,
+                PureAggregateWindowRoute::try_new(
+                    resolver.overload_for(AggregateSemantics::MergeTDigest),
+                    tdigest,
                 )
                 .map_err(invalid)?,
             ];

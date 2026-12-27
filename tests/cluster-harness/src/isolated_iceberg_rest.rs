@@ -130,6 +130,16 @@ impl FixtureObjectStore {
         Ok(())
     }
 
+    /// Remove one existing object behind the engine's back.
+    pub fn delete(&self, location: &str) -> Result<()> {
+        ensure!(
+            self.exists(location)?,
+            "fixture object to delete does not exist"
+        );
+        self.request_exact_object(reqwest::Method::DELETE, location, Vec::new())?;
+        Ok(())
+    }
+
     fn request_exact_object(
         &self,
         method: reqwest::Method,

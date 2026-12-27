@@ -443,17 +443,11 @@ impl ConcatOwner {
                     "LISTAGG requires its five logical arguments in Single",
                 ));
             }
-            let (ascending, nulls_first): (Vec<_>, Vec<_>) = contract
-                .order_keys()
-                .iter()
-                .map(|key| (key.ascending, key.nulls_first))
-                .unzip();
+            let ordering = novarocks_functions::aggregate_scalar::RetainedOrder::for_call(
+                &contract, &mut work,
+            )?;
             work.flush().map_err(compile_failure)?;
-            let prepared = Arc::new(ListaggKernel {
-                ascending: ascending.into_boxed_slice(),
-                nulls_first: nulls_first.into_boxed_slice(),
-                contract,
-            });
+            let prepared = Arc::new(ListaggKernel { ordering, contract });
             work.flush().map_err(compile_failure)?;
             Ok(prepared)
         })();

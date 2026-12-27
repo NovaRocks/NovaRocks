@@ -3,16 +3,16 @@
 Explain String
 0:PROJECT [l.id, l.score, payload]
     Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:TOP-N (limit=4, offset=0) [l.score ASC NULLS FIRST, l.id ASC NULLS FIRST]
+  1:TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
       Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     2:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id])
         Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      3:TOP-N (limit=4, offset=0) [l.score ASC NULLS FIRST, l.id ASC NULLS FIRST]
+      3:TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
           Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
         4:GATHER
       5:BROADCAST EXCHANGE
           Estimates: {rows: 993 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-6:LOCAL TOP-N (limit=4, offset=0) [l.score ASC NULLS FIRST, l.id ASC NULLS FIRST]
+6:LOCAL TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
     Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   7:SCAN ${case_db}.topn_outer_result_left (alias=l)
       Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}

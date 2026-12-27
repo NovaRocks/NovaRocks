@@ -113,6 +113,9 @@ pub(crate) fn intern_project_item(
         output_column_id: item.output_column_id,
         expr_display: column_display_from_expr(&item.expr),
     };
+    if item.expr.is_constant_value() {
+        arena.constant_outputs.insert(item.output_column_id);
+    }
     arena.remember_project_output_display(item.output_column_id, None, item.output_name.clone());
     Ok(scalar_item)
 }
@@ -1067,6 +1070,7 @@ pub(crate) fn intern_typed(
         },
         ExprKind::Nested(expr) => ScalarNode::Nested(intern_typed(arena, expr, control)?),
         ExprKind::WindowCall {
+            key_sources: _,
             name,
             args,
             distinct,
@@ -1266,6 +1270,7 @@ pub(crate) fn materialize(
             window_frame,
             ignore_nulls,
         } => ExprKind::WindowCall {
+            key_sources: Default::default(),
             name: name.clone(),
             args: args
                 .iter()

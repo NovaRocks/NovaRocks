@@ -24,6 +24,7 @@ use crate::{
 use axum::http::{HeaderMap, HeaderValue};
 use novarocks_execution_types::SafeDetail;
 use novarocks_execution_types::failure::FailureProjection;
+use novarocks_query::cancellation::deadlines::{StatementContext, StatementService};
 use novarocks_query::{
     api::{StatementExternalEffectDisposition, build_string_query_result},
     cancellation::{QueryCancellationReason, QueryCancellationView},
@@ -54,9 +55,8 @@ use novarocks_query::{
     },
     statement_kind::StatementKind,
 };
-use novarocks_workload_control::{
-    ResultCapacityHandle, ResultWindowClass, WorkError, WorkScope, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::{QueryResults, ResultWindowClass};
 use serde_json::Value;
 use std::{
     sync::{
@@ -69,7 +69,7 @@ use tokio::sync::Notify;
 
 #[derive(Clone)]
 pub(crate) struct Captured {
-    pub(crate) scope: WorkScope,
+    pub(crate) scope: StatementContext,
     pub(crate) cancellation: QueryCancellationView,
     pub(crate) session: SessionToken,
     pub(crate) statement: novarocks_query::session_control::StatementToken,
@@ -81,11 +81,13 @@ pub(crate) struct Captured {
 pub(crate) enum OutputMode {
     Rows,
     Backpressure,
+    Streaming,
     OptimizeRows,
     InternalRows,
     CallRows,
     CallEmpty,
     Completion,
+    DropCatalog,
     Counted(u64),
     NoCount,
     InvalidHeaders,
@@ -157,12 +159,16 @@ impl SessionCatalogPropertyPort for FixtureCatalogs {
 pub(crate) struct FixtureState {
     property_registry: SessionPropertyRegistry,
     pub(crate) catalogs: FixtureCatalogs,
-    pub(crate) host: WorkloadControl,
-    pub(crate) capacity: ResultCapacityHandle,
+    pub(crate) host: StatementService,
+    pub(crate) capacity: QueryResults,
     pub(crate) control: QueryControlService,
     pub(crate) captured: Mutex<Vec<Captured>>,
+    pub(crate) before_install: Mutex<Option<novarocks_query::api::QueryExecutionError>>,
+    pub(crate) stream: Mutex<
+        Option<tokio::sync::oneshot::Sender<novarocks_query::test_support::GovernedStreamProducer>>,
+    >,
     pub(crate) observation_window:
-        Mutex<Option<tokio::sync::oneshot::Sender<novarocks_workload_control::ResultWindowAlias>>>,
+        Mutex<Option<tokio::sync::oneshot::Sender<novarocks_query_results::ResultWindowAlias>>>,
     pub(crate) opened: AtomicUsize,
     pub(crate) completed: AtomicUsize,
     pub(crate) terminal_drops: AtomicUsize,
@@ -226,14 +232,16 @@ impl Fixture {
         history: ClientQueryHistoryConfig,
         query_concurrency_limit: usize,
     ) -> Self {
-        let host = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        let capacity = host.result_handles();
-        host.mark_ready().unwrap();
+        let host = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
+        let capacity = host.results.clone();
+        host.admission.open();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
                 novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -254,6 +262,8 @@ impl Fixture {
             capacity,
             control: control.clone(),
             captured: Mutex::new(Vec::new()),
+            before_install: Mutex::new(None),
+            stream: Mutex::new(None),
             observation_window: Mutex::new(None),
             opened: AtomicUsize::new(0),
             completed: AtomicUsize::new(0),
@@ -355,7 +365,7 @@ impl Fixture {
         let owner = futures::FutureExt::now_or_never(
             self.state.control.begin_queued_governed_query_statement(
                 lease.token(),
-                &self.state.host.root_admission(),
+                &self.state.host,
                 None,
                 None,
                 None,
@@ -402,8 +412,7 @@ impl Fixture {
         .expect("driver must publish original outcome");
     }
     pub(crate) fn assert_decided(&self) {
-        let snapshot = self.state.host.observation().snapshot();
-        assert_eq!(snapshot.businesses, 0);
+        let snapshot = self.state.host.admission.snapshot();
         assert_eq!(snapshot.admitted_queries, 0);
         assert_eq!(self.state.completed.load(Ordering::Acquire), 1);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 1);
@@ -414,13 +423,11 @@ impl Fixture {
         assert!(self.captured().scope.check().is_ok());
     }
     pub(crate) fn assert_retained_original(&self) {
-        let snapshot = self.state.host.observation().snapshot();
+        let snapshot = self.state.host.admission.snapshot();
         let internal = matches!(
             self.state.mode,
             OutputMode::InternalRows | OutputMode::Counted(_) | OutputMode::NoCount
         );
-        assert_eq!(snapshot.root_responsibilities, 1);
-        assert_eq!(snapshot.businesses, 0);
         assert_eq!(snapshot.admitted_queries, 1);
         assert_eq!(
             self.state.capacity.snapshot().held_positions,
@@ -429,25 +436,25 @@ impl Fixture {
         assert_eq!(self.state.completed.load(Ordering::Acquire), 0);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 0);
     }
+    pub(crate) async fn wait_for_terminal_drop(&self) {
+        while self.state.terminal_drops.load(Ordering::Acquire) == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
     pub(crate) async fn assert_released(&self) {
         tokio::time::timeout(Duration::from_secs(5), async {
-            self.state
-                .host
-                .observation()
-                .wait_until_no_root_responsibilities()
-                .await;
+            self.wait_for_terminal_drop().await;
             while self.state.capacity.snapshot().held_positions != [0; 4] {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("original owner and window must actually exit");
-        let snapshot = self.state.host.observation().snapshot();
-        assert_eq!(snapshot.businesses, 0);
+        let snapshot = self.state.host.admission.snapshot();
         assert_eq!(snapshot.admitted_queries, 0);
         assert_eq!(self.state.completed.load(Ordering::Acquire), 1);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 1);
-        assert_eq!(self.captured().scope.check(), Err(WorkError::Released));
+        assert!(!self.captured().scope.place().is_granted());
     }
     pub(crate) fn release_execute(&self) {
         self.state.held.store(false, Ordering::Release);
@@ -567,6 +574,7 @@ impl QuerySession for Session {
             OutputMode::Completion | OutputMode::InvalidHeaders => {
                 (StatementKind::Use, StatementOutputShape::Empty)
             }
+            OutputMode::DropCatalog => (StatementKind::DropCatalog, StatementOutputShape::Empty),
             OutputMode::Counted(_)
             | OutputMode::NoCount
             | OutputMode::Failure(_)
@@ -575,9 +583,10 @@ impl QuerySession for Session {
                 (StatementKind::Insert, StatementOutputShape::Rows)
             }
             OutputMode::OptimizeRows => (StatementKind::Optimize, StatementOutputShape::ResultSet),
-            OutputMode::Rows | OutputMode::Backpressure | OutputMode::InternalRows => {
-                (StatementKind::Query, StatementOutputShape::ResultSet)
-            }
+            OutputMode::Rows
+            | OutputMode::Streaming
+            | OutputMode::Backpressure
+            | OutputMode::InternalRows => (StatementKind::Query, StatementOutputShape::ResultSet),
             OutputMode::CallRows | OutputMode::CallEmpty => {
                 (StatementKind::Call, StatementOutputShape::UndeterminedCall)
             }
@@ -587,7 +596,9 @@ impl QuerySession for Session {
             .state
             .deadline_ms
             .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
-        let class = if matches!(
+        let class = if matches!(self.state.mode, OutputMode::Streaming) {
+            ResultWindowClass::Client
+        } else if matches!(
             self.state.mode,
             OutputMode::InternalRows | OutputMode::Counted(_) | OutputMode::NoCount
         ) {
@@ -600,11 +611,12 @@ impl QuerySession for Session {
             .control
             .begin_queued_governed_query_statement_with_result(
                 self.token,
-                &self.state.host.root_admission(),
+                &self.state.host,
                 deadline,
                 self.state.deadline_ms,
                 None,
                 class,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();
@@ -630,11 +642,13 @@ impl QuerySession for Session {
             }
             OutputMode::Rows
             | OutputMode::Backpressure
+            | OutputMode::Streaming
             | OutputMode::OptimizeRows
             | OutputMode::InternalRows
             | OutputMode::CallRows
             | OutputMode::CallEmpty
             | OutputMode::Completion
+            | OutputMode::DropCatalog
             | OutputMode::Counted(_)
             | OutputMode::NoCount
             | OutputMode::InvalidHeaders => None,
@@ -662,7 +676,25 @@ impl QuerySession for Session {
                 tokio::select! { _ = release => {}, _ = cancellation.cancelled() => {} }
             }
         }
-        let (output, kind) = if let Some(error) = selected_error {
+        let (output, kind) = if matches!(self.state.mode, OutputMode::Streaming) {
+            use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+            let (producer, result) = novarocks_query::test_support::GovernedStreamProducer::open(
+                statement,
+                QueryExecutionId::new(QueryId::new(17, 31), AttemptId::new(1).unwrap()).unwrap(),
+                *self.input.presentation().unwrap(),
+            )
+            .await;
+            let early = self.state.before_install.lock().unwrap().take();
+            if let Some(error) = early {
+                producer.fail(error).await;
+            }
+            let sender = self.state.stream.lock().unwrap().take().unwrap();
+            assert!(sender.send(producer).is_ok());
+            (
+                QuerySessionOutput::StreamingQuery(Box::new(result)),
+                StatementKind::Query,
+            )
+        } else if let Some(error) = selected_error {
             (
                 QuerySessionOutput::GovernedError(GovernedErrorStatementResult::new(
                     error, statement,
@@ -671,7 +703,7 @@ impl QuerySession for Session {
             )
         } else if matches!(
             self.state.mode,
-            OutputMode::Counted(_) | OutputMode::NoCount
+            OutputMode::Counted(_) | OutputMode::NoCount | OutputMode::DropCatalog
         ) && cancellation.reason().is_none()
         {
             use novarocks_query::session_control::{
@@ -680,6 +712,7 @@ impl QuerySession for Session {
             let completion = match self.state.mode {
                 OutputMode::Counted(n) => StatementCommandCompletion::new(n),
                 OutputMode::NoCount => StatementCommandCompletion::no_count(),
+                OutputMode::DropCatalog => StatementCommandCompletion::empty(),
                 _ => unreachable!(),
             };
             let mut ready = Some(StatementActionReady::new(
@@ -687,7 +720,7 @@ impl QuerySession for Session {
                 statement,
             ));
             ready.as_mut().unwrap().prepare_completion(
-                StatementOutputShape::Rows,
+                shape,
                 *self
                     .input
                     .presentation()
@@ -695,7 +728,7 @@ impl QuerySession for Session {
             );
             let mut output = None;
             StatementActionReady::transfer_protocol_in(&mut ready, &mut output).unwrap();
-            (output.unwrap(), StatementKind::Insert)
+            (output.unwrap(), kind)
         } else if matches!(
             self.state.mode,
             OutputMode::Completion | OutputMode::InvalidHeaders | OutputMode::CallEmpty

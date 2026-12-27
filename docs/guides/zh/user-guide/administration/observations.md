@@ -30,7 +30,7 @@ under the License.
 | `GET /v1/info`、`GET /livez`、`GET /readyz`、`GET /cluster-readyz` | 公开信息，健康探针看 FE | 结合[启停顺序](lifecycle.md#启停顺序)区分可达、排空和已有可用计算节点。探针没有报告期望规模 |
 | `GET /v1/info/state` | 各角色公开信息 | 本进程的状态，取值为 `ACTIVE` 或 `SHUTTING_DOWN`，与 `/v1/info` 的 `state` 相同。启动是否完成看 `/v1/info` 的 `starting`。worker [平滑下线](lifecycle.md#平滑下线一台-worker)时，阶段看日志中的 `graceful shutdown` |
 | `GET /novarocks/v1/workers` | FE 管理，schema 5 | 逐节点读身份、版本、公告年龄 `last_announce_age_ms`、资格和冲突。保留原行和新进程 ID 以区分复用地址 |
-| `GET /novarocks/v1/cluster` | FE 管理，schema 7 | `cluster.eligible_worker_count` 是当前可放置数。`workload.governance` 是该 FE 语句的运行、排队与结果存储读数 |
+| `GET /novarocks/v1/cluster` | FE 管理，schema 8 | `cluster.eligible_worker_count` 是当前可放置数。`workload.governance` 提供该 FE 的排队、执行、[待交付终页](queries.md#单次执行与重提)与结果保留读数 |
 | `GET /novarocks/v1/catalogs/activity` | FE 管理，schema 2 | 对照 `catalogs`、`phases`、`unsupported_catalogs` 看目录活动。不能证明某表文件可读 |
 | `GET /novarocks/v1/memory/authority` | 本次在 FE 主监听核对，schema 3 | `process_bound_bytes`、`process_resident_bytes` 和分配器字段按字节报告本进程的不同范围。平台缺读数时保留缺项 |
 | `system.runtime.queries` | FE SQL，按查询身份和保留记录 | 按 ID 过滤，排队和规划字段带 `_ms`。列表用[这条查询](troubleshooting.md#从-sql-找到查询-id)，不依赖 `GET /v1/query` |

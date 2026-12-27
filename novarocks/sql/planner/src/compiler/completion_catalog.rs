@@ -308,7 +308,7 @@ impl CatalogCompletionState {
                 // remains distinct even when its user also owns a view.
                 let owner = match &subject {
                     super::CheckSubject::Statement => None,
-                    super::CheckSubject::Owner(identity) => Some(identity.user().clone()),
+                    super::CheckSubject::Explicit(identity) => Some(identity.user().clone()),
                 };
                 if !seen.insert((&view.identity, owner)) {
                     continue;

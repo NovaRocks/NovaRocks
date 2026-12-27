@@ -1198,22 +1198,19 @@ mod data_stream_sink_hash_partition {
             ));
         }
 
-        let partition_arrays = partition_arrays
-            .iter()
-            .map(|array| {
-                if array.len() != chunk.len() {
-                    return Err(stream_contract(format_args!(
-                        "hash partition key rows {} differ from input rows {}",
-                        array.len(),
-                        chunk.len()
-                    )));
-                }
-                canonicalize_hash_array(array)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        for array in partition_arrays {
+            if array.len() != chunk.len() {
+                return Err(stream_contract(format_args!(
+                    "hash partition key rows {} differ from input rows {}",
+                    array.len(),
+                    chunk.len()
+                )));
+            }
+        }
 
         let num_rows = chunk.len();
-        // Compute hash values for each row
+        // Bind temporal keys before widening ordinary numeric carriers.
+        // In particular, a year-month interval stores its months in Int32.
         let hash_values = if use_crc32 {
             // CRC32 hash for BUCKET_SHUFFLE_HASH_PARTITIONED
             let mut crc32_hashes = vec![0u32; num_rows];
@@ -1242,7 +1239,7 @@ mod data_stream_sink_hash_partition {
                     }
                     continue;
                 }
-                let arr_hashes = compute_crc32_hash_array(array)?;
+                let arr_hashes = compute_crc32_hash_array(&canonicalize_hash_array(array)?)?;
                 for i in 0..num_rows {
                     crc32_hashes[i] = crc32_hashes[i].wrapping_add(arr_hashes[i]);
                 }
@@ -1303,7 +1300,7 @@ mod data_stream_sink_hash_partition {
                     }
                     continue;
                 }
-                let arr_hashes = compute_fnv_hash_array(array)?;
+                let arr_hashes = compute_fnv_hash_array(&canonicalize_hash_array(array)?)?;
                 for i in 0..num_rows {
                     fnv_hashes[i] ^= arr_hashes[i];
                     fnv_hashes[i] = fnv_hashes[i].wrapping_mul(FNV_PRIME);

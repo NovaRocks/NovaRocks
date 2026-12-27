@@ -132,8 +132,8 @@ CREATE VIEW reject_view WITH (a = DEFAULT) AS SELECT 1 AS x;
 ALTER MATERIALIZED VIEW IF EXISTS reject_mv RENAME TO reject_mv2;
 
 -- query 29
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER MATERIALIZED VIEW reject_mv EXECUTE rebuild WHERE true;
+-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
+ALTER MATERIALIZED VIEW reject_mv EXECUTE optimize WHERE;
 
 -- query 30
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

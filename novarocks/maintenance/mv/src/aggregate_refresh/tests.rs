@@ -168,7 +168,14 @@ impl Fixture {
     fn baseline(&self) -> AggregateRefreshBaseline {
         let mut baseline = self.observe().unwrap();
         baseline
-            .require_view_generation(identity(&self.binding), &self.binding, false, 1, Some(1))
+            .require_view_generation(
+                identity(&self.binding),
+                &self.binding,
+                false,
+                1,
+                Some(1),
+                true,
+            )
             .unwrap();
         baseline
     }
@@ -203,7 +210,14 @@ fn leading_state_must_have_used_the_current_complete_name_mapping() {
     missing_view.view = None;
     assert!(
         baseline
-            .require_view_generation(identity(&fixture.binding), &missing_view, false, 1, Some(1))
+            .require_view_generation(
+                identity(&fixture.binding),
+                &missing_view,
+                false,
+                1,
+                Some(1),
+                true
+            )
             .is_err()
     );
     assert_eq!(
@@ -213,7 +227,7 @@ fn leading_state_must_have_used_the_current_complete_name_mapping() {
     let mut changed = fixture.binding.clone();
     changed.occurrences[0].complete_name_mapping = Some(Bytes::from_static(b"new map"));
     baseline
-        .require_view_generation(identity(&changed), &changed, false, 1, Some(1))
+        .require_view_generation(identity(&changed), &changed, false, 1, Some(1), true)
         .unwrap();
     assert_requires_complete(&baseline);
 }
@@ -309,6 +323,7 @@ fn missing_publication_requires_an_independent_complete_state() {
                     first,
                     1,
                     None,
+                    false,
                 )
                 .unwrap();
             if update == AggregateStateUpdate::Complete {
@@ -336,7 +351,7 @@ fn a_reset_or_different_view_version_invalidates_the_source_basis_but_keeps_main
     for (binding, version) in [(&reset, 1), (&fixture.binding, 2)] {
         let mut baseline = fixture.observe().unwrap();
         baseline
-            .require_view_generation(identity(binding), binding, false, version, Some(1))
+            .require_view_generation(identity(binding), binding, false, version, Some(1), true)
             .unwrap();
         assert_requires_complete(&baseline);
     }
@@ -362,7 +377,14 @@ fn losing_publication_eligibility_discards_only_its_progress() {
     assert_eq!(baseline.published, PublishedState::Unchanged);
     assert_eq!(baseline.from, Some(endpoints(&fixture.binding, 10)));
     baseline
-        .require_view_generation(identity(&fixture.binding), &fixture.binding, false, 1, None)
+        .require_view_generation(
+            identity(&fixture.binding),
+            &fixture.binding,
+            false,
+            1,
+            None,
+            true,
+        )
         .unwrap();
     assert_eq!(baseline.published, PublishedState::Replace);
     assert_eq!(baseline.from, Some(endpoints(&fixture.binding, 8)));
@@ -384,8 +406,87 @@ fn inconsistent_occurrences_in_the_exact_state_binding_are_reported() {
                 &fixture.binding,
                 false,
                 1,
-                Some(1)
+                Some(1),
+                true,
             )
             .is_err()
     );
+}
+
+#[test]
+fn aligned_but_ineligible_publication_does_not_lend_its_progress_to_the_state() {
+    let fixture = Fixture::new(5, 8, AggregateStateUpdate::Complete);
+    let mut baseline = fixture.observe().unwrap();
+    assert_eq!(baseline.from, Some(endpoints(&fixture.binding, 10)));
+    // P gained a mapping and advanced. Removing it restores T's original B.
+    baseline
+        .require_view_generation(
+            identity(&fixture.binding),
+            &fixture.binding,
+            false,
+            1,
+            Some(1),
+            false,
+        )
+        .unwrap();
+    assert_eq!(baseline.from, Some(endpoints(&fixture.binding, 8)));
+    assert_eq!(baseline.head, Some(6));
+    for write in [Write::None, Write::Incremental] {
+        assert_eq!(
+            publication(&baseline, write, false, true),
+            Publication::Replace
+        );
+    }
+
+    let mut rebound = fixture.binding.clone();
+    rebound.occurrences[0].complete_name_mapping = Some(Bytes::from_static(b"different alias"));
+    let mut baseline = fixture.observe().unwrap();
+    baseline
+        .require_view_generation(identity(&rebound), &rebound, false, 1, Some(1), false)
+        .unwrap();
+    assert_eq!(baseline.head, Some(6));
+    assert_requires_complete(&baseline);
+}
+
+#[test]
+fn only_an_aligned_compatible_publication_can_carry_new_field_mappings() {
+    let fixture = Fixture::new(5, 8, AggregateStateUpdate::Complete);
+    let mut appended = fixture.binding.clone();
+    appended.occurrences[0].complete_name_mapping =
+        Some(Bytes::from_static(b"mapping including new field"));
+    let mut aligned = fixture.observe().unwrap();
+    aligned
+        .require_view_generation(identity(&appended), &appended, false, 1, Some(1), true)
+        .unwrap();
+    assert_eq!(aligned.from, Some(endpoints(&fixture.binding, 10)));
+    assert_eq!(
+        publication(&aligned, Write::Incremental, false, true),
+        Publication::ApplyChanges {
+            from_state_snapshot: 6
+        }
+    );
+    let leading = Fixture::new(6, 11, AggregateStateUpdate::Incremental);
+    let mut independent = leading.observe().unwrap();
+    independent
+        .require_view_generation(
+            identity(&leading.binding),
+            &leading.binding,
+            false,
+            1,
+            Some(1),
+            false,
+        )
+        .unwrap();
+    assert_eq!(independent.from, Some(endpoints(&leading.binding, 11)));
+    assert_eq!(
+        publication(&independent, Write::None, true, true),
+        Publication::Replace
+    );
+    let mut next = leading.binding.clone();
+    next.occurrences[0].complete_name_mapping =
+        appended.occurrences[0].complete_name_mapping.clone();
+    independent
+        .require_view_generation(identity(&next), &next, false, 1, Some(1), false)
+        .unwrap();
+    assert_requires_complete(&independent);
 }

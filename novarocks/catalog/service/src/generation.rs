@@ -87,6 +87,7 @@ pub struct CatalogGenerationOwner<T> {
     inner: Arc<OwnerInner<T>>,
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 type RetirementObserver<T> =
     dyn Fn(ConnectorControlRuntimeId, Option<&CatalogHandle>, &T) + Send + Sync + 'static;
 
@@ -100,6 +101,7 @@ impl<T> Clone for CatalogGenerationOwner<T> {
 
 struct OwnerInner<T> {
     state: Mutex<OwnerState<T>>,
+    #[cfg(any(test, novarocks_dev_controls))]
     retirement_observer: Option<Arc<RetirementObserver<T>>>,
 }
 
@@ -153,19 +155,6 @@ enum GenerationState {
 
 impl<T> CatalogGenerationOwner<T> {
     pub fn new() -> Self {
-        Self::with_optional_retirement_observer(None)
-    }
-
-    pub fn with_retirement_observer<F>(observer: F) -> Self
-    where
-        F: Fn(ConnectorControlRuntimeId, Option<&CatalogHandle>, &T) + Send + Sync + 'static,
-    {
-        Self::with_optional_retirement_observer(Some(Arc::new(observer)))
-    }
-
-    fn with_optional_retirement_observer(
-        retirement_observer: Option<Arc<RetirementObserver<T>>>,
-    ) -> Self {
         Self {
             inner: Arc::new(OwnerInner {
                 state: Mutex::new(OwnerState {
@@ -174,14 +163,24 @@ impl<T> CatalogGenerationOwner<T> {
                     generations: BTreeMap::new(),
                     retired_runtime_ids: BTreeSet::new(),
                 }),
-                retirement_observer,
+                #[cfg(any(test, novarocks_dev_controls))]
+                retirement_observer: None,
             }),
         }
     }
 
-    /// Publish one already-constructed generation atomically. Any previous
-    /// current generation enters retirement and remains reachable by its exact
-    /// handle while an admitted lease protects it.
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn with_retirement_observer<F>(mut self, observer: F) -> Self
+    where
+        F: Fn(ConnectorControlRuntimeId, Option<&CatalogHandle>, &T) + Send + Sync + 'static,
+    {
+        Arc::get_mut(&mut self.inner)
+            .expect("configure the retirement observer before sharing the owner")
+            .retirement_observer = Some(Arc::new(observer));
+        self
+    }
+
+    /// Publish one already-constructed generation without replacing a live one.
     pub fn publish(
         &self,
         prepared: PreparedCatalogGeneration<T>,
@@ -193,55 +192,38 @@ impl<T> CatalogGenerationOwner<T> {
             return Err(CatalogGenerationError::DuplicateRuntime);
         }
 
-        let previous_id = state.current.get(&prepared.name).copied();
-        if let Some(previous_id) = previous_id
-            && !state.generations.contains_key(&previous_id)
-        {
-            return Err(CatalogGenerationError::CorruptOwner);
+        if state.current.contains_key(&prepared.name) {
+            return Err(CatalogGenerationError::DuplicateName);
         }
-
-        let runtime_id = state.insert_current(prepared);
-        if let Some(previous_id) = previous_id {
-            state
-                .generations
-                .get_mut(&previous_id)
-                .expect("previous generation was validated")
-                .state = GenerationState::Retiring;
-            let retired = reap_if_unleased(&mut state, previous_id);
-            drop(state);
-            self.notify_retirement(retired);
-        }
-        Ok(runtime_id)
+        Ok(state.insert_current(prepared))
     }
 
-    /// Install an entire prepared static batch without replacing a live generation.
-    /// Reject collisions before publishing any member of the batch, leaving the
-    /// prepared bindings with the caller if installation fails.
-    pub fn install_static(
-        &self,
-        prepared: &mut Vec<PreparedCatalogGeneration<T>>,
-    ) -> Result<(), CatalogGenerationError> {
-        let mut state = self.lock()?;
-        let mut names = BTreeSet::new();
-        let mut runtime_ids = BTreeSet::new();
-        for generation in prepared.iter() {
-            if state.current.contains_key(&generation.name)
-                || !names.insert(generation.name.clone())
-            {
-                return Err(CatalogGenerationError::DuplicateName);
-            }
-            if state.generations.contains_key(&generation.runtime_id)
-                || state.retired_runtime_ids.contains(&generation.runtime_id)
-                || !runtime_ids.insert(generation.runtime_id)
-            {
-                return Err(CatalogGenerationError::DuplicateRuntime);
-            }
-        }
+    pub(crate) fn current_names(&self) -> Result<BTreeSet<CatalogName>, CatalogGenerationError> {
+        Ok(self.lock()?.current.keys().cloned().collect())
+    }
 
-        for generation in prepared.drain(..) {
-            state.insert_current(generation);
-        }
-        Ok(())
+    /// Snapshot only current definitions. Retiring handles remain visible to
+    /// the separate reachability check until their last pin is released.
+    pub(crate) fn current_handles<V>(
+        &self,
+        project: impl Fn(&T) -> V,
+    ) -> Result<BTreeMap<CatalogHandle, V>, CatalogGenerationError> {
+        let state = self.lock()?;
+        state
+            .current
+            .values()
+            .map(|id| {
+                let generation = state
+                    .generations
+                    .get(id)
+                    .ok_or(CatalogGenerationError::CorruptOwner)?;
+                let handle = generation
+                    .handle
+                    .as_ref()
+                    .ok_or(CatalogGenerationError::CorruptOwner)?;
+                Ok((handle.clone(), project(&generation.runtime)))
+            })
+            .collect()
     }
 
     /// Resolve the current generation during initial Catalog admission.
@@ -277,9 +259,7 @@ impl<T> CatalogGenerationOwner<T> {
         acquire(&self.inner, &mut state, runtime_id)
     }
 
-    /// Resolve an already-frozen process-local runtime identity. Legacy
-    /// control operations use this during their migration to CatalogHandle;
-    /// it never falls through to the current generation.
+    /// Resolve a frozen runtime identity without consulting the current name.
     pub fn acquire_runtime(
         &self,
         runtime_id: ConnectorControlRuntimeId,
@@ -294,19 +274,22 @@ impl<T> CatalogGenerationOwner<T> {
     /// Remove current-name admission and begin retirement. An already-admitted
     /// exact lease remains valid until its owner drops it.
     pub fn retire(&self, name: &CatalogName) -> Result<(), CatalogGenerationError> {
-        self.retire_current(name, None)
+        self.retire_current(name, None).map(drop)
     }
 
     /// Retire the observed catalog only if its handle is still current.
     pub fn retire_exact(&self, handle: &CatalogHandle) -> Result<(), CatalogGenerationError> {
         self.retire_current(handle.catalog_name(), Some(handle))
+            .map(drop)
     }
 
-    fn retire_current(
+    /// Close admission and retain the removed generation in the same critical
+    /// section. The caller controls when the final release may run.
+    pub(crate) fn retire_current(
         &self,
         name: &CatalogName,
         expected: Option<&CatalogHandle>,
-    ) -> Result<(), CatalogGenerationError> {
+    ) -> Result<CatalogGenerationPin<T>, CatalogGenerationError> {
         let mut state = self.lock()?;
         let runtime_id = state
             .current
@@ -320,12 +303,10 @@ impl<T> CatalogGenerationOwner<T> {
         if expected.is_some_and(|handle| generation.handle.as_ref() != Some(handle)) {
             return Err(CatalogGenerationError::NotFound);
         }
+        let pin = pin_generation(&self.inner, generation, runtime_id)?;
         generation.state = GenerationState::Retiring;
         state.current.remove(name);
-        let retired = reap_if_unleased(&mut state, runtime_id);
-        drop(state);
-        self.notify_retirement(retired);
-        Ok(())
+        Ok(pin)
     }
 
     pub fn retained_generation_count(&self) -> Result<usize, CatalogGenerationError> {
@@ -341,16 +322,6 @@ impl<T> CatalogGenerationOwner<T> {
             .state
             .lock()
             .map_err(|_| CatalogGenerationError::OwnerUnavailable)
-    }
-
-    fn notify_retirement(&self, retired: Option<RetiredGeneration<T>>) {
-        if let (Some(observer), Some(retired)) = (&self.inner.retirement_observer, retired) {
-            observer(
-                retired.runtime_id,
-                retired.handle.as_ref(),
-                &retired.runtime,
-            );
-        }
     }
 }
 
@@ -369,6 +340,14 @@ fn acquire<T>(
         .generations
         .get_mut(&runtime_id)
         .ok_or(CatalogGenerationError::CorruptOwner)?;
+    pin_generation(owner, generation, runtime_id)
+}
+
+fn pin_generation<T>(
+    owner: &Arc<OwnerInner<T>>,
+    generation: &mut Generation<T>,
+    runtime_id: ConnectorControlRuntimeId,
+) -> Result<CatalogGenerationPin<T>, CatalogGenerationError> {
     generation.pins = generation
         .pins
         .checked_add(1)
@@ -382,16 +361,10 @@ fn acquire<T>(
     })
 }
 
-struct RetiredGeneration<T> {
-    runtime_id: ConnectorControlRuntimeId,
-    handle: Option<CatalogHandle>,
-    runtime: Arc<T>,
-}
-
 fn reap_if_unleased<T>(
     state: &mut OwnerState<T>,
     runtime_id: ConnectorControlRuntimeId,
-) -> Option<RetiredGeneration<T>> {
+) -> Option<Generation<T>> {
     let remove = state
         .generations
         .get(&runtime_id)
@@ -408,11 +381,7 @@ fn reap_if_unleased<T>(
             }
         }
         state.retired_runtime_ids.insert(runtime_id);
-        return Some(RetiredGeneration {
-            runtime_id,
-            handle: generation.handle,
-            runtime: generation.runtime,
-        });
+        return Some(generation);
     }
     None
 }
@@ -459,13 +428,11 @@ impl<T> Drop for CatalogGenerationPin<T> {
         generation.pins = generation.pins.saturating_sub(1);
         let retired = reap_if_unleased(&mut state, self.runtime_id);
         drop(state);
-        if let (Some(observer), Some(retired)) = (&owner.retirement_observer, retired) {
-            observer(
-                retired.runtime_id,
-                retired.handle.as_ref(),
-                &retired.runtime,
-            );
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let (Some(observer), Some(retired)) = (&owner.retirement_observer, &retired) {
+            observer(self.runtime_id, retired.handle.as_ref(), &retired.runtime);
         }
+        drop(retired);
     }
 }
 
@@ -484,7 +451,7 @@ impl Display for CatalogGenerationError {
         formatter.write_str(match self {
             Self::NotFound => "Catalog generation is not available",
             Self::DuplicateRuntime => "Catalog runtime identity was already published",
-            Self::DuplicateName => "Catalog name appears more than once during static installation",
+            Self::DuplicateName => "Catalog name already has an active generation",
             Self::LeaseOverflow => "Catalog generation lease limit is exhausted",
             Self::CorruptOwner => "Catalog generation owner is inconsistent",
             Self::OwnerUnavailable => "Catalog generation owner is unavailable",
@@ -516,65 +483,29 @@ mod tests {
     }
 
     #[test]
-    fn static_install_rejects_a_batch_without_publishing_any_member() {
+    fn rejected_publication_leaves_the_current_generation_unchanged() {
         let owner = CatalogGenerationOwner::new();
         let lake = name("lake");
         let warehouse = name("warehouse");
-        let lake_handle = handle(&lake, 1);
-        let warehouse_handle = handle(&warehouse, 1);
-        let lake_runtime = novarocks_connector_types::testkit::connector_control_runtime_id();
-
-        let mut duplicate_runtime = vec![
-            PreparedCatalogGeneration::new(lake_runtime, lake_handle.clone(), "lake"),
-            PreparedCatalogGeneration::new(lake_runtime, warehouse_handle.clone(), "warehouse"),
-        ];
+        let runtime_id = owner.publish(prepared(handle(&lake, 1), "lake")).unwrap();
         assert_eq!(
-            owner.install_static(&mut duplicate_runtime),
+            owner.publish(prepared(handle(&lake, 2), "replacement")),
+            Err(CatalogGenerationError::DuplicateName),
+        );
+        assert_eq!(
+            owner.publish(PreparedCatalogGeneration::new(
+                runtime_id,
+                handle(&warehouse, 3),
+                "warehouse"
+            )),
             Err(CatalogGenerationError::DuplicateRuntime),
         );
-        let mut duplicate_name = vec![
-            prepared(lake_handle.clone(), "lake"),
-            prepared(handle(&lake, 2), "replacement"),
-        ];
         assert_eq!(
-            owner.install_static(&mut duplicate_name),
-            Err(CatalogGenerationError::DuplicateName),
+            owner.current_names().unwrap(),
+            BTreeSet::from([lake.clone()])
         );
-        assert_eq!(owner.retained_generation_count().unwrap(), 0);
-        assert_eq!(duplicate_name.len(), 2);
-
-        owner
-            .install_static(&mut vec![
-                PreparedCatalogGeneration::new(lake_runtime, lake_handle.clone(), "lake"),
-                prepared(warehouse_handle, "warehouse"),
-            ])
-            .unwrap();
-        assert_eq!(
-            owner
-                .acquire_exact(&lake_handle, lake_runtime)
-                .unwrap()
-                .runtime(),
-            &"lake",
-        );
-        assert_eq!(
-            owner.acquire_current(&warehouse).unwrap().runtime(),
-            &"warehouse"
-        );
-
-        let unrelated = name("unrelated");
-        let mut conflicting_install = vec![
-            prepared(handle(&unrelated, 1), "unrelated"),
-            prepared(handle(&lake, 2), "replacement"),
-        ];
-        assert_eq!(
-            owner.install_static(&mut conflicting_install),
-            Err(CatalogGenerationError::DuplicateName),
-        );
-        assert!(matches!(
-            owner.acquire_current(&unrelated),
-            Err(CatalogGenerationError::NotFound),
-        ));
         assert_eq!(owner.acquire_current(&lake).unwrap().runtime(), &"lake");
+        assert_eq!(owner.retained_generation_count().unwrap(), 1);
     }
 
     #[test]
@@ -587,6 +518,7 @@ mod tests {
             .publish(prepared(first_handle.clone(), "G1"))
             .expect("publish G1");
         let first = owner.acquire_current(&catalog).expect("acquire G1");
+        owner.retire(&catalog).unwrap();
         let second_runtime = owner
             .publish(prepared(second_handle.clone(), "G2"))
             .expect("publish G2");
@@ -629,6 +561,7 @@ mod tests {
         let old_runtime = owner
             .publish(prepared(old.clone(), 30))
             .expect("publish old object");
+        owner.retire(&catalog).unwrap();
         owner
             .publish(prepared(rebuilt, 40))
             .expect("publish rebuilt object");
@@ -678,6 +611,7 @@ mod tests {
         let retained = owner
             .acquire_exact(&shared, first_runtime)
             .expect("retain first generation");
+        owner.retire(&catalog).unwrap();
         let second_runtime = owner
             .publish(prepared(shared.clone(), 70))
             .expect("publish second generation");
@@ -716,7 +650,7 @@ mod tests {
         let exact = handle(&catalog, 10);
         let events = Arc::new(Mutex::new(Vec::new()));
         let observed = Arc::clone(&events);
-        let owner = CatalogGenerationOwner::with_retirement_observer(
+        let owner = CatalogGenerationOwner::new().with_retirement_observer(
             move |runtime_id, handle, runtime: &&str| {
                 observed.lock().expect("events").push((
                     runtime_id,

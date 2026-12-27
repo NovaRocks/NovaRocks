@@ -740,6 +740,26 @@ fn qdigest_decodes_base64_with_exactly_one_supported_type_argument() {
 }
 
 #[test]
+fn tdigest_preserves_the_argumentless_type_and_decodes_public_bytes() {
+    let ty = sig(r#"{"rawType":"tdigest","arguments":[]}"#);
+    ty.validate().unwrap();
+    assert_ne!(ty, TypeSignature::simple("varbinary"));
+    assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+    // Trino 484 tdigest_agg(7e0).
+    let bytes = r#""AAAAAAAAABxAAAAAAAAAHEAAAAAAAABZQAAAAAAAAPA/AQAAAAAAAAAAABxAAAAAAAAA8D8=""#;
+    let TrinoValue::Binary(payload) = cell(&ty, bytes) else {
+        panic!("expected TDigest bytes")
+    };
+    assert_eq!(payload.len(), 53);
+    assert_eq!(&payload[37..45], &7.0_f64.to_le_bytes());
+    let parameterized = TypeSignature {
+        raw_type: "tdigest".into(),
+        arguments: vec![TypeArgument::Type(TypeSignature::simple("double"))],
+    };
+    assert!(parameterized.validate().is_err());
+}
+
+#[test]
 fn hyperloglog_keeps_the_public_type_and_decodes_base64_only() {
     let ty = sig(r#"{"rawType":"HyperLogLog","arguments":[]}"#);
     assert_ne!(ty, TypeSignature::simple("varbinary"));

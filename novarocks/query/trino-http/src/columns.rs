@@ -325,6 +325,7 @@ fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, Col
         N::QDigestBigint => TypeInfo::QDigest("bigint"),
         N::QDigestReal => TypeInfo::QDigest("real"),
         N::QDigestDouble => TypeInfo::QDigest("double"),
+        N::TDigest => plain("tdigest"),
         N::Uuid => plain("uuid"),
         N::Date => plain("date"),
         N::Time { unit } | N::Timestamp { unit, .. } => {
@@ -877,24 +878,22 @@ mod tests {
         );
     }
     #[test]
-    fn hyperloglog_retains_its_name_and_signature_at_every_depth() {
+    fn hyperloglog_and_tdigest_retain_their_names_and_signatures_at_every_depth() {
         use RenderType as N;
-        let types = vec![
-            N::HyperLogLog,
-            N::Binary,
-            N::List(Box::new(field(N::HyperLogLog))),
-        ];
-        let columns = columns(&schema(types, TrinoJsonFacts::default())).unwrap();
-        let leaf = json!({"rawType": "HyperLogLog", "arguments": []});
-        assert_eq!(columns[0].type_name, "HyperLogLog");
-        assert_eq!(
-            serde_json::to_value(&columns[0].type_signature).unwrap(),
-            leaf
-        );
-        assert_eq!(columns[1].type_name, "varbinary");
-        assert_eq!(columns[2].type_name, "array(HyperLogLog)");
-        let nested = serde_json::to_value(&columns[2].type_signature).unwrap();
-        assert_eq!(nested["arguments"][0]["value"], leaf);
+        for (render, name) in [(N::HyperLogLog, "HyperLogLog"), (N::TDigest, "tdigest")] {
+            let types = vec![render.clone(), N::Binary, N::List(Box::new(field(render)))];
+            let columns = columns(&schema(types, TrinoJsonFacts::default())).unwrap();
+            let leaf = json!({"rawType": name, "arguments": []});
+            assert_eq!(columns[0].type_name, name);
+            assert_eq!(
+                serde_json::to_value(&columns[0].type_signature).unwrap(),
+                leaf
+            );
+            assert_eq!(columns[1].type_name, "varbinary");
+            assert_eq!(columns[2].type_name, format!("array({name})"));
+            let nested = serde_json::to_value(&columns[2].type_signature).unwrap();
+            assert_eq!(nested["arguments"][0]["value"], leaf);
+        }
     }
 
     #[test]

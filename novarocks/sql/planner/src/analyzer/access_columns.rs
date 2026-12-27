@@ -33,7 +33,8 @@ use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 pub enum CheckSubject {
     #[default]
     Statement,
-    Owner(novarocks_access_control::AccessSubject),
+    /// A definition starts with its caller or enters a definer with resolved groups.
+    Explicit(novarocks_access_control::AccessSubject),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -60,7 +61,7 @@ impl CheckSubject {
                         view.identity.fqn()
                     ))
                 })?;
-                Ok(Some(Self::Owner(identity.clone())))
+                Ok(Some(Self::Explicit(identity.clone())))
             }
         }
     }
@@ -73,7 +74,7 @@ impl CheckSubject {
             Self::Statement => settings
                 .statement_session()
                 .map(StatementSessionEnvironment::connector_identity),
-            Self::Owner(owner) => Some(owner),
+            Self::Explicit(subject) => Some(subject),
         }
     }
 

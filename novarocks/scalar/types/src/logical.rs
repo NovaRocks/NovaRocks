@@ -30,6 +30,7 @@ pub enum ValueLogicalType {
     QDigestBigint,
     QDigestReal,
     QDigestDouble,
+    TDigest,
     LargeInt,
     Uuid,
     Number,
@@ -51,6 +52,7 @@ impl ValueLogicalType {
             Self::QDigestBigint => Some("qdigest(bigint)"),
             Self::QDigestReal => Some("qdigest(real)"),
             Self::QDigestDouble => Some("qdigest(double)"),
+            Self::TDigest => Some("tdigest"),
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
             Self::Number => Some("number"),
@@ -68,6 +70,7 @@ impl ValueLogicalType {
             "qdigest(bigint)" => Ok(Self::QDigestBigint),
             "qdigest(real)" => Ok(Self::QDigestReal),
             "qdigest(double)" => Ok(Self::QDigestDouble),
+            "tdigest" => Ok(Self::TDigest),
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
             "number" => Ok(Self::Number),
@@ -86,6 +89,7 @@ impl ValueLogicalType {
             Self::QDigestBigint => matches!(data_type, DataType::Binary),
             Self::QDigestReal => matches!(data_type, DataType::Binary),
             Self::QDigestDouble => matches!(data_type, DataType::Binary),
+            Self::TDigest => matches!(data_type, DataType::Binary),
             Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
@@ -636,6 +640,7 @@ mod tests {
             (ValueLogicalType::QDigestBigint, DataType::Binary),
             (ValueLogicalType::QDigestReal, DataType::Binary),
             (ValueLogicalType::QDigestDouble, DataType::Binary),
+            (ValueLogicalType::TDigest, DataType::Binary),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
         ] {

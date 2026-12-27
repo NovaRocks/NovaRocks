@@ -99,8 +99,13 @@ fn scalar_cells_have_typed_inverses_and_explicit_nulls() {
 }
 
 #[test]
-fn qdigest_retains_its_domain_and_raw_bytes_in_golden_cells() {
-    for ty in ["qdigest(bigint)", "qdigest(real)", "qdigest(double)"] {
+fn qdigest_and_tdigest_retain_their_domains_and_raw_bytes_in_golden_cells() {
+    for ty in [
+        "qdigest(bigint)",
+        "qdigest(real)",
+        "qdigest(double)",
+        "tdigest",
+    ] {
         check(ty, V::Binary(vec![0, 255]), "AP8=");
         check(
             &format!("array({ty})"),
@@ -108,7 +113,12 @@ fn qdigest_retains_its_domain_and_raw_bytes_in_golden_cells() {
             r#"["AA==",null]"#,
         );
     }
-    for invalid in ["qdigest", "qdigest(integer)", "qdigest(real, double)"] {
+    for invalid in [
+        "qdigest",
+        "qdigest(integer)",
+        "qdigest(real, double)",
+        "tdigest(double)",
+    ] {
         assert!(parse_type(invalid).is_err());
     }
 }

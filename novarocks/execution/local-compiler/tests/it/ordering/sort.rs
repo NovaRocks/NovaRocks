@@ -102,6 +102,13 @@ fn global_sort_downstream_project_filter_limit_keep_original_ordered_source() {
             == 2
     );
     let program = compile(package, &Control::good()).unwrap();
+    let ProgramNodeKind::Sort { order_by, .. } = program.graph().nodes()[1].kind() else {
+        panic!("missing global sort")
+    };
+    for key in order_by {
+        let unit = program.unit(key.expr.unit).unwrap();
+        assert_eq!(unit.input(root_use(&program, key.expr)).unwrap().ordinal, 1);
+    }
     assert_eq!(program.graph().nodes().len(), 5);
     assert!(matches!(
         program.graph().nodes()[2].kind(),

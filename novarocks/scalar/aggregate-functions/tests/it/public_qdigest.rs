@@ -57,7 +57,9 @@ fn qdigest_nine_builders_bind_to_one_parametric_merge_and_retain_order_channels(
         ] {
             let arity = args.len();
             let mut ordered = args.clone();
-            ordered.push(input(FunctionValueType::new(DataType::Utf8View, true)));
+            let order_types =
+                [DataType::Utf8View, DataType::Float64].map(|ty| FunctionValueType::new(ty, true));
+            ordered.extend(order_types.iter().cloned().map(input));
             for arguments in [&args, &ordered] {
                 let request = FunctionBindingRequest {
                     arguments,
@@ -73,6 +75,12 @@ fn qdigest_nine_builders_bind_to_one_parametric_merge_and_retain_order_channels(
                     FunctionResultType::Scalar(digest.clone())
                 );
                 assert_eq!(selected.aggregate.is_none(), arguments.len() > arity);
+                if arguments.len() > arity {
+                    assert_eq!(
+                        &selected.argument_types.as_ref()[arity..],
+                        &order_types.clone().map(FunctionArgumentType::Value),
+                    );
+                }
                 if name == "merge" {
                     merges.insert(selected.overload.clone());
                 } else {
@@ -171,4 +179,92 @@ fn qdigest_overloads_reject_time_on_the_bigint_carrier_during_replay() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn tdigest_selected_overloads_keep_their_merge_domains_and_ignore_ordering() {
+    let catalog = builtin_engine_function_catalog();
+    let double = FunctionValueType::new(DataType::Float64, true);
+    let sketch =
+        |domain| FunctionValueType::try_with_logical_type(DataType::Binary, true, domain).unwrap();
+    let digest = sketch(ValueLogicalType::TDigest);
+    let mut ids = std::collections::HashSet::new();
+    for (name, args) in [
+        ("tdigest_agg", vec![input(double.clone())]),
+        ("tdigest_agg", vec![input(double.clone()), input(double)]),
+        ("merge", vec![input(digest.clone())]),
+    ] {
+        let arity = args.len();
+        let request = FunctionBindingRequest {
+            arguments: &args,
+            logical_argument_count: arity,
+            expected_result_type: None,
+        };
+        let bound = catalog
+            .resolve_bound_user(name, FunctionKind::Aggregate, request, &Compile)
+            .unwrap();
+        let selected = &bound.selected;
+        assert!(ids.insert(selected.overload.clone()));
+        assert_eq!(
+            selected.result_type,
+            FunctionResultType::Scalar(digest.clone())
+        );
+        let exact = catalog
+            .resolve_bound_trusted_at_overload(
+                &bound.function_id,
+                bound.kind,
+                &selected.overload,
+                request,
+                &Compile,
+            )
+            .unwrap();
+        assert_eq!(exact.selected, *selected);
+        let installed = catalog
+            .pure_overload_declaration_observed(
+                &bound.function_id,
+                bound.kind,
+                &selected.overload,
+                &Compile,
+            )
+            .unwrap();
+        assert_eq!(
+            installed.implementation().abi,
+            PureKernelAbi::AggregateWindowV1
+        );
+        for distinct in [false, true] {
+            let lifecycle = PureCallLifecycle::AggregateWindow {
+                distinct,
+                ordered: false,
+            };
+            assert_eq!(
+                installed
+                    .admit_selected_lifecycle_observed(selected, arity, lifecycle, &Compile)
+                    .is_ok(),
+                !distinct || name != "merge"
+            );
+        }
+        if name == "merge" {
+            for other in [
+                ValueLogicalType::HyperLogLog,
+                ValueLogicalType::QDigestDouble,
+            ] {
+                let wrong = [input(sketch(other))];
+                let forged = FunctionBindingRequest {
+                    arguments: &wrong,
+                    ..request
+                };
+                assert!(
+                    catalog
+                        .resolve_bound_trusted_at_overload(
+                            &bound.function_id,
+                            bound.kind,
+                            &selected.overload,
+                            forged,
+                            &Compile
+                        )
+                        .is_err()
+                );
+            }
+        }
+    }
 }

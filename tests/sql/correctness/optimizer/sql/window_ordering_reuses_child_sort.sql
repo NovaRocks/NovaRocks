@@ -19,6 +19,7 @@
 -- 1. Lock in physical ordering reuse for standalone window planning.
 -- 2. A child Sort that already provides the required ORDER BY for a
 --    non-partitioned window must not be wrapped in another equivalent Sort.
+-- query 1
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT SUM(v) OVER (ORDER BY id NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_sum
 FROM (
@@ -28,5 +29,12 @@ FROM (
         UNION ALL SELECT 1 AS id, 10 AS v
         UNION ALL SELECT 3 AS id, 30 AS v
     ) t
-    ORDER BY id
+    ORDER BY id NULLS FIRST
 ) s;
+
+-- query 2
+-- @explain_contains=SORT BY [column_0 ASC NULLS LAST]
+-- @explain_contains=SORT BY [column_0 ASC NULLS FIRST]
+SELECT id, sum(v) OVER (ORDER BY id NULLS FIRST ROWS UNBOUNDED PRECEDING) AS running_sum
+FROM (SELECT id, v FROM (VALUES (NULL,10),(1,20),(2,30)) t(id,v) ORDER BY id) s
+ORDER BY id NULLS FIRST;

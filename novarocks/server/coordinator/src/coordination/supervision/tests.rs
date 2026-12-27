@@ -33,14 +33,13 @@ use crate::{
     rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
     task_execution::profile_diagnostics::ProfileDiagnosticObserver,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{QueryExecutionError, logical_runtime::LogicalExit},
     query_control::StatementDetailMissingReason,
 };
-use novarocks_workload_control::{
-    BusinessPermit, ResultWindowClass, ResultWindowGrant, WorkClass, WorkRequest, WorkScope,
-};
+use novarocks_query_results::{ResultWindowClass, ResultWindowGrant};
 use std::{
     future::poll_fn,
     sync::{Arc, atomic::Ordering},
@@ -54,6 +53,8 @@ mod isolation;
 mod job_panic;
 mod placement;
 mod split_takeover;
+#[cfg(novarocks_dev_controls)]
+mod stream;
 mod supervisor_failure;
 mod writer_failure;
 
@@ -71,10 +72,10 @@ pub(crate) enum Retired {
 }
 
 pub(crate) struct Case {
-    cancel: novarocks_workload_control::WorkCancellationRequester,
+    cancel: novarocks_query::cancellation::deadlines::StatementContext,
     pub(crate) logical: ActualLogicalCase,
-    business: BusinessPermit,
-    scope: WorkScope,
+
+    scope: StatementContext,
     window: ResultWindowGrant,
     output: Option<ProfileComputationOutput>,
 }
@@ -90,6 +91,8 @@ fn retain(original: impl std::any::Any + Send) {
 }
 
 pub(crate) struct Rig {
+    #[cfg(novarocks_dev_controls)]
+    control: novarocks_query::session_control::QueryControlService,
     bootstrap: Option<Box<PreparedOriginalRecipeProcess>>,
     process: Arc<Process>,
     data: CoordinatorDataRuntime,
@@ -118,16 +121,20 @@ impl Rig {
             Duration::from_secs(5),
         );
         let process = bootstrap.process.clone();
+        let control = novarocks_query::session_control::QueryControlService::new(Arc::new(
+            novarocks_query::query_control::QueryApplicationControl::with_client_query_history(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                Default::default(),
+            ),
+        ))
+        .with_reclaimer(process.reaper.clone());
         bootstrap
             .supervisor
-            .install_statement_control(
-                novarocks_query::session_control::QueryControlService::new(Arc::new(
-                    novarocks_query::query_control::QueryApplicationControl::default(),
-                ))
-                .with_reclaimer(process.reaper.clone()),
-            )
+            .install_statement_control(control.clone())
             .unwrap();
         Self {
+            #[cfg(novarocks_dev_controls)]
+            control,
             data,
             bootstrap: Some(Box::new(bootstrap)),
             process,
@@ -205,13 +212,10 @@ impl Rig {
         configure: impl FnOnce(&RecipeObservation),
     ) -> Case {
         let b = self.bootstrap.as_mut().unwrap();
-        let original = b
-            .workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let cancel = original.owner.cancellation_requester();
-        let scope = original.owner.scope();
-        let window = b.capacity.try_acquire(&scope, class).unwrap();
+        let (original, window) = b.workload.test_window(class);
+        let cancel = original.statement.clone();
+        let scope = original.statement.clone();
+
         let binding = QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
         let context = OriginalRecipeContext {
             fixture: &mut b.fixture,
@@ -225,8 +229,12 @@ impl Rig {
             client: b.client.clone(),
         };
         let (logical, output) = if class == ResultWindowClass::Client {
-            let logical =
-                crate::fixtures::recipe::install_client_recipe(context, original.owner, binding);
+            let logical = crate::fixtures::recipe::install_client_recipe(
+                None,
+                context,
+                original.statement,
+                binding,
+            );
             (logical, None)
         } else {
             let (description, plan) = count_description();
@@ -235,7 +243,7 @@ impl Rig {
             install_writer_recipe(
                 context,
                 OriginalRecipeOperands {
-                    owner: original.owner,
+                    owner: original.statement,
                     binding,
                     description,
                     plan,
@@ -258,7 +266,7 @@ impl Rig {
         let case = Case {
             cancel,
             logical,
-            business: original.business,
+
             scope,
             window,
             output,
@@ -283,7 +291,7 @@ impl Rig {
         let Case {
             cancel: _,
             mut logical,
-            business,
+
             scope,
             window,
             output,
@@ -348,12 +356,8 @@ impl Rig {
             assert!(futures::poll!(poll_fn(|cx| exit.poll_exit(cx))).is_pending());
         }
         drop(exit);
-        business.release();
-        if !unproven {
-            tokio::time::timeout(WAIT, scope.wait_released())
-                .await
-                .expect("scope retired");
-        }
+
+        scope.settle();
     }
     /// Drives one future together with the original clock.
     pub(crate) async fn drive<F: Future>(&self, future: F) -> F::Output {
@@ -375,14 +379,10 @@ impl Rig {
         self.data.drain_rpc_outgoing_until(end).await.unwrap();
         self.data.shutdown_connector_io_until(end).await.unwrap();
         assert!(self.peer.settle().await);
-        b.workload.close_admission();
+        b.workload.admission.close();
         if !unproven {
             let owner = *self.bootstrap.take().unwrap();
-            if let Err(error) = owner.workload.shutdown() {
-                let (error, original) = error.into_parts();
-                retain(original);
-                panic!("original workload did not drain: {error:?}");
-            }
+            owner.workload.assert_idle();
         }
     }
 }
@@ -427,9 +427,8 @@ impl Case {
     pub(crate) fn cancel(&self) {
         assert_eq!(
             self.cancel
-                .request_with_outcome(novarocks_workload_control::CancellationReason::Requested)
-                .unwrap(),
-            novarocks_workload_control::WorkCancellationRequestOutcome::Requested
+                .cancel(novarocks_query_admission::CancellationReason::Requested),
+            novarocks_query::cancellation::deadlines::CancellationReceipt::Requested
         );
     }
     pub(crate) fn root(&self) -> novarocks_execution_types::TaskIdentity {
@@ -508,7 +507,11 @@ pub(in crate::coordination) fn interrupt_job(
     };
     if writer.slot.probe.take(fault) {
         let work = job.work;
+        let gate = (fault == Fault::Split).then(|| writer.slot.probe.split_panic.clone());
         job.work = Work::Future(Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
             drop(work);
             panic!("attempt job failed at {fault:?}")
         }));

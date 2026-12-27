@@ -102,6 +102,8 @@ impl PreparedAggregateRepairToSlice {
                 self.receipt.to_metadata().clone(),
                 pin.clone(),
             )?;
+            // The selector routes the frozen To read. Its columns and read
+            // domain come from this Current receipt, without a history lookup.
             materialization.read_selector = ConnectorReadSelector::SnapshotId(snapshot);
             let mut binding = connector_query_binding_from_materialization(
                 materialization,
@@ -243,7 +245,7 @@ pub(super) async fn prepare(
         }],
         keys.into(),
     )?;
-    let request = ConnectorReadSourcePreparationRequest::snapshot(
+    let request = ConnectorReadSourcePreparationRequest::current_at_snapshot(
         original.name().clone(),
         original.observed_table().clone(),
         original.observed_source_facts().clone(),
@@ -286,7 +288,7 @@ fn matches_snapshot_request(
 ) -> bool {
     matches!(
         candidate.selection(),
-        ConnectorReadSourceSelection::Snapshot(_)
+        ConnectorReadSourceSelection::CurrentAtSnapshot(_)
     ) && candidate.selection() == expected.selection()
         && candidate.name() == expected.name()
         && candidate.object_id() == expected.object_id()
@@ -349,6 +351,62 @@ mod tests {
     use bytes::Bytes;
     use novarocks_connector_api::connector::ConnectorChangePartitionField;
     use novarocks_connector_types::ConnectorChangePartitionTransform;
+
+    #[test]
+    fn repair_to_slice_requires_the_current_projection_even_at_the_same_snapshot() {
+        use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
+        use novarocks_connector_api::connector::read_stack::SchemaTableName;
+        use novarocks_connector_types::{
+            CatalogName, ConnectorExactSemanticRevision, ConnectorName, ConnectorTableHandle,
+            ConnectorTableObjectId, LocalConnectorBindingKey,
+        };
+        let catalog = CatalogName::parse("ice").unwrap();
+        let object = ConnectorTableObjectId::try_new(Bytes::from_static(b"object")).unwrap();
+        let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+            ConnectorName::parse("iceberg").unwrap(),
+            &object,
+            Some(102),
+        )
+        .unwrap();
+        let facts = ConnectorProcessLocalPayload::new(
+            LocalConnectorBindingKey {
+                catalog_name: catalog.clone(),
+                incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
+            },
+            Arc::new(102_i64),
+        );
+        let request = |current: bool| {
+            let prepare = if current {
+                ConnectorReadSourcePreparationRequest::current_at_snapshot
+            } else {
+                ConnectorReadSourcePreparationRequest::snapshot
+            };
+            prepare(
+                SchemaTableName::try_new("db", "t").unwrap(),
+                ConnectorTableHandle::try_new(catalog.clone(), Bytes::from_static(b"pin")).unwrap(),
+                facts.clone(),
+                object.clone(),
+                102,
+                revision.clone(),
+            )
+            .with_exact_partition_slice(
+                ConnectorExactSourcePartitionSlice::try_new(
+                    vec![ConnectorExactSourcePartitionField {
+                        source_field_id: Bytes::from_static(b"key"),
+                        transform: Identity,
+                    }],
+                    vec![vec![ConnectorChangePartitionValue::String("1".into())]].into(),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let current = request(true);
+        let snapshot = request(false);
+        assert!(matches_snapshot_request(&current, &current));
+        assert!(!matches_snapshot_request(&snapshot, &snapshot));
+        assert!(!matches_snapshot_request(&snapshot, &current));
+    }
 
     #[test]
     fn impact_keys_keep_integral_null_and_reject_wrong_coordinates_or_carriers() {

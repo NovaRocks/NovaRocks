@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0405
+  - id: ADR-0415
     scope: "Comparison pairing now precedes costing and an ordinary inner join can replace a hidden probe key. Input proofs, order and partition space remain in force."
-    link: "ADR-0405-bind-partition-keys-before-costing-pruned-joins.md"
+    link: "ADR-0415-bind-partition-keys-before-costing-pruned-joins.md"
 date: 2026-12-22
 provenance:
   - "Discussion: 2026-12-22, partition reuse in distributed SQL plans"

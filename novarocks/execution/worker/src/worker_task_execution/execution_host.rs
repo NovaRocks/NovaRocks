@@ -1089,6 +1089,17 @@ impl WorkerTaskExecutionHost {
             .with_edge_gates(Arc::clone(&edges));
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &self.test_controls {
+            if controls.has_memory_hold() {
+                context = context.with_memory_test_control(Arc::new(
+                    crate::memory_test_control::MemoryHold::new(
+                        identity,
+                        Arc::clone(controls),
+                        task_stop.view(),
+                        self.scan_stream_host.runtime_for_test().clone(),
+                        self.execution_runtime.node_memory().observation_origin(),
+                    ),
+                ));
+            }
             context = context.with_join_build_control(Some(Arc::new(
                 crate::join_build_test_control::JoinBuildHold::new(identity, Arc::clone(controls)),
             )));
@@ -2771,7 +2782,7 @@ pub(crate) mod tests {
             facts,
             Arc::new(crate::execution_test_support::UnusedTransport),
             Arc::clone(&runtime),
-            novarocks_worker::ScanStreamHost::new(
+            novarocks_worker::ScanStreamHost::for_test(
                 novarocks_worker::ScanPreparationConfig::default(),
                 crate::execution_test_support::test_scan_stream_runtime(),
                 memory.create_service_observation(),
@@ -6276,7 +6287,7 @@ pub(crate) mod tests {
                 facts,
                 Arc::new(crate::execution_test_support::UnusedTransport),
                 Arc::clone(&runtime),
-                novarocks_worker::ScanStreamHost::new(
+                novarocks_worker::ScanStreamHost::for_test(
                     novarocks_worker::ScanPreparationConfig::default(),
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
@@ -6751,7 +6762,7 @@ pub(crate) mod tests {
                 facts,
                 Arc::new(crate::execution_test_support::UnusedTransport),
                 Arc::clone(&runtime),
-                novarocks_worker::ScanStreamHost::new(
+                novarocks_worker::ScanStreamHost::for_test(
                     novarocks_worker::ScanPreparationConfig::default(),
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),

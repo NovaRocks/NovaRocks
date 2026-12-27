@@ -29,7 +29,7 @@ use novarocks_execution_types::status::TaskExecutionCounters;
 use novarocks_query::query_control::{
     StatementExecutionSnapshot, StatementOutputStageGraph, StatementStageSnapshot,
 };
-use novarocks_workload_control::ResultReplayUsage;
+use novarocks_query_results::ResultReplayUsage;
 use rand::RngCore;
 use serde::Serialize;
 use sha2::Sha256;

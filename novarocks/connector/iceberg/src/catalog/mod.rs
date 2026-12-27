@@ -67,6 +67,7 @@ pub(crate) mod listing_admission;
 pub(crate) mod metadata_read;
 #[cfg(test)]
 mod metadata_read_tests;
+pub(crate) mod object_deletion;
 pub(crate) mod publication;
 pub(crate) mod publication_send;
 pub(crate) mod rest;
@@ -81,7 +82,6 @@ use novarocks_connector_api::connector::{ConnectorListingPageSize, ConnectorMuta
 use novarocks_connector_types::ConnectorError;
 
 use self::error::{CatalogOutcome, CatalogUnsupported};
-pub(crate) use self::metadata_read::{CatalogMetadataLoad, CatalogMetadataValidator};
 
 /// Snapshot metadata requested from a catalog. Other catalogs may return all
 /// snapshots; REST requests omit the parameter for the default full load.
@@ -598,15 +598,13 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         self.load_table(table).await
     }
 
-    /// Read a complete authoritative metadata representation for reclamation.
-    /// The caller retains its original storage authority and full baseline.
-    /// Non-REST owners return a fresh representation without a validator.
+    /// Read all snapshots for maintenance. The caller retains its original
+    /// storage authority.
     async fn load_complete_metadata_for_read(
         &self,
         table: CatalogTableName,
         binding: crate::access_binding::IcebergReadBinding,
-        validator: Option<&CatalogMetadataValidator>,
-    ) -> Result<CatalogMetadataLoad, ConnectorError> {
+    ) -> Result<CatalogCommitBase, ConnectorError> {
         use novarocks_connector_api::connector::ConnectorOperationControl;
         use novarocks_connector_types::ConnectorErrorKind;
         let context = binding.request_context().cloned().ok_or_else(|| {
@@ -616,19 +614,9 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
             )
         })?;
         context.check_active()?;
-        if validator.is_some() {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "This catalog cannot validate a REST metadata representation",
-            ));
-        }
         let loaded = self.load_table_for_read(table, binding).await?;
         context.check_active()?;
-        metadata_read::complete_metadata(
-            loaded.metadata().clone(),
-            loaded.metadata_location(),
-            None,
-        )
+        metadata_read::complete_metadata(loaded.metadata().clone(), loaded.metadata_location())
     }
 
     /// Reload commit metadata using the operation's authorized object-store

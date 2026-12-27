@@ -209,7 +209,7 @@ pub(crate) struct Recorded {
     /// or writes a manifest, so recording it here is recording whether the
     /// commit could have happened at all.
     pub(crate) terminal_storage: Option<Result<String, String>>,
-    expected_finish_capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
+    expected_finish_capacity: Option<novarocks_query_results::QueryResults>,
 }
 
 struct FakeSession {
@@ -1752,7 +1752,9 @@ fn received_projection_refusal_or_panic_keeps_original_payload_for_abort() {
             .unwrap();
         let failure = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("original row projection refusal"),
+            novarocks_query::statement_error::StatementError::Capacity(
+                "original row projection refusal",
+            ),
         );
         let original = std::error::Error::source(&failure)
             .unwrap()
@@ -1920,11 +1922,10 @@ fn received_packet_and_last_buffer_alias_keep_only_the_original_receipts() {
     let (_control, root, legacy_binding, capacity) =
         crate::query_execution::internal_result_cpu::admitted_internal_fixture();
     drop(legacy_binding);
-    let binding =
-        novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
-            &root.owner,
-        )
-        .unwrap();
+    let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::preparation(
+        &root.statement,
+    )
+    .unwrap();
     let observed = binding.window_alias();
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     let fixture = fixture_with_outcome(1, 16, known_committed());
@@ -1965,8 +1966,8 @@ fn received_packet_and_last_buffer_alias_keep_only_the_original_receipts() {
         .take()
         .unwrap();
     drop(binding);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     let weak = Arc::downgrade(&fixture.session);
     drop(fixture);
@@ -2575,8 +2576,8 @@ fn computation_receiving_decodes_once_and_retains_original_window_until_commit()
     assert_eq!(accepted.row_count(), 7);
     assert!(!accepted.is_empty());
     drop(binding);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     assert_eq!(capacity.snapshot().held_positions[2], 1);
     let _ = fixture.session.publish_for_test(request_context()).unwrap();
     assert_eq!(
@@ -2698,12 +2699,12 @@ fn write_union_reuses_one_exact_window_and_rejects_foreign_admission() {
     assert!(error.to_string().contains("allowance"));
     assert_eq!(fixture.session.accumulated_row_count().unwrap(), 8);
     drop(foreign_binding);
-    foreign_root.owner.complete();
-    foreign_root.business.release();
+    foreign_root.statement.settle();
+
     assert_eq!(foreign_capacity.snapshot().held_positions, [0; 4]);
     drop(binding);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
     let _ = fixture.session.publish_for_test(request_context());
     assert_eq!(fixture.session.finish_invocations(), 1);
@@ -2777,7 +2778,7 @@ fn finish_callback_retains_fragment_only_capacity_after_root_logical_exit() {
         )
         .expect("accumulate admitted fragments");
     drop(binding);
-    root.owner.complete();
+    root.statement.settle();
     assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
     fixture
         .session
@@ -3378,14 +3379,14 @@ fn finalization_getter_refusal_keeps_commit_and_original_cause_without_health_fa
     let fixture = publication_fixture();
     let error = ConnectorError::from_domain(
         ConnectorErrorKind::Unavailable,
-        novarocks_workload_control::WorkError::Released,
+        novarocks_query::statement_error::StatementError::Released,
     );
     let fact = error.failure_fact();
     let original = std::error::Error::source(&error)
         .unwrap()
         .downcast_ref::<SharedFailureCause>()
         .unwrap()
-        .downcast_ref::<novarocks_workload_control::WorkError>()
+        .downcast_ref::<novarocks_query::statement_error::StatementError>()
         .unwrap();
     fixture.recorded.lock().unwrap().finalization_context = Some(Err(error.clone()));
     let mut call = fixture
@@ -3410,7 +3411,7 @@ fn finalization_getter_refusal_keeps_commit_and_original_cause_without_health_fa
             .unwrap()
             .downcast_ref::<SharedFailureCause>()
             .unwrap()
-            .downcast_ref::<novarocks_workload_control::WorkError>()
+            .downcast_ref::<novarocks_query::statement_error::StatementError>()
             .unwrap();
         assert!(std::ptr::eq(actual, original));
     }
@@ -3840,8 +3841,8 @@ fn one_query_can_publish_only_the_last_target_of_a_large_session() {
         assert_eq!(fragments[0].0, last);
     });
     drop(binding);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     let outcome = fixture.session.publish_for_test(request_context()).unwrap();
     assert!(matches!(outcome, novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }));
     assert_eq!(fixture.recorded.lock().unwrap().finish_fragments, 1);

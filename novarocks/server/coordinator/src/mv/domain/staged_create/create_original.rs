@@ -79,6 +79,8 @@ use std::{
 #[path = "private_aggregate_create.rs"]
 pub(crate) mod private_aggregate_create;
 use private_aggregate_create::{PrivateAggregateCreate, PrivateAggregateCreateReceiving};
+#[path = "bind_created_view.rs"]
+mod bind_created_view;
 #[path = "replace_original.rs"]
 mod replace_original;
 
@@ -153,6 +155,7 @@ struct State {
     abort_raw: Mutex<Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>>,
     adjudication_raw:
         Mutex<Option<Result<ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorError>>>,
+    create_binding: ConnectorCatalogMutationReceiving,
     public_view: ConnectorCatalogMutationReceiving,
     view_compensation: ConnectorCatalogMutationReceiving,
     result_compensation: ConnectorCatalogMutationReceiving,
@@ -372,6 +375,7 @@ impl CreateOriginal {
                 stage_raw: Mutex::new(None),
                 abort_raw: Mutex::new(None),
                 adjudication_raw: Mutex::new(None),
+                create_binding: ConnectorCatalogMutationReceiving::new(),
                 public_view: ConnectorCatalogMutationReceiving::new(),
                 view_compensation: ConnectorCatalogMutationReceiving::new(),
                 result_compensation: ConnectorCatalogMutationReceiving::new(),
@@ -596,6 +600,7 @@ impl CreateOriginal {
         );
         for receiving in [
             &self.state.public_view,
+            &self.state.create_binding,
             &self.state.view_compensation,
             &self.state.result_compensation,
             &self.state.aggregate_compensation,
@@ -656,6 +661,7 @@ impl CreateOriginal {
         if self.poisoned.load(Ordering::Acquire)
             || [
                 &self.state.public_view,
+                &self.state.create_binding,
                 &self.state.view_compensation,
                 &self.state.result_compensation,
                 &self.state.aggregate_compensation,
@@ -1022,6 +1028,10 @@ impl Body {
                                 origin: LakePublicationId::try_from_uuid(self.input.operation_id)
                                     .map_err(|error| invalid(error.to_string()))?,
                                 context: &self.input.context,
+                                result_locations: storage.locations().ok_or_else(|| {
+                                    invalid("Result stage has no storage locations")
+                                })?,
+                                view_metadata: None,
                                 result_table: storage.target(),
                                 result_object: storage.object_id(),
                             },
@@ -1301,7 +1311,12 @@ impl Body {
                     })
                     .await
                 {
-                    Ok(Some(current)) if public.verify_observation(&current).is_ok() => current,
+                    Ok(Some(current))
+                        if current.creation_operation == Some(self.operation)
+                            && public.verify_observation(&current).is_ok() =>
+                    {
+                        current
+                    }
                     _ => {
                         return Err(
                             mutation(MvApplicationErrorKind::CommitUnknown, &failure).into()
@@ -1330,6 +1345,10 @@ impl Body {
         // Both an exact receipt and successful adjudication of the original
         // CREATE reach here. B can precede allocation of the public UUID.
         if !noop {
+            if !public.replaces_existing() {
+                self.finish_creation_binding(state, current.version.uuid)
+                    .await?;
+            }
             let storage = match &self.input.replacement {
                 Some(replacement) => Some(replacement.current.view.object_id.clone()),
                 None => self
@@ -1753,6 +1772,7 @@ mod original_call_tests {
             aggregate_create: PrivateAggregateCreateReceiving::default(),
             stage_raw: Mutex::new(None),
             abort_raw: Mutex::new(None),
+            create_binding: ConnectorCatalogMutationReceiving::new(),
             public_view: ConnectorCatalogMutationReceiving::new(),
             view_compensation: ConnectorCatalogMutationReceiving::new(),
             result_compensation: ConnectorCatalogMutationReceiving::new(),
@@ -1863,7 +1883,6 @@ mod original_stage_tests {
         LocalConnectorBindingKey,
     };
     use novarocks_sql::column_value_type::ColumnValueType;
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         collections::BTreeMap,
         sync::atomic::AtomicUsize,
@@ -2637,13 +2656,11 @@ mod original_stage_tests {
         for mode in 0..4 {
             let mut cpu = InternalResultCpuOwner::try_new_for_test().unwrap();
             let control = root_control(&mut cpu);
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Management))
-                .unwrap();
-            let scope = root.owner.scope();
-            let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+            let root = control.test_query();
+            let scope = root.statement.clone();
+            let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
             component_watchdog(poll_fn(|cx| {
-                if io.poll_progress(&root.owner, cx).unwrap() {
+                if io.poll_progress(&root.statement, cx).unwrap() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -2739,7 +2756,7 @@ mod original_stage_tests {
                 )
             };
             let wake = Arc::new(Wake::default());
-            let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
+            let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
             let gate = Arc::new(MvRefreshPreparationIo::new(
                 MvRefreshPreparationServices {
                     workers: novarocks_query::statement_workers::testkit::statement_workers(1),
@@ -2815,8 +2832,8 @@ mod original_stage_tests {
             drop(capacity);
             drop(io);
             drop(scope);
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
+
             drop(control);
             cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
                 .await

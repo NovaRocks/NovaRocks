@@ -22,7 +22,7 @@ mod tests;
 pub(crate) struct GraphExpectation<'a> {
     pub(crate) namespace: &'a str,
     pub(crate) table: &'a str,
-    view: bool,
+    pub(crate) view: bool,
     pub(crate) publications: usize,
     pub(crate) table_commits: Option<usize>,
     pub(crate) failed_table_commits: usize,
@@ -315,7 +315,9 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
         "last publication can have only one expected physical write shape"
     );
     ensure!(
-        table_commits.is_none_or(|commits| commits > publications + slot_changes + storage_resets),
+        table_commits
+            .is_none_or(|commits| commits
+                > publications + slot_changes + storage_resets + usize::from(view)),
         "table-commits cannot be less than CREATE plus publication and slot commits"
     );
     let (namespace, table) = target
@@ -631,12 +633,8 @@ fn verify_graph_bound_to_view(
             .as_ref()
             .context("V points at S without a B5 root")?;
         ensure!(
-            facts.view_uuid.is_none_or(|uuid| uuid == view.uuid),
+            facts.view_uuid == Some(view.uuid),
             "S's current B5 disagrees with the public V UUID"
-        );
-        ensure!(
-            facts.reset_operation_id.is_none() || facts.view_uuid.is_some(),
-            "S reset is missing its V UUID"
         );
         eprintln!("{}", current_binding.decoded.view_sources()?);
     }

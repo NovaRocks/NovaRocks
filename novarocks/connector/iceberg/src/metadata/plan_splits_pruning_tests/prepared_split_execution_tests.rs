@@ -35,6 +35,9 @@ use novarocks_connector_types::{
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+
+mod current_change_window;
+
 #[test]
 fn change_window_entries_emit_every_expected_range_through_the_natural_final_batch() {
     use novarocks_connector_api::connector::read_stack::{

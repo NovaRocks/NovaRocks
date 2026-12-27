@@ -46,7 +46,7 @@ use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, OperationOutcome, failure::FailureProjection,
     testkit::task_operation_id,
 };
-use novarocks_workload_control::WorkError;
+use novarocks_query::statement_error::StatementError;
 use report::Reporter;
 use std::panic::AssertUnwindSafe;
 
@@ -92,12 +92,11 @@ fn local_refusals_preserve_the_original_workload_type_for_every_operation() {
         Arc::new(crate::task_execution::clock::ManualClock::new()),
     );
     for error in [
-        WorkError::Released,
-        WorkError::Closed,
-        WorkError::NotReady,
-        WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested),
-        WorkError::CapacityWaitTimeout,
-        WorkError::Conflict,
+        StatementError::Released,
+        StatementError::Closed,
+        StatementError::NotReady,
+        StatementError::Cancelled(novarocks_query_admission::CancellationReason::Requested),
+        StatementError::Conflict,
     ] {
         let mut failures = SendFailures::default();
         let (mut state, report, mut rx) = scripted(&batch, &mut roster);
@@ -116,7 +115,7 @@ fn local_refusals_preserve_the_original_workload_type_for_every_operation() {
                 observation.reply.dispatch_result(),
                 OperationDispatchResult::NonWorkerRejected
             );
-            if error == WorkError::Conflict {
+            if error == StatementError::Conflict {
                 assert!(observation.reply.host_failure().is_none());
             } else {
                 let original = observation.reply.host_failure().unwrap();
@@ -180,6 +179,80 @@ async fn channel_failures_distinguish_fatal_rejection_from_retryable_unsent() {
         assert_eq!(peer.control_requests(), usize::from(retry));
         shutdown(&mut peer, &mut runtime).await;
     }
+}
+
+#[tokio::test]
+async fn a_connection_lost_after_selection_resends_the_original_operations() {
+    let (mut core, effect, dispatch, requests, payloads) = creation();
+    let target = node(&dispatch);
+    let batch = PreparedSendBatch::resolve(effect, &dispatch, &requests, &payloads).unwrap();
+    let mut peer = Loopback::start().await;
+    let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut env = env(&peer, target, &runtime);
+    let method = wire::apply_method(false);
+    let client = env.client.clone();
+    // Dial every pooled connection, so that the job selects one of these.
+    let mut pool = Vec::new();
+    for _ in 0..16 {
+        let (_, acquired) = client
+            .grpc_with_channel_identity_for_test(method)
+            .await
+            .unwrap();
+        pool.push(acquired);
+    }
+    // Another send on the same connection observes its loss while this one
+    // encodes its request.
+    env.client.observe = Some(Arc::new(move |event| match event {
+        ApplyEvent::Encode => {
+            for acquired in &pool {
+                client.invalidate_channel_if_current(method, acquired);
+                assert!(acquired.is_retired());
+            }
+        }
+        ApplyEvent::Submitted => panic!("a lost connection cannot carry the request"),
+        _ => {}
+    }));
+    let mut roster = roster(target, env.clock.clone());
+    let (mut state, job, mut rx) = bind(batch, &mut roster, env);
+    job.run().await;
+    assert!(peer.applied_requests().is_empty());
+    let mut failures = SendFailures::default();
+    let mut facts = Vec::new();
+    while let Ok(report) = rx.try_recv() {
+        facts.extend(state.settle(report, &mut failures));
+    }
+    assert!(state.complete());
+    assert!(matches!(
+        facts.as_slice(),
+        [ExecutorFact::Withdrawn { effect: sent, outcome: WithdrawalOutcome::DefinitelyUnsent }]
+            if *sent == effect
+    ));
+    for fact in facts {
+        core.apply(MonotonicInstant::ORIGIN, AttemptInput::Executor(fact))
+            .unwrap();
+    }
+    let settled = core.drive(MonotonicInstant::ORIGIN).unwrap();
+    assert!(matches!(settled.round_result, None | Some(Ok(()))));
+    let step = core.drive(core.next_deadline().unwrap()).unwrap();
+    assert!(matches!(step.round_result, None | Some(Ok(()))));
+    let resent = step
+        .effects
+        .iter()
+        .find_map(|effect| match &effect.body {
+            EffectBody::SendBatch { batch } => Some(batch),
+            _ => None,
+        })
+        .expect("the original operations are sent again");
+    let ids = |batch: &DispatchBatch| {
+        batch
+            .operations
+            .iter()
+            .map(|op| (op.operation_id(), op.kind()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(resent), ids(&dispatch));
+    assert_eq!(resent.deadline, dispatch.deadline);
+    shutdown(&mut peer, &mut runtime).await;
 }
 
 #[test]

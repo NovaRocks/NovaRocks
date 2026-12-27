@@ -23,12 +23,15 @@
 -- 1. Create/reset source table.
 -- 2. Insert deterministic rows containing NULL and non-NULL sort keys.
 -- 3. Query ordered page with LIMIT/OFFSET and assert exact row order.
+-- query 1
 DROP TABLE IF EXISTS ${case_db}.t_topn_null_order_limit_offset;
+-- query 2
 CREATE TABLE ${case_db}.t_topn_null_order_limit_offset (
   id INT,
   k INT,
   s VARCHAR
 ) WITH (format_version = 3);
+-- query 3
 INSERT INTO ${case_db}.t_topn_null_order_limit_offset VALUES
   ROW(1, NULL, 'a'),
   ROW(2, 2, 'x'),
@@ -36,7 +39,21 @@ INSERT INTO ${case_db}.t_topn_null_order_limit_offset VALUES
   ROW(4, NULL, 'b'),
   ROW(5, 1, NULL),
   ROW(6, 3, 'm');
+-- query 4
 SELECT id, k, s
 FROM ${case_db}.t_topn_null_order_limit_offset
 ORDER BY k ASC NULLS LAST, s DESC NULLS FIRST, id ASC
 OFFSET 1 LIMIT 4;
+
+-- query 5
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x LIMIT 2;
+
+-- query 6
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST LIMIT 2;
+
+-- query 7
+SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x DESC LIMIT 2;
+
+-- query 8
+SELECT id, k FROM ${case_db}.t_topn_null_order_limit_offset
+ORDER BY k, id OFFSET 2 LIMIT 3;

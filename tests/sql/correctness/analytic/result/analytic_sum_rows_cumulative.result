@@ -6,3 +6,18 @@ A	2	3	5
 A	3	5	10
 B	1	4	4
 B	2	6	10
+
+-- query 4
+-- types	integer	bigint	decimal(38, 2)	bigint
+i	moving_sum	decimal_sum	peer_sum
+1	2	2.00	0
+2	2	2.00	0
+3	-2	-2.00	-2
+4	-2	-2.00	NULL
+
+-- query 5
+-- types	integer	bigint
+i	total
+1	9223372036854775807
+2	0
+3	-1

@@ -48,7 +48,7 @@ fn read_array<'a>(
 
 impl BytesExtremaKernel {
     /// Retain the actual frame winner under the original input source owner.
-    /// Compare its physical UTF-8 bytes exactly as ordinary MIN/MAX does.
+    /// Compare under the same SQL declaration as ordinary MIN/MAX.
     pub(super) fn window_candidate(
         &self,
         source: &ArrayRef,
@@ -71,6 +71,7 @@ impl BytesExtremaKernel {
                     .value(current)
                     .map_err(KernelFailure::from_domain)?
                     .ok_or_else(|| internal("MIN/MAX window retained a NULL winner"))?,
+                self.contract.final_type(),
                 work,
             )?;
             let better = match self.operation {
@@ -174,6 +175,7 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
                     work,
                 )?,
                 self.operation,
+                self.contract.final_type(),
                 work,
             )
         })?;
@@ -228,6 +230,7 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
                     work,
                 )?,
                 self.operation,
+                self.contract.final_type(),
                 work,
             )
         })?;

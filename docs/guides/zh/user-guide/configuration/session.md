@@ -98,7 +98,7 @@
 | [`query_max_run_time`](session-usage.md#query_max_run_time) | varchar | 生效 | `100.00d` | 部署 `query.max-run-time` | Maximum run time of a query, including queueing |
 | `query_max_scan_physical_bytes` | varchar | 不支持 | — | 内置 | Maximum scan physical bytes of a query. Unsupported: this Trino resource limit or admission policy is unavailable |
 | `query_max_write_physical_size` | varchar | 不支持 | — | 内置 | Maximum write physical size of a query. Unsupported: this Trino resource limit or admission policy is unavailable |
-| `query_priority` | integer | 不支持 | — | 内置 | The priority of queries. Larger numbers are higher priority. Unsupported: this Trino resource limit or admission policy is unavailable |
+| [`query_priority`](session-usage.md#query_priority) | integer | 生效 | `1` | 内置 | Query priority. Must be positive when entering a queue |
 | `query_retry_attempts` | integer | 不支持 | — | 内置 | Maximum number of query retry attempts. Unsupported: this Trino execution or retry mode is unavailable |
 | `redistribute_writes` | boolean | 无执行效果 | — | 内置 | Force parallel distributed writes. Accepted without execution effect |
 | `remote_task_adaptive_update_request_size_enabled` | boolean | 无执行效果 | — | 内置 | Experimental: Enable adaptive adjustment for size of remote task update request. Accepted without execution effect |

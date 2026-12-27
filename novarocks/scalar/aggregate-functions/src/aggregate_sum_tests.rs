@@ -28,7 +28,51 @@ use novarocks_scalar_types::{
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters, ValueLogicalType,
 };
-use std::{num::NonZeroUsize, time::Duration};
+use std::{cell::Cell, num::NonZeroUsize, time::Duration};
+
+// Synchronous kernel work only. Each test observes its own installed SUM
+// through the actual input read, checked addition and checked removal.
+thread_local! {
+    static READS: Cell<usize> = const { Cell::new(0) };
+    static ADDITIONS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static REMOVALS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn record_read() {
+    READS.set(READS.get() + 1);
+}
+
+pub(super) fn record_addition() {
+    ADDITIONS.set(ADDITIONS.get() + 1);
+}
+
+pub(super) fn record_removal() {
+    REMOVALS.set(REMOVALS.get() + 1);
+}
+
+pub(crate) fn take_work() -> (usize, usize, usize) {
+    (READS.take(), ADDITIONS.take(), REMOVALS.take())
+}
+
+#[test]
+fn exact_retraction_subtracts_widened_minima_and_checks_the_state_width() {
+    let narrow = i128::from(i64::MIN);
+    let wide = i256::from_i128(i128::MIN);
+    assert_eq!(
+        subtract(SumState::Narrow(narrow + 5), Contribution::Narrow(narrow)).unwrap(),
+        SumState::Narrow(5)
+    );
+    assert_eq!(
+        subtract(SumState::Wide(wide), Contribution::Wide(wide)).unwrap(),
+        SumState::Wide(i256::ZERO)
+    );
+    for result in [
+        subtract(SumState::Narrow(i128::MAX), Contribution::Narrow(-1)),
+        subtract(SumState::Wide(i256::MIN), Contribution::Wide(i256::ONE)),
+    ] {
+        assert_eq!(result.unwrap_err().to_string(), "sum exact state overflow");
+    }
+}
 
 struct CompileControl;
 impl PureCompileControl for CompileControl {

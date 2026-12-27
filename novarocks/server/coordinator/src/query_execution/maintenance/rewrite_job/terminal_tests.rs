@@ -19,6 +19,9 @@ use super::*;
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowClass;
 use novarocks_table_maintenance::{
     activity::MaintenanceActivityFamily,
     product::{
@@ -27,9 +30,6 @@ use novarocks_table_maintenance::{
         TableMaintenanceProduct,
     },
     runtime::MaintenanceJobState,
-};
-use novarocks_workload_control::{
-    ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -217,29 +217,14 @@ async fn product_abort_unknown_refines_stop_cause_without_erasing_publication_fa
 }
 
 async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ConnectorOutcome) {
-    // The same WC/window author used by the Direct and original worker
+    // The same statement/window author used by the Direct and original worker
     // components. No Ready token, exit receipt or grant is fabricated.
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    control.mark_ready().unwrap();
-    let root = control
-        .root_admission()
-        .begin_warehouse_root(WorkRequest::new(WorkClass::TableMaintenance))
-        .unwrap();
-    let scope = root.owner.scope();
-    let (query, window) = scope
-        .admit_query_with_result(ResultWindowClass::Internal)
-        .unwrap()
-        .await
-        .unwrap();
+    control.admission.open();
+    let (root, window) = control.test_window(ResultWindowClass::Internal);
+    let scope = root.statement.clone();
     let capacity = QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
     let execution = ProductExecution {
         product: TableMaintenanceProduct::default(),
@@ -284,10 +269,15 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ConnectorO
         .window_alias()
         .track_payload_bytes(u64::MAX)
         .unwrap_err();
-    assert!(matches!(&refused, WorkError::ArithmeticOverflow));
+    assert!(matches!(
+        &refused,
+        novarocks_query_results::ResultError::ArithmeticOverflow
+    ));
     assert_eq!(original_bytes.bytes(), 64);
     assert_eq!(capacity.window_alias().retained_payload_bytes(), 64);
-    let mut selected = Some(TerminalError::from_original_cause(refused));
+    let mut selected = Some(TerminalError::from_original_cause(StatementError::from(
+        refused,
+    )));
     let mut stopped = selected.clone();
     let selected_before = selected.clone();
     if outcome == ConnectorOutcome::DerivedAbortUnknown {
@@ -356,10 +346,10 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ConnectorO
     drop(original_buffer);
     drop(original_bytes);
     assert_eq!(capacity.window_alias().retained_payload_bytes(), 0);
-    drop((capacity, query, window));
-    root.owner.complete();
-    control.close_admission();
-    assert!(control.shutdown().is_ok());
+    drop((capacity, window));
+    root.statement.settle();
+    control.admission.close();
+    control.assert_idle();
 }
 
 // The actual Connector outcome feeds the production projection and Product.

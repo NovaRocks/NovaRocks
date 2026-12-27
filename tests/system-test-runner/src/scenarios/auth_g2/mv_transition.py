@@ -90,8 +90,9 @@ def denied(p, c):
             c.denied(stmt)
         c.as_user("scheduler").denied(refresh)
     check({name: state(p, c, name) for name in before} == before, "MV changed")
-    # The owner keeps every right on its objects. The scheduler may only refresh.
-    p.policy(access(table(".*", rights=ALL), table(".*_mv", user="scheduler", rights=["UPDATE"])))
+    # The owner keeps every right on its objects. The scheduler can refresh and read the source.
+    p.policy(access(table(".*", rights=ALL), table(".*_mv", user="scheduler", rights=["UPDATE"]),
+                    table("orders", user="scheduler")))
 
 
 def allowed(p, c):

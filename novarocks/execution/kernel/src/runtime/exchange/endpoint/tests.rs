@@ -206,3 +206,50 @@ fn a_broken_announcement_fails_the_task_only_when_it_comes_with_data() {
     assert_eq!(input.endpoint.snapshot().queued_units, 1);
     assert_all_stopped(&input);
 }
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn opening_a_receive_window_reports_the_registered_roster_and_initial_credit() {
+    use crate::runtime::exchange::TestEventObserver;
+    use novarocks_observation_markers::{EXCHANGE_SNAPSHOT, EXCHANGE_WINDOW_OPENED};
+
+    #[derive(Debug, Default)]
+    struct Capture(std::sync::OnceLock<String>);
+
+    impl TestEventObserver for Capture {
+        fn is_active(&self) -> bool {
+            true
+        }
+
+        fn observe(&self, line: &str) {
+            self.0.set(line.to_owned()).unwrap();
+        }
+    }
+
+    let task = Owner::new();
+    let identity = task.view(TaskFailurePhase::Execution).identity();
+    let (mut input, streams) = fixture::input(identity, NODE, 2);
+    let capture = Arc::new(Capture::default());
+    input.observer = Some(ExchangeEndpointObserver {
+        observer: capture.clone(),
+        origin: std::time::Instant::now(),
+    });
+    let endpoint = ExchangeEndpointFactory::default().create(input).unwrap();
+    let mut line = capture.0.get().unwrap().split_ascii_whitespace();
+    assert_eq!(line.next(), Some(EXCHANGE_SNAPSHOT));
+    let keys = novarocks_observation_markers::lookup(EXCHANGE_SNAPSHOT)
+        .unwrap()
+        .keys;
+    let fields: std::collections::BTreeMap<_, _> = line
+        .map(|field| {
+            let (key, value) = field.split_once('=').unwrap();
+            assert!(keys.contains(&key), "unregistered field {key}");
+            (key, value)
+        })
+        .collect();
+    assert_eq!(fields["event"], EXCHANGE_WINDOW_OPENED);
+    assert_eq!(fields["sender_count"], streams.len().to_string());
+    assert_eq!(fields["window_bytes"], endpoint.window_bytes.to_string());
+    assert_eq!(fields["granted_before"], "0");
+    assert_eq!(fields["queued_before"], "0");
+}

@@ -78,7 +78,7 @@ class Probe:
             time.sleep(.15)
 
     def groups(self, removed=None):
-        users = {"loaders": "etl", "analysts": "alice", "auditors": "bob"}
+        users = {"loaders": "etl", "analysts": "alice", "auditors": "bob", "jobs": "scheduler"}
         lines = [f"{group}:{user}\n" for group, user in users.items() if user != removed]
         path = self.files / "groups"
         tmp = path.with_suffix(".new")

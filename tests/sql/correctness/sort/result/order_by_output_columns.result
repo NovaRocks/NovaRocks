@@ -1,58 +1,58 @@
 -- query 2
 -- types	integer
 a
-NULL
 -1
 -2
 -3
+NULL
 
 -- query 3
 -- types	integer	integer
 a	k
-NULL	NULL
 -3	4
 -2	3
 -1	2
+NULL	NULL
 
 -- query 4
 -- types	integer
 a
-NULL
 -3
 -2
 -1
+NULL
 
 -- query 5
 -- types	integer
 b
-NULL
 2
 3
 4
+NULL
 
 -- query 6
 -- types	integer
 b
-NULL
 4
 3
 2
+NULL
 
 -- query 7
 -- types	integer	integer
 b	v
-NULL	2
 -3	4
 -2	1
 -1	5
+NULL	2
 
 -- query 8
 -- types	integer
 b
-NULL
 -2
 -3
 -1
+NULL
 
 -- query 13
 -- types	integer	bigint

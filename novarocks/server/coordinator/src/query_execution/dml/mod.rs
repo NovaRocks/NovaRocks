@@ -9,4 +9,5 @@ pub mod insert;
 pub mod mutation;
 pub(crate) mod mutation_flow;
 mod mutation_match_read;
+pub(crate) mod planning_cpu;
 pub mod truncate;

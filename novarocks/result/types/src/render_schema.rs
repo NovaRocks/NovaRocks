@@ -42,6 +42,7 @@ pub enum RenderType {
     QDigestBigint,
     QDigestReal,
     QDigestDouble,
+    TDigest,
     Uuid,
     Date,
     Time {
@@ -434,6 +435,7 @@ mod tests {
             RenderType::QDigestBigint,
             RenderType::QDigestReal,
             RenderType::QDigestDouble,
+            RenderType::TDigest,
             RenderType::Date,
             RenderType::Json,
             RenderType::Variant,

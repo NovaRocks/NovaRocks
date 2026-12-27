@@ -282,17 +282,16 @@ SELECT (
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
--- Case 9: Two ranking fns with DIFFERENT ORDER BY — rule must NOT fire.
--- rank() ORDER BY a DESC ranks by value; rank() ORDER BY b DESC ranks by row order.
--- Filter rkb <= 2 should return the 2 rows with the largest b (b=4 and b=3).
--- With the bug, rule ON would corrupt results; with the fix, rule ON is a no-op
--- for this shape and results must match rule OFF exactly.
+-- Case 9: The two ranks have different order keys and separate window groups.
+-- Compute the full rank by a before limiting the group ordered by b.
+-- The winners by b must retain their original ranks 4 and 3 by a.
 -- ===========================================================================
 DROP TABLE IF EXISTS ${case_db}.rw_c9;
 CREATE TABLE ${case_db}.rw_c9 (grp INT, a INT, b INT);
 INSERT INTO ${case_db}.rw_c9 VALUES ROW(1,40,1),ROW(1,30,2),ROW(1,20,3),ROW(1,10,4);
 
--- @explain_not_contains=partition_limit=
+-- @explain_contains=SORT BY [grp ASC NULLS FIRST, b DESC NULLS LAST] partition_limit=2 topn_type=RANK
+-- @explain_not_contains=SORT BY [grp ASC NULLS FIRST, a DESC NULLS LAST] partition_limit=
 SELECT grp,a,b,rka,rkb
 FROM (
     SELECT grp, a, b,
@@ -306,6 +305,7 @@ ORDER BY b DESC;
 SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 9 rule OFF — must produce identical rows as Case 9 rule ON.
+-- @explain_not_contains=partition_limit=
 SELECT grp,a,b,rka,rkb
 FROM (
     SELECT grp, a, b,

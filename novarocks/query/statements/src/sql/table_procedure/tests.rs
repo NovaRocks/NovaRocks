@@ -120,3 +120,55 @@ fn equality_delete_resolution_matches_the_build_profile() {
         "sql.admit.table_procedure_not_found"
     );
 }
+
+#[test]
+fn materialized_view_execute_limits_applicability_and_preserves_argument_errors() {
+    use crate::sql::trino_table_command::bind_trino_materialized_view_execute;
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
+
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let unsupported = "sql.admit.unsupported_statement";
+    for (tail, expected) in [
+        ("rebuild", "sql.admit.table_procedure_not_found"),
+        ("add_files(location => 'x')", unsupported),
+        ("create_tag", unsupported),
+        ("optimize WHERE a = 1", unsupported),
+        ("optimize_manifests WHERE a = 1", unsupported),
+        ("expire_snapshots WHERE a = 1", unsupported),
+        ("remove_orphan_files WHERE a = 1", unsupported),
+        (
+            "optimize_manifests(1)",
+            "sql.admit.invalid_table_procedure_arguments",
+        ),
+        (
+            "expire_snapshots('7d', retain_last => 3)",
+            "sql.admit.invalid_table_procedure_arguments",
+        ),
+        (
+            "expire_snapshots(retain_last => 1, RETAIN_LAST => 2)",
+            "sql.admit.duplicate_table_procedure_argument",
+        ),
+        (
+            "remove_orphan_files(unknown => 1)",
+            "sql.admit.invalid_table_procedure_argument",
+        ),
+    ] {
+        let source = format!("ALTER MATERIALIZED VIEW lake.ns.v EXECUTE {tail}");
+        let TrinoStatement::MaterializedViewExecute(statement) = parse_statement(&source).unwrap()
+        else {
+            panic!("expected a materialized view procedure");
+        };
+        let error = bind_trino_materialized_view_execute(
+            &source,
+            &statement,
+            &connector,
+            &mut UnreachedEvaluation,
+            "lake",
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap_err();
+        let user = error.user_error().unwrap();
+        assert_eq!(user.code().as_str(), expected, "{source}");
+        assert_eq!(user.location().is_some(), tail != "rebuild", "{source}");
+    }
+}

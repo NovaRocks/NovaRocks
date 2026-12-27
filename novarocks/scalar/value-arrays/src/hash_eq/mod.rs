@@ -26,6 +26,7 @@ use crate::{
 };
 use std::{alloc::Layout, convert::Infallible};
 mod key;
+pub(crate) use key::order;
 pub use key::{
     BoundKeyArray, BoundKeyPair, JsonKeyInput, JsonKeyStorage, KeyHash, KeyLookup,
     KeyPreparationFailure, KeyRows, KeyWriter, PreparedKeyOperations, ProbeLeaf, ProbeLeafHash,

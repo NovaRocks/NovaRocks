@@ -19,7 +19,7 @@
     test,
     expect(
         clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0414."
     )
 )]
 
@@ -178,7 +178,7 @@ pub use task_protocol_event::{
     TaskProtocolEvent,
 };
 
-pub use connector_preparation_flow::ScanPreparationTimer;
+pub use connector_preparation_flow::{ScanPreparationTimer, ScanPreparationTimerService};
 pub use connector_scan_runtime::{
     CatalogExecutionAccessError, CatalogReadExecutionResolver, CatalogWriteExecutionResolver,
     ConnectorReadDescriptor, ConnectorResourceBindingError, ConnectorScanRuntime,

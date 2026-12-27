@@ -1417,7 +1417,6 @@ mod tests {
         let longer = CatalogEvidencePolicy {
             evidence: std::time::Duration::from_secs(600),
             finalization: std::time::Duration::from_secs(600),
-            ..Default::default()
         };
         let cap = grant.deadline();
         let entry = nested
@@ -1452,25 +1451,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_parent_cap_refuses_nested_preparation_even_from_cleanup_projection() {
+    async fn expired_parent_cap_refuses_nested_preparation() {
         let (journal, original) = super::super::tests::catalog_journal();
         let cap = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let necessary = original.with_necessary_finalization_deadline_cap(cap);
-        let cleanup = CatalogEvidencePolicy::default()
-            .begin_reclamation()
-            .unwrap()
-            .for_io(&necessary)
-            .unwrap();
-        assert!(
-            cleanup.check_active().is_ok(),
-            "cleanup retains its independent budget"
-        );
         let entry = journal
-            .publish_once(cleanup, CatalogEvidencePolicy::default(), |_, _, _| async {
-                panic!("expired parent cap must refuse before preparation I/O");
-                #[allow(unreachable_code)]
-                Ok(PreparedPublication::NoOp)
-            })
+            .publish_once(
+                necessary,
+                CatalogEvidencePolicy::default(),
+                |_, _, _| async {
+                    panic!("expired parent cap must refuse before preparation I/O");
+                    #[allow(unreachable_code)]
+                    Ok(PreparedPublication::NoOp)
+                },
+            )
             .await
             .unwrap();
         assert!(

@@ -60,19 +60,17 @@ impl LogicalExecutionCore {
                 | RelayEffect::Reply { activation, .. } => *activation,
             }),
             LogicalEffectBody::Governance(effect) => ActionTag::Governance(match effect {
-                GovernanceEffect::RegisterObligation { activation } => {
+                GovernanceEffect::StartRemoteTracking { activation } => {
                     GovernanceAction::Register(*activation)
                 }
-                GovernanceEffect::ResolveObligation { activation } => {
+                GovernanceEffect::SettleRemoteTracking { activation } => {
                     GovernanceAction::Resolve(*activation)
                 }
-                GovernanceEffect::EndRemoteTracking { activation } => {
+                GovernanceEffect::EndRemoteTrackingUnknown { activation } => {
                     GovernanceAction::EndTracking(*activation)
                 }
-                GovernanceEffect::ReleaseExecutionStage => GovernanceAction::ReleaseStage,
                 GovernanceEffect::RequestShutdownCancellation
                 | GovernanceEffect::RequestClientCancellation => GovernanceAction::Cancel,
-                GovernanceEffect::CompleteWorkOwner => GovernanceAction::CompleteOwner,
             }),
             LogicalEffectBody::AttemptPort(_)
             | LogicalEffectBody::RegistryJoinReply { .. }
@@ -235,14 +233,14 @@ impl LogicalExecutionCore {
         match (kind, fact) {
             (
                 GovernanceAction::Register(expected),
-                GovernanceFact::ObligationRegistered { activation },
+                GovernanceFact::RemoteTrackingStarted { activation },
             ) => {
                 if expected != activation {
                     return Err(CoreFault::ForeignActivation);
                 }
                 self.attempt_mut(activation)?
                     .convergence
-                    .observe_obligation_registered()
+                    .observe_tracking_started()
                     .map_err(|_| CoreFault::UnexpectedInput)?;
                 self.run_registered_attempt()?;
             }
@@ -255,17 +253,17 @@ impl LogicalExecutionCore {
                 }
                 self.attempt_mut(activation)?
                     .convergence
-                    .observe_obligation_not_created()
+                    .observe_tracking_skipped()
                     .map_err(|_| CoreFault::UnexpectedInput)?;
                 self.cancel(reason);
             }
             (
                 GovernanceAction::Resolve(expected),
-                GovernanceFact::ObligationResolved { activation },
+                GovernanceFact::RemoteTrackingSettled { activation },
             )
             | (
                 GovernanceAction::EndTracking(expected),
-                GovernanceFact::RemoteTrackingEnded { activation },
+                GovernanceFact::RemoteTrackingEndedUnknown { activation },
             ) => {
                 if expected != activation {
                     return Err(CoreFault::ForeignActivation);
@@ -274,12 +272,6 @@ impl LogicalExecutionCore {
                     .convergence
                     .observe_governance_result(action, Ok(()))
                     .map_err(|_| CoreFault::UnexpectedInput)?;
-            }
-            (GovernanceAction::ReleaseStage, GovernanceFact::StageReleased) => {
-                self.stage_released = true
-            }
-            (GovernanceAction::CompleteOwner, GovernanceFact::WorkOwnerCompleted) => {
-                self.owner_completed = true
             }
             (GovernanceAction::Cancel, GovernanceFact::CancellationRequested) => {}
             (kind, GovernanceFact::Failed(error)) => {
@@ -293,7 +285,7 @@ impl LogicalExecutionCore {
                     GovernanceAction::Register(a) => self
                         .attempt_mut(a)?
                         .convergence
-                        .observe_obligation_not_created()
+                        .observe_tracking_skipped()
                         .map_err(|_| CoreFault::UnexpectedInput)?,
                     _ => {}
                 }

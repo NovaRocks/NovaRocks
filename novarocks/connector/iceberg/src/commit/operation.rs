@@ -88,7 +88,7 @@ struct OperationState {
     attempt_ordinal: AtomicU32,
     object_ordinal: AtomicU64,
     // The original payload pin follows retained journal/artifact backing; the
-    // process cache keeps only a value pin, never an admission port/WorkOwner.
+    // process cache keeps only a value pin, never a statement context or admission port.
     _payload: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 

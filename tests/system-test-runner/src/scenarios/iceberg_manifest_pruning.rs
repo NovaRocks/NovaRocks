@@ -49,7 +49,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MODE: &str = "manifest-pruning";
-const TRIGGER: &str = "iceberg-manifest-split-open.trigger";
+pub(super) const SPLIT_OPEN_TRIGGER: &str = "iceberg-manifest-split-open.trigger";
 /// Hours from the epoch to 2026-05-03 09:00:00, the bound of the hour controls.
 const BOUND_HOUR: i32 = 493_833;
 
@@ -885,7 +885,7 @@ fn verify_date_pruning(
     Ok(())
 }
 
-fn event_rows(events: &[DelayedS3Event]) -> Vec<Value> {
+pub(super) fn event_rows(events: &[DelayedS3Event]) -> Vec<Value> {
     events
         .iter()
         .map(|e| {
@@ -977,6 +977,36 @@ fn verify_content_reads(
     Ok(())
 }
 
+/// Wait until the statement stops before it opens the splits of its table,
+/// and return the marker line without the token.
+pub(super) fn await_split_open<T: Send + 'static>(
+    context: &mut ScenarioContext,
+    actor: &ScanActor<T>,
+    token: &str,
+    label: &str,
+) -> Result<String> {
+    loop {
+        let log = context.handle().fe_log_contents()?;
+        if let Some(line) = log.lines().find(|line| {
+            line.contains(ICEBERG_MANIFEST_SPLIT_OPEN)
+                && line
+                    .split_ascii_whitespace()
+                    .any(|field| field.strip_prefix("token=") == Some(token))
+        }) {
+            return Ok(line.replace(token, "<redacted>"));
+        }
+        ensure!(
+            !actor.is_finished(),
+            "{label} finished before the FE split-open barrier"
+        );
+        thread::sleep(
+            context
+                .remaining("await exact split-open marker")?
+                .min(Duration::from_millis(20)),
+        );
+    }
+}
+
 fn execute_control(
     context: &mut ScenarioContext,
     proxy: &DelayedS3Proxy,
@@ -984,7 +1014,7 @@ fn execute_control(
     statement: super::sql_execution_controls::SelectedStatement,
 ) -> Result<()> {
     let root = &control.target.barrier_directory;
-    let trigger = root.join(TRIGGER);
+    let trigger = root.join(SPLIT_OPEN_TRIGGER);
     let token = statement.token.clone();
     fs::write(
         root.join("before-query.json"),
@@ -1012,27 +1042,7 @@ fn execute_control(
         }
     };
     let result = (|| -> Result<()> {
-        let marker = loop {
-            let log = context.handle().fe_log_contents()?;
-            if let Some(line) = log.lines().find(|line| {
-                line.contains(ICEBERG_MANIFEST_SPLIT_OPEN)
-                    && line
-                        .split_ascii_whitespace()
-                        .any(|field| field.strip_prefix("token=") == Some(token.as_str()))
-            }) {
-                break line.replace(&token, "<redacted>");
-            }
-            ensure!(
-                !actor.is_finished(),
-                "{} finished before the FE split-open barrier",
-                control.label
-            );
-            thread::sleep(
-                context
-                    .remaining("await exact split-open marker")?
-                    .min(Duration::from_millis(20)),
-            );
-        };
+        let marker = await_split_open(context, &actor, &token, control.label)?;
         fs::write(root.join("phase.txt"), &marker)?;
         let planning = proxy.take_event_log()?;
         fs::write(

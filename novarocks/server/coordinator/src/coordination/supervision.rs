@@ -146,11 +146,8 @@ pub(super) async fn run(
     if !task.commands.borrow().committed {
         task.writer.inbox.sender.close();
         task.writer.executors.cancel.stop();
-        let release = task.writer.executors.governance.close_uninstalled();
-        if release.is_ok() {
-            drop(guard.0.take());
-        }
-        return LogicalExit::OwnerFailed(release.err().unwrap_or_else(failed));
+        drop(guard.0.take());
+        return LogicalExit::OwnerFailed(failed());
     }
     let error = if task.writer.in_attempt {
         QueryExecutionError::from_execution(port_projection::owner_failure())
@@ -166,6 +163,15 @@ pub(super) async fn run(
             _ => failed(),
         }
     };
+    // End woke the reader on this runtime. Let it run while the original
+    // supervisor still owns the failed writer and has not reported its failure.
+    #[cfg(all(test, novarocks_dev_controls))]
+    {
+        let release = task.writer.slot.probe.after_end.lock().take();
+        if let Some(release) = release {
+            let _ = release.await;
+        }
+    }
     let recovery = AssertUnwindSafe(recover(task, handle, error.clone()))
         .catch_unwind()
         .await;

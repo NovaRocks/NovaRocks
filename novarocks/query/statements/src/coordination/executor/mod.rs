@@ -62,8 +62,8 @@ pub use backend::{
 pub use cancel::CancelObserver;
 pub use consumer::{ConsumerExecutor, ConsumerObservationPort};
 pub use governance::{
-    GovernanceExecutor, GovernanceInstallRefusal, GovernanceObligationSnapshot,
-    GovernanceObligationState, GovernanceOwnerState,
+    GovernanceExecutor, RemoteTracking, RemoteTrackingEntry, RemoteTrackingSnapshot,
+    RemoteTrackingState,
 };
 
 pub(crate) mod relay;

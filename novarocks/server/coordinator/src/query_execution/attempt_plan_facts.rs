@@ -72,6 +72,7 @@ pub(crate) fn declared_test_value(
             D::QDigestBigint => L::QDigestBigint,
             D::QDigestReal => L::QDigestReal,
             D::QDigestDouble => L::QDigestDouble,
+            D::TDigest => L::TDigest,
             D::Json => L::Json,
             D::Variant => L::Variant,
             D::Object => L::Object,

@@ -27,3 +27,126 @@ median
 -- types	array(bigint)
 bounds
 [-9223372036854775808,9223372036854775807]
+
+-- query 10
+-- types	tdigest	varchar
+sketch	wire
+AAAAAAAAABxAAAAAAAAAHEAAAAAAAABZQAAAAAAAAPA/AQAAAAAAAAAAABxAAAAAAAAA8D8=	000000000000001C400000000000001C400000000000005940000000000000F03F010000000000000000001C40000000000000F03F
+
+-- query 11
+-- types	double	array(double)	array(double)	array(double)	array(double)	array(double)
+single_q	one_q	together	repeated	null_element	empty_array
+7.0	[7.0]	[5.0,6.5]	[3.0,5.0,5.0,7.0]	[3.0]	[]
+
+-- query 12
+-- types	tdigest	tdigest	tdigest	double
+absent	no_weight	no_value	filtered
+NULL	NULL	NULL	11.0
+
+-- query 13
+-- types	tdigest
+no_rows
+NULL
+
+-- query 14
+-- types	integer	double	double
+i	previous_x	middle
+1	NULL	3.0
+2	3.0	3.0
+3	NULL	7.0
+4	7.0	9.0
+
+-- query 15
+-- types	integer	double
+i	maximum
+1	3.0
+2	3.0
+3	7.0
+4	11.0
+
+-- query 16
+-- types	bigint	array(bigint)	array(double)	array(double)
+unique_x	by_rank	by_centroid	unsorted
+2	[7,3]	[3.0,7.0]	NULL
+
+-- query 17
+-- types	integer	double	double
+i	pruned	by_x
+1	2.0	2.0
+2	2.0	2.0
+3	9.0	9.0
+
+-- query 18
+-- types	double	array(double)
+nan_q	ordered_q
+7.0	[7.0,7.0,7.0,7.0]
+
+-- query 19
+-- types	double
+median
+2.0
+
+-- query 20
+-- types	tdigest	tdigest	varchar
+truncated	bad_version	canonical
+NULL	NULL	000000000000001C400000000000001C400000000000005940000000000000F03F010000000000000000001C40000000000000F03F
+
+-- query 21
+-- types	array(double)	tdigest
+bounds	absent
+[1.5,1.5]	NULL
+
+-- query 22
+-- types	double	tdigest
+empty_value	present
+NaN	AAAAAAAAAPB/AAAAAAAA8P8AAAAAAABFQAAAAAAAAAAAAAAAAA==
+
+-- query 23
+-- types	tdigest
+kept
+AAAAAAAAABxAAAAAAAAAHEAAAAAAAABFQAAAAAAAAPA/AQAAAAAAAAAAABxAAAAAAAAA8D8=
+
+-- query 24
+-- types	tdigest
+no_sketch
+NULL
+
+-- query 25
+-- types	double	array(double)
+null_q	null_array
+NULL	NULL
+
+-- query 50
+-- types	array(double)	bigint
+endpoints	sketches
+[1.0,6.0]	6
+
+-- query 51
+-- types	double	array(double)
+single_q	both_q
+7.0	[5.0,6.5]
+
+-- query 52
+-- types	bigint	double	array(double)	tdigest	tdigest
+i	masked	recovered	decoded	skipped
+1	7.0	[7.0,7.0]	NULL	NULL
+2	NULL	NULL	NULL	NULL
+3	7.0	[7.0,7.0]	NULL	NULL
+
+-- query 60
+-- types	integer	double	double
+i	other_max	own_min
+1	3.0	2.0
+2	3.0	2.0
+3	2.0	3.0
+4	4.0	4.0
+5	4.0	4.0
+
+-- query 61
+-- types	integer	array(double)
+i	prior_range
+1	NULL
+2	NULL
+3	[2.0,7.0]
+4	[2.0,7.0]
+5	[3.0,9.0]

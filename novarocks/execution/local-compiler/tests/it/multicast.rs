@@ -498,6 +498,10 @@ fn multicast_receivers_lower_to_exact_exchange_channels() {
         let receiver = &program.exchange_inputs()[&root];
         let layout = program.graph().nodes()[root.index()].output_layout();
         assert_eq!(receiver.routing, expected);
+        assert_eq!(
+            receiver.order,
+            novarocks_local_program::ExchangeInputOrder::Unordered
+        );
         assert_eq!(receiver.wire_layout.slots(), layout.slots());
         for (ordinal, (field, import)) in layout
             .schema()

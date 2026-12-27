@@ -181,7 +181,7 @@ class LinuxEnvironment:
     def __init__(self, repo: Path, inputs: dict, profile: dict, account: Account,
                  *, commands: Commands | None = None, system_root: Path = Path("/"),
                  object_store_config: Path | None = None, tools_only: bool = False,
-                 oss_image_inputs: bool = False, worktree: Path | None = None):
+                 oss_image_inputs: bool = False, default_ci: bool = False, worktree: Path | None = None):
         self.repo, self.inputs, self.profile, self.account = repo, inputs, profile, account
         self.worktree = worktree if worktree is not None else repo
         if worktree is not None and account.uid == 0:
@@ -190,6 +190,9 @@ class LinuxEnvironment:
             raise EnvironmentFailure("--worktree must be an absolute checkout path")
         self.tools_only = tools_only
         self.oss_image_inputs = oss_image_inputs
+        self.default_ci = default_ci
+        if default_ci and profile.get("object_store_kind") != "aliyun-oss":
+            raise EnvironmentFailure("--default-ci requires the Aliyun OSS profile")
         self.system_swap = profile.get("system_swap", False)
         if type(self.system_swap) is not bool or (self.system_swap and (
                 tools_only or profile.get("object_store_kind") != "aliyun-oss"
@@ -504,6 +507,8 @@ class LinuxEnvironment:
         except EnvironmentFailure:
             return False
         lines = result.stdout.strip().splitlines()
+        if tool == "cargo-machete":
+            return result.returncode == 0 and lines == [expected]
         return result.returncode == 0 and bool(lines) and bool(re.match(
             r"^" + re.escape(tool) + r" " + re.escape(expected) + r"(?:\s|$)", lines[0]))
 
@@ -561,44 +566,44 @@ class LinuxEnvironment:
                 raise EnvironmentFailure(f"Rust component missing: {component}")
         return {"rustc": rustc, "cargo": self.run(["rustup", "run", channel, "cargo", "--version"], account=True).stdout.strip()}
 
-    def nextest_valid(self) -> bool:
-        path = self.account.home / ".cargo/bin/cargo-nextest"
+    def executable_valid(self, name, tool) -> bool:
+        path = self.account.home / ".cargo/bin" / tool
         if not path.is_file():
             return False
         with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != self.inputs["nextest"]["executable_sha256"]:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != self.inputs[name]["executable_sha256"]:
                 return False
-        return self.tool_version("cargo-nextest", self.inputs["nextest"]["version"])
+        return self.tool_version(tool, self.inputs[name]["version"])
 
-    def ensure_nextest(self) -> None:
-        version = self.inputs["nextest"]["version"]
-        if not self.nextest_valid():
-            archive = self.download("nextest")
-            destination = self.account.home / ".cargo/bin/cargo-nextest"
+    def ensure_executable(self, name, tool) -> None:
+        version = self.inputs[name]["version"]
+        if not self.executable_valid(name, tool):
+            archive = self.download(name)
+            destination = self.account.home / ".cargo/bin" / tool
             self.owned_directory(destination.parent)
             with tarfile.open(archive, "r:gz") as source:
                 members = [member for member in source.getmembers()
-                           if Path(member.name).name == "cargo-nextest" and member.isfile()]
+                           if Path(member.name).name == tool and member.isfile()]
                 if len(members) != 1:
-                    raise EnvironmentFailure("nextest archive must contain one regular cargo-nextest executable")
+                    raise EnvironmentFailure(f"{name} archive must contain one regular {tool} executable")
                 stream = source.extractfile(members[0])
                 if stream is None:
-                    raise EnvironmentFailure("nextest executable could not be read")
-                temporary = destination.with_name(".cargo-nextest." + uuid.uuid4().hex)
+                    raise EnvironmentFailure(f"{name} executable could not be read")
+                temporary = destination.with_name(f".{tool}." + uuid.uuid4().hex)
                 try:
                     with temporary.open("xb") as output:
                         shutil.copyfileobj(stream, output)
                     with temporary.open("rb") as candidate:
-                        if hashlib.file_digest(candidate, "sha256").hexdigest() != self.inputs["nextest"]["executable_sha256"]:
-                            raise EnvironmentFailure("nextest archive executable SHA-256 mismatch")
+                        if hashlib.file_digest(candidate, "sha256").hexdigest() != self.inputs[name]["executable_sha256"]:
+                            raise EnvironmentFailure(f"{name} archive executable SHA-256 mismatch")
                     os.chmod(temporary, 0o755)
                     if os.geteuid() == 0:
                         os.chown(temporary, self.account.uid, self.account.gid)
                     os.replace(temporary, destination)
                 finally:
                     temporary.unlink(missing_ok=True)
-        if not self.nextest_valid():
-            raise EnvironmentFailure(f"nextest installation did not provide verified {version}")
+        if not self.executable_valid(name, tool):
+            raise EnvironmentFailure(f"{name} installation did not provide verified {version}")
 
     def environment_text(self) -> str:
         lines = ["# Managed by NovaRocks tools/dev/linux-env.sh; source this file for non-login shells."]
@@ -677,7 +682,11 @@ class LinuxEnvironment:
                 "--docker-pull-timeout-seconds", str(self.timeout)]
         if self.profile.get("object_store_kind") == "aliyun-oss":
             args += ["--oss-sdk-python", OSS_HOST_PYTHON[self.profile["support"]["version_id"]]]
+        if self.default_ci:
+            args.append("--without-spark")
         for logical, transport in sorted(self.profile.get("fixture_image_sources", {}).items()):
+            if self.default_ci and logical == "iceberg-spark-base":
+                continue
             args += ["--image-source", f"{logical}={transport}"]
         for original, transport in sorted(self.profile.get("fixture_artifact_url_prefixes", {}).items()):
             args += ["--artifact-url-prefix", f"{original}={transport}"]
@@ -702,10 +711,14 @@ class LinuxEnvironment:
             self.run(config, account=True)
         operation = ["up", "-d", "--wait", "--no-recreate"] if prepare else [
             "ps", "--status", "running", "--services"]
+        if prepare and self.default_ci:
+            operation += ["rest", "rest-mv"]
         observed = self.run(["/bin/bash", "-ec", 'source "$1"; shift; exec "$@"',
                              "fixture-compose", str(local / "env.sh"), *compose, *operation],
                             account=True)
         services = {"rest", "rest-mv", "spark"} | (set() if oss else {"minio"})
+        if self.default_ci:
+            services.remove("spark")
         if not prepare and not services.issubset(set(observed.stdout.splitlines())):
             raise EnvironmentFailure("shared Compose fixture services are missing or stopped")
         return {"project": "nr-fixture-shared", "config": str(local / "sql-test.toml"),
@@ -741,11 +754,14 @@ class LinuxEnvironment:
         if not self.tools_only:
             self.ensure_docker()
         self.ensure_rust()
-        self.ensure_nextest()
+        self.ensure_executable("nextest", "cargo-nextest")
+        if self.default_ci:
+            for tool in ("cargo-deny", "cargo-machete"):
+                self.ensure_executable(tool, tool)
         if self.oss_image_inputs:
             self.owned_directory(self.cache)
             receipt = self.cache / "oss-image-inputs.json"
-            self.run([str(self.repo / "docker/fixture-inputs/provision.sh"), "--consumer", "iceberg-rest-oss",
+            self.run(["/bin/bash", str(self.repo / "docker/fixture-inputs/provision.sh"), "--consumer", "iceberg-rest-oss",
                       *self.fixture_input_arguments(), "--result", str(receipt)], account=True)
             return {"action": "prepare", "host": facts, "consumer": "iceberg-rest-oss",
                     "fixture_store": str(self.fixture_store), "input_receipt": str(receipt)}
@@ -775,8 +791,12 @@ class LinuxEnvironment:
         if not self.tool_version("rustup", self.inputs["rustup"]["version"]):
             raise EnvironmentFailure("pinned rustup is missing")
         rust = self.observe_rust()
-        if not self.nextest_valid():
+        if not self.executable_valid("nextest", "cargo-nextest"):
             raise EnvironmentFailure("pinned nextest is missing or its executable hash differs")
+        if self.default_ci:
+            for tool in ("cargo-deny", "cargo-machete"):
+                if not self.executable_valid(tool, tool):
+                    raise EnvironmentFailure(f"pinned {tool} is missing or its executable hash differs")
         if not self.env_path.is_file() or self.env_path.read_text() != self.environment_text():
             raise EnvironmentFailure("account environment is missing or differs from profile")
         profile_text = self.login_profile().read_text()
@@ -798,6 +818,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--tools-only", action="store_true")
     mode.add_argument("--oss-image-inputs", action="store_true",
                       help="prepare host tools and OSS fixture inputs on a clean image builder")
+    parser.add_argument("--default-ci", action="store_true", help="prepare default CI checks and OSS REST without Spark")
     parser.add_argument("--object-store-config", type=Path)
     parser.add_argument("--worktree", type=Path, help="candidate checkout in which the selected account publishes the fixture")
     args = parser.parse_args(argv)
@@ -815,7 +836,7 @@ def main(argv: list[str] | None = None) -> int:
         installer = LinuxEnvironment(repo, read_object(repo / "tools/dev/linux-env.inputs.json"),
                                      read_object(profile), Account.lookup(args.user),
                                      object_store_config=args.object_store_config, tools_only=args.tools_only,
-                                     oss_image_inputs=args.oss_image_inputs, worktree=args.worktree)
+                                     oss_image_inputs=args.oss_image_inputs, default_ci=args.default_ci, worktree=args.worktree)
         if args.action == "env":
             installer.preflight(prepare=False)
             print(installer.environment_text(), end="")

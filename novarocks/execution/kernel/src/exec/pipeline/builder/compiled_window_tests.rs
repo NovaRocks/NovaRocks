@@ -695,6 +695,12 @@ fn drive_with_output_rows(
     let mut output = Vec::new();
     let mut offset = 0;
     while offset < batch.num_rows() {
+        processor
+            .input_without_output(
+                Chunk::try_new_with_chunk_schema(batch.slice(offset, 0), Arc::clone(&schema))
+                    .unwrap(),
+            )
+            .unwrap();
         let len = step.min(batch.num_rows() - offset);
         processor
             .accept_without_output(
@@ -759,6 +765,7 @@ fn partitions_and_peer_groups_spanning_chunks_match_one_whole_chunk() {
         calls: vec![
             Call::window("row_number", &[]),
             Call::window("rank", &[]),
+            Call::window("dense_rank", &[]),
             Call::window("cume_dist", &[]),
             Call::aggregate("count", &[]),
             Call::window("first_value", &[x]).framed(
@@ -1255,6 +1262,61 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
             [int(Some(40)), int(Some(40))],
         ]
     );
+}
+
+#[test]
+fn compiled_window_whole_invocation_tracks_peers_and_frame_offsets_across_empty_batches() {
+    use novarocks_functions::FunctionKind;
+    let rows = [
+        (1, 1, 10),
+        (1, 1, 20),
+        (1, 2, 30),
+        (2, 1, 40),
+        (2, 1, 50),
+        (2, 3, 60),
+    ]
+    .map(|(p, o, x)| vec![Some(p), Some(o), Some(x)]);
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![
+            Call::aggregate("min_by", &[Arg::Column(X), Arg::Column(X)]).framed(
+                WindowFrameUnits::Rows,
+                WindowBound::Preceding(1),
+                WindowBound::CurrentRow,
+            ),
+            Call::window("rank", &[]),
+            Call::window("dense_rank", &[]),
+        ],
+    };
+    let catalog = super::window_fixture::window_catalog(&[
+        ("min_by", FunctionKind::Aggregate),
+        ("rank", FunctionKind::Window),
+        ("dense_rank", FunctionKind::Window),
+    ]);
+    let program = compile(package(&rows, 3, &shape, &catalog, 1), &catalog, 1);
+    let (_, schema) = analytic(&program);
+    let input = sorted_input(&rows, &shape, schema);
+    for step in [1, 2, 4, rows.len()] {
+        let output = drive(&program, &input, step);
+        let results = table(&output)
+            .into_iter()
+            .map(|row| row[3..].to_vec())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            results,
+            [
+                [10, 1, 1],
+                [10, 1, 1],
+                [20, 3, 2],
+                [40, 1, 1],
+                [40, 1, 1],
+                [50, 3, 2]
+            ]
+            .map(|row| row.map(|v| int(Some(v))).to_vec()),
+            "{step}-row chunks"
+        );
+    }
 }
 
 fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, Chunk) {

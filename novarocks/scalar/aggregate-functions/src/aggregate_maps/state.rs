@@ -240,7 +240,7 @@ impl State {
         plan: &Plan,
         index: usize,
         value: Option<Scalar>,
-        order: impl Iterator<Item = (Input<'a>, &'b FunctionValueType)>,
+        order: impl Iterator<Item = (Input<'a>, &'b RetainedOrder)>,
         frame: bool,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
@@ -266,9 +266,14 @@ impl State {
         }
         let mut row = scratch(1 + plan.ordering.len(), &self.alloc)?;
         row.push(value);
-        for (input, ty) in order {
+        for ((array, row_index), key) in order {
             work.step()?;
-            let scalar = read(input, ty.value_type(), &self.alloc, work)?;
+            let scalar = key.read(
+                array,
+                row_index,
+                &self.alloc,
+                &mut ScalarWork::new(Some(work)),
+            )?;
             if let Some(v) = &scalar {
                 self.bytes += backing(v, work)?;
             }

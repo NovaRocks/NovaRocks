@@ -26,6 +26,9 @@ use novarocks_functions::opaque_memory::OpaqueAllocationHost;
 use novarocks_functions::{
     AggregateStateAllocator, KernelDiagnostic, KernelFailure, ScalarResourceError,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreationFactory,
@@ -33,7 +36,6 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
 };
 use novarocks_sql::compiler::SqlConstantEvaluationError;
-use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError, WorkScope};
 use std::{
     alloc::Layout,
     convert::Infallible,
@@ -41,11 +43,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-fn source(error: WorkError) -> CompileControlError {
+fn source(error: StatementError) -> CompileControlError {
     CompileControlError::Source(SharedFailureCause::new(error))
 }
 fn extent(bytes: usize) -> Result<u64, CompileControlError> {
-    u64::try_from(bytes).map_err(|_| source(WorkError::ArithmeticOverflow))
+    u64::try_from(bytes).map_err(|_| source(StatementError::ArithmeticOverflow))
 }
 
 struct Backing {
@@ -73,13 +75,13 @@ impl Backing {
         let holder = Layout::new::<Self>().size();
         let bytes = initial
             .checked_add(holder)
-            .ok_or_else(|| source(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| source(StatementError::ArithmeticOverflow))?;
         let bytes = if snapshot {
             window.track_snapshot_bytes(extent(bytes)?)
         } else {
             window.track_payload_bytes(extent(bytes)?)
         }
-        .map_err(source)?;
+        .map_err(|e| source(e.into()))?;
         Ok(Arc::new(Self {
             bytes: Mutex::new(bytes),
         }))
@@ -89,7 +91,7 @@ impl Backing {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .try_grow(extent(bytes)?)
-            .map_err(source)
+            .map_err(|e| source(e.into()))
     }
     fn destroyed(&self, bytes: usize) {
         self.bytes
@@ -118,7 +120,7 @@ impl RootAllocator {
 }
 
 pub(in crate::query_execution) fn original_path_fold_allocator(
-    root: &WorkScope,
+    root: &StatementContext,
     window: &ResultWindowAlias,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<dyn AggregateStateAllocator>, CompileControlError> {
@@ -224,7 +226,7 @@ impl ValueSchemaCreationScope<CompileControlError> for RootScope<'_> {
 /// Reuse the original statement-window author for pure planning construction.
 /// This creates no interpreter, allocator policy, window, or Work owner.
 pub(crate) fn with_root_value_creation<T>(
-    root: &WorkScope,
+    root: &StatementContext,
     window: &ResultWindowAlias,
     control: &dyn PureCompileControl,
     body: impl FnOnce(&mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>) -> T,
@@ -239,12 +241,12 @@ pub(crate) fn with_root_value_creation<T>(
     Ok(scope.with_creation(body))
 }
 fn root_factory<'a>(
-    root: &WorkScope,
+    root: &StatementContext,
     window: &'a ResultWindowAlias,
     control: &'a dyn PureCompileControl,
 ) -> Result<RootFactory<'a>, CompileControlError> {
-    if !window.is_for_scope(root) {
-        return Err(source(WorkError::ForeignAuthority));
+    if !window.belongs_to(root.results()) {
+        return Err(source(StatementError::Conflict));
     }
     root.check().map_err(source)?;
     control.checkpoint(CompilePhase::Validate, 0)?;
@@ -294,7 +296,7 @@ pub(super) struct RootResources<'a> {
 }
 impl<'a> RootResources<'a> {
     pub(super) fn new(
-        root: &WorkScope,
+        root: &StatementContext,
         window: &'a ResultWindowAlias,
         control: &'a dyn PureCompileControl,
     ) -> Result<Self, CompileControlError> {

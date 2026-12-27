@@ -23,13 +23,15 @@ use novarocks_connector_api::connector::{
     ConnectorTableObjectCaptureRequest,
 };
 use novarocks_connector_types::ConnectorError;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{api::StatementBackendHealthFailure, cancellation::QueryCancellationView};
-use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
+use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
 pub(crate) struct CurrentBindingMetadataCpu {
     cpu: InternalResultCpu,
-    root: WorkScope,
+    root: StatementContext,
     window: ResultWindowAlias,
     cancel: QueryCancellationView,
     runtime: tokio::runtime::Handle,
@@ -38,7 +40,7 @@ pub(crate) struct CurrentBindingMetadataCpu {
 impl CurrentBindingMetadataCpu {
     pub(crate) fn business(
         cpu: InternalResultCpu,
-        root: WorkScope,
+        root: StatementContext,
         window: ResultWindowAlias,
         cancel: QueryCancellationView,
         runtime: tokio::runtime::Handle,
@@ -56,8 +58,8 @@ impl CurrentBindingMetadataCpu {
     pub(crate) fn port_for(
         &self,
         lease: &ConnectorControlPlanningPin,
-    ) -> Result<Arc<dyn ConnectorMetadataCpuPort>, WorkError> {
-        let window = self.window.try_clone()?;
+    ) -> Result<Arc<dyn ConnectorMetadataCpuPort>, StatementError> {
+        let window = self.window.clone();
         self.cpu.planning_metadata_cpu_port(
             &self.root,
             window,
@@ -71,7 +73,7 @@ impl CurrentBindingMetadataCpu {
 
 #[derive(Debug)]
 pub(crate) enum CaptureFailure {
-    Admission(WorkError),
+    Admission(StatementError),
     Connector(ConnectorError),
 }
 impl CaptureFailure {

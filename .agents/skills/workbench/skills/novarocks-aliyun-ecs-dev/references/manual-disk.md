@@ -1,8 +1,10 @@
 # 手动实例的首次工作盘初始化
 
-仅用于手动申请、采用 `system-tools` 布局、已明确准许初始化指定空数据盘的 ECS。托管任务会自动完成这一步。在已有机器上，先用 `findmnt --mountpoint "$HOME/.novarocks-dev"` 和 `/etc/novarocks-dev/storage.json` 核对原挂载；两者与原盘相符即可继续开发。
+独立保留盘由托管任务按机外记录初始化和恢复。同任务接回原盘用 `dev-resume`，新任务用 [`dev-run --data-disk-id`](controller.md#按-id-交接工作盘)。保留盘不适用下面的空盘初始化。严禁重新格式化、先挂载再认盘或运行自动修复。
 
-在本机从创建回执取 `instance_id`、`disk_id`、`disk_gib`、`region`，从部署取 `login_user`、`login_home`、`image_mode`（`cold` 或 `prebaked`）、`preparation_sha`。下面的步骤只读取 ECS 云盘信息，选择本实例唯一的、容量匹配且随实例删除的数据盘，并从可信 Git 提交导出仓库原有的初始化程序。
+以下仅用于手动申请、采用 `system-tools` 布局、已明确准许初始化指定空数据盘的 ECS。托管任务会自动完成这一步。在已有机器上，先用 `findmnt --mountpoint "$HOME/.novarocks-dev"` 和 `/etc/novarocks-dev/storage.json` 核对原挂载；两者与原盘相符即可继续开发。
+
+在本机从创建回执取 `instance_id`、`disk_id`、`disk_gib`、`region`，从部署取 `login_user`、`login_home`、`image_mode`（`cold` 或 `prebaked`）、顶层 `preparation_sha`。该提交固定运行时挂盘脚本，镜像内 `image.json` 单独记录制镜来源。下面的步骤只读取 ECS 云盘信息，选择本实例唯一的、容量匹配且随实例删除的数据盘，并从可信 Git 提交导出仓库原有的初始化程序。
 
 若指定盘设为保留，下面的初始化路径会拒绝该盘。保留用户的磁盘设置，并按[磁盘保留规则](../SKILL.md#取回结果并释放)处理，不得为通过初始化检查而改成随实例释放。
 

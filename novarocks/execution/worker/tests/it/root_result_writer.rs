@@ -1089,3 +1089,99 @@ fn a_second_batch_or_a_batch_after_finish_is_a_caller_error() {
         RootOutputKind::ClientRows
     );
 }
+
+/// The selected first publication aliases the exact reader payload, even when
+/// the original accepted row needs several segments at zero pool capacity.
+#[cfg(novarocks_dev_controls)]
+#[tokio::test]
+async fn accepted_root_publishes_its_original_segment_while_restricted() {
+    use novarocks_execution::{
+        exec::pipeline::step::WaitFact,
+        runtime::{memory_test_control::RootInputObservation, task::ExecutionResult},
+    };
+    use std::sync::{Mutex, OnceLock};
+
+    struct Observation {
+        scope: MemoryTrackingContext,
+        restricted: OnceLock<bool>,
+        advanced: OnceLock<()>,
+        alias: Mutex<Option<Bytes>>,
+    }
+    impl RootInputObservation for Observation {
+        fn wait(&self) -> ExecutionResult<Option<WaitFact>> {
+            Ok(None)
+        }
+        fn advancing(&self) {
+            self.restricted
+                .set(self.scope.is_task_restricted())
+                .unwrap();
+        }
+        fn advanced(&self) -> ExecutionResult<()> {
+            self.advanced.set(()).unwrap();
+            Ok(())
+        }
+        fn retain_segment(&self) -> bool {
+            true
+        }
+        fn published(
+            &self,
+            _at: std::time::Instant,
+            sequence: u64,
+            extended: bool,
+            alias: Option<Bytes>,
+        ) {
+            assert_eq!(sequence, 1);
+            assert!(!extended);
+            assert!(self.advanced.get().is_some());
+            *self.alias.lock().unwrap() = Some(alias.unwrap());
+        }
+    }
+
+    let (manager, scope, binding) = governed(32 << 20);
+    let node = Arc::new(NodeMemory::for_component());
+    let pool = manager.pool_handle().unwrap();
+    let _pump = node.attach_pool(pool.clone()).unwrap();
+    let mut root = Root::open(client(1), 1, node, Some(&binding));
+    let observation = Arc::new(Observation {
+        scope: scope.clone(),
+        restricted: OnceLock::new(),
+        advanced: OnceLock::new(),
+        alias: Mutex::default(),
+    });
+    assert_eq!(root.writer.gate().unwrap(), RootInputGate::Open);
+    root.writer
+        .accept(strings(&[&"\u{1}".repeat(SEGMENT)]))
+        .unwrap();
+    root.writer.observe_input(observation.clone());
+    let mut held = scope.growth();
+    held.set_bytes(2 << 20).unwrap();
+    pool.publish_capacity_bytes(0);
+    assert!(matches!(root.run(), RootWriterStep::Full(_)));
+    assert_eq!(observation.restricted.get(), Some(&true));
+    let retained = observation.alias.lock().unwrap().take().unwrap();
+    let RootReadOutcome::Data(data) = root.read(Some(1), 0).await else {
+        panic!("missing first Root segment");
+    };
+    assert_eq!(data.body().as_ptr(), retained.as_ptr());
+    drop(data);
+    assert!(matches!(root.read(None, 1).await, RootReadOutcome::AckOnly));
+    assert_eq!(root.channel.snapshot().consumed_through, 1);
+    assert!(retained.is_unique());
+    let mut sequence = 1;
+    loop {
+        let step = root.run();
+        sequence += 1;
+        root.segment(sequence).await;
+        root.read(None, sequence).await;
+        match step {
+            RootWriterStep::Full(_) => (),
+            RootWriterStep::InputDone => break,
+            other => panic!("unexpected step {other:?}"),
+        }
+    }
+    assert!(matches!(
+        root.writer.gate().unwrap(),
+        RootInputGate::Restricted(_)
+    ));
+    assert_eq!(retained[4], b'[');
+}

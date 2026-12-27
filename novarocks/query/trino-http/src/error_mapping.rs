@@ -20,11 +20,11 @@ use novarocks_query::api::ExecutionFailurePresentation;
 
 use crate::diagnostics::{self, BoundedMessage};
 use novarocks_execution_types::failure::connector_reason::{
-    DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND, DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
-    DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED, DDL_RELATION_ALREADY_EXISTS,
-    DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY, ICEBERG_COMMIT_ERROR,
-    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
-    ICEBERG_TABLE_ALREADY_EXISTS,
+    CatalogDdlFailure, DDL_CATALOG_ALREADY_EXISTS, DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND,
+    DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND, DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED,
+    DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY,
+    ICEBERG_COMMIT_ERROR, ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR,
+    ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
 };
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -44,8 +44,8 @@ use novarocks_query::{
     session_outcome::{cancellation_failure_input, governed_cancellation_failure_input},
     session_value::StatementSessionError,
 };
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
 use novarocks_user_error::{ErrorPhase, UserError};
-use novarocks_workload_control::CancellationReason as WorkCancellationReason;
 use serde::Serialize;
 use std::fmt;
 
@@ -475,6 +475,18 @@ fn project_source(
         ),
         _ => (None, None),
     };
+    if let Some(input) = input
+        && input.descriptor().descriptor.code.as_str()
+            == "query.execution.non_positive_query_priority"
+    {
+        return project_message(
+            query_id,
+            Code::GenericInternal,
+            PublicMessage::Borrowed("Query priority must be positive"),
+            None,
+            StatementExternalEffectDisposition::combine(original_effect, effect),
+        );
+    }
     let memory = match &source {
         TrinoErrorSource::Cancellation {
             reason: QueryCancellationReason::ClusterMemory(reason),
@@ -619,6 +631,7 @@ fn project_source(
     };
     project_message(query_id, code, message, location, effect)
 }
+// Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
 fn project_message(
     query_id: Option<&str>,
     code: Code,
@@ -637,7 +650,7 @@ fn project_message(
         effect
     };
     let public = StatementExternalEffectDisposition::diagnostic(&message, effect);
-    project_public_diagnostic(query_id, code, &public, location)
+    project_public_diagnostic(query_id, code, &public, location, effect)
 }
 
 fn project_public_diagnostic(
@@ -645,15 +658,20 @@ fn project_public_diagnostic(
     code: Code,
     public: &impl fmt::Display,
     location: Option<TrinoErrorLocation>,
+    effect: Option<StatementExternalEffectDisposition>,
 ) -> TrinoQueryError {
-    let bounded = diagnostics::bound_display(public);
-    if bounded.truncated
-        && let Some(query_id) = query_id
-    {
-        tracing::warn!(client_query_id = query_id, full_error = %public,
-            client_message_json_bytes = bounded.json_bytes,
-            max_message_json_bytes = diagnostics::MAX_MESSAGE_JSON_BYTES,
-            "Trino client error message truncated; full public diagnostic retained here");
+    let mut bounded = diagnostics::bound_display(public);
+    if bounded.truncated {
+        if let Some(effect) = effect.filter(|effect| effect.do_not_retry()) {
+            let suffix = StatementExternalEffectDisposition::diagnostic(&"", Some(effect));
+            bounded.preserve_truncated_suffix(&suffix.to_string());
+        }
+        if let Some(query_id) = query_id {
+            tracing::warn!(client_query_id = query_id, full_error = %public,
+                client_message_json_bytes = bounded.json_bytes,
+                max_message_json_bytes = diagnostics::MAX_MESSAGE_JSON_BYTES,
+                "Trino client error message truncated; full public diagnostic retained here");
+        }
     }
     project(code, bounded, location)
 }
@@ -679,17 +697,14 @@ fn service_error(
     sql: &str,
     effect: Option<StatementExternalEffectDisposition>,
 ) -> TrinoQueryError {
+    let combined_effect =
+        StatementExternalEffectDisposition::combine(error.external_effect_disposition(), effect);
     if let Some(input) = error.execution_failure() {
         let publication =
             novarocks_query::execution_error::data_mutation_publication_effect(error, "add_files");
-        let public_effect = StatementExternalEffectDisposition::combine(
-            StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            ),
-            publication,
-        )
-        .filter(|effect| effect.do_not_retry());
+        let public_effect =
+            StatementExternalEffectDisposition::combine(combined_effect, publication)
+                .filter(|effect| effect.do_not_retry());
         if publication == Some(StatementExternalEffectDisposition::CommitUnknown) {
             let message = if add_files_execution_code(input, publication.is_some())
                 == Some(Code::IcebergCommitError)
@@ -733,10 +748,7 @@ fn service_error(
             Code::OptimizerTimeout,
             PublicMessage::Borrowed(&message),
             None,
-            StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            ),
+            combined_effect,
         );
     }
     let code = if let Some(input) = error.execution_failure() {
@@ -792,10 +804,7 @@ fn service_error(
                 location,
             },
             location,
-            StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            ),
+            combined_effect,
         );
     }
     if let Some(user) = error.user_error()
@@ -806,10 +815,7 @@ fn service_error(
             code,
             PublicMessage::Borrowed(user.message()),
             service_location(error, sql),
-            StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            ),
+            combined_effect,
         );
     }
     if let Some(input) = error.execution_failure() {
@@ -818,12 +824,23 @@ fn service_error(
             novarocks_query::execution_error::prefixed_connector_failure_detail(error)
                 .map(PublicMessage::Borrowed)
                 .unwrap_or_else(|| execution_message(input, code))
+        } else if let Some(
+            CatalogDdlFailure::CatalogNotFound(detail)
+            | CatalogDdlFailure::CatalogAlreadyExists(detail),
+        ) = error
+            .failure_cause()
+            .filter(|cause| cause.failure_fact() == input.fact())
+            .and_then(|cause| cause.downcast_ref::<CatalogDdlFailure>())
+        {
+            // Only these direct causes carry a complete public catalog name.
+            // Wrapped connector failures retain their original safe detail.
+            PublicMessage::Borrowed(detail)
         } else {
             execution_message(input, code)
         };
         if has_publication_suffix {
             let public = error.diagnostic_with_execution_detail(&message, effect);
-            return project_public_diagnostic(query_id, code, &public, None);
+            return project_public_diagnostic(query_id, code, &public, None, combined_effect);
         }
         if matches!(
             code,
@@ -836,15 +853,17 @@ fn service_error(
             || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
         {
-            let effect = StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            );
-            return project_message(query_id, code, message, None, effect);
+            return project_message(query_id, code, message, None, combined_effect);
         }
     }
     let public = error.diagnostic_with_external_effect(effect);
-    project_public_diagnostic(query_id, code, &public, service_location(error, sql))
+    project_public_diagnostic(
+        query_id,
+        code,
+        &public,
+        service_location(error, sql),
+        combined_effect,
+    )
 }
 
 fn cluster_memory_code(reason: ClusterMemoryFailure) -> Code {
@@ -984,6 +1003,7 @@ fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
         DDL_RELATION_NOT_FOUND => Some(Code::TableNotFound),
         DDL_RELATION_ALREADY_EXISTS => Some(Code::TableAlreadyExists),
         DDL_CATALOG_NOT_FOUND => Some(Code::CatalogNotFound),
+        DDL_CATALOG_ALREADY_EXISTS => Some(Code::AlreadyExists),
         DDL_COLUMN_NOT_FOUND => Some(Code::ColumnNotFound),
         DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND => Some(Code::GenericUser),
         DDL_MATERIALIZED_VIEW_ALREADY_EXISTS => Some(Code::AlreadyExists),
@@ -1218,6 +1238,7 @@ fn user_code(code: &str) -> Option<Code> {
         | "query.execution.unknown_epoch_time_zone" => NotSupported,
         "sql.admit.kill_denied" => PermissionDenied,
         "sql.analyze.internal"
+        | "query.execution.non_positive_query_priority"
         | "query.execution.invariant"
         | "query.execution.unexpected"
         | "query.execution.control"

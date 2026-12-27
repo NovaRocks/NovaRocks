@@ -155,8 +155,22 @@ fn contract(
     distinct: bool,
     policy: DecimalOverflowPolicy,
 ) -> AggregateMaintenanceContract {
-    let arguments = input.map(|ty| FunctionArgument::Value {
-        value_type: FunctionValueType::new(ty, true),
+    declared_contract(
+        name,
+        input.map(|ty| FunctionValueType::new(ty, true)),
+        distinct,
+        policy,
+    )
+}
+
+fn declared_contract(
+    name: &str,
+    input: Option<FunctionValueType>,
+    distinct: bool,
+    policy: DecimalOverflowPolicy,
+) -> AggregateMaintenanceContract {
+    let arguments = input.map(|value_type| FunctionArgument::Value {
+        value_type,
         constant: None,
     });
     let arguments = arguments.as_slice();
@@ -457,6 +471,54 @@ fn aggregate_maintenance_checks_extremum_retraction_before_accepting_a_better_va
     };
     assert_eq!(replacement.value.unwrap().row(), 3);
     assert_eq!(replacement.multiplicity, 1);
+}
+
+#[test]
+fn aggregate_maintenance_char_extrema_preserve_winning_value_and_count() {
+    use novarocks_scalar_types::{
+        CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+    let storage = ValueTypeStorageLifetime::pure();
+    let character = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 2).unwrap()),
+            true,
+            storage.clone(),
+        )
+        .unwrap(),
+        ValueLayout::try_new(&DataType::Utf8View, storage).unwrap(),
+    )
+    .unwrap();
+    let data: ArrayRef = Arc::new(arrow_array::StringViewArray::from(vec!["a", "a\t"]));
+    for (name, row, count) in [("min", 1, 2), ("max", 0, 1)] {
+        let bound = declared_contract(
+            name,
+            Some(character.clone()),
+            false,
+            DecimalOverflowPolicy::ReportError,
+        );
+        let mut delta = bound.extremum_delta().unwrap();
+        delta.add(value(&data, 1), 2, &Control).unwrap();
+        let AggregateMaintenanceUpdate::Ready(updated) = delta
+            .apply(
+                AggregateExtremumState {
+                    value: Some(value(&data, 0)),
+                    multiplicity: 1,
+                    non_nulls: 1,
+                },
+                1,
+                3,
+                &Control,
+            )
+            .unwrap()
+        else {
+            panic!("positive extremum is proved")
+        };
+        assert_eq!(updated.value.unwrap().row(), row);
+        assert_eq!(updated.multiplicity, count);
+        assert_eq!(updated.non_nulls, 3);
+    }
 }
 
 #[test]

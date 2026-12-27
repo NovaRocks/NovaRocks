@@ -397,3 +397,30 @@ id	result
 2	9
 3	9
 4	NULL
+
+-- query 94
+-- types	varchar(1)	char(2)	boolean	boolean
+tag	c	tab_wins	short_wins
+t	"a\t"	true	true
+s	"a "	true	true
+
+-- query 95
+-- types	boolean	boolean
+tab_wins	short_wins
+true	true
+
+-- query 96
+-- types	varchar(1)	char(2)	boolean	boolean
+tag	c	tab_wins	short_wins
+t	"a\t"	true	true
+s	"a "	true	true
+
+-- query 97
+-- types	boolean	boolean
+tab_wins	short_wins
+true	true
+
+-- query 98
+-- types	char(2)	bigint
+c	n
+"a "	2

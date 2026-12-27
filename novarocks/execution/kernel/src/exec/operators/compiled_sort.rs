@@ -28,14 +28,9 @@
 //! keeps its instance's top rows and the gathered Final selects the window.
 //! A grouped-state partial never reaches this operator.
 //!
-//! Evaluation boundary: each partition key is a compiled `SortPartition`
-//! root and each ORDER BY key a compiled `SortOrder` root, evaluated by this
-//! driver's own instance exactly once per input row, on
-//! arrival, in arrival order. Key columns travel with their payload rows from
-//! then on; pruning and the final sort never re-evaluate a key. The reused
-//! legacy pieces are pure array code only: `normalize_sort_key_array`, the
-//! stable row-index tiebreaker, and Arrow concat/lexsort/take. The legacy
-//! ExprArena sorters are not used.
+//! Partition and ordering values are direct inputs, already evaluated in
+//! their original scope. On arrival, encode the prefix and suffix separately.
+//! Pruning and final sorting use those same private bytes throughout.
 //!
 //! Semantics: rows are ordered by the keys with each key's direction and
 //! NULL placement, ties keep arrival order (stable), and the output is the
@@ -52,17 +47,18 @@ use crate::exec::fragment::error::{
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::sync::Arc;
 
-use arrow::array::ArrayRef;
-use arrow::compute::{SortColumn, SortOptions};
+use arrow::array::{ArrayRef, LargeBinaryArray};
+use arrow::compute::SortColumn;
 use novarocks_local_program::{
-    LocalProgram, LocalSortMode, PartitionRank, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
+    LocalProgram, LocalSortMode, PartitionRank, ProgramNodeId, ProgramNodeKind,
 };
 
-use super::compiled_expression::{
-    RuntimeKernelControl, evaluate_chunk_all, instances, root_value_type,
-};
+use super::compiled_expression::RuntimeKernelControl;
 use super::retained_views::{Retention, contains_views};
-use super::sort::creation::{CreatedSortColumns, SortCreation};
+use super::sort::{
+    creation::SortCreation,
+    keys::{OrderKey, compare_bytes},
+};
 use crate::exec::chunk::{Chunk, ChunkBatchProjection, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{ConstructionFailure, InputEncodingPolicy, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
@@ -74,7 +70,7 @@ use crate::exec::pipeline::{
 };
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::ExecutionResult;
-use novarocks_expression::CompiledExpressionInstance;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[derive(Clone, Copy)]
 struct RankRetention {
@@ -91,8 +87,8 @@ const PRUNE_MIN_ROWS: usize = 4096;
 pub struct SortOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
-    sites: Vec<ProgramRootRef>,
-    options: Vec<SortOptions>,
+    keys: Arc<[OrderKey]>,
+    partition_keys: usize,
     retention: Option<RankRetention>,
     limit: Option<usize>,
     offset: usize,
@@ -162,18 +158,12 @@ impl SortOperatorFactory {
                 format!("compiled Sort at local node {at} has no ordering key"),
             ));
         }
-        let mut sites = Vec::with_capacity(partition_exprs.len() + order_by.len());
-        let mut options = Vec::with_capacity(partition_exprs.len() + order_by.len());
-        // Partition keys lead, then the order keys within each partition.
-        let keys = partition_exprs.iter().chain(order_by.iter());
-        for key in keys {
-            sites.push(key.expr);
-            // NULL placement is independent of direction, as in Arrow.
-            options.push(SortOptions {
-                descending: !key.asc,
-                nulls_first: key.nulls_first,
-            });
-        }
+        let keys = partition_exprs
+            .iter()
+            .chain(order_by)
+            .map(|key| OrderKey::direct(&program, key, &error))
+            .collect::<ExecutionResult<Vec<_>>>()?;
+        let partition_keys = partition_exprs.len();
         let prune_rows = retention.map_or(usize::MAX, |retention| {
             retention
                 .keep
@@ -188,8 +178,8 @@ impl SortOperatorFactory {
         Ok(Self {
             name,
             program,
-            sites,
-            options,
+            keys: keys.into(),
+            partition_keys,
             retention,
             limit,
             offset,
@@ -221,8 +211,8 @@ impl OperatorFactory for SortOperatorFactory {
         Box::new(Transform::hydrating(SortOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
-            sites: self.sites.clone(),
-            options: self.options.clone(),
+            keys: self.keys.clone(),
+            partition_keys: self.partition_keys,
             retention: self.retention,
             limit: self.limit,
             offset: self.offset,
@@ -233,24 +223,24 @@ impl OperatorFactory for SortOperatorFactory {
             construction: None,
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
                 .at_expression_node(self.output_node),
-            instances: None,
             runs: Vec::new(),
             buffered_rows: 0,
         }))
     }
 }
 
-/// Payload rows with their already evaluated, normalized key columns.
+/// Payload and private P and O byte columns. The stable index is never a peer key.
 struct SortedRun {
     batch: ChunkBatchProjection,
-    keys: CreatedSortColumns,
+    keys: Vec<ArrayRef>,
+    _key_storage: ValueTypeStorageLifetime,
 }
 
 struct SortOperator {
     name: String,
     program: Arc<LocalProgram>,
-    sites: Vec<ProgramRootRef>,
-    options: Vec<SortOptions>,
+    keys: Arc<[OrderKey]>,
+    partition_keys: usize,
     retention: Option<RankRetention>,
     limit: Option<usize>,
     offset: usize,
@@ -260,7 +250,6 @@ struct SortOperator {
     output: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    instances: Option<Vec<CompiledExpressionInstance>>,
     runs: Vec<SortedRun>,
     buffered_rows: usize,
 }
@@ -302,27 +291,23 @@ impl SortOperator {
         let owner = creation.begin(&source)?;
         let key_concat_owner = creation.begin(&source)?;
         let key_owner = creation.begin(&source)?;
-        let key_types = creation.begin(&source)?;
         let mut chunks = creation.vector::<Chunk>(self.runs.len(), temporary.as_ref())?;
         for run in &self.runs {
             chunks.push(run.batch.clone().into_chunk());
         }
         let batch = creation.concat(&chunks, payload.as_ref())?;
-        let mut keys = creation.vector::<ArrayRef>(self.options.len(), temporary.as_ref())?;
-        for key in 0..self.options.len() {
+        let mut keys = creation.vector::<ArrayRef>(self.runs[0].keys.len(), temporary.as_ref())?;
+        for key in 0..self.runs[0].keys.len() {
             let mut parts = creation.vector::<&ArrayRef>(self.runs.len(), temporary.as_ref())?;
-            parts.extend(self.runs.iter().map(|run| &run.keys.columns()[key]));
+            parts.extend(self.runs.iter().map(|run| &run.keys[key]));
             keys.push(creation.concat_array(&parts, &source, key_concat_owner.as_ref())?);
         }
-        let mut columns = creation.vector::<SortColumn>(keys.len(), temporary.as_ref())?;
-        columns.extend(
-            keys.iter()
-                .zip(&self.options)
-                .map(|(values, options)| SortColumn {
-                    values: Arc::clone(values),
-                    options: Some(*options),
-                }),
-        );
+        let mut columns = creation.vector::<SortColumn>(keys.len() + 1, temporary.as_ref())?;
+        // Direction and null ordering already belong to each encoded field.
+        columns.extend(keys.iter().map(|values| SortColumn {
+            values: Arc::clone(values),
+            options: None,
+        }));
         // Arrival order is the same final key and limit as the original body.
         creation.stable_index(&mut columns, batch.num_rows(), temporary.as_ref())?;
         let indices = creation.lexsort(&columns, take_rows, &source)?;
@@ -353,33 +338,8 @@ impl SortOperator {
             owner.as_ref(),
             &self.control,
         )?;
-        // The retained value graph owns the selected views and their body.
-        // Keep any old stock only on the original aliasing path.
-        let mut type_storage = if compacted && keep_keys {
-            // Concat's data type comes from the first key carrier. Keep
-            // that original finite type stock, without adding a per-prune link.
-            self.runs[0].keys.storage_lifetime()
-        } else {
-            key_types.storage_lifetime()
-        };
-        let mut key_storage = if compacted {
-            key_owner
-                .storage_lifetime()
-                .retaining_observed::<ConstructionFailure>(&owner.storage_lifetime(), |layout| {
-                    key_owner.request(layout)
-                })?
-        } else if keep_keys {
-            key_owner
-                .storage_lifetime()
-                .retaining_observed::<ConstructionFailure>(
-                    &key_concat_owner.storage_lifetime(),
-                    |layout| key_owner.request(layout),
-                )?
-        } else {
-            key_owner.storage_lifetime()
-        };
-        // Dictionary/View take can reuse the concat result's private owners.
-        // This is its finite result scope, not concat/preflight scratch.
+        // LargeBinary take owns fresh key buffers. Payloads may still
+        // borrow Dictionary/View backing from the concatenated input.
         let mut payload_storage = owner.storage_lifetime();
         if !compacted {
             payload_storage = payload_storage.retaining_observed::<ConstructionFailure>(
@@ -388,16 +348,6 @@ impl SortOperator {
             )?;
         }
         for run in &self.runs {
-            if keep_keys && !compacted {
-                type_storage = type_storage.retaining_observed::<ConstructionFailure>(
-                    &run.keys.storage_lifetime(),
-                    |layout| key_types.request(layout),
-                )?;
-                key_storage = key_storage.retaining_observed::<ConstructionFailure>(
-                    &run.keys.array_storage_lifetime(),
-                    |layout| key_owner.request(layout),
-                )?;
-            }
             if !compacted {
                 payload_storage = payload_storage.retaining_observed::<ConstructionFailure>(
                     &run.batch.array_type_storage_lifetime(),
@@ -410,7 +360,8 @@ impl SortOperator {
             .into_batch_projection();
         Ok(Some(SortedRun {
             batch,
-            keys: CreatedSortColumns::new(kept_keys, type_storage, key_storage),
+            keys: kept_keys,
+            _key_storage: key_owner.storage_lifetime(),
         }))
     }
 
@@ -430,38 +381,33 @@ impl SortOperator {
         let creation = self.creation()?;
         let source = sorted.batch.clone().into_chunk();
         let temporary = creation.begin(&source)?;
-        let mut partition_converter = None;
-        let partitions = creation.encode_keys(
-            &mut partition_converter,
-            &sorted.keys[..retention.partition_keys],
-            sorted.keys.storage_lifetime(),
-            super::sort::creation::encoding_failure,
-        )?;
-        let mut peer_converter = None;
-        let peers = if retention.partition_keys < sorted.keys.len() {
-            Some(creation.encode_keys(
-                &mut peer_converter,
-                &sorted.keys[retention.partition_keys..],
-                sorted.keys.storage_lifetime(),
-                super::sort::creation::encoding_failure,
-            )?)
-        } else {
-            None
-        };
+        fn column(key: &ArrayRef) -> &LargeBinaryArray {
+            key.as_any()
+                .downcast_ref::<LargeBinaryArray>()
+                .expect("sort key is a private LargeBinary column")
+        }
+        let partitions = column(&sorted.keys[0]);
+        let peers = sorted.keys.get(1).map(column);
         let mut selected = creation.vector::<u64>(source.len(), temporary.as_ref())?;
+        let mut work = novarocks_functions::EvaluationCheckpoints::new(&self.control);
         let (mut position, mut group_first, mut groups) = (0, 0, 0);
         for row in 0..source.len() {
             creation.observe_work(1)?;
-            let new_partition = row == 0 || partitions.row(row) != partitions.row(row - 1);
+            let new_partition = row == 0
+                || !compare_bytes(partitions.value(row), partitions.value(row - 1), &mut work)?
+                    .is_eq();
             if new_partition {
                 position = 0;
                 groups = 0;
             }
             position += 1;
             if new_partition
-                || peers
-                    .as_ref()
-                    .is_some_and(|peers| peers.row(row) != peers.row(row - 1))
+                || match peers {
+                    Some(peers) => {
+                        !compare_bytes(peers.value(row), peers.value(row - 1), &mut work)?.is_eq()
+                    }
+                    None => false,
+                }
             {
                 group_first = position;
                 groups += 1;
@@ -475,6 +421,7 @@ impl SortOperator {
                 selected.push(u64::try_from(row).expect("supported row ordinal fits u64"));
             }
         }
+        work.finish()?;
         if keep_keys && selected.len() == source.len() {
             return Ok(Some(sorted));
         }
@@ -489,7 +436,7 @@ impl SortOperator {
             key_owner.as_ref(),
         )?;
         if keep_keys {
-            for key in sorted.keys.columns() {
+            for key in &sorted.keys {
                 keys.push(creation.take_array(key, &indices, &source, key_owner.as_ref())?);
             }
         }
@@ -506,23 +453,6 @@ impl SortOperator {
             payload.as_ref(),
             &self.control,
         )?;
-        let key_storage = if compacted && keep_keys {
-            key_owner
-                .storage_lifetime()
-                .retaining_observed::<ConstructionFailure>(
-                    &payload.storage_lifetime(),
-                    |layout| key_owner.request(layout),
-                )?
-        } else if keep_keys {
-            key_owner
-                .storage_lifetime()
-                .retaining_observed::<ConstructionFailure>(
-                    &sorted.keys.array_storage_lifetime(),
-                    |layout| key_owner.request(layout),
-                )?
-        } else {
-            key_owner.storage_lifetime()
-        };
         let mut storage = payload.storage_lifetime();
         if !compacted {
             storage = storage.retaining_observed::<ConstructionFailure>(
@@ -535,7 +465,8 @@ impl SortOperator {
             .into_batch_projection();
         Ok(Some(SortedRun {
             batch,
-            keys: CreatedSortColumns::new(keys, sorted.keys.storage_lifetime(), key_storage),
+            keys,
+            _key_storage: key_owner.storage_lifetime(),
         }))
     }
 
@@ -640,12 +571,6 @@ impl TransformKernel for SortOperator {
         if chunk.is_empty() {
             return Ok(StepResult::new(None, NextStep::NeedInput, rows));
         }
-        instances(
-            &mut self.instances,
-            &self.program,
-            &self.sites,
-            &self.control,
-        )?;
         let output = self.prepared_output()?.clone();
         let factory = self
             .construction
@@ -655,39 +580,21 @@ impl TransformKernel for SortOperator {
         let creation = SortCreation::new(factory.as_ref(), &output);
         creation.verify_chunks(std::slice::from_ref(&chunk))?;
         let owner = creation.begin(&chunk)?;
-        let types = creation.begin(&chunk)?;
-        let mut type_storage = creation.source_type_storage(&chunk, types.as_ref())?;
-
-        let instances = self.instances.as_mut().expect("instances were created");
-        let mut keys = creation.vector::<ArrayRef>(self.sites.len(), owner.as_ref())?;
-        for ((instance, site), options) in instances.iter_mut().zip(&self.sites).zip(&self.options)
-        {
-            let values = evaluate_chunk_all(instance, *site, &chunk, &self.control)?;
-            let declared = root_value_type(&self.program, *site)?;
-            type_storage = type_storage.retaining_observed::<ConstructionFailure>(
-                &declared
-                    .typed_binding()
-                    .layout()
-                    .arrow_backing_storage_lifetime(),
-                |layout| types.request(layout),
-            )?;
-            keys.push(creation.normalize_key(
-                &values,
-                declared.value_type(),
-                Some(options.nulls_first),
-                owner.as_ref(),
-                types.as_ref(),
-            )?);
+        let mut keys = creation.vector::<ArrayRef>(2, owner.as_ref())?;
+        let (partition, order) = self.keys.split_at(self.partition_keys);
+        for tuple in [partition, order] {
+            if !tuple.is_empty() {
+                keys.push(creation.encode_keys(tuple, &chunk, owner.as_ref(), &self.control)?);
+            }
         }
         // Every arriving row's keys are evaluated, even when no row can be
         // kept, so a key's row error never depends on the limit.
         if self.retention.is_some_and(|retention| retention.keep == 0) {
             return Ok(StepResult::new(None, NextStep::NeedInput, rows));
         }
-        let (batch, keys) = if chunk
+        let batch = if chunk
             .columns()
             .iter()
-            .chain(&keys)
             .any(|array| contains_views(array.data_type()))
         {
             let scratch = creation.begin(&chunk)?;
@@ -695,10 +602,6 @@ impl TransformKernel for SortOperator {
             let indices = creation.range_indices(0, chunk.len(), scratch.as_ref())?;
             let batch =
                 creation.take_batch(chunk.record_batch(), &indices, &chunk, kept.as_ref())?;
-            let mut selected_keys = creation.vector(keys.len(), kept.as_ref())?;
-            for key in &keys {
-                selected_keys.push(creation.take_array(key, &indices, &chunk, kept.as_ref())?);
-            }
             let mode = if self.retention.is_some() {
                 Retention::Growing
             } else {
@@ -706,33 +609,22 @@ impl TransformKernel for SortOperator {
             };
             let (batch, _) = creation.compact_selected(
                 batch,
-                &mut selected_keys,
+                &mut [],
                 mode,
                 &chunk,
                 kept.as_ref(),
                 &self.control,
             )?;
-            let storage = kept.storage_lifetime();
-            let batch =
-                creation.publish_with_storage(batch, &chunk, storage.clone(), kept.as_ref())?;
-            (
-                batch,
-                CreatedSortColumns::new(selected_keys, type_storage, storage),
-            )
+            creation.publish_with_storage(batch, &chunk, kept.storage_lifetime(), kept.as_ref())?
         } else {
-            let storage = owner
-                .storage_lifetime()
-                .retaining_observed::<ConstructionFailure>(
-                    &chunk.array_type_storage_lifetime(),
-                    |layout| owner.request(layout),
-                )?;
-            (chunk, CreatedSortColumns::new(keys, type_storage, storage))
+            chunk
         };
         let previous_rows = self.buffered_rows;
         self.buffered_rows = previous_rows.saturating_add(batch.len());
         self.runs.push(SortedRun {
             batch: batch.into_batch_projection(),
             keys,
+            _key_storage: owner.storage_lifetime(),
         });
         if let Err(error) = self.prune() {
             self.runs.pop();

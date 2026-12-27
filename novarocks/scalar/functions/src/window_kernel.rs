@@ -133,13 +133,6 @@ pub enum WindowPartitionRetention {
 }
 
 pub trait PreparedWindowKernel: Send + Sync + fmt::Debug + 'static {
-    /// Original analytic family fact. Existing nonaggregate window
-    /// owners do not authorize partition-only regrouping. Aggregate wrappers
-    /// must author this from their actual original family, never from names.
-    fn original_partition_regroup_eligible(&self) -> bool {
-        false
-    }
-
     fn contract(&self) -> &Arc<WindowCallContract>;
     /// O(1) complete bound of one boxed partition body and owned heap for the
     /// given row count, including bounded growth on error exits. Borrowed

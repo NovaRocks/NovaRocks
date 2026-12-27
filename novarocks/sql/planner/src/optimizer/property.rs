@@ -206,12 +206,12 @@ impl PhysicalPropertySet {
     // Design: ADR-0370 (docs/adr/ADR-0370-report-actual-partitions-and-bind-equivalent-join-keys.md)
     /// Only partitioned joins can rebind comparisons to equivalent input columns.
     /// Keep the delivered key sequence intact for extraction and for other consumers.
-    pub(crate) fn satisfies_in_group(
+    pub(crate) fn distribution_satisfies_in_group(
         &self,
         required: &Self,
         group: Option<&super::memo::LogicalProperties>,
     ) -> bool {
-        if self.satisfies(required) {
+        if self.distribution.satisfies(&required.distribution) {
             return true;
         }
         let (
@@ -237,7 +237,6 @@ impl PhysicalPropertySet {
         };
         source.hash_compatible(*requested)
             && actual.len() == wanted.len()
-            && self.ordering.satisfies(&required.ordering)
             && actual.iter().zip(wanted).all(|(&a, &b)| {
                 if a == b {
                     return true;

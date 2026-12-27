@@ -266,7 +266,13 @@ impl ReadyApply {
         // A retired generation, local deadline or auth failure cannot
         // evict a connection or turn this unsubmitted send into an unknown.
         if !handed_off {
-            return Err(OperationDispatchResult::NonWorkerRejected);
+            // Another call can observe the loss of a shared connection after
+            // this one selected it. That says nothing about this request.
+            return Err(if acquired.is_retired() {
+                OperationDispatchResult::DefinitelyUnsent
+            } else {
+                OperationDispatchResult::NonWorkerRejected
+            });
         }
         let outcome = match result {
             Ok(result) => result.map(tonic::Response::into_inner).map_err(|status| {

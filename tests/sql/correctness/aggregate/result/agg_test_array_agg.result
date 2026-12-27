@@ -99,8 +99,8 @@ NULL	["Tom","Tom"]	["Tom","Tom"]
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
-[null,"Ti"]	0	[null,"Ti"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
+["Ti",null]	0	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	1	["May","Ti","欧阳诸葛方程"]
 ["Tom"]	1	["Tom","Tom"]
 ["Tom","王武程咬金"]	1	["Tom","Tom","王武程咬金"]
@@ -110,11 +110,11 @@ _col0	_col1	_col2
 -- query 39
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
-[null,"物理Phy"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
+["物理Phy",null]
 ["English","Math"]
-[null,"English","语文北京上海"]
-[null,"English","数学大不列颠"]
+["English","语文北京上海",null]
+["English","数学大不列颠",null]
 [null]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -123,8 +123,8 @@ _col0
 -- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
-[null,"Ti"]	2
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	9
+["Ti",null]	2
 ["May","Ti","欧阳诸葛方程"]	3
 ["Tom"]	1
 ["Tom","王武程咬金"]	3
@@ -134,8 +134,8 @@ _col0	_col1
 -- query 41
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
-[null,"May","Tom","李四大闹天空","欧阳诸葛方程"]	[null,"English","数学大不列颠","英语外语美誉"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
+["May","Tom","李四大闹天空","欧阳诸葛方程",null]	["English","数学大不列颠","英语外语美誉",null]
 ["Ti"]	["物理Phy"]
 ["Ti","张三此地无银三百两"]	["English","英文English"]
 ["Tom"]	["English"]
@@ -147,7 +147,7 @@ _col0	_col1
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
-[null,"Ti"]	0	[null,"Ti"]
+["Ti",null]	0	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	1	["May","Ti","欧阳诸葛方程"]
 ["Tom"]	1	["Tom","Tom"]
 ["Tom","王武程咬金"]	1	["Tom","Tom","王武程咬金"]
@@ -158,7 +158,7 @@ _col0	_col1	_col2
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom","Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
@@ -169,7 +169,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom"]
@@ -179,7 +179,7 @@ _col0	_col1
 -- query 45
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
 ["Tom","Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
@@ -223,17 +223,17 @@ _col0	_col1
 -- query 49
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 50
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 51
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 52
 -- types	array(varchar)	array(varchar)
@@ -253,10 +253,10 @@ _col0	_col1
 -- query 55
 -- types	array(varchar)
 _col0
-[null,"物理Phy"]
+["物理Phy",null]
 ["English","Math"]
-[null,"English","语文北京上海"]
-[null,"English","数学大不列颠"]
+["English","语文北京上海",null]
+["English","数学大不列颠",null]
 [null]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -265,7 +265,7 @@ _col0
 -- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
-[null,"Ti"]	2
+["Ti",null]	2
 ["May","Ti","欧阳诸葛方程"]	3
 ["Tom"]	1
 ["Tom","王武程咬金"]	3
@@ -276,7 +276,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,"Ti"]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["May","Ti","欧阳诸葛方程"]
 ["Tom","Tom"]	["Tom"]
 ["Tom","Tom","王武程咬金"]	["Tom","王武程咬金"]
@@ -287,10 +287,10 @@ _col0	_col1
 -- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,99]
-["May","Ti","欧阳诸葛方程"]	[null,98]
+["Ti",null]	[99,null]
+["May","Ti","欧阳诸葛方程"]	[98,null]
 ["Tom"]	[80,90]
-["Tom","王武程咬金"]	[null,22]
+["Tom","王武程咬金"]	[22,null]
 ["张三掩耳盗铃","张三此地无银三百两"]	[78,98]
 ["李四大闹天空"]	[null]
 
@@ -298,7 +298,7 @@ _col0	_col1
 -- types	array(varchar)
 _col0
 [null]
-[null,"Ti"]
+["Ti",null]
 ["May","Ti","欧阳诸葛方程"]
 ["Tom"]
 ["Tom","王武程咬金"]
@@ -320,7 +320,7 @@ _col0
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"Ti"]	0	99
+["Ti",null]	0	99
 ["May","Ti","欧阳诸葛方程"]	1	98
 ["Tom"]	1	90
 ["Tom","王武程咬金"]	1	22
@@ -353,9 +353,9 @@ _col0	_col1
 -- types	array(varchar)
 _col0
 [null]
-[null,"English","数学大不列颠"]
-[null,"English","语文北京上海"]
-[null,"物理Phy"]
+["English","数学大不列颠",null]
+["English","语文北京上海",null]
+["物理Phy",null]
 ["English","Math"]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -376,9 +376,9 @@ _col0	_col1
 _col0	_col1	_col2
 [null]	[null]	[null]
 [null]	["英语外语美誉"]	["英语外语美誉"]
-[null,22]	[null,"English","语文北京上海"]	[null,"English","语文北京上海"]
-[null,98]	[null,"数学大不列颠","English"]	[null,"数学大不列颠","English"]
-[null,99]	[null,"物理Phy"]	[null,"物理Phy"]
+[22,null]	["语文北京上海","English",null]	["语文北京上海","English",null]
+[98,null]	["English","数学大不列颠",null]	["English","数学大不列颠",null]
+[99,null]	["物理Phy",null]	["物理Phy",null]
 [78,98]	["Math数学欧拉方程","英文English"]	["Math数学欧拉方程","英文English"]
 [80,90]	["Math","English"]	["Math","English"]
 
@@ -387,9 +387,9 @@ _col0	_col1	_col2
 _col0
 [null]
 [null]
-[null,22]
-[null,98]
-[null,99]
+[22,null]
+[98,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -398,9 +398,9 @@ _col0
 _col0
 [null]
 [null]
-[null,22]
-[null,98]
-[null,99]
+[22,null]
+[98,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -430,9 +430,9 @@ _col0
 -- types	array(varchar)
 _col0
 [null]
-[null,"English","数学大不列颠"]
-[null,"English","语文北京上海"]
-[null,"物理Phy"]
+["English","数学大不列颠",null]
+["English","语文北京上海",null]
+["物理Phy",null]
 ["English","Math"]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -452,7 +452,7 @@ TomEnglish,王武程咬金语文北京上海	[2]	22
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"Ti"]	0	99
+["Ti",null]	0	99
 ["May","Ti","欧阳诸葛方程"]	1	98
 ["Tom","Tom"]	1	90
 ["Tom","Tom","王武程咬金"]	1	22
@@ -463,9 +463,9 @@ _col0	_col1	_col2
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"English","语文北京上海"]	1	22
-[null,"数学大不列颠","English"]	1	98
-[null,"物理Phy"]	0	99
+["语文北京上海","English",null]	1	22
+["English","数学大不列颠",null]	1	98
+["物理Phy",null]	0	99
 ["Math","English"]	1	90
 ["Math数学欧拉方程","英文English"]	1	98
 ["英语外语美誉"]	1	NULL
@@ -497,9 +497,9 @@ _col0
 _col0
 [null]
 [null]
-[null,null,22]
-[null,null,98]
-[null,99]
+[22,null,null]
+[98,null,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -508,9 +508,9 @@ _col0
 _col0
 [null]
 [null]
-[null,null,22]
-[null,null,98]
-[null,99]
+[22,null,null]
+[98,null,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -528,32 +528,32 @@ _col0
 -- query 81
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 82
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 83
 -- types	array(varchar)	bigint
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	9
 
 -- query 84
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 85
 -- types	array(varchar)	array(integer)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	[22,78,80,90,98,99,null]
 
 -- query 86
 -- types	array(varchar)
 _col0
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 87
 -- types	bigint
@@ -563,7 +563,7 @@ _col0
 -- query 88
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	99
 
 -- query 89
 -- types	bigint	integer
@@ -578,7 +578,7 @@ _col0	_col1
 -- query 91
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 92
 -- types	bigint	bigint
@@ -588,17 +588,17 @@ _col0	_col1
 -- query 93
 -- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
-[null,22,78,80,90,98,99]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]
+[22,78,80,90,98,99,null]	["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]	["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]
 
 -- query 94
 -- types	array(integer)
 _col0
-[null,22,78,80,90,98,99]
+[22,78,80,90,98,99,null]
 
 -- query 95
 -- types	array(integer)
 _col0
-[null,22,78,80,90,98,99]
+[22,78,80,90,98,99,null]
 
 -- query 96
 -- types	array(integer)
@@ -613,27 +613,27 @@ _col0
 -- query 98
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 99
 -- types	varchar	array(integer)	integer
 _col0	_col1	_col2
-TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[null,1,2,3,4,11,12]	99
+TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[1,2,3,4,11,12,null]	99
 
 -- query 100
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	6	99
 
 -- query 101
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	6	99
+["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]	6	99
 
 -- query 103
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 104
 -- types	array(unknown)
@@ -643,12 +643,12 @@ _col0
 -- query 105
 -- types	array(integer)
 _col0
-[null,null,null,null,null,null,null,22,78,80,90,98,98,99]
+[22,78,80,90,98,98,99,null,null,null,null,null,null,null]
 
 -- query 106
 -- types	array(integer)
 _col0
-[null,null,null,null,null,null,null,22,78,80,90,98,98,99]
+[22,78,80,90,98,98,99,null,null,null,null,null,null,null]
 
 -- query 107
 -- types	array(integer)
@@ -659,7 +659,7 @@ _col0
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
-[null,"Ti"]	0	[null,"Ti"]
+["Ti",null]	0	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	1	["May","Ti","欧阳诸葛方程"]
 ["Tom"]	1	["Tom","Tom"]
 ["Tom","王武程咬金"]	1	["Tom","Tom","王武程咬金"]
@@ -669,10 +669,10 @@ _col0	_col1	_col2
 -- query 110
 -- types	array(varchar)
 _col0
-[null,"物理Phy"]
+["物理Phy",null]
 ["English","Math"]
-[null,"English","语文北京上海"]
-[null,"English","数学大不列颠"]
+["English","语文北京上海",null]
+["English","数学大不列颠",null]
 [null]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -681,7 +681,7 @@ _col0
 -- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
-[null,"Ti"]	2
+["Ti",null]	2
 ["May","Ti","欧阳诸葛方程"]	3
 ["Tom"]	1
 ["Tom","王武程咬金"]	3
@@ -692,7 +692,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,"Ti"]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["May","Ti","欧阳诸葛方程"]
 ["Tom","Tom"]	["Tom"]
 ["Tom","Tom","王武程咬金"]	["Tom","王武程咬金"]
@@ -703,10 +703,10 @@ _col0	_col1
 -- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,99]
-["May","Ti","欧阳诸葛方程"]	[null,98]
+["Ti",null]	[99,null]
+["May","Ti","欧阳诸葛方程"]	[98,null]
 ["Tom"]	[80,90]
-["Tom","王武程咬金"]	[null,22]
+["Tom","王武程咬金"]	[22,null]
 ["张三掩耳盗铃","张三此地无银三百两"]	[78,98]
 ["李四大闹天空"]	[null]
 
@@ -714,7 +714,7 @@ _col0	_col1
 -- types	array(varchar)
 _col0
 [null]
-[null,"Ti"]
+["Ti",null]
 ["May","Ti","欧阳诸葛方程"]
 ["Tom"]
 ["Tom","王武程咬金"]
@@ -736,7 +736,7 @@ _col0
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"Ti"]	0	99
+["Ti",null]	0	99
 ["May","Ti","欧阳诸葛方程"]	1	98
 ["Tom"]	1	90
 ["Tom","王武程咬金"]	1	22
@@ -769,9 +769,9 @@ _col0	_col1
 -- types	array(varchar)
 _col0
 [null]
-[null,"English","数学大不列颠"]
-[null,"English","语文北京上海"]
-[null,"物理Phy"]
+["English","数学大不列颠",null]
+["English","语文北京上海",null]
+["物理Phy",null]
 ["English","Math"]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -792,9 +792,9 @@ _col0	_col1
 _col0	_col1	_col2
 [null]	[null]	[null]
 [null]	["英语外语美誉"]	["英语外语美誉"]
-[null,22]	[null,"English","语文北京上海"]	[null,"English","语文北京上海"]
-[null,98]	[null,"数学大不列颠","English"]	[null,"数学大不列颠","English"]
-[null,99]	[null,"物理Phy"]	[null,"物理Phy"]
+[22,null]	["语文北京上海","English",null]	["语文北京上海","English",null]
+[98,null]	["English","数学大不列颠",null]	["English","数学大不列颠",null]
+[99,null]	["物理Phy",null]	["物理Phy",null]
 [78,98]	["Math数学欧拉方程","英文English"]	["Math数学欧拉方程","英文English"]
 [80,90]	["Math","English"]	["Math","English"]
 
@@ -803,9 +803,9 @@ _col0	_col1	_col2
 _col0
 [null]
 [null]
-[null,22]
-[null,98]
-[null,99]
+[22,null]
+[98,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -814,9 +814,9 @@ _col0
 _col0
 [null]
 [null]
-[null,22]
-[null,98]
-[null,99]
+[22,null]
+[98,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -846,9 +846,9 @@ _col0
 -- types	array(varchar)
 _col0
 [null]
-[null,"English","数学大不列颠"]
-[null,"English","语文北京上海"]
-[null,"物理Phy"]
+["English","数学大不列颠",null]
+["English","语文北京上海",null]
+["物理Phy",null]
 ["English","Math"]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -868,7 +868,7 @@ TomEnglish,王武程咬金语文北京上海	[2]	22
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"Ti"]	0	99
+["Ti",null]	0	99
 ["May","Ti","欧阳诸葛方程"]	1	98
 ["Tom","Tom"]	1	90
 ["Tom","Tom","王武程咬金"]	1	22
@@ -879,9 +879,9 @@ _col0	_col1	_col2
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"English","语文北京上海"]	1	22
-[null,"数学大不列颠","English"]	1	98
-[null,"物理Phy"]	0	99
+["语文北京上海","English",null]	1	22
+["English","数学大不列颠",null]	1	98
+["物理Phy",null]	0	99
 ["Math","English"]	1	90
 ["Math数学欧拉方程","英文English"]	1	98
 ["英语外语美誉"]	1	NULL
@@ -913,9 +913,9 @@ _col0
 _col0
 [null]
 [null]
-[null,null,22]
-[null,null,98]
-[null,99]
+[22,null,null]
+[98,null,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -924,9 +924,9 @@ _col0
 _col0
 [null]
 [null]
-[null,null,22]
-[null,null,98]
-[null,99]
+[22,null,null]
+[98,null,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -944,32 +944,32 @@ _col0
 -- query 136
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 137
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 138
 -- types	array(varchar)	bigint
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	9
 
 -- query 139
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 140
 -- types	array(varchar)	array(integer)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	[22,78,80,90,98,99,null]
 
 -- query 141
 -- types	array(varchar)
 _col0
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 142
 -- types	bigint
@@ -979,7 +979,7 @@ _col0
 -- query 143
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	99
 
 -- query 145
 -- types	array(unknown)	array(unknown)
@@ -989,7 +989,7 @@ _col0	_col1
 -- query 146
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 147
 -- types	bigint	bigint
@@ -999,17 +999,17 @@ _col0	_col1
 -- query 148
 -- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
-[null,22,78,80,90,98,99]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]
+[22,78,80,90,98,99,null]	["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]	["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]
 
 -- query 149
 -- types	array(integer)
 _col0
-[null,22,78,80,90,98,99]
+[22,78,80,90,98,99,null]
 
 -- query 150
 -- types	array(integer)
 _col0
-[null,22,78,80,90,98,99]
+[22,78,80,90,98,99,null]
 
 -- query 151
 -- types	array(integer)
@@ -1024,27 +1024,27 @@ _col0
 -- query 153
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 154
 -- types	varchar	array(integer)	integer
 _col0	_col1	_col2
-TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[null,1,2,3,4,11,12]	99
+TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[1,2,3,4,11,12,null]	99
 
 -- query 155
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	6	99
 
 -- query 156
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	6	99
+["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]	6	99
 
 -- query 158
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 159
 -- types	array(unknown)
@@ -1054,12 +1054,12 @@ _col0
 -- query 160
 -- types	array(integer)
 _col0
-[null,null,null,null,null,null,null,22,78,80,90,98,98,99]
+[22,78,80,90,98,98,99,null,null,null,null,null,null,null]
 
 -- query 161
 -- types	array(integer)
 _col0
-[null,null,null,null,null,null,null,22,78,80,90,98,98,99]
+[22,78,80,90,98,98,99,null,null,null,null,null,null,null]
 
 -- query 162
 -- types	array(integer)
@@ -1070,7 +1070,7 @@ _col0
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom","Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
@@ -1081,7 +1081,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom"]
@@ -1091,7 +1091,7 @@ _col0	_col1
 -- query 165
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
 ["Tom","Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
@@ -1135,17 +1135,17 @@ _col0	_col1
 -- query 169
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 170
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 171
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 172
 -- types	array(varchar)	array(varchar)
@@ -1166,7 +1166,7 @@ _col0	_col1
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
-[null,"Ti"]	0	[null,"Ti"]
+["Ti",null]	0	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	1	["May","Ti","欧阳诸葛方程"]
 ["Tom"]	1	["Tom","Tom"]
 ["Tom","王武程咬金"]	1	["Tom","Tom","王武程咬金"]
@@ -1176,10 +1176,10 @@ _col0	_col1	_col2
 -- query 178
 -- types	array(varchar)
 _col0
-[null,"物理Phy"]
+["物理Phy",null]
 ["English","Math"]
-[null,"English","语文北京上海"]
-[null,"English","数学大不列颠"]
+["English","语文北京上海",null]
+["English","数学大不列颠",null]
 [null]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -1188,7 +1188,7 @@ _col0
 -- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
-[null,"Ti"]	2
+["Ti",null]	2
 ["May","Ti","欧阳诸葛方程"]	3
 ["Tom"]	1
 ["Tom","王武程咬金"]	3
@@ -1199,7 +1199,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,"Ti"]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["May","Ti","欧阳诸葛方程"]
 ["Tom","Tom"]	["Tom"]
 ["Tom","Tom","王武程咬金"]	["Tom","王武程咬金"]
@@ -1210,10 +1210,10 @@ _col0	_col1
 -- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,99]
-["May","Ti","欧阳诸葛方程"]	[null,98]
+["Ti",null]	[99,null]
+["May","Ti","欧阳诸葛方程"]	[98,null]
 ["Tom"]	[80,90]
-["Tom","王武程咬金"]	[null,22]
+["Tom","王武程咬金"]	[22,null]
 ["张三掩耳盗铃","张三此地无银三百两"]	[78,98]
 ["李四大闹天空"]	[null]
 
@@ -1221,7 +1221,7 @@ _col0	_col1
 -- types	array(varchar)
 _col0
 [null]
-[null,"Ti"]
+["Ti",null]
 ["May","Ti","欧阳诸葛方程"]
 ["Tom"]
 ["Tom","王武程咬金"]
@@ -1243,7 +1243,7 @@ _col0
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"Ti"]	0	99
+["Ti",null]	0	99
 ["May","Ti","欧阳诸葛方程"]	1	98
 ["Tom"]	1	90
 ["Tom","王武程咬金"]	1	22
@@ -1276,9 +1276,9 @@ _col0	_col1
 -- types	array(varchar)
 _col0
 [null]
-[null,"English","数学大不列颠"]
-[null,"English","语文北京上海"]
-[null,"物理Phy"]
+["English","数学大不列颠",null]
+["English","语文北京上海",null]
+["物理Phy",null]
 ["English","Math"]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -1299,9 +1299,9 @@ _col0	_col1
 _col0	_col1	_col2
 [null]	[null]	[null]
 [null]	["英语外语美誉"]	["英语外语美誉"]
-[null,22]	[null,"English","语文北京上海"]	[null,"English","语文北京上海"]
-[null,98]	[null,"数学大不列颠","English"]	[null,"数学大不列颠","English"]
-[null,99]	[null,"物理Phy"]	[null,"物理Phy"]
+[22,null]	["语文北京上海","English",null]	["语文北京上海","English",null]
+[98,null]	["English","数学大不列颠",null]	["English","数学大不列颠",null]
+[99,null]	["物理Phy",null]	["物理Phy",null]
 [78,98]	["Math数学欧拉方程","英文English"]	["Math数学欧拉方程","英文English"]
 [80,90]	["Math","English"]	["Math","English"]
 
@@ -1310,9 +1310,9 @@ _col0	_col1	_col2
 _col0
 [null]
 [null]
-[null,22]
-[null,98]
-[null,99]
+[22,null]
+[98,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -1321,9 +1321,9 @@ _col0
 _col0
 [null]
 [null]
-[null,22]
-[null,98]
-[null,99]
+[22,null]
+[98,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -1353,9 +1353,9 @@ _col0
 -- types	array(varchar)
 _col0
 [null]
-[null,"English","数学大不列颠"]
-[null,"English","语文北京上海"]
-[null,"物理Phy"]
+["English","数学大不列颠",null]
+["English","语文北京上海",null]
+["物理Phy",null]
 ["English","Math"]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -1375,7 +1375,7 @@ TomEnglish,王武程咬金语文北京上海	[2]	22
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"Ti"]	0	99
+["Ti",null]	0	99
 ["May","Ti","欧阳诸葛方程"]	1	98
 ["Tom","Tom"]	1	90
 ["Tom","Tom","王武程咬金"]	1	22
@@ -1386,9 +1386,9 @@ _col0	_col1	_col2
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
-[null,"English","语文北京上海"]	1	22
-[null,"数学大不列颠","English"]	1	98
-[null,"物理Phy"]	0	99
+["语文北京上海","English",null]	1	22
+["English","数学大不列颠",null]	1	98
+["物理Phy",null]	0	99
 ["Math","English"]	1	90
 ["Math数学欧拉方程","英文English"]	1	98
 ["英语外语美誉"]	1	NULL
@@ -1420,9 +1420,9 @@ _col0
 _col0
 [null]
 [null]
-[null,null,22]
-[null,null,98]
-[null,99]
+[22,null,null]
+[98,null,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -1431,9 +1431,9 @@ _col0
 _col0
 [null]
 [null]
-[null,null,22]
-[null,null,98]
-[null,99]
+[22,null,null]
+[98,null,null]
+[99,null]
 [78,98]
 [80,90]
 
@@ -1451,32 +1451,32 @@ _col0
 -- query 204
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 205
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 206
 -- types	array(varchar)	bigint
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	9
 
 -- query 207
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 208
 -- types	array(varchar)	array(integer)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	[22,78,80,90,98,99,null]
 
 -- query 209
 -- types	array(varchar)
 _col0
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 210
 -- types	bigint
@@ -1486,7 +1486,7 @@ _col0
 -- query 211
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	99
 
 -- query 212
 -- types	bigint	integer
@@ -1501,7 +1501,7 @@ _col0	_col1
 -- query 214
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 215
 -- types	bigint	bigint
@@ -1511,17 +1511,17 @@ _col0	_col1
 -- query 216
 -- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
-[null,22,78,80,90,98,99]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]
+[22,78,80,90,98,99,null]	["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]	["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]
 
 -- query 217
 -- types	array(integer)
 _col0
-[null,22,78,80,90,98,99]
+[22,78,80,90,98,99,null]
 
 -- query 218
 -- types	array(integer)
 _col0
-[null,22,78,80,90,98,99]
+[22,78,80,90,98,99,null]
 
 -- query 219
 -- types	array(integer)
@@ -1536,27 +1536,27 @@ _col0
 -- query 221
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 222
 -- types	varchar	array(integer)	integer
 _col0	_col1	_col2
-TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[null,1,2,3,4,11,12]	99
+TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[1,2,3,4,11,12,null]	99
 
 -- query 223
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	6	99
 
 -- query 224
 -- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
-[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	6	99
+["语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy","English","数学大不列颠","英语外语美誉",null,null,null,null]	6	99
 
 -- query 226
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 227
 -- types	array(unknown)
@@ -1566,12 +1566,12 @@ _col0
 -- query 228
 -- types	array(integer)
 _col0
-[null,null,null,null,null,null,null,22,78,80,90,98,98,99]
+[22,78,80,90,98,98,99,null,null,null,null,null,null,null]
 
 -- query 229
 -- types	array(integer)
 _col0
-[null,null,null,null,null,null,null,22,78,80,90,98,98,99]
+[22,78,80,90,98,98,99,null,null,null,null,null,null,null]
 
 -- query 230
 -- types	array(integer)
@@ -1582,7 +1582,7 @@ _col0
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom","Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
@@ -1593,7 +1593,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom"]
@@ -1603,7 +1603,7 @@ _col0	_col1
 -- query 233
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
 ["Tom","Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
@@ -1647,17 +1647,17 @@ _col0	_col1
 -- query 237
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 238
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 239
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 240
 -- types	array(varchar)	array(varchar)
@@ -1677,18 +1677,18 @@ _col0	_col1
 -- query 244
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]	6	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 245
 -- types	bigint	array(varchar)
 _col0	_col1
-6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+6	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 246
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
-[null,"Ti"]	0	[null,"Ti"]
+["Ti",null]	0	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	1	["May","Ti","欧阳诸葛方程"]
 ["Tom"]	1	["Tom","Tom"]
 ["Tom","王武程咬金"]	1	["Tom","Tom","王武程咬金"]
@@ -1698,10 +1698,10 @@ _col0	_col1	_col2
 -- query 247
 -- types	array(varchar)
 _col0
-[null,"物理Phy"]
+["物理Phy",null]
 ["English","Math"]
-[null,"English","语文北京上海"]
-[null,"English","数学大不列颠"]
+["English","语文北京上海",null]
+["English","数学大不列颠",null]
 [null]
 ["Math数学欧拉方程","英文English"]
 ["英语外语美誉"]
@@ -1710,7 +1710,7 @@ _col0
 -- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
-[null,"Ti"]	2
+["Ti",null]	2
 ["May","Ti","欧阳诸葛方程"]	3
 ["Tom"]	1
 ["Tom","王武程咬金"]	3
@@ -1721,7 +1721,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,"Ti"]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["May","Ti","欧阳诸葛方程"]
 ["Tom","Tom"]	["Tom"]
 ["Tom","Tom","王武程咬金"]	["Tom","王武程咬金"]
@@ -1732,10 +1732,10 @@ _col0	_col1
 -- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	[null,99]
-["May","Ti","欧阳诸葛方程"]	[null,98]
+["Ti",null]	[99,null]
+["May","Ti","欧阳诸葛方程"]	[98,null]
 ["Tom"]	[80,90]
-["Tom","王武程咬金"]	[null,22]
+["Tom","王武程咬金"]	[22,null]
 ["张三掩耳盗铃","张三此地无银三百两"]	[78,98]
 ["李四大闹天空"]	[null]
 
@@ -1743,7 +1743,7 @@ _col0	_col1
 -- types	array(varchar)
 _col0
 [null]
-[null,"Ti"]
+["Ti",null]
 ["May","Ti","欧阳诸葛方程"]
 ["Tom"]
 ["Tom","王武程咬金"]
@@ -1764,32 +1764,32 @@ _col0
 -- query 253
 -- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	6	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 254
 -- types	array(varchar)
 _col0
-[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
+["English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海",null]
 
 -- query 255
 -- types	array(varchar)	bigint
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	9
 
 -- query 256
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 257
 -- types	array(varchar)	array(integer)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	[22,78,80,90,98,99,null]
 
 -- query 258
 -- types	array(varchar)
 _col0
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]
 
 -- query 259
 -- types	bigint
@@ -1800,7 +1800,7 @@ _col0
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom","Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
@@ -1811,7 +1811,7 @@ _col0	_col1
 -- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
 ["Tom"]	["Tom"]
 ["Tom","王武程咬金"]	["王武程咬金","Tom"]
@@ -1821,7 +1821,7 @@ _col0	_col1
 -- query 262
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"Ti"]	["Ti",null]
+["Ti",null]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
 ["Tom","Tom","王武程咬金"]	["王武程咬金","Tom","Tom"]
 ["May","Ti","欧阳诸葛方程"]	["欧阳诸葛方程","Ti","May"]
@@ -1865,17 +1865,17 @@ _col0	_col1
 -- query 266
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 267
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 268
 -- types	array(varchar)	array(varchar)
 _col0	_col1
-[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 269
 -- types	array(varchar)	array(varchar)
@@ -1930,13 +1930,13 @@ _col0
 -- query 289
 -- types	array(varchar)	array(varchar)	array(varchar)
 _col0	_col1	_col2
-[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
+["May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 290
 -- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
-[null,"Ti"]	2
+["Ti",null]	2
 ["May","Ti","欧阳诸葛方程"]	3
 ["Tom"]	1
 ["Tom","王武程咬金"]	3

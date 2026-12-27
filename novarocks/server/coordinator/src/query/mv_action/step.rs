@@ -182,7 +182,7 @@ enum Phase {
 /// The product only borrows this concrete original. Its raw publication Call,
 /// Source, Distributed observer and received outcomes never enter a polling Future.
 struct StepExecution {
-    root: novarocks_workload_control::WorkScope,
+    root: novarocks_query::cancellation::deadlines::StatementContext,
     source: Option<Arc<StepSource>>,
     future: Option<PhaseFuture>,
     phase_result: Option<Result<(), MvPhaseFailure>>,
@@ -1086,15 +1086,15 @@ mod product_failure_tests {
     use novarocks_mv::product::MvProductErrorKind;
 
     #[test]
-    fn capacity_wait_and_query_limit_keep_different_refresh_classes() {
+    fn allocation_shortage_and_query_limit_keep_different_refresh_classes() {
         use super::super::{classify_refresh_execution_failure as classify, original_error};
         use novarocks_failure_types::{ResourceDimension, ResourceFacts, ResourceScope};
         use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_workload_control::WorkError;
-        let timeout = original_error(WorkError::CapacityWaitTimeout);
-        assert_eq!(classify(&timeout), Class::TemporaryShortage);
-        let limit = WorkError::Capacity("query result")
+        use novarocks_query::statement_error::StatementError;
+        let shortage = original_error(StatementError::Capacity("result allocation"));
+        assert_eq!(classify(&shortage), Class::TemporaryShortage);
+        let limit = StatementError::Capacity("query result")
             .failure_fact()
             .with_resource(ResourceFacts {
                 request_scope: Some(ResourceScope::Query),
@@ -1153,9 +1153,9 @@ mod product_failure_tests {
 
     #[test]
     fn product_failure_keeps_original_domain_and_real_compile_sidecar() {
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original MV Root budget",
-        ));
+        let cause = SharedFailureCause::new(
+            novarocks_query::statement_error::StatementError::Capacity("original MV Root budget"),
+        );
         let control = novarocks_scalar_types::CompileControlError::DeadlineExceeded;
         let product = MvProductError::new(MvProductErrorKind::Unavailable, "domain failed")
             .with_original_failure(cause.clone())
@@ -1176,17 +1176,17 @@ mod product_failure_tests {
         // The source owns the private diagnostic; this closed producer authors
         // the safe detail independently. SafeDetail bounds text, not secrets.
         let cause = SharedFailureCause::from_static_detail(
-            novarocks_workload_control::WorkError::Capacity(
+            novarocks_query::statement_error::StatementError::Capacity(
                 "private original Connector responsibility detail",
             ),
             "MV resource capacity is unavailable",
         );
         assert_eq!(
             cause
-                .downcast_ref::<novarocks_workload_control::WorkError>()
+                .downcast_ref::<novarocks_query::statement_error::StatementError>()
                 .expect("same private capacity source")
                 .to_string(),
-            "Work capacity exhausted: private original Connector responsibility detail",
+            "Insufficient capacity: private original Connector responsibility detail",
         );
         let original_fact = cause.failure_fact();
         assert_eq!(original_fact.class(), FailureClass::Resource);
@@ -1243,9 +1243,10 @@ mod product_failure_tests {
     fn selected_domain_failure_keeps_policy_and_cause_after_service_projection() {
         use super::super::MvCommandCompletionReceiving;
         use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original scheduled MV observation",
-        ));
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "original scheduled MV observation",
+            ));
         let original = MvApplicationError::new(
             MvApplicationErrorKind::Unavailable,
             "scheduled MV observation unavailable",
@@ -1275,7 +1276,8 @@ mod product_failure_tests {
 
     #[test]
     fn service_failure_without_a_domain_keeps_none() {
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Released);
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Released);
         let phase = MvPhaseFailure::from(QueryServiceError::from_failure_cause(cause.clone()));
         assert!(phase.domain.is_none());
         assert_eq!(phase.service.failure_cause(), Some(&cause));
@@ -1303,9 +1305,10 @@ mod product_failure_tests {
 
     #[test]
     fn product_phase_keeps_the_existing_transient_domain_mapping() {
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original MV product observation",
-        ));
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "original MV product observation",
+            ));
         let original = MvProductError::new(MvProductErrorKind::Unavailable, "domain unavailable")
             .with_original_failure(cause.clone());
         let phase = product_failure(original);
@@ -1462,7 +1465,7 @@ mod publication_migration_tests {
     ) {
         let error = novarocks_connector_types::ConnectorError::from_domain(
             novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity(message),
+            novarocks_query::statement_error::StatementError::Capacity(message),
         );
         let original = std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
@@ -1536,7 +1539,7 @@ mod publication_migration_tests {
         assert!(
             user.failure_cause()
                 .unwrap()
-                .downcast_ref::<novarocks_workload_control::WorkError>()
+                .downcast_ref::<novarocks_query::statement_error::StatementError>()
                 .is_some()
         );
         assert_eq!(
@@ -1592,7 +1595,7 @@ mod publication_migration_tests {
         use novarocks_failure_types::FailureProjection;
         let connector = novarocks_connector_types::ConnectorError::from_domain(
             novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("original terminal refusal"),
+            novarocks_query::statement_error::StatementError::Capacity("original terminal refusal"),
         );
         let original = std::error::Error::source(&connector)
             .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())

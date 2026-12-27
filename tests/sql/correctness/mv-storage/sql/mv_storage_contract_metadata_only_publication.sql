@@ -64,7 +64,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW mv_filtered;
 -- query 9
 -- @expect_update_count=0
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=2,view=true,slot-changes=0,metadata-only-last=true,full-refreshes=1,table-commits=3,logical-rows=1,source=fact
+-- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=2,view=true,slot-changes=0,metadata-only-last=true,full-refreshes=1,table-commits=4,logical-rows=1,source=fact
 REFRESH MATERIALIZED VIEW mv_filtered;
 
 -- query 10

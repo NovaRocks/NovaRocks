@@ -496,6 +496,17 @@ fn first_window_exprs(plan: &LogicalPlanNode) -> Vec<WindowExpr> {
     visit(plan).unwrap_or_default()
 }
 
+fn all_window_exprs(plan: &LogicalPlanNode) -> Vec<WindowExpr> {
+    let mut exprs = Vec::new();
+    if let LogicalPlanKind::Window(window) = &plan.kind {
+        exprs.extend_from_slice(&window.window_exprs);
+    }
+    for child in &plan.children {
+        exprs.extend(all_window_exprs(child));
+    }
+    exprs
+}
+
 fn first_window_output_columns(plan: &LogicalPlanNode) -> Vec<OutputColumn> {
     fn visit(plan: &LogicalPlanNode) -> Option<Vec<OutputColumn>> {
         match &plan.kind {
@@ -508,7 +519,7 @@ fn first_window_output_columns(plan: &LogicalPlanNode) -> Vec<OutputColumn> {
 }
 
 fn assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(plan: &LogicalPlanNode) {
-    let wins = first_window_exprs(plan);
+    let wins = all_window_exprs(plan);
     let output_columns = first_window_output_columns(plan);
     assert!(!wins.is_empty(), "expected at least one WindowExpr");
 
@@ -1472,7 +1483,7 @@ fn p1_window_expr_gets_output_column_id() {
         "SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t",
     );
     assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(&plan);
-    let wins = first_window_exprs(&plan);
+    let wins = all_window_exprs(&plan);
     let output_columns = first_window_output_columns(&plan);
     let rn = window_expr_by_function_name(&wins, "row_number");
     let visible_rn = visible_output_column_by_name(&output_columns, "rn");
@@ -1488,7 +1499,7 @@ fn p1_compound_window_exprs_get_distinct_output_column_ids() {
         sql_catalog![Numeric, Window],
         "SELECT row_number() OVER (ORDER BY a) + rank() OVER (ORDER BY b) AS x FROM t",
     );
-    let wins = first_window_exprs(&plan);
+    let wins = all_window_exprs(&plan);
     let output_columns = first_window_output_columns(&plan);
     assert_eq!(wins.len(), 2, "expected two extracted WindowExprs");
     assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(&plan);
@@ -1515,7 +1526,7 @@ fn p1_multiple_projection_window_exprs_get_distinct_output_column_ids() {
         sql_catalog![Window],
         "SELECT row_number() OVER (ORDER BY a) AS rn, rank() OVER (ORDER BY b) AS rk FROM t",
     );
-    let wins = first_window_exprs(&plan);
+    let wins = all_window_exprs(&plan);
     let output_columns = first_window_output_columns(&plan);
     assert_eq!(wins.len(), 2, "expected two extracted WindowExprs");
     assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(&plan);
@@ -1790,7 +1801,7 @@ fn window_reuses_ordering_through_derived_table_column_alias_project() {
         "SELECT sum(ok) OVER \
                     (ORDER BY ok NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) \
                     AS running_sum \
-             FROM (SELECT o_orderkey FROM orders ORDER BY o_orderkey) s(ok)",
+             FROM (SELECT o_orderkey FROM orders ORDER BY o_orderkey NULLS FIRST) s(ok)",
     )
     .expect("planner should succeed");
 
@@ -3602,6 +3613,7 @@ fn m07_duplicate_and_window_projections_keep_complete_source_witnesses() {
             .map(AnalyzedProjectItem::into_planner)
             .collect(),
         &mut factory,
+        &crate::compiler::SqlCompileControl::unbounded(),
     )
     .unwrap();
     let columns = plan_output_columns(&plan).unwrap();

@@ -214,6 +214,7 @@ impl CellCursor {
             | N::QDigestBigint
             | N::QDigestReal
             | N::QDigestDouble
+            | N::TDigest
             | N::BoundedCharacter(_) => {
                 let binary = matches!(
                     field.render_type,
@@ -222,6 +223,7 @@ impl CellCursor {
                         | N::QDigestBigint
                         | N::QDigestReal
                         | N::QDigestDouble
+                        | N::TDigest
                 );
                 let mut stream = Stream::new(
                     Source::array(array, row),

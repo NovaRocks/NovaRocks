@@ -279,7 +279,9 @@ fn actual_call_refusal_preserves_original_domain_cause_through_product_projectio
     use novarocks_failure_types::FailureProjection;
     let failure = ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        novarocks_workload_control::WorkError::Capacity("actual control fixture refusal"),
+        novarocks_query::statement_error::StatementError::Capacity(
+            "actual control fixture refusal",
+        ),
     );
     let expected = std::error::Error::source(&failure)
         .unwrap()

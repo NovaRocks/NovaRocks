@@ -38,10 +38,18 @@ fn decreasing_equal_width_min_retains_one_winner_and_ignores_losers() {
             .collect::<Vec<_>>(),
     ));
     let mut work = EvaluationCheckpoints::new(&Control);
+    let declaration = FunctionValueType::new(DataType::Utf8, false);
     let mut first = None;
     for row in 0..input.len() {
         let selected = read_selected_bytes(&input, row, &DataType::Utf8, &mut work).unwrap();
-        let next = replacement(&state, selected, ExtremaOperation::Min, &mut work).unwrap();
+        let next = replacement(
+            &state,
+            selected,
+            ExtremaOperation::Min,
+            &declaration,
+            &mut work,
+        )
+        .unwrap();
         assert!(next.is_some());
         state.value = next;
         assert_eq!(
@@ -51,9 +59,15 @@ fn decreasing_equal_width_min_retains_one_winner_and_ignores_losers() {
     }
     let selected = read_selected_bytes(&input, 0, &DataType::Utf8, &mut work).unwrap();
     assert!(
-        replacement(&state, selected, ExtremaOperation::Min, &mut work)
-            .unwrap()
-            .is_none()
+        replacement(
+            &state,
+            selected,
+            ExtremaOperation::Min,
+            &declaration,
+            &mut work
+        )
+        .unwrap()
+        .is_none()
     );
     assert_eq!(state.value.unwrap(), vec![b'0'; 1024]);
 }

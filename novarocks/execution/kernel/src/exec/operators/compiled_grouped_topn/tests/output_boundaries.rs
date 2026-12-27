@@ -136,13 +136,38 @@ fn compiled_grouped_topn_one_page_restores_keys_and_each_candidates_own_slot() {
 }
 
 #[test]
-fn compiled_grouped_topn_large_encoded_key_starts_its_own_page() {
+fn compiled_grouped_topn_large_representative_starts_its_own_page() {
     let keys = ["a".into(), "b".into(), "c".repeat(8192), "d".into()];
     let f = text_fixture(&keys, 4);
     let tracker = LayoutProbe::new("grouped-output-large-key");
     let mut operator = populated(&f, tracker.clone());
     let output = drain_pages(&mut operator, output_pages(16, 4096));
     assert_eq!(output.iter().map(Chunk::len).collect::<Vec<_>>(), [2, 1, 1]);
+    let actual: Vec<_> = output
+        .iter()
+        .flat_map(|chunk| (0..chunk.len()).map(|row| array_key(&chunk.columns()[0], row)))
+        .collect();
+    assert_eq!(actual, keys.map(|key| Some(KeyCell::Text(key))));
+    drop((output, operator));
+    assert_eq!(tracker.current(), 0);
+}
+
+#[test]
+fn compiled_grouped_topn_pages_charge_original_representatives_before_rank_escaping() {
+    // NUL escaping expands the middle rank past the page target. Its original
+    // text fits beside both neighbors. The following wide row needs its own page.
+    let keys = [
+        "a".into(),
+        "b\0".repeat(1500),
+        "c".into(),
+        "d".repeat(8192),
+        "e".into(),
+    ];
+    let fixture = text_fixture(&keys, keys.len());
+    let tracker = LayoutProbe::new("grouped-output-original-representatives");
+    let mut operator = populated(&fixture, tracker.clone());
+    let output = drain_pages(&mut operator, output_pages(16, 4096));
+    assert_eq!(output.iter().map(Chunk::len).collect::<Vec<_>>(), [3, 1, 1]);
     let actual: Vec<_> = output
         .iter()
         .flat_map(|chunk| (0..chunk.len()).map(|row| array_key(&chunk.columns()[0], row)))
@@ -189,7 +214,7 @@ fn compiled_grouped_topn_later_emission_refusal_keeps_published_prefix_and_disca
 
     // Both consume operations are legal and complete before installing the
     // immutable host limit. The second key's public Arrow invoice alone is
-    // larger than the available headroom (2 * encoded payload >= 2 * text).
+    // larger than the available headroom (2 * original payload >= 2 * text).
     let long = "z".repeat(usize::try_from(headroom).unwrap() + 1);
     let f = text_fixture(&["a".into(), long], 2);
     let tracker = LayoutProbe::new("grouped-unpublished-finish-prefix");

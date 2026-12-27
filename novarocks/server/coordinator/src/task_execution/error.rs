@@ -60,7 +60,7 @@ impl NodeExecutionObservationFailure {
 /// Why the coordinator task-protocol owners refuse to continue.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskExecutionError {
-    Workload(novarocks_workload_control::WorkError),
+    Workload(novarocks_query::statement_error::StatementError),
     /// A local owner has already projected its own fact and safe detail.
     SplitAssignment(crate::query_execution::split_assignment::SplitAssignmentSchedulerError),
     /// The static schedule cannot be turned into a legal task graph.
@@ -153,7 +153,7 @@ impl TaskExecutionError {
             Self::Workload(error) => {
                 return ExecutionFailureInput::new(
                     error.failure_fact(),
-                    // WorkError contains only producer-defined scalar facts,
+                    // StatementError contains only producer-defined scalar facts,
                     // not Backend payloads or arbitrary exception messages.
                     SafeDetail::truncating_display(format_args!(
                         "workload admission failed: {error}"

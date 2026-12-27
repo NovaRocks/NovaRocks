@@ -197,6 +197,19 @@ impl Writer {
                 }
                 #[cfg(test)]
                 if end.is_some() && self.slot.probe.take(Fault::EndRefused) {
+                    // Refuse this handoff through the ordinary client failure
+                    // path. A supervised consumer would also reject the writer's
+                    // subsequent failure notification and force a takeover.
+                    let failure = infrastructure("the consumer failed before End");
+                    assert!(matches!(
+                        self.executors
+                            .consumer
+                            .start(ConsumerEffect::PublishFailure(failure)),
+                        ExecutorStep::Done(ConsumerFact::Applied)
+                    ));
+                }
+                #[cfg(test)]
+                if end.is_some() && self.slot.probe.take(Fault::ConsumerFailedBeforeEnd) {
                     self.executors
                         .consumer
                         .begin_supervised_failure(infrastructure("the consumer failed before End"));

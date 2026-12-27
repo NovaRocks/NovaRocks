@@ -31,7 +31,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST LIMIT 2;
 SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x DESC LIMIT 2;
 ```
 
-三条均返回两行 INTEGER。目标默认升序取 NULL 和 1，显式 NULLS LAST 取 1 和 3，与 Trino 484 的默认升序一致。第三条目标降序取 3 和 1。只查第一行或只比总数容易漏掉差异。
+三条都返回两行 INTEGER。前两条依次选中 1 和 3，第三条选中 3 和 1。省略空值位置与显式写 `NULLS LAST` 相同。要选中 NULL 和 1，使用 `ORDER BY x NULLS FIRST LIMIT 2`。只对比行数无法发现入选值变化。
 
 原意若是 `ORDER BY x NULLS LAST FETCH FIRST 2 ROWS WITH TIES`，目标返回 `NOT_SUPPORTED`。以下先给分值排位，再选出排位不大于 2 的所有行。
 

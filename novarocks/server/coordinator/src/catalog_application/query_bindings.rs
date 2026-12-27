@@ -29,11 +29,12 @@ use std::sync::{Arc, Mutex};
 
 use super::query_catalog::{CatalogResolutionError, CatalogResolutionResult};
 use crate::connector::backend::ResolvedTableStatisticsPin;
+use novarocks_catalog::CatalogRuntimeObservation;
 use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorTableMetadata,
 };
-use novarocks_connector_types::{ConnectorReadSelector, ConnectorTableHandle};
+use novarocks_connector_types::{CatalogName, ConnectorReadSelector, ConnectorTableHandle};
 use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_query::api::ExactBindingReceiptStore;
 use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId, SqlTableBindingScopeId};
@@ -718,6 +719,9 @@ pub struct QueryTableBindingStore {
     exact_binding_receipts: ExactBindingReceiptStore,
     entries: Mutex<HashMap<QueryTableBindingKey, CatalogResolutionResult<StoredBinding>>>,
     by_id: Mutex<HashMap<SqlTableBindingId, Arc<QueryTableBinding>>>,
+    // Keep the first admitted generation across dependency rounds.
+    // Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
+    bound_catalogs: Mutex<BTreeMap<CatalogName, CatalogRuntimeObservation>>,
     qualifications: Mutex<super::quoted_metadata_qualification::CatalogQualificationBook>,
     pub(super) observed_relations:
         tokio::sync::Mutex<super::query_catalog::relation::StatementRelationObservations>,
@@ -738,7 +742,7 @@ pub struct QueryTableBindingStore {
     pub(crate) mv_inventory_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_catalog_types::naming::TableIdentity,
-            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+            crate::mv::domain::view_read::MvInventoryRead,
         >,
     >,
     pub(crate) retained_mv_views: tokio::sync::Mutex<
@@ -824,6 +828,7 @@ impl QueryTableBindingStore {
             exact_binding_receipts,
             entries: Mutex::new(HashMap::new()),
             by_id: Mutex::new(HashMap::new()),
+            bound_catalogs: Mutex::new(BTreeMap::new()),
             relations: Mutex::new(HashMap::new()),
             qualifications: Mutex::new(Default::default()),
             observed_relations: tokio::sync::Mutex::new(Default::default()),
@@ -854,54 +859,39 @@ impl QueryTableBindingStore {
             .store(true, Ordering::Release);
     }
 
-    /// Stable, redacted identity material for one admitted binding set.
-    ///
-    /// This is used to bind application-side prepared artifacts (for example
-    /// CTAS) to the exact catalog/statistics/control generation used during
-    /// compilation. Opaque connector bytes are hashed rather than embedded so
-    /// the digest cannot become a connector payload carrier.
-    pub fn stable_digest_material(&self) -> Vec<u8> {
-        use sha2::{Digest, Sha256};
-
-        let mut material = Vec::new();
-        material.extend_from_slice(&self.scope().get().get().to_be_bytes());
-        for (binding_id, binding) in self.captured_bindings() {
-            material.extend_from_slice(&binding_id.ordinal().get().to_be_bytes());
-            let identity = catalog::materialization_identity_facts(&binding.resolved).fqn();
-            material.extend_from_slice(&(identity.len() as u64).to_be_bytes());
-            material.extend_from_slice(identity.as_bytes());
-            if let Some(pin) = &binding.statistics_pin {
-                material.extend_from_slice(pin.table.owner().as_str().as_bytes());
-                material.push(0);
-                material.extend_from_slice(Sha256::digest(pin.table.payload()).as_slice());
-                material.extend_from_slice(Sha256::digest(pin.data_version.as_bytes()).as_slice());
-            }
-            if let QueryTableBindingAdmission::Exact(lease)
-            | QueryTableBindingAdmission::OriginalTableObservation(lease, _)
-            | QueryTableBindingAdmission::MvRewriteSnapshot(lease, _)
-            | QueryTableBindingAdmission::FrozenRead(lease)
-            | QueryTableBindingAdmission::RowMutationMatch(lease, ..)
-            | QueryTableBindingAdmission::RowMutationCurrent(lease, _) = &binding.admission
-            {
-                let descriptor = lease.binding().descriptor();
-                material.extend_from_slice(descriptor.connector_name.as_str().as_bytes());
-                material.push(0);
-                material.extend_from_slice(descriptor.catalog_name.as_str().as_bytes());
-                material.push(0);
-                // Prepared-artifact identity is fenced by the FE-local
-                // control runtime, never by the BE legacy execution key.
-                material.extend_from_slice(&lease.control_runtime_id().to_bytes());
-            }
-            material.push(0xff);
-        }
-        material
-    }
-
     pub fn scope(&self) -> SqlTableBindingScopeId {
         self.allocator
             .lock()
             .expect("query table binding allocator lock")
             .scope()
+    }
+
+    /// A view may be the first binding even though it grants no scan token.
+    /// Keep its catalog identity across all materializers for this statement.
+    /// The planning pins still own the actual connector generations.
+    pub(crate) fn bind_catalog(
+        &self,
+        observation: &CatalogRuntimeObservation,
+    ) -> Result<(), &'static str> {
+        let mut bound = self
+            .bound_catalogs
+            .lock()
+            .expect("statement catalog binding lock");
+        let first = bound
+            .entry(observation.catalog_name.clone())
+            .or_insert_with(|| observation.clone());
+        if first != observation {
+            return Err("catalog generation changed while acquiring its planning pin");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bound_catalog(&self, name: &CatalogName) -> Option<CatalogRuntimeObservation> {
+        self.bound_catalogs
+            .lock()
+            .expect("statement catalog binding lock")
+            .get(name)
+            .cloned()
     }
 
     /// Observe only the SQL prepass's demand list, once per catalog in this
@@ -948,6 +938,14 @@ impl QueryTableBindingStore {
         Ok(result)
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_catalog_qualification(
+        &self,
+        name: &novarocks_connector_types::CatalogName,
+    ) -> bool {
+        self.qualifications.lock().unwrap().contains(name)
+    }
+
     pub(super) fn qualified_catalog_read(
         &self,
         binding: &novarocks_connector_types::LocalConnectorBindingKey,
@@ -974,7 +972,7 @@ impl QueryTableBindingStore {
     ) -> CatalogResolutionResult<ConnectorControlPlanningPin> {
         use super::quoted_metadata_qualification::CatalogReadFenceError;
         self.qualified_catalog_read(binding)?
-            .acquire_for_read(catalogs, controls)
+            .acquire_for_read(self, catalogs, controls)
             .map_err(|error| match error {
                 CatalogReadFenceError::Catalog(error) => {
                     super::query_catalog::catalog_application_resolution_error(error)
@@ -1631,25 +1629,6 @@ mod tests {
             .expect_err("topology replan must not read an unknown current binding");
         assert!(error.contains("absent from the first admitted semantic snapshot"));
         assert_eq!(loads.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn sqlx2_binding_digest_is_stable_per_request_and_scoped_across_requests() {
-        let first = QueryTableBindingStore::try_new().expect("first store");
-        let first_key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-        first
-            .resolve_or_insert(first_key, || Ok(local_binding()))
-            .expect("first binding");
-
-        let first_digest = first.stable_digest_material();
-        assert_eq!(first_digest, first.stable_digest_material());
-
-        let second = QueryTableBindingStore::try_new().expect("second store");
-        let second_key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-        second
-            .resolve_or_insert(second_key, || Ok(local_binding()))
-            .expect("second binding");
-        assert_ne!(first_digest, second.stable_digest_material());
     }
 
     #[test]

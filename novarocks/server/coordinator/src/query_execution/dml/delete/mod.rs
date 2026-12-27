@@ -33,7 +33,7 @@ use novarocks_rpc_codec::lifecycle::QueryOptions;
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedPredicateDelete {
     pub(crate) target: super::mutation::RowMutationTarget,
-    pub(crate) selection: Option<novarocks_sql_parser::ast::Expr>,
+    pub(crate) selection: Option<Arc<novarocks_sql_parser::ast::Expr>>,
 }
 
 /// The admitted statement retained by the supervised write action.
@@ -97,7 +97,7 @@ pub(crate) fn resolve_target(
 pub(crate) struct PreparedDeleteWrite {
     state: DmlExecutionKernel,
     target: crate::catalog_application::resolver::ResolvedTableTarget,
-    delete_query: novarocks_sql_parser::ast::Query,
+    delete_query: Arc<novarocks_sql_parser::ast::Query>,
     write_plan: DeleteWritePlan,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     match_read: Option<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
@@ -151,7 +151,7 @@ impl PreparedDeleteWrite {
                             .as_ref()
                             .ok_or("position DELETE lost its signed match read")?,
                         session: &self.write_session,
-                        query: &self.delete_query,
+                        query: Arc::clone(&self.delete_query),
                         kind: standard::delete_change_stream_kind(),
                         assertion: None,
                         routes,
@@ -167,7 +167,7 @@ impl PreparedDeleteWrite {
             &self.state,
             Some(&self.target.catalog),
             &self.target.namespace,
-            &self.delete_query,
+            Arc::clone(&self.delete_query),
             sql_write_input,
             Arc::clone(&self.table_bindings),
             query_options,

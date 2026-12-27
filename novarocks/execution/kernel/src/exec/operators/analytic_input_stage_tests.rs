@@ -20,7 +20,7 @@ use super::analytic_input_stages::{
 };
 use super::{ArrayRef, Chunk, ChunkSchemaRef};
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-use arrow::array::{Array, BinaryArray, Int32Array, Int64Array, StringArray};
+use arrow::array::{Array, Int32Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::{
     EvaluationCheckpoints, KernelControlObservation, KernelDiagnostic, KernelEvaluationControl,
@@ -117,11 +117,6 @@ impl AnalyticInputWork for Work<'_> {
         let stage = source.stage();
         match source {
             AnalyticInputSource::Gather { chunks } => assert!(!chunks.is_empty()),
-            AnalyticInputSource::Regroup { chunk, keys } => {
-                for key in keys {
-                    assert_eq!(key.len(), chunk.len());
-                }
-            }
             AnalyticInputSource::OutputSplit {
                 output,
                 columns,
@@ -172,21 +167,6 @@ fn run(
             assert_eq!(result.stage, stage);
             drop(result);
         }
-        AnalyticInputStage::Regroup => {
-            let keys: ArrayRef = if bad {
-                Arc::new(BinaryArray::from(vec![
-                    b"d".as_slice(),
-                    b"a".as_slice(),
-                    b"b".as_slice(),
-                    b"c".as_slice(),
-                ]))
-            } else {
-                Arc::new(Int32Array::from(vec![2, 1, 1, 0]))
-            };
-            let result = stages::regroup(&source, &[keys], None, work)?;
-            assert_eq!(result.stage, stage);
-            drop(result);
-        }
         AnalyticInputStage::OutputSplit => {
             let output = if bad {
                 schema(DataType::Int64)
@@ -208,11 +188,7 @@ fn run(
 
 #[test]
 fn analytic_input_stage_seven_causes_at_every_real_callback_no_footer() {
-    for stage in [
-        AnalyticInputStage::Gather,
-        AnalyticInputStage::Regroup,
-        AnalyticInputStage::OutputSplit,
-    ] {
+    for stage in [AnalyticInputStage::Gather, AnalyticInputStage::OutputSplit] {
         let control = Control::new(None);
         let observed = KernelControlObservation::new(&control);
         let drops = Arc::new(AtomicUsize::new(0));
@@ -258,16 +234,6 @@ fn original_error(stage: AnalyticInputStage) -> String {
             chunk(Arc::new(Int64Array::from(vec![5, 6]))),
         ])
         .expect_err("original concat Data"),
-        AnalyticInputStage::Regroup => super::reorder_chunk_by_partition_keys(
-            &source,
-            &[Arc::new(BinaryArray::from(vec![
-                b"d".as_slice(),
-                b"a".as_slice(),
-                b"b".as_slice(),
-                b"c".as_slice(),
-            ]))],
-        )
-        .expect_err("original unsupported key Data"),
         AnalyticInputStage::OutputSplit => super::split_analytic_output_chunks(
             schema(DataType::Int64),
             source.record_batch().columns(),
@@ -279,11 +245,7 @@ fn original_error(stage: AnalyticInputStage) -> String {
 }
 #[test]
 fn analytic_input_stage_original_data_full_text_and_scope_no_failure_footer() {
-    for stage in [
-        AnalyticInputStage::Gather,
-        AnalyticInputStage::Regroup,
-        AnalyticInputStage::OutputSplit,
-    ] {
+    for stage in [AnalyticInputStage::Gather, AnalyticInputStage::OutputSplit] {
         let expected = original_error(stage);
         let control = Control::new(None);
         let observed = KernelControlObservation::new(&control);
@@ -343,10 +305,7 @@ fn analytic_input_stage_default_values_metadata_null_stability_and_split_boundar
     let gathered = super::concat_original_analytic_input(&input).expect("original gather");
     assert_eq!(gathered.len(), 4);
     assert_eq!(gathered.chunk_schema_ref(), input[0].chunk_schema_ref());
-    let keys: ArrayRef = Arc::new(Int32Array::from(vec![Some(2), Some(1), Some(1), None]));
-    let reordered =
-        super::reorder_chunk_by_partition_keys(&gathered, &[keys]).expect("original regroup");
-    let actual = reordered
+    let actual = gathered
         .record_batch()
         .column(0)
         .as_any()
@@ -354,23 +313,22 @@ fn analytic_input_stage_default_values_metadata_null_stability_and_split_boundar
         .unwrap();
     assert_eq!(
         actual.iter().collect::<Vec<_>>(),
-        vec![Some(30), None, Some(20), Some(10)]
+        vec![Some(10), None, Some(20), Some(30)]
     );
-    assert_eq!(reordered.chunk_schema_ref(), gathered.chunk_schema_ref());
     let split = super::split_analytic_output_chunks(
-        reordered.chunk_schema_ref(),
-        reordered.record_batch().columns(),
+        gathered.chunk_schema_ref(),
+        gathered.record_batch().columns(),
         &input,
     )
     .expect("original split");
     assert_eq!(split.iter().map(Chunk::len).collect::<Vec<_>>(), vec![2, 2]);
     assert_eq!(
         split[0].record_batch().column(0).to_data(),
-        reordered.record_batch().column(0).slice(0, 2).to_data()
+        gathered.record_batch().column(0).slice(0, 2).to_data()
     );
     assert_eq!(
         split[1].record_batch().column(0).to_data(),
-        reordered.record_batch().column(0).slice(2, 2).to_data()
+        gathered.record_batch().column(0).slice(2, 2).to_data()
     );
     let original: ArrayRef = Arc::new(StringArray::from(vec![
         Some("prefix"),
@@ -383,11 +341,6 @@ fn analytic_input_stage_default_values_metadata_null_stability_and_split_boundar
     assert!(Arc::ptr_eq(
         single.record_batch().column(0),
         sliced.record_batch().column(0)
-    ));
-    let unchanged = super::reorder_chunk_by_partition_keys(&single, &[]).unwrap();
-    assert!(Arc::ptr_eq(
-        unchanged.record_batch().column(0),
-        single.record_batch().column(0)
     ));
 }
 
@@ -403,45 +356,6 @@ fn analytic_input_stage_result_scope_lasts_until_real_result_drop() {
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(result);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn analytic_input_stage_original_null_and_float_key_order_preserved() {
-    let keys: ArrayRef = Arc::new(arrow::array::Float64Array::from(vec![
-        None,
-        Some(f64::NAN),
-        Some(1.0),
-        Some(f64::NAN),
-    ]));
-    assert_eq!(
-        super::compare_rows_on_partition_keys(std::slice::from_ref(&keys), 0, 1),
-        Ok(std::cmp::Ordering::Less)
-    );
-    assert_eq!(
-        super::compare_rows_on_partition_keys(std::slice::from_ref(&keys), 1, 2),
-        Ok(std::cmp::Ordering::Greater)
-    );
-    assert_eq!(
-        super::compare_rows_on_partition_keys(std::slice::from_ref(&keys), 1, 3),
-        Ok(std::cmp::Ordering::Equal)
-    );
-}
-
-#[test]
-fn analytic_input_stage_many_null_keys_bounded_owned_work_observation() {
-    let control = Control::new(None);
-    let observed = KernelControlObservation::new(&control);
-    let mut work = Work::new(&observed, Arc::new(AtomicUsize::new(0)));
-    let source = ints(vec![Some(1), Some(2)]);
-    let keys = vec![Arc::new(Int32Array::from(vec![None, None])) as ArrayRef; 600];
-    assert!(stages::regroup(&source, &keys, None, &mut work).is_ok());
-    assert!(control.trace().contains(&MAX_UNOBSERVED_KERNEL_WORK));
-    assert!(
-        control
-            .trace()
-            .iter()
-            .all(|units| *units <= MAX_UNOBSERVED_KERNEL_WORK)
-    );
 }
 
 #[test]

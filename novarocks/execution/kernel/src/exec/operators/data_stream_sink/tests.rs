@@ -3543,6 +3543,111 @@ fn selected_network_target_key_cannot_acquire_the_null_identity() {
 }
 
 #[test]
+fn exchange_v1_routes_year_month_intervals_in_their_declared_carrier() {
+    use novarocks_scalar_types::{
+        FunctionValueType, IntervalField, IntervalQualifier, TemporalPrecision, TemporalType,
+        ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let months = TemporalType::Interval(
+        IntervalQualifier::new(
+            IntervalField::Year,
+            IntervalField::Month,
+            2,
+            TemporalPrecision::WHOLE_SECONDS,
+        )
+        .unwrap(),
+    );
+    let storage = ValueTypeStorageLifetime::pure();
+    let ty = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::Temporal(months), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(&months.carrier(), storage).unwrap(),
+    )
+    .unwrap();
+    let key: ArrayRef = Arc::new(Int32Array::from(vec![
+        Some(-13),
+        Some(0),
+        Some(17),
+        Some(-13),
+        None,
+        None,
+    ]));
+    let source = crate::exec::chunk::typed_fixture::columns(
+        &["months"],
+        &[SlotId::new(1)],
+        std::slice::from_ref(&ty),
+        vec![key.clone()],
+        key.len(),
+    );
+    let parts = partition_chunk_by_hash_arrays_created_with(
+        &source,
+        &[key],
+        |_| Ok(ty.value_type()),
+        3,
+        false,
+        &|| Ok(()),
+        |_, rows| Ok(rows.to_vec()),
+    )
+    .unwrap();
+    assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), source.len());
+    for (left, right) in [(0, 3), (4, 5)] {
+        assert!(
+            parts
+                .iter()
+                .any(|rows| rows.contains(&left) && rows.contains(&right))
+        );
+    }
+}
+
+#[test]
+fn equal_v1_partition_keys_reach_the_same_stream_destination() {
+    use crate::exec::hash_table::partition_keys::colocation::equal_pairs;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
+    let fixture = Fixture::new();
+    let mut sink = make_test_operator(&fixture);
+    sink.input.output_partition_type = DataStreamPartitionType::HashPartitioned;
+    sink.input.destinations = (1..=3)
+        .map(|id| destination_with_task_id(&fixture, id))
+        .collect();
+    prepare_test_operator(&fixture, &mut sink);
+    let source = typed_int64_chunk(4);
+    let state = fixture.state();
+    let control = state.error_state();
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
+    let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+    let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
+    for (array, ty) in equal_pairs() {
+        for route in [
+            CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::ExchangeV1),
+            CompiledPartitionRoute::HierarchicalV1,
+        ] {
+            assert!(route.admits_key(array.data_type(), &ty));
+            let keys = CompiledPartitionBatch {
+                arrays: vec![array.clone()],
+                types: vec![ty.clone()],
+                route,
+                selected_rows: None,
+                owner: sink
+                    .construction_factory
+                    .as_ref()
+                    .unwrap()
+                    .begin_input_construction(&source)
+                    .unwrap(),
+            };
+            let parts = sink
+                .partition_rows(&mut ctx, &source, Some(&keys))
+                .unwrap_or_else(|e| panic!("{route:?} {ty:?}: {e}"));
+            assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), source.len());
+            for pair in [[0, 1], [2, 3]] {
+                assert!(
+                    parts.iter().any(|rows| rows.windows(2).any(|w| w == pair)),
+                    "{route:?} {ty:?}: {parts:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn hierarchical_network_uses_frozen_instance_domain_and_keeps_ordinary_mapping() {
     let fixture = Fixture::new();
     let source = typed_int64_chunk(3);

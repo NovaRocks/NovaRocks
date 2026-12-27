@@ -17,7 +17,7 @@
 
 //! Complete metadata reads through actual admitted catalog owners.
 
-use super::{CatalogMetadataLoad, CatalogTableName, NovaRocksCatalog};
+use super::{CatalogTableName, NovaRocksCatalog};
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_runtime::RestAccessDelegationMode;
 use crate::rest_protocol::test_server::{BodyPlan, Reply, Script, TestServer};
@@ -125,18 +125,15 @@ fn table() -> CatalogTableName {
 }
 
 #[tokio::test]
-async fn real_vended_owner_reads_all_and_returns_typed_304_without_storage_materialization() {
+async fn real_vended_owner_reads_all_without_storage_materialization() {
     let server = TestServer::start(
         Script::new()
             .on("GET", "/v1/config", Reply::config(&[], &[], None))
             .on("POST", "/v1/oauth/tokens", Reply::token("gc-role-token"))
-            .on_sequence(
+            .on(
                 "GET",
                 "/v1/namespaces/db/tables/t",
-                vec![
-                    Reply::json(200, &response()).with_header("etag", "W/\"exact-all\""),
-                    Reply::bytes(304, b"invalid-json-credential-canary".to_vec()),
-                ],
+                Reply::json(200, &response()),
             ),
     );
     let catalog = owner_with_identity(
@@ -149,16 +146,10 @@ async fn real_vended_owner_reads_all_and_returns_typed_304_without_storage_mater
     .await;
     let stop = StopSource::new();
     let read = binding(request_context(Duration::from_secs(5), &stop));
-    let CatalogMetadataLoad::Complete {
-        base,
-        validator: Some(validator),
-    } = catalog
-        .load_complete_metadata_for_read(table(), read.clone(), None)
+    let base = catalog
+        .load_complete_metadata_for_read(table(), read)
         .await
-        .unwrap()
-    else {
-        panic!("first complete load requires the actual ETag");
-    };
+        .unwrap();
     assert_eq!(
         base.metadata_location,
         "s3://warehouse/db/t/metadata/v1.json"
@@ -180,87 +171,26 @@ async fn real_vended_owner_reads_all_and_returns_typed_304_without_storage_mater
             .values()
             .all(|reference| reference.snapshot_id != 11)
     );
-    assert!(matches!(
-        catalog
-            .load_complete_metadata_for_read(table(), read, Some(&validator))
-            .await
-            .unwrap(),
-        CatalogMetadataLoad::NotModified
-    ));
     let loads = server.requests_to("GET", "/v1/namespaces/db/tables/t");
-    assert_eq!(loads.len(), 2);
-    for request in &loads {
-        assert_eq!(request.target, "/v1/namespaces/db/tables/t?snapshots=all");
-        assert_eq!(request.header("x-tenant"), Some("tenant-a"));
-        assert_eq!(
-            request.header("authorization"),
-            Some("Bearer gc-role-token")
-        );
-        assert_eq!(request.header("x-iceberg-access-delegation"), None);
-    }
-    assert_eq!(loads[1].header("if-none-match"), Some("W/\"exact-all\""));
+    assert_eq!(loads.len(), 1);
+    let request = &loads[0];
+    assert_eq!(request.target, "/v1/namespaces/db/tables/t?snapshots=all");
+    assert_eq!(request.header("x-tenant"), Some("tenant-a"));
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer gc-role-token")
+    );
+    assert_eq!(request.header("x-iceberg-access-delegation"), None);
     assert_eq!(server.count("GET", "/v1/config"), 1);
     assert_eq!(server.count("POST", "/v1/oauth/tokens"), 1);
     assert_eq!(
         server.count("GET", "/v1/namespaces/db/tables/t/credentials"),
         0
     );
-    assert!(!format!("{validator:?}").contains("exact-all"));
 }
 
 #[tokio::test]
-async fn validators_never_cross_generation_warehouse_prefix_or_table_scope() {
-    let server = TestServer::start(
-        Script::new()
-            .on("GET", "/v1/config", Reply::config(&[], &[], None))
-            .on(
-                "GET",
-                "/v1/namespaces/db/tables/t",
-                Reply::json(200, &response()).with_header("etag", "\"shared\""),
-            ),
-    );
-    let stop = StopSource::new();
-    let read = binding(request_context(Duration::from_secs(5), &stop));
-    let original = owner(&server, &[("warehouse", "warehouse-a")]).await;
-    let CatalogMetadataLoad::Complete {
-        validator: Some(validator),
-        ..
-    } = original
-        .load_complete_metadata_for_read(table(), read.clone(), None)
-        .await
-        .unwrap()
-    else {
-        panic!("complete validator");
-    };
-    let before = server.requests().len();
-    for extra in [
-        vec![],
-        vec![("warehouse", "warehouse-b")],
-        vec![("prefix", "other")],
-        vec![("header.x-tenant", "tenant-b")],
-    ] {
-        let other = owner(&server, &extra).await;
-        let error = other
-            .load_complete_metadata_for_read(table(), read.clone(), Some(&validator))
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-    }
-    let error = original
-        .load_complete_metadata_for_read(
-            CatalogTableName::new("db", "other"),
-            read,
-            Some(&validator),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-    // Every mismatched validator is refused before config or table I/O.
-    assert_eq!(server.requests().len(), before);
-}
-
-#[tokio::test]
-async fn no_etag_stays_unconditional_and_unsolicited_304_is_refused() {
+async fn complete_metadata_refuses_an_unsolicited_304() {
     let server = TestServer::start(
         Script::new()
             .on("GET", "/v1/config", Reply::config(&[], &[], None))
@@ -273,30 +203,23 @@ async fn no_etag_stays_unconditional_and_unsolicited_304_is_refused() {
     let catalog = owner(&server, &[]).await;
     let stop = StopSource::new();
     let read = binding(request_context(Duration::from_secs(5), &stop));
-    assert!(matches!(
-        catalog
-            .load_complete_metadata_for_read(table(), read.clone(), None)
-            .await
-            .unwrap(),
-        CatalogMetadataLoad::Complete {
-            validator: None,
-            ..
-        }
-    ));
+    let base = catalog
+        .load_complete_metadata_for_read(table(), read.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        base.metadata_location,
+        "s3://warehouse/db/t/metadata/v1.json"
+    );
     assert_eq!(
         catalog
-            .load_complete_metadata_for_read(table(), read, None)
+            .load_complete_metadata_for_read(table(), read)
             .await
             .unwrap_err()
             .kind(),
         ConnectorErrorKind::Unavailable
     );
-    assert!(
-        server
-            .requests_to("GET", "/v1/namespaces/db/tables/t")
-            .iter()
-            .all(|request| request.header("if-none-match").is_none())
-    );
+    assert_eq!(server.count("GET", "/v1/namespaces/db/tables/t"), 2);
 }
 
 #[tokio::test]
@@ -321,7 +244,6 @@ async fn original_stop_prohibits_io_and_original_deadline_bounds_streamed_body()
         .load_complete_metadata_for_read(
             table(),
             binding(request_context(Duration::from_secs(5), &stopped)),
-            None,
         )
         .await
         .unwrap_err();
@@ -338,7 +260,6 @@ async fn original_stop_prohibits_io_and_original_deadline_bounds_streamed_body()
             .load_complete_metadata_for_read(
                 table(),
                 binding(request_context(Duration::from_millis(100), &stop)),
-                None
             )
             .await
             .is_err()
@@ -350,7 +271,7 @@ async fn original_stop_prohibits_io_and_original_deadline_bounds_streamed_body()
 }
 
 #[tokio::test]
-async fn rest_path_uses_real_request_bound_metadata_without_an_etag() {
+async fn rest_path_uses_real_request_bound_metadata() {
     use crate::iceberg::TableCreation;
     let fixture = crate::testkit::rest_catalog::RestTestCatalog::start();
     let stop = StopSource::new();
@@ -367,16 +288,10 @@ async fn rest_path_uses_real_request_bound_metadata_without_an_etag() {
             .build(),
     )
     .await;
-    let CatalogMetadataLoad::Complete {
-        base,
-        validator: None,
-    } = catalog
-        .load_complete_metadata_for_read(table(), read, None)
+    let base = catalog
+        .load_complete_metadata_for_read(table(), read)
         .await
-        .unwrap()
-    else {
-        panic!("REST without an ETag returns authoritative full metadata");
-    };
+        .unwrap();
     assert_eq!(base.metadata.uuid(), created.metadata().uuid());
     assert_eq!(
         Some(base.metadata_location.as_str()),
@@ -393,7 +308,7 @@ async fn missing_or_expired_original_context_is_refused_before_session_io() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(
         catalog
-            .load_complete_metadata_for_read(table(), with_context, None)
+            .load_complete_metadata_for_read(table(), with_context)
             .await
             .unwrap_err()
             .kind(),
@@ -409,7 +324,7 @@ async fn missing_or_expired_original_context_is_refused_before_session_io() {
     );
     assert_eq!(
         catalog
-            .load_complete_metadata_for_read(table(), without_context, None)
+            .load_complete_metadata_for_read(table(), without_context)
             .await
             .unwrap_err()
             .kind(),
@@ -422,7 +337,7 @@ async fn missing_or_expired_original_context_is_refused_before_session_io() {
 fn complete_metadata_requires_an_exact_nonempty_location() {
     for location in [None, Some("")] {
         assert_eq!(
-            super::metadata_read::complete_metadata(metadata(), location, None)
+            super::metadata_read::complete_metadata(metadata(), location)
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::CorruptData

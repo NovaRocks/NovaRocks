@@ -269,7 +269,7 @@ impl Scenario for TypedLayout {
     }
 }
 
-fn read_typed_pages(pages: &[RawResponse], label: &str) -> Result<(Value, Vec<Value>)> {
+pub(super) fn read_typed_pages(pages: &[RawResponse], label: &str) -> Result<(Value, Vec<Value>)> {
     let mut columns = None;
     let mut rows = Vec::new();
     for page in pages {
@@ -1440,6 +1440,7 @@ fn ordered_aggregate_pages(
             selected,
             (&stage(*source), &stage(*destination), node),
             &root,
+            false,
         )?;
     }
 
@@ -1577,12 +1578,13 @@ fn verify_additional_ordered_groups(
     Ok(())
 }
 
-fn verify_ordered_input_routes(
+pub(super) fn verify_ordered_input_routes(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     route: (&str, &str, &str),
     root: &Path,
-) -> Result<()> {
+    require_distributed: bool,
+) -> Result<BTreeSet<(String, String)>> {
     let (source_stage, destination_stage, node_id) = route;
     let deadline = context.deadline();
     loop {
@@ -1632,8 +1634,15 @@ fn verify_ordered_input_routes(
                 records.join("\n"),
             )?;
         }
-        if receivers.values().any(|sources| sources.len() >= 2) {
-            return Ok(());
+        let shared = receivers.values().any(|sources| sources.len() >= 2);
+        let distributed = receivers
+            .keys()
+            .map(|(worker, _)| worker)
+            .collect::<BTreeSet<_>>()
+            .len()
+            >= 2;
+        if shared && (!require_distributed || distributed) {
+            return Ok(receivers.into_keys().collect());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(
@@ -1888,7 +1897,7 @@ fn deep_wide_pages(
     Ok(())
 }
 
-fn observe_statement(
+pub(super) fn observe_statement(
     context: &mut ScenarioContext,
     client: &TrinoClient,
     selected: &SelectedStatement,
@@ -2213,7 +2222,7 @@ impl Scenario for SingleStatementEffects {
     }
 }
 
-fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
+pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let actual = context.handle().be_count();
     ensure!(
         actual == REQUIRED_BACKENDS,

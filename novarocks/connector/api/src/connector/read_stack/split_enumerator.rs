@@ -117,6 +117,14 @@ pub trait ConnectorSplitEnumerator: Send {
 /// excluded. It is an avoided-work estimate, not bytes read.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SplitSourceProfile {
+    /// Manifests this source read or still had to read. A source that observes
+    /// all manifests before its first batch reports none of the three.
+    pub manifests_selected: u64,
+    /// Data manifests the static predicate excluded.
+    pub manifests_pruned_static: u64,
+    /// Further data manifests the dynamic filter excluded when the source
+    /// started. A filter that narrows later only prunes files.
+    pub manifests_pruned_dynamic: u64,
     pub files_considered: u64,
     pub files_pruned: u64,
     pub files_expanded: u64,

@@ -126,7 +126,7 @@ pub use comparison::{
     ComparisonOperator, JSON_CANONICAL_VIEW_FUNCTION_ID, JSON_GROUP_REPRESENTATIVE_ID,
     JSON_GROUP_REPRESENTATIVE_NAME, JoinKeyMatch, KeyComparison, KeyLeaf, KeyRelation,
     OrderedComparisonAlgorithm, UnsupportedKeyType, canonical_f32_bits, canonical_f64_bits,
-    key_character_bytes_observed, key_domains_match_observed, key_leaf,
+    is_orderable_observed, key_character_bytes_observed, key_domains_match_observed, key_leaf,
 };
 pub use comparison_coercion::{
     ComparisonCoercionFailure, comparison_common_type, comparison_common_value_type,

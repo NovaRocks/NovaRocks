@@ -34,6 +34,30 @@ async fn check_in_catalog(
 }
 
 #[tokio::test]
+async fn catalog_ddl_checks_system_permissions_on_the_named_catalog() {
+    use novarocks_access_control::SystemAction;
+
+    for (sql, action) in [
+        (
+            "CREATE CATALOG IF NOT EXISTS warehouse USING iceberg WITH (warehouse = DEFAULT)",
+            SystemAction::CreateCatalog("warehouse".into()),
+        ),
+        (
+            "DROP CATALOG IF EXISTS warehouse",
+            SystemAction::DropCatalog("warehouse".into()),
+        ),
+    ] {
+        let (recorder, access) = policy();
+        check(&access, sql).await.unwrap();
+        assert_eq!(
+            recorder.calls(),
+            [(access.subject, Call::System(action))],
+            "{sql}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn each_declared_write_requires_its_own_target_permission() {
     let t = || TableName::new("db", "t");
     let insert = || Action::InsertIntoTable {
@@ -48,6 +72,19 @@ async fn each_declared_write_requires_its_own_target_permission() {
         table: t(),
         branch: None,
         columns: ["v".to_string()].into(),
+    };
+    let maintain = |procedure: &str| {
+        vec![
+            Action::ExecuteTableProcedure {
+                table: t(),
+                procedure: procedure.into(),
+            },
+            Action::SelectFromColumns {
+                table: t(),
+                branch: None,
+                columns: Names::default(),
+            },
+        ]
     };
     for (sql, expected) in [
         ("INSERT INTO lake.db.t SELECT 1", vec![insert()]),
@@ -81,6 +118,22 @@ async fn each_declared_write_requires_its_own_target_permission() {
                 from: t(),
                 to: TableName::new("db", "t2"),
             }],
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE optimize",
+            maintain("optimize"),
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE optimize_manifests",
+            maintain("optimize_manifests"),
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE expire_snapshots",
+            maintain("expire_snapshots"),
+        ),
+        (
+            "ALTER MATERIALIZED VIEW lake.db.t EXECUTE remove_orphan_files",
+            maintain("remove_orphan_files"),
         ),
         ("TRUNCATE TABLE lake.db.t", vec![Action::TruncateTable(t())]),
         (
@@ -302,7 +355,7 @@ async fn view_observation_precedes_transfer_and_existence_skips_analysis() {
                 let session = service.open_coordinator_statement_session(request(&service, &host)).unwrap();
                 let result = execute(&session, sql).await;
                 session.close();
-                workload.wait_until_no_root_responsibilities().await;
+                workload.wait_until_idle().await;
                 result
             };
             run("CREATE VIEW src AS SELECT 1 AS x").await.unwrap();
@@ -371,7 +424,7 @@ async fn describe_explain_and_create_use_the_transferred_view_owner() {
                     .unwrap();
                 let result = execute(&session, sql).await;
                 session.close();
-                workload.wait_until_no_root_responsibilities().await;
+                workload.wait_until_idle().await;
                 result
             };
             run("CREATE VIEW src SECURITY INVOKER AS SELECT 1 AS x")
@@ -440,7 +493,7 @@ async fn create_view_can_cancel_an_owner_lookup_while_resolving_its_definition()
                 .await
                 .unwrap();
             create.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
             let (started, entered) = tokio::sync::oneshot::channel();
             *groups.pending.lock().unwrap() = Some(started);
             let pending = session();
@@ -453,13 +506,13 @@ async fn create_view_can_cancel_an_owner_lookup_while_resolving_its_definition()
             pending.cancel_current(QueryCancellationReason::ClientCancelRequested);
             assert!(work.await.is_err());
             pending.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
             let retry = session();
             execute(&retry, "CREATE VIEW dst AS SELECT x FROM src")
                 .await
                 .unwrap();
             retry.close();
-            workload.wait_until_no_root_responsibilities().await;
+            workload.wait_until_idle().await;
             assert_eq!(*groups.calls.lock().unwrap(), ["alice", "alice"]);
         },
     )
@@ -543,7 +596,8 @@ mod materialized_view_transfer {
             .and_then(|binding| binding.with_catalog_properties(properties))
             .and_then(|binding| binding.try_with_view_metadata(Some(lake.clone())))
             .unwrap();
-            host.register_role_binding(
+            novarocks_catalog::test_support::register_role_binding(
+                host,
                 ConnectorControlRoleBinding::try_new(
                     Arc::new(novarocks_access_control_rules::AllowAll),
                     NormalizedCatalogProperties::try_new(
@@ -600,6 +654,8 @@ mod materialized_view_transfer {
                     },
                     version_timestamp_ms: Some(1),
                     kind,
+                    creation_operation: None,
+                    metadata_location: None,
                     storage_catalog_present: false,
                     // Another engine's definition does not affect a transfer.
                     metadata: Err(unused()),
@@ -763,9 +819,8 @@ mod materialized_view_transfer {
         let (policy, _) = policy();
         let host = control(policy.clone());
         let lake = Lake::install(&host);
-        crate::server::with_statement_service_and_control(
-            Default::default(),
-            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        crate::server::with_development_catalogs(
+            // The supplied generation belongs to the host, outside any static file.
             host.clone(),
             async |service, workload, _| {
                 let run = async |target: &str, principal: &str| {
@@ -776,7 +831,7 @@ mod materialized_view_transfer {
                         .unwrap();
                     let result = execute(&session, &sql).await;
                     session.close();
-                    workload.wait_until_no_root_responsibilities().await;
+                    workload.wait_until_idle().await;
                     result
                 };
                 let transfers = || {

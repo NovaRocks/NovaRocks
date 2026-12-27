@@ -43,12 +43,12 @@ SELECT a, sum(v) AS s FROM ${case_db}.t GROUP BY a HAVING s > 10;
 SELECT -a AS a, a * 2 AS twice, v FROM ${case_db}.t ORDER BY v;
 
 -- query 6
--- The groups are the values of t.a.
-SELECT a % 2 AS a, count(*) AS n, sum(v) AS s FROM ${case_db}.t GROUP BY a ORDER BY s;
+-- The groups are the values of t.a. Two of them have the same sum.
+SELECT a % 2 AS a, count(*) AS n, sum(v) AS s FROM ${case_db}.t GROUP BY a ORDER BY s, n;
 
 -- query 7
--- The filter reads t.a, and its rows are 1 and 2.
-SELECT -a AS a, sum(v) AS s FROM ${case_db}.t GROUP BY a HAVING a > 0 ORDER BY s;
+-- The filter reads t.a, and its rows are 1 and 2. The sort reads the alias.
+SELECT -a AS a, sum(v) AS s FROM ${case_db}.t GROUP BY a HAVING a > 0 ORDER BY s, a;
 
 -- query 8
 SELECT a + 1 AS b, count(*) AS n FROM ${case_db}.t GROUP BY 1, 1 ORDER BY b;

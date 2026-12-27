@@ -20,7 +20,7 @@ use super::aggregate_concat_core::{self as core, ListaggState};
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
-use novarocks_functions::aggregate_scalar::ScalarWork;
+use novarocks_functions::aggregate_scalar::{RetainedOrder, ScalarWork};
 use novarocks_functions::kernel_control::{KernelControlObservation, internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::*;
@@ -28,8 +28,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(super) struct ListaggKernel {
     pub(super) contract: Arc<AggregateCallContract>,
-    pub(super) ascending: Box<[bool]>,
-    pub(super) nulls_first: Box<[bool]>,
+    pub(super) ordering: Arc<[RetainedOrder]>,
 }
 fn observed<T>(
     control: &dyn KernelEvaluationControl,
@@ -88,7 +87,7 @@ impl PreparedAggregateKernel for ListaggKernel {
             if !std::ptr::eq(input.contract(), self.contract.as_ref())
                 || !self.contract.phase().consumes_logical_arguments()
                 || input.logical_arguments().len() != self.contract.call().logical_argument_count()
-                || input.order_arguments().len() != self.ascending.len()
+                || input.order_arguments().len() != self.ordering.len()
             {
                 return Err(invalid(
                     "LISTAGG update differs from its exact phase or channels",
@@ -134,7 +133,7 @@ impl PreparedAggregateKernel for ListaggKernel {
             {
                 return Ok(());
             }
-            state.update_row(&addresses, &mut ScalarWork::new(Some(work)))
+            state.update_row(&addresses, &self.ordering, &mut ScalarWork::new(Some(work)))
         });
         if result.is_err() {
             state.latch_failure();
@@ -188,8 +187,7 @@ impl PreparedAggregateKernel for ListaggKernel {
             core::build_listagg_array(
                 states.iter().copied(),
                 distinct,
-                &self.ascending,
-                &self.nulls_first,
+                &self.ordering,
                 self.contract.final_type().data_type(),
                 &mut work,
             )

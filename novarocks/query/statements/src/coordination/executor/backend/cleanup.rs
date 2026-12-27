@@ -163,7 +163,7 @@ impl LogicalOwnerFailureObserver {
                     return;
                 }
                 // A prior unproven return already detached this source.
-                // Continue in the original credentialed role job, uncounted.
+                // Continue in the original supervised role job, uncounted.
                 work.await
             }
         };
@@ -398,7 +398,7 @@ impl BackendExecutor {
     }
 
     /// Inspect only retained original rows. This linear snapshot belongs in the
-    /// credentialed cleanup job, never the bounded actor/Source poller. It does
+    /// supervised cleanup job, never the bounded actor/Source poller. It does
     /// not wait for a borrowed Backend owner or infer any missing owner exited.
     pub fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
         let storage = self.lock();
@@ -461,6 +461,9 @@ mod recovery_tests {
         fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
             assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));
             assert!(self.continued.lock().unwrap().replace(work).is_none());
+        }
+        fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
+            panic!("unexpected terminal inventory")
         }
         fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
             assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));

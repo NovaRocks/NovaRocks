@@ -333,8 +333,8 @@ pub(super) fn plan_select_scoped(
         )?;
 
         transfer_projection_provenance(&analyzed_projection_facts, &mut project_items, factory)?;
-        outputs.add_sort_inputs(&select.sort_keys, &mut project_items, &current)?;
-        current = build_window_and_project(current, project_items, factory)?;
+        outputs.add_sort_inputs(&mut select.sort_keys, &mut project_items, &current, factory)?;
+        current = build_window_and_project(current, project_items, factory, control)?;
     } else {
         // Projection placement (non-aggregated branch).
         current = wrap_scalar_applies(
@@ -348,8 +348,8 @@ pub(super) fn plan_select_scoped(
         )?;
 
         let mut project_items = select.projection.clone();
-        outputs.add_sort_inputs(&select.sort_keys, &mut project_items, &current)?;
-        current = build_window_and_project(current, project_items, factory)?;
+        outputs.add_sort_inputs(&mut select.sort_keys, &mut project_items, &current, factory)?;
+        current = build_window_and_project(current, project_items, factory, control)?;
     }
 
     debug_assert!(
@@ -390,9 +390,10 @@ impl OutputPositions {
     /// an enclosing query stays in the key.
     fn add_sort_inputs(
         &mut self,
-        keys: &[TypedExpr],
+        keys: &mut [TypedExpr],
         items: &mut Vec<ProjectItem>,
         input: &LogicalPlanNode,
+        factory: &mut ColumnRefFactory,
     ) -> Result<(), String> {
         if keys.is_empty() {
             return Ok(());
@@ -402,6 +403,40 @@ impl OutputPositions {
             .map(|column| (column.column_id, column))
             .collect();
         for key in keys {
+            // An ORDER BY window on the same input belongs to the SELECT's
+            // window groups. References to SELECT outputs must wait for them.
+            rewrite_expression(key, &mut |expr| {
+                if !matches!(expr.kind, ExprKind::WindowCall { .. }) {
+                    return true;
+                }
+                let local = walk_expression(expr, &mut |child| {
+                    if let ExprKind::ColumnRef { column_id, .. } = &child.kind
+                        && !columns.contains_key(column_id)
+                    {
+                        return Visit::Stop;
+                    }
+                    Visit::Continue
+                });
+                if local {
+                    let name = format!("__sort_window_{}", items.len());
+                    let id = factory.create(None, name.clone(), expr.value_type.clone());
+                    let reference = TypedExpr {
+                        kind: ExprKind::ColumnRef {
+                            column_id: id,
+                            qualifier: None,
+                            column: name.clone(),
+                        },
+                        value_type: expr.value_type.clone(),
+                    };
+                    self.0.insert(id, items.len());
+                    items.push(ProjectItem {
+                        expr: std::mem::replace(expr, reference),
+                        output_name: name,
+                        output_column_id: id,
+                    });
+                }
+                false
+            });
             walk_expression(key, &mut |expr| {
                 if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
                     && !self.0.contains_key(column_id)

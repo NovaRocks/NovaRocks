@@ -45,9 +45,10 @@ def totals(c, base):
     return f"SELECT region, count(*) AS c, sum(amount) AS s FROM {at(c, base)} GROUP BY region"
 
 
-def ddl(c, name, body, replace=False):
+def ddl(c, name, body, replace=False, inline=False):
+    stale = " WHEN STALE INLINE" if inline else ""
     return (f"CREATE {'OR REPLACE ' if replace else ''}MATERIALIZED VIEW {at(c, name)} "
-            f"GRACE PERIOD INTERVAL '0' SECOND AS {body}")
+            f"GRACE PERIOD INTERVAL '0' SECOND{stale} AS {body}")
 
 
 def refresh(c, name):
@@ -61,10 +62,6 @@ def transfer(c, name, owner):
 def partition(c, name):
     return (f"ALTER MATERIALIZED VIEW {at(c, name)} "
             "SET PROPERTIES partitioning = ARRAY['truncate(region, 2)']")
-
-
-def owner_denied(user):
-    return f"Materialized view owner '{user}' does not have sufficient privileges"
 
 
 def grant(name, user, rights=("SELECT",), **extra):
@@ -96,7 +93,7 @@ def append(c, name, number):
         f"INSERT INTO {at(c, name)} VALUES ({number}, 'east', {number * 10})")
 
 
-def seed(p, c, prefix, bulk=False):
+def seed(p, c, prefix, bulk=False, inline=False):
     """Create and refresh a row view and an aggregate view, both owned by etl."""
     p.policy()
     base = prefix + "_orders"
@@ -104,7 +101,7 @@ def seed(p, c, prefix, bulk=False):
     private = {}
     for name, body in [(prefix + "_rows", rows(c, base)), (prefix + "_totals", totals(c, base))]:
         before = lake(p) if c.nova else {}
-        c.as_user("etl").sql(ddl(c, name, body))
+        c.as_user("etl").sql(ddl(c, name, body, inline=inline))
         if c.nova:
             p.view(name, "etl", p.schema)
             private[name] = sorted(key for key in lake(p).keys() - before.keys()

@@ -32,6 +32,8 @@ use crate::query_execution::{
     },
     maintenance::io_admission::MetadataIoAdmission,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
@@ -41,13 +43,12 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     statement_workers::{StatementWorkers, WorkerRequirement, WorkerWaitError},
 };
-use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
 use std::{
     num::NonZeroU32,
     task::{Context, Poll},
 };
 
-pub(super) fn statement_work_error(error: WorkError) -> QueryServiceError {
+pub(super) fn statement_work_error(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(
         novarocks_failure_types::SharedFailureCause::from_static_detail(
             error,
@@ -57,17 +58,17 @@ pub(super) fn statement_work_error(error: WorkError) -> QueryServiceError {
 }
 
 pub(crate) struct StatementStageAdmission {
-    client_window: Option<novarocks_workload_control::ResultWindowAlias>,
-    root: WorkScope,
+    client_window: Option<novarocks_query_results::ResultWindowAlias>,
+    root: StatementContext,
     admitted: bool,
     capacity_transferred: bool,
-    owner: Option<WorkOwner>,
+    owner: Option<StatementContext>,
     capacity: Option<QueryResultCapacityBinding>,
     busy: bool,
     health: StatementBackendHealthFailure,
 }
 impl StatementStageAdmission {
-    pub(crate) fn new(root: WorkScope) -> Self {
+    pub(crate) fn new(root: StatementContext) -> Self {
         Self {
             client_window: None,
             root,
@@ -81,26 +82,26 @@ impl StatementStageAdmission {
     }
     pub(crate) fn with_client_window(
         mut self,
-        window: &novarocks_workload_control::ResultWindowAlias,
-    ) -> Result<Self, WorkError> {
-        if window.class() != novarocks_workload_control::ResultWindowClass::Client
-            || !window.is_for_scope(&self.root)
+        window: &novarocks_query_results::ResultWindowAlias,
+    ) -> Result<Self, StatementError> {
+        if window.class() != novarocks_query_results::ResultWindowClass::Client
+            || !window.belongs_to(self.root.results())
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
-        self.client_window = Some(window.try_clone()?);
+        self.client_window = Some(window.clone());
         Ok(self)
     }
     pub(crate) fn poll_admit(
         &mut self,
         io: &MetadataIoAdmission,
-        root_owner: &WorkOwner,
+        root_owner: &StatementContext,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), QueryServiceError>> {
         if self.busy {
             return Poll::Pending;
         }
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             return Poll::Ready(Err(internal_error(
                 "statement stage has a foreign original Root",
             )));
@@ -116,7 +117,8 @@ impl StatementStageAdmission {
             {
                 return Poll::Pending;
             }
-            self.owner = Some(self.root.child_inherited().map_err(statement_work_error)?);
+            self.root.check().map_err(statement_work_error)?;
+            self.owner = Some(self.root.clone());
             self.admitted = true;
             Poll::Ready(Ok(()))
         })();
@@ -168,7 +170,7 @@ impl StatementStageAdmission {
     pub(crate) fn install_client_capacity_in(
         &mut self,
         io: &MetadataIoAdmission,
-        window: &novarocks_workload_control::ResultWindowAlias,
+        window: &novarocks_query_results::ResultWindowAlias,
         target: &mut Option<QueryResultCapacityBinding>,
     ) -> Result<(), QueryServiceError> {
         if !self.admitted || self.capacity_transferred {
@@ -199,7 +201,7 @@ impl StatementStageAdmission {
         drop(self.client_window.take());
         Ok(())
     }
-    pub(crate) fn owner_slot(&mut self) -> &mut Option<WorkOwner> {
+    pub(crate) fn owner_slot(&mut self) -> &mut Option<StatementContext> {
         &mut self.owner
     }
 
@@ -208,10 +210,7 @@ impl StatementStageAdmission {
     }
     /// Requires the original launcher/consumer's actual exit, or no launch.
     pub(crate) fn retire_unlaunched(&mut self) {
-        if let Some(owner) = self.owner.take() {
-            // No launcher remains to consume a Cancel for this stage.
-            owner.complete_after_terminal_cancel_settled();
-        }
+        self.owner.take();
         drop(self.client_window.take());
     }
     /// The original stream/result receiver must already own its exact aliases.
@@ -343,7 +342,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         )
     }
     pub(crate) fn new(
-        root: WorkScope,
+        root: StatementContext,
         initial: InitialComputationReservation,
         workers: Arc<StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,
@@ -376,7 +375,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     pub(crate) fn poll_admit(
         &mut self,
         io: &MetadataIoAdmission,
-        root_owner: &WorkOwner,
+        root_owner: &StatementContext,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), QueryServiceError>> {
         match self.admission.poll_admit(io, root_owner, cx) {
@@ -421,12 +420,13 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     pub(crate) fn computation_context(
         &self,
         original: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, WorkError> {
+    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, StatementError>
+    {
         original.for_internal_computation(
             self.admission
                 .capacity()
                 .cloned()
-                .ok_or(WorkError::Conflict)?,
+                .ok_or(StatementError::Conflict)?,
         )
     }
     pub(crate) fn use_as_auxiliary(&mut self) {
@@ -841,7 +841,7 @@ mod tests {
         fn start_read_in(
             &self,
             _: &mut Option<crate::query_execution::completion::PreparedLogicalRead>,
-            _: &mut Option<WorkOwner>,
+            _: &mut Option<StatementContext>,
             _: &QueryResultCapacityBinding,
             _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
             _: &mut OriginalComputationStart,
@@ -857,7 +857,7 @@ mod tests {
         fn start_computation_in(
             &self,
             _: &mut Option<crate::query_execution::logical_execution::PreparedLogicalComputation>,
-            _: &mut Option<WorkOwner>,
+            _: &mut Option<StatementContext>,
             _: &QueryResultCapacityBinding,
             _: &Arc<MetadataIoAdmission>,
             _: &mut OriginalComputationStart,
@@ -900,7 +900,7 @@ mod tests {
         }
     }
     fn unstarted(
-        root: WorkScope,
+        root: StatementContext,
         workers: Arc<StatementWorkers>,
     ) -> StatementComputation<OriginalCpuAssembly> {
         StatementComputation {
@@ -946,7 +946,7 @@ mod tests {
         };
 
         let workers = statement();
-        let mut first = unstarted(root.owner.scope(), Arc::clone(&workers));
+        let mut first = unstarted(root.statement.clone(), Arc::clone(&workers));
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(first.poll_workers(&mut cx).is_pending());
         topology.set_active(1);
@@ -955,17 +955,17 @@ mod tests {
             .unwrap();
         let reads = topology.reads();
         topology.set_active(0);
-        let mut later = unstarted(root.owner.scope(), workers);
+        let mut later = unstarted(root.statement.clone(), workers);
         assert!(matches!(later.poll_workers(&mut cx), Poll::Ready(Ok(()))));
         assert_eq!(topology.reads(), reads);
 
-        let mut refused = unstarted(root.owner.scope(), statement());
+        let mut refused = unstarted(root.statement.clone(), statement());
         let error = std::future::poll_fn(|cx| refused.poll_workers(cx))
             .await
             .unwrap_err();
         assert!(error.execution_failure().unwrap().is_insufficient_workers());
 
-        let mut cancelled = unstarted(root.owner.scope(), statement());
+        let mut cancelled = unstarted(root.statement.clone(), statement());
         assert!(cancelled.poll_workers(&mut cx).is_pending());
         cancellation.request(QueryCancellationReason::ClientDisconnected);
         let error = std::future::poll_fn(|cx| cancelled.poll_workers(cx))
@@ -976,8 +976,7 @@ mod tests {
             novarocks_query::session_error::QueryServiceErrorKind::Interrupted
         );
         drop((first, later, refused, cancelled, binding));
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1001,7 +1000,7 @@ mod tests {
         // The Ready boundary is already recorded; this test exercises its
         // distinct actual local-CPU join and the absent rpc-observer guard.
         let mut helper = unstarted(
-            root.owner.scope(),
+            root.statement.clone(),
             novarocks_query::statement_workers::testkit::statement_workers(1),
         );
         helper.output = Some(OriginalCpuOutput { cpu: cpu.clone() });
@@ -1020,8 +1019,8 @@ mod tests {
         drop(helper);
         drop(cpu);
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         cpu_owner
             .shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
@@ -1043,26 +1042,22 @@ mod tests {
     }
     #[test]
     fn internal_read_transfers_the_same_stage_once_through_original_io() {
-        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        let result_capacity = control.result_handles();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(
-                novarocks_workload_control::WorkClass::Query,
-            ))
-            .unwrap();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-        let mut stage = StatementStageAdmission::new(root.owner.scope());
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let result_capacity = control.results.clone();
+        control.admission.open();
+        let root = control.test_query();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
+        let mut stage = StatementStageAdmission::new(root.statement.clone());
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut admitted = false;
         for _ in 0..10000 {
-            if !io.poll_progress(&root.owner, &mut cx).unwrap() {
+            if !io.poll_progress(&root.statement, &mut cx).unwrap() {
                 continue;
             }
-            match stage.poll_admit(&io, &root.owner, &mut cx) {
+            match stage.poll_admit(&io, &root.statement, &mut cx) {
                 Poll::Pending => {}
                 Poll::Ready(result) => {
                     result.unwrap();
@@ -1076,7 +1071,7 @@ mod tests {
             "the actual Root/MIO stage must admit its real position"
         );
         assert_eq!(result_capacity.snapshot().held_positions, [0; 4]);
-        let mut target = Some(QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap());
+        let mut target = Some(QueryResultCapacityBinding::preparation(&root.statement).unwrap());
         assert!(
             stage
                 .install_internal_read_capacity_in(&io, &mut target)
@@ -1088,7 +1083,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .window_alias()
-                .is_for_scope(&root.owner.scope())
+                .belongs_to(root.statement.results())
         );
         drop(target.take());
         stage
@@ -1098,17 +1093,13 @@ mod tests {
         let binding = target.as_ref().unwrap();
         assert_eq!(
             binding.class(),
-            novarocks_workload_control::ResultWindowClass::Internal
+            novarocks_query_results::ResultWindowClass::Internal
         );
         assert_eq!(
             binding.scope().id(),
-            stage.owner.as_ref().unwrap().scope().id()
+            stage.owner.as_ref().unwrap().clone().id()
         );
-        assert!(
-            binding
-                .window_alias()
-                .is_for_root_scope(&root.owner.scope())
-        );
+        assert!(binding.window_alias().belongs_to(root.statement.results()));
         assert!(
             stage
                 .install_internal_read_capacity_in(&io, &mut target)
@@ -1124,40 +1115,33 @@ mod tests {
             Poll::Ready(Ok(_))
         ));
         drop((stage, io));
-        root.business.release();
-        root.owner.complete();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+
+        root.statement.settle();
+        control.admission.close();
+        control.assert_idle();
     }
 
     #[test]
     fn retired_unlaunched_client_stage_settles_its_inherited_deadline_cancel() {
-        use novarocks_workload_control::{
-            CancellationReason, ResultWindowClass, WorkloadConfig, WorkloadControl,
-        };
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        control.mark_ready().unwrap();
-        let capacity = control.result_handles();
-        let root = control
-            .try_begin_root(WorkRequest::new(
-                novarocks_workload_control::WorkClass::Query,
-            ))
-            .unwrap();
-        let window = capacity
-            .try_acquire(&root.owner.scope(), ResultWindowClass::Client)
-            .unwrap();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-        let mut stage = StatementStageAdmission::new(root.owner.scope())
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+        use novarocks_query_results::ResultWindowClass;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let capacity = control.results.clone();
+        let (root, window) = control.test_window(ResultWindowClass::Client);
+
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
+        let mut stage = StatementStageAdmission::new(root.statement.clone())
             .with_client_window(&window.retain_alias())
             .unwrap();
         drop(window);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut admitted = false;
         for _ in 0..10000 {
-            if io.poll_progress(&root.owner, &mut cx).unwrap()
-                && let Poll::Ready(result) = stage.poll_admit(&io, &root.owner, &mut cx)
+            if io.poll_progress(&root.statement, &mut cx).unwrap()
+                && let Poll::Ready(result) = stage.poll_admit(&io, &root.statement, &mut cx)
             {
                 result.unwrap();
                 admitted = true;
@@ -1166,24 +1150,20 @@ mod tests {
         }
         assert!(admitted, "the original Client stage must actually admit");
         assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
-        let stage_scope = stage.owner.as_ref().unwrap().scope();
+        let stage_scope = stage.owner.as_ref().unwrap().clone();
         let stage_id = stage_scope.id();
 
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
+        root.statement.cancel(CancellationReason::DeadlineExceeded);
         // Run the actual expiry owner after downward cancellation. The same
         // finite frontier publishes the inherited Cancel on the stage.
-        control.deadline_expiry_handle().expire_deadlines();
+        control.clone().expire_deadlines();
         assert_eq!(
             stage_scope.check(),
-            Err(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
+            Err(StatementError::Cancelled(
+                CancellationReason::DeadlineExceeded
+            ))
         );
-        assert!(
-            control
-                .snapshot()
-                .scopes
-                .iter()
-                .any(|scope| scope.id == stage_id)
-        );
+        assert_eq!(stage_id, root.statement.id());
         assert!(matches!(
             io.poll_actual_quiescent_continuing(&mut cx),
             Poll::Ready(Ok(_))
@@ -1191,14 +1171,12 @@ mod tests {
 
         stage.retire_unlaunched();
         drop((stage, stage_scope, io));
-        root.business.release();
-        root.owner.complete_after_terminal_cancel_settled();
 
-        let snapshot = control.snapshot();
-        assert!(snapshot.scopes.is_empty(), "the stage and Root must retire");
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+        control.admission.close();
+        control.assert_idle();
     }
 
     include!("statement_computation_count_handoff_tests.rs");

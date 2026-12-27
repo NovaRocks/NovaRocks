@@ -50,6 +50,7 @@ pub(super) enum Domain {
     QDigestBigint,
     QDigestReal,
     QDigestDouble,
+    TDigest,
     Json,
     JsonPath,
 }
@@ -85,6 +86,9 @@ pub(super) fn layout_for_binding(
         }
         ValueKind::Nominal(ValueLogicalType::QDigestDouble) => {
             domain == Domain::QDigestDouble && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::TDigest) => {
+            domain == Domain::TDigest && layout == ByteLayout::Binary
         }
         ValueKind::Nominal(ValueLogicalType::Variant) => {
             domain == Domain::Variant && layout == ByteLayout::LargeBinary
@@ -293,6 +297,7 @@ nominal_bytes!(HyperLogLog, HyperLogLogWriter);
 nominal_bytes!(QDigestBigint, QDigestBigintWriter);
 nominal_bytes!(QDigestReal, QDigestRealWriter);
 nominal_bytes!(QDigestDouble, QDigestDoubleWriter);
+nominal_bytes!(TDigest, TDigestWriter);
 
 pub struct TextValue<'batch, 'work, 'control> {
     text: &'batch str,
@@ -1115,6 +1120,7 @@ byte_output!(HyperLogLog, HyperLogLogWriter, HyperLogLog);
 byte_output!(QDigestBigint, QDigestBigintWriter, QDigestBigint);
 byte_output!(QDigestReal, QDigestRealWriter, QDigestReal);
 byte_output!(QDigestDouble, QDigestDoubleWriter, QDigestDouble);
+byte_output!(TDigest, TDigestWriter, TDigest);
 byte_output!(super::Json, JsonWriter, Json);
 byte_output!(super::JsonPath, JsonPathWriter, JsonPath);
 

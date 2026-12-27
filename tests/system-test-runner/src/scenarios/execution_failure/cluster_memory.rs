@@ -46,15 +46,23 @@ const ROWS: i64 = 48;
 const DEFAULT_USER: u64 = 20 << 30;
 const DEFAULT_TOTAL: u64 = 40 << 30;
 
+mod budget;
+mod control;
 #[path = "pool_arbitration.rs"]
 mod pool_arbitration;
 #[path = "pool_drain.rs"]
 mod pool_drain;
 mod probe;
+mod ranking;
+use crate::scenarios::sql_execution_controls::MemorySchedule;
+pub(super) use budget::UNIT_BYTES;
+use novarocks_dev_controls::memory::{
+    MemoryPoint, PagePlan, ProbePlan, ProbeStep, Signal, TaskHold,
+};
 #[path = "process_memory.rs"]
 mod process_memory;
+use probe::Layout;
 pub(super) use probe::Probe;
-use probe::{Layout, pause_reader};
 
 pub(super) struct ClusterMemory {
     probe: Option<Probe>,
@@ -115,6 +123,14 @@ impl Scenario for ClusterMemory {
             .owned_inputs
             .extend(ScenarioDeclaration::container(file!()).owned_inputs);
         declaration
+            .owned_inputs
+            .extend(ranking::declaration().owned_inputs);
+        for path in [budget::INPUT, control::INPUT] {
+            declaration
+                .owned_inputs
+                .extend(ScenarioDeclaration::container(path).owned_inputs);
+        }
+        declaration
             .with_workers(BACKENDS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
@@ -123,6 +139,50 @@ impl Scenario for ClusterMemory {
                 "Bind the original statements to Task admission and cluster memory observations",
             ))
     }
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        let Some(probe) = self.probe else {
+            return Ok(vec![
+                ("Worker working sets", 3 * UNIT_BYTES),
+                ("coordinator and client", UNIT_BYTES),
+            ]);
+        };
+        let schedule = control::probe_plan(&probe.loads())?;
+        // Page actions are serialized. Keep the maximum footprint, including
+        // the private descriptors and the original work still owned on exit.
+        let pages = schedule
+            .pages
+            .iter()
+            .map(|(p, _)| p.budget_bytes)
+            .max()
+            .unwrap_or(0);
+        let (worker, protocol, client, creates) = match probe {
+            Probe::Drain => {
+                // Key, escaped wire and materialized rows can coexist.
+                let rows = 3 * budget::KEYS;
+                (
+                    UNIT_BYTES,
+                    rows * (64 * 6 + 24),
+                    rows * (64 + 2 * std::mem::size_of::<TrinoValue>() as u64),
+                    budget::CREATES_MB * MIB,
+                )
+            }
+            Probe::Process { .. } => {
+                let payload = (3 * ROWS as u64 + 1) * MIB;
+                (payload, payload + 5 * MIB, payload, 0)
+            }
+            Probe::Arbitration { .. } => (UNIT_BYTES, 0, 0, 0),
+        };
+        Ok(vec![
+            ("physical pages and descriptors", pages),
+            ("Worker A", worker),
+            ("Worker B", UNIT_BYTES),
+            ("Worker C", UNIT_BYTES),
+            ("request copies and concurrent creates", creates),
+            ("coordinator and response", UNIT_BYTES + protocol),
+            ("materialized client rows", client),
+        ])
+    }
+
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let catalogs = CATALOGS
             .iter()
@@ -139,21 +199,19 @@ impl Scenario for ClusterMemory {
                 std::slice::from_ref(catalog),
             )?;
             be.apply_to_overlay(overlay, target);
-            let narrow = self.pressure && index == 0;
-            let layout = if index == 0 {
-                self.probe.map(Probe::layout)
-            } else if self.probe == Some(Probe::Drain) && index == 1 {
-                Some(pool_drain::CORRECTION)
-            } else {
-                None
-            }
-            .unwrap_or(if narrow {
-                Layout(160, 76, 68)
-            } else {
-                Layout(512, 64, 256)
-            });
+            let layout = match self.probe {
+                None => budget::LAYOUT,
+                Some(probe) if index == 0 => probe.layout(),
+                Some(Probe::Drain) if index == 1 => pool_drain::CORRECTION,
+                _ => Layout(512, 64, 256),
+            };
             if self.probe == Some(Probe::Drain) {
-                overlay.set(target, RoleFile::Config, "exchange.max-buffer-size", "1MB");
+                overlay.set(
+                    target,
+                    RoleFile::Config,
+                    "exchange.max-buffer-size",
+                    format!("{}MB", budget::WINDOW / MIB),
+                );
                 overlay.set(target, RoleFile::Config, "sink.max-buffer-size", "1MB");
             }
             overlay.set(
@@ -190,27 +248,45 @@ impl Scenario for ClusterMemory {
         size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        if self.probe == Some(Probe::Drain) {
+        if let Some(probe) = self.probe {
+            let schedule = control::probe_plan(&probe.loads())?;
             return self
                 .intent
-                .freeze_with_receivers(Probe::Drain.statements(), &self.receivers, size, deadline)
+                .freeze_memory(
+                    probe.statements(),
+                    &schedule,
+                    (probe == Probe::Drain).then_some(&self.receivers),
+                    size,
+                    deadline,
+                )
                 .map(Some);
-        }
-        if let Some(probe) = self.probe {
-            return Ok(Some(self.intent.freeze(
-                probe.statements(),
-                &[],
-                size,
-                deadline,
-            )?));
         }
         let queries = if self.pressure {
             pressure::queries()
         } else {
             limits::queries()
         };
-        let statements = queries.iter().map(|sql| observed_statement(sql)).collect();
-        Ok(Some(self.intent.freeze(statements, &[], size, deadline)?))
+        let statements = queries
+            .iter()
+            .map(|sql| {
+                let mut statement = observed_statement(sql);
+                if self.pressure {
+                    statement.observations.push((
+                        0,
+                        novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
+                        None,
+                    ));
+                }
+                statement
+            })
+            .collect();
+        Ok(Some(self.intent.freeze_memory(
+            statements,
+            &control::cluster_plan(self.pressure),
+            None,
+            size,
+            deadline,
+        )?))
     }
     fn teardown(&self) -> Result<()> {
         self.catalogs.shutdown()
@@ -265,25 +341,28 @@ impl Scenario for ClusterMemory {
             return probe.run(&check, &self.intent, &self.receivers, context, &mut session);
         }
         let input = (1..=ROWS)
-            .map(|row| format!("({row},{MIB},{})", if row == 1 { 5 } else { 0 }))
+            .map(|row| format!("({row},64)"))
             .collect::<Vec<_>>()
             .join(", ");
         for catalog in CATALOGS {
             session.execute(format!("CREATE SCHEMA {catalog}.ns"))?;
             session.execute(format!(
-                "CREATE TABLE {catalog}.ns.input (row_no INTEGER, width BIGINT, delay_s BIGINT)"
+                "CREATE TABLE {catalog}.ns.input (row_no INTEGER, width BIGINT)"
             ))?;
             expect_update_count(
                 &session.execute(format!("INSERT INTO {catalog}.ns.input VALUES {input}"))?,
                 ROWS as u64,
             )?;
         }
+        crate::scenarios::warm_memory(context, "memory_a.ns.input", "row_no", ROWS)?;
         let baseline = resource_snapshot(context)?;
 
         let result = (|| {
             if self.pressure {
                 check.exercise(
                     context,
+                    &self.intent,
+                    0,
                     vec![self.intent.take(0)?, self.intent.take(1)?],
                     Case::Pressure,
                 )?;
@@ -292,7 +371,7 @@ impl Scenario for ClusterMemory {
                     .into_iter()
                     .enumerate()
                 {
-                    check.exercise(context, vec![self.intent.take(i)?], case)?;
+                    check.exercise(context, &self.intent, i, vec![self.intent.take(i)?], case)?;
                 }
             }
             let result = session.execute("SELECT 484")?;
@@ -336,21 +415,6 @@ enum Case {
     Success,
 }
 
-pub(super) fn branch(node: usize, divisor: u64, delay: u64) -> String {
-    format!(
-        "SELECT sum(strpos(rpad('x', width / {divisor}, 'x'), IF(sleep(delay_s * {delay}), 'x', 'y'))) AS hits FROM {}.ns.input",
-        CATALOGS[node]
-    )
-}
-
-pub(super) fn distributed() -> String {
-    let parts = [branch(0, 2, 1), branch(1, 1, 1), branch(2, 1, 1)];
-    format!(
-        "SELECT sum(hits) AS hits FROM ({}) branches",
-        parts.join(" UNION ALL ")
-    )
-}
-
 struct Client {
     selected: SelectedStatement,
     observation: QueryLifecycleStatementObservation,
@@ -361,13 +425,6 @@ struct Client {
 
 impl Client {
     fn start(context: &mut ScenarioContext, selected: SelectedStatement) -> Result<Self> {
-        Self::begin(context, selected, None)
-    }
-    fn begin(
-        context: &mut ScenarioContext,
-        selected: SelectedStatement,
-        pause: Option<probe::ReadPause>,
-    ) -> Result<Self> {
         let deadline = context.deadline();
         let session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         let pending = session.submit(&selected.sql)?;
@@ -382,9 +439,7 @@ impl Client {
         let reader = thread::spawn(move || {
             let mut trace = Value::Null;
             let result = pending
-                .run_with_page_observer(deadline, pause_reader(pause, deadline), |t| {
-                    trace = json!(t)
-                })
+                .run_observed(deadline, |t| trace = json!(t))
                 .map(|(result, _)| result);
             (result, trace)
         });
@@ -401,6 +456,7 @@ impl Client {
         context: &mut ScenarioContext,
         case: Case,
         index: usize,
+        expected_failure: bool,
         record: &mut Value,
         aborting: bool,
     ) -> Result<QueryId> {
@@ -417,7 +473,7 @@ impl Client {
                 .map_err(|_| anyhow::anyhow!("cluster memory SQL reader panicked"))?;
             *record =
                 json!({"sql":self.selected.sql,"client":self.detail.query_id(),"trace":trace});
-            let expected_failure = index == 0 && case != Case::Success;
+
             let stats = match &result {
                 Err(StatementFailure::Trino(error)) => {
                     record["error"] = json!(error);
@@ -447,7 +503,7 @@ impl Client {
                     Case::Pressure=>(131076,"CLUSTER_OUT_OF_MEMORY","Query killed because the cluster is out of memory. Please try again in a few minutes.".to_owned()),
                     Case::User|Case::Total=>{
                         let reason=if case==Case::User {"user"}else{"total"};
-                        (131073,"EXCEEDED_GLOBAL_MEMORY_LIMIT",format!("Query exceeded distributed {reason} memory limit of {}MB",limits::LIMIT_MB))
+                        (131073,"EXCEEDED_GLOBAL_MEMORY_LIMIT",limits::message(reason))
                     }
                     Case::Success=>unreachable!(),
                 };
@@ -475,7 +531,15 @@ impl Client {
             } else {
                 let result = result?;
                 ensure!(
-                    result.is_result_set() && result.rows == [vec![TrinoValue::Integer(ROWS * 3)]],
+                    result.is_result_set()
+                        && result.rows
+                            == [vec![TrinoValue::Integer(
+                                if case == Case::Pressure && index == 0 {
+                                    ROWS
+                                } else {
+                                    ROWS * 3
+                                }
+                            )]],
                     "incomplete or incorrect surviving result: {:?}",
                     result.rows
                 );
@@ -526,7 +590,7 @@ fn query_key(query: QueryId) -> Value {
 
 fn rounds(context: &mut ScenarioContext) -> Result<Vec<Value>> {
     let log = context.handle().fe_log_contents()?;
-    observations(&log, CLUSTER_MEMORY_ROUND)
+    observations(probe::stream(&log, false)?, CLUSTER_MEMORY_ROUND)
 }
 fn observations(log: &str, marker: &str) -> Result<Vec<Value>> {
     let mut rounds = Vec::new();
@@ -603,264 +667,6 @@ impl Check {
             json!({"nodes":nodes,"start_us":before,"end_us":origin.elapsed().as_micros() as u64}),
         );
         Ok(())
-    }
-
-    // Reconstruct both rankings from one observation. Missing data cannot
-    // supply the strict inequalities required by these positive witnesses.
-    fn witness(&self, sample: &Value, case: Case, ids: &[QueryId], manager: bool) -> Result<bool> {
-        let nodes = sample["nodes"]
-            .as_array()
-            .context("missing memory observations")?;
-        if nodes.len() != BACKENDS {
-            return Ok(false);
-        }
-        let mut totals = vec![0_u128; ids.len()];
-        let mut blocked = totals.clone();
-        let mut max = totals.clone();
-        for (index, process) in self.workers.iter().enumerate() {
-            let Some(node) = nodes.iter().find(|n| n["process"] == process.to_string()) else {
-                return Ok(false);
-            };
-            if node["usable"] != true {
-                return Ok(false);
-            }
-            let full = report_full(node, self.pools[index])?;
-            if full != (case == Case::Pressure && index == 0)
-                || (manager && full && node["fresh"] != true)
-            {
-                return Ok(false);
-            }
-            for (i, id) in ids.iter().enumerate() {
-                let amount = node["balances"]
-                    .as_array()
-                    .context("query balances")?
-                    .iter()
-                    .find(|b| b[0] == id.high() && b[1] == id.low())
-                    .and_then(|b| b[2].as_i64())
-                    .unwrap_or(0)
-                    .max(0) as u128;
-                if amount >= u128::from(self.node_limits[index]) {
-                    return Ok(false);
-                }
-                if amount == 0 && !(case == Case::Pressure && i == 0 && index != 0) {
-                    return Ok(false);
-                }
-                totals[i] += amount;
-                max[i] = max[i].max(amount);
-                if full {
-                    blocked[i] += amount;
-                }
-            }
-        }
-        let limit = u128::from(limits::LIMIT_MB * MIB);
-        let target = match case {
-            Case::Pressure => blocked[0] > blocked[1] && blocked[1] > 0 && totals[0] < totals[1],
-            Case::User | Case::Total | Case::Success => max[0] < limit && limit < totals[0],
-        };
-        if !target
-            || totals
-                .iter()
-                .any(|&amount| amount >= u128::from(DEFAULT_USER))
-        {
-            return Ok(false);
-        }
-        if !manager {
-            return Ok(true);
-        }
-        if sample["policy"] != "TotalReservationOnBlockedNodes" || sample["published"] != true {
-            return Ok(false);
-        }
-        let limited = matches!(case, Case::User | Case::Total);
-        if limited
-            && (sample["pressure"]["coverage"] != "skipped"
-                || sample["pressure"]["skip_reason"] != "limit_requested")
-        {
-            return Ok(false);
-        }
-        for stage in if limited {
-            &["limit"][..]
-        } else {
-            &["limit", "pressure"][..]
-        } {
-            let traversal = &sample[*stage];
-            if traversal["coverage"] != "complete" {
-                return Ok(false);
-            }
-            let candidates = traversal["candidates"]
-                .as_array()
-                .context("round candidates missing")?;
-            if candidates.len() != ids.len() {
-                return Ok(false);
-            }
-            for (i, id) in ids.iter().enumerate() {
-                let key = query_key(*id);
-                let Some(candidate) = candidates.iter().find(|c| c["id"] == key) else {
-                    return Ok(false);
-                };
-                let user = if case == Case::User {
-                    limits::LIMIT_MB * MIB
-                } else {
-                    DEFAULT_USER
-                };
-                let total = if case == Case::Total {
-                    limits::LIMIT_MB * MIB
-                } else {
-                    DEFAULT_TOTAL
-                };
-                ensure!(
-                    candidate["trigger"] == (case == Case::Pressure && blocked[i] > 0)
-                        && candidate["user_limit"] == user
-                        && candidate["total_limit"] == total
-                        && candidate["total"] == totals[i].to_string()
-                        && candidate["blocked"] == blocked[i].to_string(),
-                    "effective limits or rankings differ from original round"
-                );
-            }
-        }
-        Ok(true)
-    }
-
-    fn verify(
-        &self,
-        case: Case,
-        ids: &[QueryId],
-        samples: &[Value],
-        rounds: &[Value],
-    ) -> Result<()> {
-        let mut independent = false;
-        for sample in samples {
-            independent |=
-                sample["clients_in_flight"] == true && self.witness(sample, case, ids, false)?;
-        }
-        ensure!(
-            independent,
-            "independent Worker reads did not show {case:?} placement and balances"
-        );
-        let mut requested = 0;
-        let mut confirmed = false;
-        for round in rounds {
-            let requests = round["requests"]
-                .as_array()
-                .context("round omitted submissions")?;
-            if case == Case::Success && self.witness(round, case, ids, true)? {
-                confirmed = true;
-            }
-            for request in requests {
-                if !ids.iter().any(|q| request["id"] == query_key(*q)) {
-                    continue;
-                }
-                requested += 1;
-                let (decision, reason) = match case {
-                    Case::User => ("limit", "user"),
-                    Case::Total => ("limit", "total"),
-                    Case::Pressure => ("pressure", "pressure"),
-                    Case::Success => anyhow::bail!("control query selected for cancellation"),
-                };
-                ensure!(
-                    request["id"] == query_key(ids[0])
-                        && request["stage"] == decision
-                        && round[decision]["candidates"]
-                            .as_array()
-                            .is_some_and(|entries| entries
-                                .iter()
-                                .any(|entry| entry["id"] == request["id"]
-                                    && entry["generation"] == request["generation"]))
-                        && request["reason"] == reason
-                        && request["result"] == "requested"
-                        && round["decision"] == decision,
-                    "wrong or unsuccessful memory decision: {request}"
-                );
-                confirmed = self.witness(round, case, ids, true)?;
-            }
-        }
-        ensure!(
-            confirmed && requested == usize::from(case != Case::Success),
-            "no unique matching decision version for {case:?}: {requested} submissions, {} rounds",
-            rounds.len()
-        );
-        Ok(())
-    }
-}
-
-impl Check {
-    fn exercise(
-        &self,
-        context: &mut ScenarioContext,
-        selected: Vec<SelectedStatement>,
-        case: Case,
-    ) -> Result<()> {
-        let origin = Instant::now();
-        let mut samples = Vec::new();
-        let mut clients = Vec::new();
-        let mut evidence = Vec::new();
-        let mut ids = Vec::new();
-        let mut result = (|| -> Result<()> {
-            for statement in selected {
-                clients.push(Client::start(context, statement)?);
-                if case == Case::Pressure && clients.len() == 1 {
-                    // Do not start the second query until A actually holds Q1.
-                    loop {
-                        ensure!(
-                            !clients[0].reader.is_finished(),
-                            "Q1 returned before holding pressure on A"
-                        );
-                        self.read(context, origin, &mut samples)?;
-                        if let Some(binding) =
-                            single_attempt::participant(context, &clients[0].selected, 0)?
-                        {
-                            let id = binding.execution()?.query_id();
-                            if samples.last().unwrap()["nodes"][0]["balances"]
-                                .as_array()
-                                .context("query balances")?
-                                .iter()
-                                .any(|b| {
-                                    b[0] == id.high()
-                                        && b[1] == id.low()
-                                        && b[2].as_i64().is_some_and(|n| n >= ROWS * MIB as i64)
-                                })
-                            {
-                                break;
-                            }
-                        }
-                        thread::sleep(
-                            context
-                                .remaining("wait for original reservation")?
-                                .min(Duration::from_millis(25)),
-                        );
-                    }
-                }
-            }
-            let start = samples.len();
-            while clients.iter().all(|c| !c.reader.is_finished()) {
-                self.read(context, origin, &mut samples)?;
-                samples.last_mut().unwrap()["clients_in_flight"] =
-                    json!(clients.iter().all(|c| !c.reader.is_finished()));
-                thread::sleep(
-                    context
-                        .remaining("sample active cluster memory")?
-                        .min(Duration::from_millis(40)),
-                );
-            }
-            ensure!(samples.len() > start, "no overlapping client observations");
-            Ok(())
-        })();
-        for (i, client) in clients.into_iter().enumerate() {
-            let mut record = Value::Null;
-            let finished = client.finish(context, case, i, &mut record, result.is_err());
-            evidence.push(record);
-            result = combine(result, finished.map(|id| ids.push(id)));
-        }
-        let mut decisions = Vec::new();
-        result = combine(result, rounds(context).map(|seen| decisions = seen));
-        if result.is_ok() {
-            result = self.verify(case, &ids, &samples, &decisions);
-        }
-        let output = json!({"case":format!("{case:?}"),"clients":evidence,"independent_reads":samples,"coordinator_rounds":decisions,
-            "failure":result.as_ref().err().map(|e|format!("{e:#}"))});
-        combine(
-            result,
-            write_artifact(context, &format!("memory-{case:?}.json"), &output),
-        )
     }
 }
 

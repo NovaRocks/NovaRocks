@@ -944,6 +944,7 @@ fn encode_domain(domain: p::ResultValueDomain) -> i32 {
         P::QDigestBigint => W::QDigestBigint,
         P::QDigestReal => W::QDigestReal,
         P::QDigestDouble => W::QDigestDouble,
+        P::TDigest => W::TDigest,
     }) as i32
 }
 fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultValueDomain, Error> {
@@ -961,5 +962,6 @@ fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultVa
         W::QDigestBigint => P::QDigestBigint,
         W::QDigestReal => P::QDigestReal,
         W::QDigestDouble => P::QDigestDouble,
+        W::TDigest => P::TDigest,
     })
 }

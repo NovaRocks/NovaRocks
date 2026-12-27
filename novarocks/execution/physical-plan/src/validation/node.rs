@@ -2361,15 +2361,8 @@ pub(crate) fn validate_aggregate_value_inputs(
     validate_aggregate_arguments(fragment, node.id, binding, args, order_by, path, errors);
 }
 
-/// An ordering key reads the rows the node receives.
-///
-/// A key written as a column names one of them directly, and that value has
-/// to be on the child's port. A key written as an expression -- `ORDER BY
-/// coalesce(a, b)`, or the merged column a FULL OUTER `USING` produces -- is
-/// evaluated here over the same rows, and the values it reaches are checked
-/// with every other expression this node owns. What such a node cannot do is
-/// claim an ordering, because there is no value to name it by; that is
-/// decided where its properties are.
+/// Relation keys name values produced by the child. Computations are
+/// projected there before the planner publishes any ordering property.
 pub(crate) fn validate_ordering_expressions(
     fragment: &Fragment,
     node: &PhysicalNode,
@@ -2380,10 +2373,21 @@ pub(crate) fn validate_ordering_expressions(
 ) {
     let input_values = node.inputs.first().and_then(|input| indexes.output(*input));
     for key in ordering {
-        let Some(value) = crate::expression_value(fragment, node.id, key.expr) else {
+        let Some(root) = fragment.root_expression(node.id, key.expr) else {
+            // The node unit reports a missing root with its original ordinal.
             continue;
         };
-        if !input_values.is_some_and(|input| input.contains(&value)) {
+        if !crate::OrderedComparisonAlgorithm::ScalarOrderV1.supports_value_type(&root.ty) {
+            errors.push(ValidationError::new(
+                path,
+                "physical ordering key type is not orderable",
+            ));
+        }
+        if !root
+            .kind
+            .input_value()
+            .is_some_and(|value| input_values.is_some_and(|input| input.contains(&value)))
+        {
             errors.push(ValidationError::new(
                 path,
                 "physical ordering key must be a direct value from the exact child port",
@@ -2405,20 +2409,6 @@ pub(crate) fn validate_partition_ordering(
             path,
             "partitioned ordering requires at least one partition key",
         ));
-    }
-    for (ordinal, key) in partition_by.iter().enumerate() {
-        if fragment
-            .root_expression(node.id, key.expr)
-            .is_some_and(|expression| expression.ty.value_type().contains_json_leaf())
-        {
-            errors.push(ValidationError::new(
-                path,
-                format!(
-                    "Partition ordering key {} contains a JSON value",
-                    ordinal + 1
-                ),
-            ));
-        }
     }
     validate_ordering_expressions(fragment, node, indexes, partition_by, path, errors);
 }

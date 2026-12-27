@@ -14,7 +14,7 @@ provenance:
   - "reference: Trino 484 StatementAnalyzer.resolveWindowSpecification and NthValueFunction.processRow"
 code-anchors:
   - "novarocks/sql/planner/src/analyzer/resolve_expr.rs (analyze_window_definitions, named_window)"
-  - "novarocks/sql/planner/src/analysis/mod.rs (normalize_window_for_execution)"
+  - "novarocks/sql/planner/src/planner/logical/build/window.rs (build_groups)"
 ---
 
 ## 问题

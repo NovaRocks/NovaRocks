@@ -71,12 +71,16 @@ async fn dormant_owner_closes_opened_sources_after_activation_panics() {
     let plan = plan(source, &data);
     let mut pending = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pending = Some(AttemptReady::with_open_sources(execution(), plan));
+        pending = Some(AttemptReady::with_open_sources(
+            execution(),
+            plan,
+            Arc::new(RuntimeFilterFeedbackState::new(execution(), Default::default()).unwrap()),
+        ));
         panic!("activation interrupted before assignment handoff");
     }));
     assert!(result.is_err());
     let mut original = pending.take().unwrap();
-    original.close().await.unwrap();
+    original.close_unstarted().await.unwrap();
     assert_eq!(log.counts(), (0, 1, 1));
     drop(original);
     drain(data).await;

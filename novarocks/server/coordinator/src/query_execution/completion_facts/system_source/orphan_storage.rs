@@ -26,7 +26,7 @@ use crate::mv::domain::iceberg_guard::inventory::{
 use crate::system_tables::{ListingAccess, PinnedCatalogListing};
 use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::system_tables::SystemTableError;
-use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias};
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, KeyedDocumentReadError,
@@ -202,7 +202,7 @@ pub(super) async fn namespace_candidates(
             target_charges.push(
                 window
                     .track_payload_bytes(bytes as u64)
-                    .map_err(work_error)?,
+                    .map_err(|e| work_error(e.into()))?,
             );
             let name = normalize_identifier(&storage_table.name)
                 .map(Arc::from)
@@ -264,7 +264,7 @@ pub(super) async fn namespace_candidates(
         retained.push(
             window
                 .track_payload_bytes(bytes as u64)
-                .map_err(work_error)?,
+                .map_err(|e| work_error(e.into()))?,
         );
         observations.push(Obs {
             identity: table,

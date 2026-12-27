@@ -16,6 +16,7 @@
 // under the License.
 
 mod avg_conformance;
+mod binding;
 mod conformance;
 
 pub(super) use conformance::AggregateConformance;
@@ -40,7 +41,7 @@ use serde_json::Value;
 
 pub(super) const RESULT: &str = "aggregate_orders_mv";
 const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv";
-pub(super) const COLD_STOPS: [(&str, &str); 9] = [
+pub(super) const COLD_STOPS: [(&str, &str); 15] = [
     ("first-full", "aggregate-state-committed"),
     ("incremental", "aggregate-state-committed"),
     ("before-state", "aggregate-state-precommit"),
@@ -50,13 +51,19 @@ pub(super) const COLD_STOPS: [(&str, &str); 9] = [
     ("rewrite-expire-drop-proof", "aggregate-state-committed"),
     ("leading-plus-seven", "aggregate-state-committed"),
     ("published-plus-seven", "publication-committed"),
+    ("mapping-b", "aggregate-state-committed"),
+    ("mapping-c", "aggregate-state-committed"),
+    ("mapping-a", "aggregate-state-committed"),
+    ("group-field", "aggregate-state-committed"),
+    ("mapping-twice", "aggregate-state-committed"),
+    ("mapping-resume", "data-prepared"),
 ];
 
 pub(super) fn hold_directory(root: &Path, phase: &str) -> PathBuf {
     root.join(format!("aggregate-cold-{phase}"))
 }
 
-fn with_successor<T>(
+pub(super) fn with_successor<T>(
     context: &mut ScenarioContext,
     fixture: &ManagedMvRestFixture,
     token: &str,
@@ -161,12 +168,16 @@ fn calibrate(
         "calibrate the initial state and result",
         REFRESH,
     )?;
+    let prior_s = load_metadata(context, rest, "ns", &storage)?;
+    let prior_t = load_metadata(context, rest, "ns", &state)?;
+    let from = window_snapshot(&load_metadata(context, rest, "ns", "aggregate_orders")?)?;
+    binding::reorder(context, rest, "aggregate_orders", "amount")?;
     let append_start = objects.events().len();
     execute(
         context,
         conn,
         "calibrate an independent appended window",
-        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+        "INSERT INTO system_mv_external.ns.aggregate_orders (region, amount) VALUES ('east', 30)",
     )?;
     let delta = written_files(&objects.events()[append_start..], &source)?;
     ensure!(!delta.is_empty() && delta.is_disjoint(&historical));
@@ -199,7 +210,16 @@ fn calibrate(
             .collect();
     ensure!(files == delta);
     let current_t = load_metadata(context, rest, "ns", &state)?;
-    ensure!(state_update(&current_t, window_snapshot(&current_t)?)? == [1]);
+    let current_s = load_metadata(context, rest, "ns", &storage)?;
+    let current_source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+    let to = window_snapshot(&current_source)?;
+    let t = window_snapshot(&current_t)?;
+    ensure!(t != window_snapshot(&prior_t)? && state_update(&current_t, t)? == [1]);
+    ensure!(
+        state_window(&current_t, t, distinct_fixture::uuid(&current_source)?)? == (Some(from), to)
+    );
+    ensure!(publication_points(summary(&current_s, window_snapshot(&current_s)?)?)? == (t, to));
+    require_delta(&current_s, window_snapshot(&prior_s)?)?;
     require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
     require_content_commit_count(s_count, proxy.mutation_counts("ns", &storage), 1)?;
     fs::write(
@@ -435,7 +455,8 @@ fn verify_cold_successors(
     drop_case(context, &mut conn, rest, &state)?;
     let conn = verify_pre_state_and_confirmed_result(context, conn, fixture, objects)?;
     let conn = verify_maintenance(context, conn, fixture, objects)?;
-    let mut conn = verify_new_window(context, conn, fixture, objects)?;
+    let conn = verify_new_window(context, conn, fixture, objects)?;
+    let mut conn = binding::interrupted(context, conn, fixture, proxy)?;
     for expire_parent in [false, true] {
         for progress in [false, true] {
             conn = verify_compacted_progress(
@@ -545,6 +566,23 @@ fn seed_source(
     objects: &S3WriteFault,
     cold_key: &str,
 ) -> Result<(Value, std::collections::BTreeSet<String>)> {
+    let history = seed_history(context, conn, rest, objects, cold_key)?;
+    execute(
+        context,
+        conn,
+        "seed independent east orders",
+        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 10), ('east', 20)",
+    )?;
+    Ok(history)
+}
+
+pub(super) fn seed_history(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    objects: &S3WriteFault,
+    cold_key: &str,
+) -> Result<(Value, std::collections::BTreeSet<String>)> {
     execute(
         context,
         conn,
@@ -567,12 +605,6 @@ fn seed_source(
         !historical_files.is_empty(),
         "no historical source file write reached the object proxy"
     );
-    execute(
-        context,
-        conn,
-        "seed independent east orders",
-        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 10), ('east', 20)",
-    )?;
     Ok((source_storage, historical_files))
 }
 
@@ -960,6 +992,12 @@ fn verify_new_window(
     for (label, gate) in [
         ("leading-plus-seven", "aggregate-state-committed"),
         ("published-plus-seven", "publication-committed"),
+        ("mapping-b", "aggregate-state-committed"),
+        ("mapping-c", "aggregate-state-committed"),
+        ("mapping-a", "aggregate-state-committed"),
+        ("group-field", "aggregate-state-committed"),
+        ("mapping-twice", "aggregate-state-committed"),
+        ("mapping-resume", "data-prepared"),
     ] {
         let token = label;
         let leading = label == "leading-plus-seven";
@@ -1091,7 +1129,7 @@ fn verify_new_window(
     Ok(conn)
 }
 
-fn require_full(metadata: &Value, parent: i64) -> Result<()> {
+pub(super) fn require_full(metadata: &Value, parent: i64) -> Result<()> {
     super::private_aggregate_concurrent::verify_result_topology(
         metadata,
         parent,
@@ -1100,7 +1138,7 @@ fn require_full(metadata: &Value, parent: i64) -> Result<()> {
     )?;
     Ok(())
 }
-fn require_delta(metadata: &Value, parent: i64) -> Result<()> {
+pub(super) fn require_delta(metadata: &Value, parent: i64) -> Result<()> {
     let current = window_snapshot(metadata)?;
     super::private_aggregate_concurrent::verify_result_topology(
         metadata,
@@ -1442,7 +1480,7 @@ fn task_counts(cluster: &novarocks_cluster_harness::CrossProcessCluster) -> Resu
         .collect()
 }
 
-fn require_strategy(
+pub(super) fn require_strategy(
     cluster: &novarocks_cluster_harness::CrossProcessCluster,
     expected: &str,
 ) -> Result<String> {

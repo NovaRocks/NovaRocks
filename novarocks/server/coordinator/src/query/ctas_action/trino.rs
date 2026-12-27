@@ -43,6 +43,7 @@ use novarocks_connector_api::connector::{
     ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::{
@@ -65,7 +66,6 @@ use novarocks_sql_parser::{
     ast::{StatementSaveMode, TrinoCreateTableAsSelect},
     build,
 };
-use novarocks_workload_control::WorkScope;
 use std::{
     sync::Arc,
     task::{Context, Poll, ready},
@@ -99,8 +99,8 @@ impl TrinoCtasPropertyInput {
         let window = command
             .result_window_alias()
             .ok_or_else(|| internal_error("CTAS property CPU has no original command window"))?;
-        if !context.window.is_for_scope(&context.scope)
-            || !context.window.is_for_scope(command.scope())
+        if !context.window.belongs_to(context.scope.results())
+            || !context.window.belongs_to(command.scope().results())
             || !context.window.shares_capacity_with(&window)
         {
             return Err(internal_error(
@@ -335,7 +335,8 @@ pub(crate) fn prepare(
         .command
         .result_window_alias()
         .ok_or_else(|| internal_error("CTAS target has no original command window"))?;
-    if !window.is_for_scope(&root) || !window.shares_capacity_with(&capacity.window_alias()) {
+    if !window.belongs_to(root.results()) || !window.shares_capacity_with(&capacity.window_alias())
+    {
         return Err(internal_error(
             "CTAS target command uses a different Root/window",
         ));
@@ -388,7 +389,7 @@ struct Action {
     kernel: DmlExecutionKernel,
     compiler: CoordinatorQueryCompiler,
     interpreter: Arc<RequiredConstantInterpreter>,
-    root: WorkScope,
+    root: StatementContext,
     read: Option<TableExistsSource>,
     io: Option<Arc<MetadataIoAdmission>>,
     io_profile_refusal: Option<CtasFailure>,

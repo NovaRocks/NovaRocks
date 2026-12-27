@@ -42,6 +42,11 @@ use tokio::{
     time::{Instant as Clock, MissedTickBehavior},
 };
 
+#[cfg(novarocks_dev_controls)]
+mod probes;
+#[cfg(novarocks_dev_controls)]
+use probes::Probes;
+
 const PERIOD: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -100,6 +105,7 @@ impl Manager {
         limits: ClusterMemoryLimits,
         policy: LowMemoryKillerPolicy,
         telemetry: Telemetry,
+        #[cfg(novarocks_dev_controls)] probes: Option<novarocks_dev_controls::memory::ProbeControl>,
     ) -> Self {
         let (stop, mut stopped) = watch::channel(false);
         let (publish, published) = watch::channel(Arc::default());
@@ -112,6 +118,11 @@ impl Manager {
         let worker = runtime.clone().spawn(async move {
             let mut sampler = Sampler::default();
             let mut arbitration = Arbitration::new(registry, limits, policy, telemetry);
+            #[cfg(novarocks_dev_controls)]
+            let mut probes = probes.map(|control| {
+                arbitration.telemetry.observe_probes();
+                Probes::new(control)
+            });
             let mut timer = tokio::time::interval(PERIOD);
             timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
             loop {
@@ -119,17 +130,13 @@ impl Manager {
                     biased;
                     _ = stopped.changed() => break,
                     _ = timer.tick() => {
-                        let members = topology.memory_members();
-                        sampler.reconcile(&members);
-                        sampler.collect_ready();
-                        let now = Clock::now().into_std();
-                        let completed = sampler.publish(now, &publish);
-                        arbitration.run(&topology, &members, &sampler.view, &completed, now, &stopped);
-                        // Release expired calls before replacing their slots. A peer completing
-                        // after the fold contributes to the next round.
-                        sampler.collect_ready();
-                        if *stopped.borrow() { break; }
-                        sampler.dispatch(&runtime, &stopped);
+                        if !sampler.round(
+                            &topology, &publish, &mut arbitration, &runtime, &stopped,
+                            #[cfg(novarocks_dev_controls)]
+                            &mut probes,
+                        ) {
+                            break;
+                        }
                     }
                     change = changes.changed() => {
                         if change.is_err() { break; }
@@ -205,6 +212,58 @@ struct Sampler {
     dirty: bool,
 }
 impl Sampler {
+    fn round(
+        &mut self,
+        topology: &CoordinatorNodeManager,
+        publish: &watch::Sender<Arc<ClusterMemoryView>>,
+        arbitration: &mut Arbitration,
+        runtime: &CoordinatorDataRuntime,
+        stopped: &watch::Receiver<bool>,
+        #[cfg(novarocks_dev_controls)] probes: &mut Option<Probes>,
+    ) -> bool {
+        let members = topology.memory_members();
+        self.reconcile(&members);
+        self.collect_ready();
+        let now = Clock::now().into_std();
+        let completed = self.publish(now, publish);
+        arbitration.run(topology, &members, &self.view, &completed, now, stopped);
+        // The second collection releases expired slots. Its results belong to
+        // the next publication, even when this tick cannot start more calls.
+        self.collect_ready();
+        if *stopped.borrow() {
+            return false;
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(control) = probes {
+            let result = control.advance(self, arbitration, &completed, runtime, stopped, || {
+                topology.memory_members() == members
+            });
+            if let Err(error) = &result {
+                control.fail(error);
+                tracing::warn!(%error, "Ending memory probe control and resuming normal reads");
+            }
+            if !matches!(result, Ok(true)) {
+                *probes = None;
+                arbitration.telemetry.end_probes();
+            }
+            // On loss of control the next natural tick dispatches normally.
+            // Never repeat a batch already dispatched on this tick.
+            return !*stopped.borrow();
+        }
+        self.dispatch(
+            runtime,
+            stopped,
+            #[cfg(novarocks_dev_controls)]
+            None,
+        );
+        true
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn drained(&self) -> bool {
+        self.pending.is_empty() && self.calls.is_empty() && self.completed.is_empty() && !self.dirty
+    }
+
     fn reconcile(&mut self, members: &BTreeMap<WorkerProcessId, MemoryMember>) {
         self.pending.retain(|id, call| {
             let current = members
@@ -290,7 +349,12 @@ impl Sampler {
         std::mem::take(&mut self.completed)
     }
 
-    fn dispatch(&mut self, runtime: &CoordinatorDataRuntime, stopped: &watch::Receiver<bool>) {
+    fn dispatch(
+        &mut self,
+        runtime: &CoordinatorDataRuntime,
+        stopped: &watch::Receiver<bool>,
+        #[cfg(novarocks_dev_controls)] mut probes: Option<&mut Probes>,
+    ) {
         for (&id, node) in &self.view.nodes {
             if *stopped.borrow() {
                 break;
@@ -302,7 +366,15 @@ impl Sampler {
             let membership = node.member.membership;
             let runtime = runtime.clone();
             let deadline = Clock::now().into_std() + TIMEOUT;
+            #[cfg(novarocks_dev_controls)]
+            let start = probes
+                .as_deref_mut()
+                .map(|probes| probes.enqueue(id, membership));
             let (call, abort) = abortable(async move {
+                #[cfg(novarocks_dev_controls)]
+                if let Some(start) = start {
+                    let _ = start.set(Clock::now().into_std());
+                }
                 let result = get_memory_info(&runtime, &endpoint, id, deadline).await;
                 Completion {
                     id,

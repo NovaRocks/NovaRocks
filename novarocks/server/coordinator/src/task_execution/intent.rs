@@ -168,7 +168,7 @@ enum OperationAcknowledgementResult {
 )]
 enum LocalAcknowledgementFailure {
     Protocol(novarocks_query::execution_error::ExecutionFailureInput),
-    Governance(novarocks_workload_control::WorkError),
+    Governance(novarocks_query::statement_error::StatementError),
 }
 static NO_ACK_PAYLOAD: AckPayload = AckPayload::None;
 impl PartialEq for OperationAcknowledgement {
@@ -180,7 +180,7 @@ impl PartialEq for OperationAcknowledgement {
 }
 impl OperationAcknowledgement {
     /// Borrow the original local dispatch refusal from its receipt owner.
-    pub fn governance_failure(&self) -> Option<&novarocks_workload_control::WorkError> {
+    pub fn governance_failure(&self) -> Option<&novarocks_query::statement_error::StatementError> {
         match self.original_result() {
             OperationAcknowledgementResult::NonWorker {
                 local_failure: Some(LocalAcknowledgementFailure::Governance(error)),
@@ -222,7 +222,7 @@ impl OperationAcknowledgement {
     pub(crate) fn local_governance_refusal(
         operation_id: TaskOperationId,
         kind: OperationKind,
-        error: novarocks_workload_control::WorkError,
+        error: novarocks_query::statement_error::StatementError,
     ) -> Self {
         Self::local_rejection(
             operation_id,

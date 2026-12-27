@@ -635,7 +635,8 @@ pub(super) fn project_aggregate_state_table_layout(
         )?);
     }
     for (ordinal, group) in select.group_by.iter().enumerate() {
-        let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-expression", 1);
+        let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-expression", 2);
+        let mut slots = BTreeMap::new();
         identity.sequence(branches.len());
         let mut nullable = false;
         for branch in &branches {
@@ -650,11 +651,11 @@ pub(super) fn project_aggregate_state_table_layout(
             }
             nullable |= branch_group.value_type.nullable();
             if let Some(fan_in) = &fan_in
-                && fan_in.write_group_identity(branch_group, &binding, &mut identity)?
+                && fan_in.write_group_identity(branch_group, &binding, &mut identity, &mut slots)?
             {
                 continue;
             }
-            write_group_expression_identity(branch_group, &binding, &mut identity)?;
+            write_group_expression_identity(branch_group, &binding, &mut identity, &mut slots)?;
         }
         group_keys.push(SqlMvAggregateStateGroupKey {
             column: state_columns.len(),
@@ -849,6 +850,7 @@ impl<'a> AggregateFanIn<'a> {
         group: &TypedExpr,
         binding: &ProjectionBuilder,
         identity: &mut CanonicalFactWriter,
+        slots: &mut BTreeMap<FieldUse, u64>,
     ) -> Result<bool, AnalyzeError> {
         let group = unwrap_nested(group);
         let ExprKind::ColumnRef { column_id, .. } = &group.kind else {
@@ -895,20 +897,23 @@ impl<'a> AggregateFanIn<'a> {
                 .first()
                 .ok_or_else(inexact)?;
             identity.value_type(output.value_type.value_type());
-            write_group_source_identity(field, identity);
+            write_group_source_identity(field.clone(), identity, slots);
         }
         Ok(true)
     }
 }
 
-fn write_group_source_identity(field: &FieldUse, identity: &mut CanonicalFactWriter) {
+/// Number paths in first-use order within one grouping key across all inputs.
+/// The binding records which field each use reads. The layout only needs to
+/// distinguish repeated uses of one field from uses of distinct fields.
+fn write_group_source_identity(
+    field: FieldUse,
+    identity: &mut CanonicalFactWriter,
+    slots: &mut BTreeMap<FieldUse, u64>,
+) {
+    let next = slots.len() as u64;
     identity.u32(1);
-    identity.u32(field.occurrence_id.get());
-    identity.sequence(field.path.fields.len());
-    for coordinate in &field.path.fields {
-        identity.u32(coordinate.ordinal);
-        identity.text(&coordinate.name);
-    }
+    identity.u64(*slots.entry(field).or_insert(next));
 }
 
 #[recursive::recursive]
@@ -916,19 +921,29 @@ fn write_group_expression_identity(
     expression: &TypedExpr,
     binding: &ProjectionBuilder,
     identity: &mut CanonicalFactWriter,
+    slots: &mut BTreeMap<FieldUse, u64>,
 ) -> Result<(), AnalyzeError> {
     let expression = unwrap_nested(expression);
     identity.value_type(expression.value_type.value_type());
+    // Resolve a direct ROW field before visiting its implementation arguments.
+    // Only the leaf's value type belongs to this key, including its nullability.
+    if let Some(lineage) = path_lineage(expression, binding)?
+        && lineage.passthrough
+        && lineage.fields.len() == 1
+    {
+        let field = lineage
+            .fields
+            .into_iter()
+            .next()
+            .expect("checked one lineage path");
+        write_group_source_identity(field, identity, slots);
+        return Ok(());
+    }
     match &expression.kind {
-        ExprKind::ColumnRef { column_id, .. } => {
-            let lineage = column_lineage(*column_id, binding)?;
-            if !lineage.passthrough || lineage.fields.len() != 1 {
-                return Err(unsupported_private_state(
-                    "aggregate grouping column has no exact source lineage",
-                ));
-            }
-            let field = lineage.fields.first().expect("checked one lineage path");
-            write_group_source_identity(field, identity);
+        ExprKind::ColumnRef { .. } => {
+            return Err(unsupported_private_state(
+                "aggregate grouping column has no exact source lineage",
+            ));
         }
         ExprKind::FunctionCall {
             binding: function,
@@ -942,7 +957,7 @@ fn write_group_expression_identity(
             identity.boolean(*distinct);
             identity.sequence(args.len());
             for arg in args {
-                write_group_expression_identity(arg, binding, identity)?;
+                write_group_expression_identity(arg, binding, identity, slots)?;
             }
         }
         ExprKind::Cast {
@@ -960,7 +975,7 @@ fn write_group_expression_identity(
                 Some(novarocks_scalar_types::TrinoCastMode::StoreAssignment) => 4,
             });
             identity.boolean(*decimal_overflow_policy == DecimalOverflowPolicy::ReportError);
-            write_group_expression_identity(expr, binding, identity)?;
+            write_group_expression_identity(expr, binding, identity, slots)?;
         }
         ExprKind::Literal(value) => {
             identity.u32(4);
@@ -969,13 +984,13 @@ fn write_group_expression_identity(
         ExprKind::BooleanConnective { left, right, op } => {
             identity.u32(5);
             identity.text(op.sql());
-            write_group_expression_identity(left, binding, identity)?;
-            write_group_expression_identity(right, binding, identity)?;
+            write_group_expression_identity(left, binding, identity, slots)?;
+            write_group_expression_identity(right, binding, identity, slots)?;
         }
         ExprKind::IsNull { expr, negated } => {
             identity.u32(6);
             identity.boolean(*negated);
-            write_group_expression_identity(expr, binding, identity)?;
+            write_group_expression_identity(expr, binding, identity, slots)?;
         }
         ExprKind::Case {
             operand,
@@ -987,16 +1002,16 @@ fn write_group_expression_identity(
             identity.boolean(*ieee_float_equality);
             identity.boolean(operand.is_some());
             if let Some(operand) = operand {
-                write_group_expression_identity(operand, binding, identity)?;
+                write_group_expression_identity(operand, binding, identity, slots)?;
             }
             identity.sequence(when_then.len());
             for (when, then) in when_then {
-                write_group_expression_identity(when, binding, identity)?;
-                write_group_expression_identity(then, binding, identity)?;
+                write_group_expression_identity(when, binding, identity, slots)?;
+                write_group_expression_identity(then, binding, identity, slots)?;
             }
             identity.boolean(else_expr.is_some());
             if let Some(else_expr) = else_expr {
-                write_group_expression_identity(else_expr, binding, identity)?;
+                write_group_expression_identity(else_expr, binding, identity, slots)?;
             }
         }
         _ => {

@@ -96,9 +96,12 @@ impl InternalDomainFailure {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Cold per-consumer state already has one Collecting box created after the original Internal capacity check; boxing a variant would add another allocation."
+#[cfg_attr(
+    test,
+    expect(
+        clippy::large_enum_variant,
+        reason = "The collecting slot boxes the complete decoder after capacity admission. Test instrumentation does not warrant a second allocation."
+    )
 )]
 pub(crate) enum InternalDomainState {
     Statistics(StatisticsRootResultDecoder),
@@ -343,8 +346,8 @@ mod tests {
         binding.wait_result_activities_exited();
         assert!(finished.value().statistics_finished());
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         let artifacts = finished.hand_off(|slot, _| slot.into_statistics()).unwrap();
         assert!(artifacts.is_empty());
@@ -418,8 +421,8 @@ mod tests {
         assert!(claim(&mut job).await.is_err());
         binding.wait_result_activities_exited();
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))

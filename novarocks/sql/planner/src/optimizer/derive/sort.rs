@@ -23,7 +23,7 @@ use crate::optimizer::property::{DistributionSpec, OrderingSpec, PhysicalPropert
 use crate::optimizer::scalar::ScalarArena;
 
 use super::{
-    DeriveOutput, DeriveRequired, ordering_from_scalar_sort_keys, scalar_exprs_to_column_ids,
+    DeriveOutput, DeriveRequired, ordering_from_scalar_sort_keys, window::partition_distribution,
 };
 
 impl DeriveOutput for SortOp {
@@ -53,17 +53,10 @@ impl DeriveRequired for SortOp {
         _parent: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
-        if let Some(partition_cols) =
-            scalar_exprs_to_column_ids(scalars, &self.analytic_partition_exprs)
-            && !partition_cols.is_empty()
-        {
-            vec![PhysicalPropertySet {
-                distribution: DistributionSpec::shuffle_agg(partition_cols),
-                ordering: OrderingSpec::Any,
-            }]
-        } else {
-            vec![PhysicalPropertySet::gather()]
-        }
+        vec![PhysicalPropertySet {
+            distribution: partition_distribution(scalars, &self.analytic_partition_exprs),
+            ordering: OrderingSpec::Any,
+        }]
     }
 }
 

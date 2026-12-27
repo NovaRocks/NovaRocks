@@ -2,6 +2,7 @@
 
 use std::{fmt, sync::Arc};
 
+use novarocks_resource_group_types::QueryType;
 use novarocks_sql::compiler::{PreparedParameterError, SqlPreparedParameters};
 use novarocks_sql_parser::{Span, ast};
 use novarocks_user_error::{
@@ -9,7 +10,7 @@ use novarocks_user_error::{
 };
 
 use super::{
-    TrinoSessionAction, TrinoStatementAction, select_trino_statement_owner,
+    TrinoSessionAction, TrinoStatementAction, query_type::query_type, select_trino_statement_owner,
     unsupported_statement_detail,
 };
 use crate::{
@@ -118,6 +119,8 @@ impl TrinoStatementSource {
 #[derive(Debug)]
 pub struct AdmittedTrinoStatement {
     pub source: TrinoStatementSource,
+    /// Resource group category of the effective statement, before owner dispatch.
+    pub query_type: Option<QueryType>,
     pub parameters: Option<Arc<SqlPreparedParameters>>,
     pub action: TrinoStatementAction,
 }
@@ -157,22 +160,20 @@ pub fn admit_trino_statement_request_in_namespace(
 ) -> Result<AdmittedTrinoStatement, QueryServiceError> {
     use ast::{TrinoDescribeOutputInput as DescribeTarget, TrinoStatement as Statement};
 
-    match statement {
-        Statement::Prepare(node) => admit_prepare(request, node),
+    let query_type = query_type(&statement);
+    let action = match statement {
+        Statement::Prepare(node) => TrinoStatementAction::Session(admit_prepare(&request, node)?),
         Statement::Deallocate(node) => {
             let name = node.name.value;
             find_prepared(snapshot, &name)?;
-            Ok(admitted_session(
-                request,
-                TrinoSessionAction::DeallocatePrepare { name },
-            ))
+            TrinoStatementAction::Session(TrinoSessionAction::DeallocatePrepare { name })
         }
         Statement::Execute(node) => {
             let source = TrinoStatementSource::named(
                 request,
                 find_prepared(snapshot, &node.name.value)?.clone(),
             );
-            admit_execute(source, node.parameters, current_catalog, current_schema)
+            return admit_execute(source, node.parameters, current_catalog, current_schema);
         }
         Statement::ExecuteImmediate(node) => {
             let source = TrinoStatementSource::immediate(
@@ -180,7 +181,7 @@ pub fn admit_trino_statement_request_in_namespace(
                 node.statement_text.into(),
                 node.statement_text_span,
             );
-            admit_execute(source, node.parameters, current_catalog, current_schema)
+            return admit_execute(source, node.parameters, current_catalog, current_schema);
         }
         Statement::DescribeInput(node) => {
             let source = TrinoStatementSource::named(
@@ -188,13 +189,14 @@ pub fn admit_trino_statement_request_in_namespace(
                 find_prepared(snapshot, &node.name.value)?.clone(),
             );
             let target = source.parse_effective()?;
-            admit_description(
+            return admit_description(
                 source,
+                query_type,
                 TrinoDescriptionKind::Input,
                 target,
                 current_catalog,
                 current_schema,
-            )
+            );
         }
         Statement::DescribeOutput(node) => {
             let (source, target) = match node.input {
@@ -211,32 +213,25 @@ pub fn admit_trino_statement_request_in_namespace(
                     Statement::Query(query.into_inner()),
                 ),
             };
-            admit_description(
+            return admit_description(
                 source,
+                query_type,
                 TrinoDescriptionKind::Output,
                 target,
                 current_catalog,
                 current_schema,
-            )
+            );
         }
         statement => {
-            let action =
-                admit_ordinary_statement(&request, statement, current_catalog, current_schema)?;
-            Ok(AdmittedTrinoStatement {
-                source: TrinoStatementSource::request(request),
-                parameters: None,
-                action,
-            })
+            admit_ordinary_statement(&request, statement, current_catalog, current_schema)?
         }
-    }
-}
-
-fn admitted_session(request: Arc<str>, action: TrinoSessionAction) -> AdmittedTrinoStatement {
-    AdmittedTrinoStatement {
+    };
+    Ok(AdmittedTrinoStatement {
         source: TrinoStatementSource::request(request),
+        query_type,
         parameters: None,
-        action: TrinoStatementAction::Session(action),
-    }
+        action,
+    })
 }
 
 fn find_prepared<'a>(
@@ -253,9 +248,9 @@ fn find_prepared<'a>(
 }
 
 fn admit_prepare(
-    request: Arc<str>,
+    request: &str,
     node: ast::TrinoPrepare,
-) -> Result<AdmittedTrinoStatement, QueryServiceError> {
+) -> Result<TrinoSessionAction, QueryServiceError> {
     use ast::TrinoStatement as Statement;
     let statement = node.statement.as_ref();
     let span = statement.span();
@@ -267,7 +262,7 @@ fn admit_prepare(
     };
     if let Some(nested) = nested {
         return Err(unsupported_statement_detail(
-            &request,
+            request,
             span,
             format!("Invalid statement type for prepared statement: {nested}"),
         ));
@@ -282,13 +277,10 @@ fn admit_prepare(
             )
         })?;
     let sql = Arc::<str>::from(sql);
-    Ok(admitted_session(
-        request,
-        TrinoSessionAction::Prepare {
-            name: node.name.value,
-            sql,
-        },
-    ))
+    Ok(TrinoSessionAction::Prepare {
+        name: node.name.value,
+        sql,
+    })
 }
 
 fn admit_execute(
@@ -306,11 +298,13 @@ fn admit_execute(
         source.request_sql().clone(),
     )
     .map_err(|error| binding_error(&source, target.span(), error))?;
+    let query_type = query_type(&target);
     let action =
         select_trino_statement_owner(source.sql(), target, current_catalog, current_schema)
             .map_err(|error| error.with_trino_statement_source(source.clone()))?;
     Ok(AdmittedTrinoStatement {
         source,
+        query_type,
         parameters: Some(Arc::new(parameters)),
         action,
     })
@@ -318,6 +312,7 @@ fn admit_execute(
 
 fn admit_description(
     source: TrinoStatementSource,
+    query_type: Option<QueryType>,
     kind: TrinoDescriptionKind,
     target: ast::TrinoStatement,
     current_catalog: Option<&str>,
@@ -331,6 +326,7 @@ fn admit_description(
             .map_err(|error| error.with_trino_statement_source(source.clone()))?;
     Ok(AdmittedTrinoStatement {
         source,
+        query_type,
         parameters: Some(parameters),
         action: TrinoStatementAction::Describe(TrinoDescriptionAction {
             kind,

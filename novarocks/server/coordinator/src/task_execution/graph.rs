@@ -262,6 +262,9 @@ impl EdgeNode {
     }
 }
 
+pub(crate) type CreationPrices =
+    BTreeMap<TaskId, (novarocks_attempt::start::OperationSize, PricedTaskCreation)>;
+
 /// The complete stage and task graph of one query execution attempt.
 #[derive(Debug)]
 pub struct TaskGraph {
@@ -399,12 +402,33 @@ impl TaskGraph {
         (self, seeds)
     }
 
-    /// Move the exact manifest-derived creation seeds to the host payload
-    /// store. Core receives only the topology and allocation-free quotes.
+    /// Traverse the shared exchange topology once per original seed on the
+    /// dispatcher. The activation owner assigns payload ids only at installation.
+    pub(crate) fn price_creations(
+        &mut self,
+        wait: novarocks_execution_types::MaxWait,
+    ) -> Result<CreationPrices, TaskExecutionError> {
+        std::mem::take(&mut self.seeds)
+            .into_iter()
+            .map(|(id, seed)| Ok((id, PricedTaskCreation::price(seed, wait)?)))
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn into_attempt_graph(
         mut self,
         next_payload: &mut NonZeroU64,
         wait: novarocks_execution_types::MaxWait,
+    ) -> Result<(FrozenTaskGraph, BTreeMap<PayloadRef, PricedTaskCreation>), TaskExecutionError>
+    {
+        let prices = self.price_creations(wait)?;
+        self.bind_payloads(next_payload, prices)
+    }
+
+    pub(super) fn bind_payloads(
+        self,
+        next_payload: &mut NonZeroU64,
+        mut prices: CreationPrices,
     ) -> Result<(FrozenTaskGraph, BTreeMap<PayloadRef, PricedTaskCreation>), TaskExecutionError>
     {
         let root = self.root_identity();
@@ -413,15 +437,14 @@ impl TaskGraph {
         let mut tasks = BTreeMap::new();
         let mut stages = BTreeMap::<StageId, Vec<TaskIdentity>>::new();
         for (id, node) in self.tasks {
-            let seed = self
-                .seeds
+            let (size, original) = prices
                 .remove(&id)
-                .expect("original manifest creation seed");
+                .expect("original manifest creation price");
             let resource = PayloadRef(next);
             next = next.checked_add(1).ok_or_else(|| {
                 TaskExecutionError::Schedule("attempt payload identity space exhausted".into())
             })?;
-            let (creation, original) = PricedTaskCreation::quote(seed, resource, wait)?;
+            let creation = novarocks_attempt::start::FrozenCreation { resource, size };
             creations.insert(resource, original);
             stages
                 .entry(node.stage_id())

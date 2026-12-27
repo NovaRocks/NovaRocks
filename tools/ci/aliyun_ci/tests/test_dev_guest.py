@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from aliyun_ci.instance import dev_privileged, dev_round, dev_workload as workload
+from aliyun_ci.instance import dev_build, dev_privileged, dev_round, dev_workload as workload
 
 
 class GuestTest(unittest.TestCase):
@@ -39,6 +39,51 @@ class GuestTest(unittest.TestCase):
                         round_dir=str(self.root))
         self.end = dev_round.packet(self.req, 'end', exit_code=0, sql='passed', cleanup='passed',
                                     writers_exited=True)
+
+    def test_first_build_is_distinct_from_native_filter_and_test_failure(self):
+        req = dict(self.req, user='ubuntu', home=str(self.root), tree='b'*40, test='rust',
+                   volume_uuid='original', checkout=str(self.root.parent.parent / 'checkout'),
+                   preparation_root=str(self.root), rust_filter='test(one)')
+        volume = self.root / 'volume.json'
+        volume.write_text(json.dumps(dict(uuid='original', format_state='formatted', disk_id='d-volume')))
+        job = workload.Workload(req, self.root, lambda *args, **kw: None)
+        env = dev_build.environment(dev_build.layout(self.root), 6, '1.100.1')
+        calls = []
+        def run(args, **kwargs):
+            calls.append((args, kwargs.get('build_env', job.env).copy()))
+            return SimpleNamespace(returncode=7 if 'exec-argv' in args else 0)
+        job.env.update(CARGO_BUILD_JOBS='6', TEST_FIXTURE_SECRET='private-test-marker')
+        job.command = run
+        job.prepare_fixture = job.prepare_source = lambda: None
+        job.binary = lambda name, receipt: self.root / name
+        with (patch.object(dev_build, 'DISK', volume),
+              patch.object(dev_build, 'prepare', return_value=env),
+              patch.object(dev_build, 'source_identity', return_value={'sha': req['sha'], 'tree': req['tree']}),
+              patch.object(dev_build, 'layout', return_value={}),
+              patch.object(dev_build, 'verify_receipt') as capture):
+            self.assertEqual(job.execute(), 7)
+        first, select, execute = calls
+        self.assertNotIn('TEST_FIXTURE_SECRET', first[1])
+        self.assertIn('prepare', first[0])
+        self.assertEqual(first[0][-1], capture.call_args.args[0])
+        self.assertEqual(first[0][-1], select[0][select[0].index('--prepared') + 1])
+        self.assertEqual(select[0][-2:], ['-E', 'test(one)'])
+        self.assertEqual(execute[1]['TEST_FIXTURE_SECRET'], 'private-test-marker')
+        self.assertEqual(execute[1]['NOVAROCKS_BIN'], str(self.root / 'novarocks'))
+        self.assertEqual(capture.call_args.args[2], {'sha': req['sha'], 'tree': req['tree']})
+
+    def test_retained_checkout_rejects_redirects_and_unknown_layouts(self):
+        run = self.root / 'task' / '1' / 'rounds' / '1'
+        run.mkdir(parents=True)
+        path = self.root / 'build' / 'checkout'
+        request = dict(checkout_layout='fixed', checkout=str(path))
+        self.assertEqual(path, dev_privileged.verify_checkout(request, run))
+        for bad in (dict(checkout=str(self.root / 'checkout')), dict(checkout_layout='unknown')):
+            with self.assertRaises(ValueError):
+                dev_privileged.verify_checkout({**request, **bad}, run)
+        (self.root / 'build').symlink_to(run)
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            dev_privileged.verify_checkout(request, run)
 
     def test_worker_launch_grants_native_roles_the_local_rust_service_fd_limit(self):
         request = dict(self.req, deadline=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())
@@ -53,7 +98,7 @@ class GuestTest(unittest.TestCase):
         run.mkdir(parents=True)
         store = dict(kind='aliyun-oss', region='cn-beijing', bucket='test-bucket',
                      role_name='test-role', root_prefix='tasks/test/1/')
-        request = dict(self.req, object_store=store, preparation_root=str(self.root),
+        request = dict(self.req, object_store=store, preparation_root=str(self.root), checkout=str(self.root / 'checkout'),
                        preparation_sha=self.req['sha'], image_mode='cold', qualify=False)
         job = workload.Workload(request, run, lambda *args, **kwargs: None)
         publication = job.checkout / 'docker/iceberg-rest/runtime/local'

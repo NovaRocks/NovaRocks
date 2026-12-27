@@ -10,7 +10,7 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:SORT BY [l.k ASC NULLS FIRST]
+0:SORT BY [l.k ASC NULLS LAST]
     Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   1:PROJECT [l.k, sum(r.v)]
       Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}

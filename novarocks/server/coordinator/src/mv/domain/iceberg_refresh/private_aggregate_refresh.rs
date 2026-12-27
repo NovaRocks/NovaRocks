@@ -217,6 +217,8 @@ pub(crate) struct AggregateScopedRepairEstimate {
 }
 
 pub(crate) struct PrivateAggregateRefreshRequest {
+    pub(crate) candidate: Box<RefreshBindingCandidate>,
+    pub(crate) unchanged: bool,
     pub(crate) target: MvTarget,
     pub(crate) target_binding: MvTargetBinding,
     pub(crate) target_schema_observation: MvSchemaValidationObservation,
@@ -239,23 +241,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
 ) -> Result<PlannedRequestedRefresh, RefreshError> {
     use crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error;
 
-    let candidate = prepare_refresh_binding_candidate(
-        io,
-        source,
-        &input.mv_definition,
-        &input.target_binding,
-        &input.target_schema_observation,
-        context,
-    )
-    .await;
-    let unchanged = super::current_binding(&input.observed_current, &candidate)?
-        == novarocks_mv::persistence::rebuild_classification::CurrentBinding::Unchanged;
-    let candidate = candidate?;
-    let RefreshBindingObservation::Complete(mut candidate) = candidate else {
-        return Err(RefreshError::user(
-            "Aggregate MV definition no longer binds to its exact result storage",
-        ));
-    };
+    let mut candidate = input.candidate;
+    let unchanged = input.unchanged;
     let binding = &candidate.observed.document;
     let sources = io.captured_sources();
     let mut bases = Vec::new();
@@ -300,7 +287,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             full_overwrite: false,
             can_incrementally_refresh: false,
             nonaggregate_definition: Some(input.mv_definition),
-            rebuild: None,
+            nonaggregate_candidate: None,
             aggregate_state: None,
         });
     }
@@ -465,11 +452,9 @@ pub(crate) async fn plan_private_aggregate_refresh(
             first_view_publication,
             current_version,
             published_version,
+            unchanged,
         )
         .map_err(document_error)?;
-    let requires_view_replacement = replace_state_layout
-        || (!first_view_publication
-            && !super::refresh_row_visibility_proven(&input.observed_current, &candidate.observed));
     let binding = &candidate.observed.document;
     let layout = candidate
         .aggregate_sql_layout
@@ -556,7 +541,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let source_baseline =
         with_source_baseline(input.result_baseline.clone(), binding, predecessor)?;
     let mut incremental_source_bytes = None;
-    let mut write = if input.force_source || requires_view_replacement || baseline.from.is_none() {
+    let mut write = if input.force_source || replace_state_layout || baseline.from.is_none() {
         AggregateStateWrite::Complete
     } else if same_source_endpoints {
         AggregateStateWrite::None
@@ -854,7 +839,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         full_overwrite: effects == AggregateResultPublication::Replace,
         can_incrementally_refresh: write == AggregateStateWrite::Incremental,
         nonaggregate_definition: None,
-        rebuild: None,
+        nonaggregate_candidate: None,
         aggregate_state: Some(PlannedPrivateAggregateRefresh {
             result: input.mv_definition,
             result_target: input.target_binding,

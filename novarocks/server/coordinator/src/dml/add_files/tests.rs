@@ -113,31 +113,18 @@ fn command() -> AddFilesCommand {
 }
 
 fn original_root() -> (
-    novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::RootWork,
+    novarocks_query::cancellation::deadlines::StatementService,
+    novarocks_query::test_support::AdmittedQuery,
     ResultWindowAlias,
 ) {
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1024,
-            per_scope_bytes: (1 << 20) - 1024,
-        },
-    )
-    .unwrap();
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    control.mark_ready().unwrap();
-    let (root, window) = control
-        .root_admission()
-        .try_begin_root_with_result(
-            WorkRequest::new(WorkClass::Management),
-            ResultWindowClass::Local,
-        )
-        .unwrap();
+    control.admission.open();
+    let (root, window) = control.test_window(ResultWindowClass::Local);
     (control, root, window.retain_alias())
 }
 

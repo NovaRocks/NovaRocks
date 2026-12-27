@@ -18,12 +18,12 @@
 //! One move-only settlement follows the original application owner.
 use novarocks_query::{
     cancellation::{QueryCancellationReason, QueryCancellationView},
-    protocol_delivery::{GovernedProtocolOwner, StreamingStatementResult},
+    protocol_delivery::{GovernedProtocolOwner, StreamSettlement},
     session::SessionProtocolTerminal,
     session_control::{GovernedStatementFinishOutcome, GovernedStatementVisibilitySealOutcome},
 };
 pub(crate) enum SettlementOwner {
-    Streaming(Box<StreamingStatementResult>),
+    Streaming(Box<StreamSettlement>),
     Governed(Box<GovernedProtocolOwner>),
     Ungoverned,
 }
@@ -41,7 +41,7 @@ pub(crate) struct Settlement {
     pub(crate) session: Option<std::sync::Arc<dyn novarocks_query::session::QuerySession>>,
 }
 impl SettlementOwner {
-    pub(crate) fn replay_usage(&self) -> Option<novarocks_workload_control::ResultReplayUsage> {
+    pub(crate) fn replay_usage(&self) -> Option<novarocks_query_results::ResultReplayUsage> {
         let window = match self {
             Self::Streaming(owner) => owner.result_window_alias().ok(),
             Self::Governed(owner) => owner.result_window_alias().ok(),

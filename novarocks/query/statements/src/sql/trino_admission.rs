@@ -21,6 +21,7 @@ use super::{
 };
 
 mod prepared;
+mod query_type;
 pub use prepared::{
     AdmittedTrinoStatement, TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource,
     admit_trino_statement_request, admit_trino_statement_request_in_namespace,
@@ -312,6 +313,7 @@ pub enum TrinoStatementPreparation {
     CommentTable(ast::TrinoComment),
     CommentColumn(ast::TrinoComment),
     TableExecute(ast::TrinoTableExecute),
+    MaterializedViewExecute(ast::TrinoMaterializedViewExecute),
     Analyze(ast::TrinoAnalyze),
     CreateBranch(ast::TrinoCreateBranch),
     DropBranch(ast::TrinoDropBranch),
@@ -660,8 +662,8 @@ fn select_trino_statement_owner(
             }
             Prepare(Preparation::RenameMaterializedView(node))
         }
-        Statement::MaterializedViewExecute(_) => {
-            return unsupported("ALTER MATERIALIZED VIEW EXECUTE");
+        Statement::MaterializedViewExecute(node) => {
+            Prepare(Preparation::MaterializedViewExecute(node))
         }
         Statement::ShowCreate(node) => match node.kind {
             ast::ShowCreateKind::Table => catalog(CatalogSqlCommand::ShowCreateTable {
@@ -1278,11 +1280,10 @@ mod tests {
             let error = admit(&sql).unwrap_err();
             assert_eq!(error.user_error().unwrap().code(), ErrorCodeId::new(code));
         }
-        let error = admit("ALTER MATERIALIZED VIEW mv EXECUTE optimize").unwrap_err();
-        assert_eq!(
-            error.user_error().unwrap().code(),
-            ErrorCodeId::new("sql.admit.unsupported_statement")
-        );
+        assert!(matches!(
+            admit("ALTER MATERIALIZED VIEW mv EXECUTE optimize").unwrap(),
+            TrinoStatementAction::Prepare(TrinoStatementPreparation::MaterializedViewExecute(_))
+        ));
         assert!(matches!(
             admit("ALTER MATERIALIZED VIEW mv SET PROPERTIES primary_key = ARRAY['v']").unwrap(),
             TrinoStatementAction::Prepare(

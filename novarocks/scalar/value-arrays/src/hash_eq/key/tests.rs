@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use arrow_array::{DictionaryArray, StringArray, StringViewArray, types::Int32Type};
+use arrow_array::{DictionaryArray, ListArray, StringArray, StringViewArray, types::Int32Type};
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{Field, Fields};
 use novarocks_scalar_types::{

@@ -315,18 +315,8 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
             .copied()
             .ok_or(FragmentCompileError::Invalid(missing))
     };
-    let mut partition_exprs = Vec::new();
-    reserve_vec(&mut partition_exprs, spec.partition_by.len(), work)?;
-    for key in spec.partition_by.iter() {
-        partition_exprs.push(lowered(&key.expr, "missing lowered window partition key")?);
-        work.step()?;
-    }
-    let mut order_by_exprs = Vec::new();
-    reserve_vec(&mut order_by_exprs, spec.order_by.len(), work)?;
-    for key in spec.order_by.iter() {
-        order_by_exprs.push(lowered(&key.expr, "missing lowered window order key")?);
-        work.step()?;
-    }
+    let partition_exprs = crate::sort::lower_sort_keys(&spec.partition_by, expressions, work)?;
+    let order_by_exprs = crate::sort::lower_sort_keys(&spec.order_by, expressions, work)?;
 
     let values = package.fragment().values();
     let mut functions = Vec::new();

@@ -17,7 +17,7 @@
 
 //! Gate ordinary sends during role startup and shutdown. The actor owns the
 //! actual transport Join. A send remains visible here until its call exits.
-use novarocks_workload_control::WorkError;
+use novarocks_query::statement_error::StatementError;
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -83,15 +83,15 @@ impl Drop for ApplySendOwner {
     }
 }
 impl ApplySendPort {
-    pub(crate) fn enter(&self) -> Result<ActiveSend, WorkError> {
+    pub(crate) fn enter(&self) -> Result<ActiveSend, StatementError> {
         let mut state = self.0.state.lock().unwrap();
         let State::Running(n) = &mut *state else {
             // The Apply role has its own lifecycle. An unavailable send
             // port can be the first failure of a live query. Closed would
             // incorrectly report observation of an existing workload stop.
-            return Err(WorkError::NotReady);
+            return Err(StatementError::NotReady);
         };
-        *n = n.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
+        *n = n.checked_add(1).ok_or(StatementError::ArithmeticOverflow)?;
         Ok(ActiveSend(self.0.clone()))
     }
 }
@@ -116,12 +116,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn closing_denies_new_sends_and_waits_for_the_last_active_call() {
         let (mut owner, port) = ApplySendOwner::new();
-        assert!(matches!(port.enter(), Err(WorkError::NotReady)));
+        assert!(matches!(port.enter(), Err(StatementError::NotReady)));
         owner.open().unwrap();
         let first = port.enter().unwrap();
         let last = port.enter().unwrap();
         owner.close();
-        assert!(matches!(port.enter(), Err(WorkError::NotReady)));
+        assert!(matches!(port.enter(), Err(StatementError::NotReady)));
         drop(first);
         let deadline = Instant::now() + std::time::Duration::from_secs(1);
         assert!(owner.drain_until(deadline).await.is_err());
@@ -131,7 +131,7 @@ mod tests {
         assert!(owner.is_drained());
         use novarocks_execution_types::failure::FailureProjection;
         let error = port.enter().err().expect("no new sends after drain");
-        assert_eq!(error, WorkError::NotReady);
+        assert_eq!(error, StatementError::NotReady);
         assert_eq!(
             error.failure_fact().evidence(),
             novarocks_failure_types::FailureEvidence::Originating

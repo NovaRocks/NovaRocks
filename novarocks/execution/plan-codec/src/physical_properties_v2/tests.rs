@@ -933,3 +933,47 @@ fn distribution_numerical_source_capacity_and_overflow_keep_original_ordinary_ta
 mod owner;
 
 mod distribution;
+
+#[test]
+fn ordering_repeated_value_keeps_every_direction_and_null_position() {
+    let mut source = hash();
+    let mut expected = expected_hash();
+    source.ordering = [
+        (
+            physical::SortDirection::Ascending,
+            physical::NullOrdering::Last,
+        ),
+        (
+            physical::SortDirection::Ascending,
+            physical::NullOrdering::First,
+        ),
+        (
+            physical::SortDirection::Descending,
+            physical::NullOrdering::Last,
+        ),
+        (
+            physical::SortDirection::Descending,
+            physical::NullOrdering::First,
+        ),
+    ]
+    .map(|(direction, null_ordering)| physical::OrderingKey {
+        value: physical::ValueId::new(7),
+        direction,
+        null_ordering,
+    })
+    .into();
+    expected.ordering = [(1, 2), (1, 1), (2, 2), (2, 1)]
+        .into_iter()
+        .map(|(direction, null_ordering)| wire::OrderingKey {
+            value_id: Some(7),
+            direction,
+            null_ordering,
+        })
+        .collect();
+    let (encoded, _) =
+        encode_physical_properties(&source, SOURCE, limits(), &Control::default()).unwrap();
+    assert_eq!(encoded, expected);
+    let (decoded, _) =
+        decode_physical_properties(&expected, SOURCE, limits(), &Control::default()).unwrap();
+    assert_eq!(decoded, source);
+}

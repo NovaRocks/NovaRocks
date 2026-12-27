@@ -206,6 +206,7 @@ pub(crate) struct ScalarArena {
     effect_environment: Option<effects::EffectEnvironment>,
     intern: HashMap<u64, Vec<ScalarId>>,
     column_displays: HashMap<ColumnId, StoredColumnDisplay>,
+    pub(crate) constant_outputs: std::collections::HashSet<ColumnId>,
 }
 
 impl std::fmt::Debug for ScalarArena {
@@ -263,6 +264,7 @@ impl ScalarArena {
             effect_environment: None,
             intern: HashMap::new(),
             column_displays: HashMap::new(),
+            constant_outputs: Default::default(),
         }
     }
 

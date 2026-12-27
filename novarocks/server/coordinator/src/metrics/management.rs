@@ -124,7 +124,7 @@ impl CoordinatorManagementSnapshot {
     ) -> Self {
         let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
-            schema_version: 7,
+            schema_version: 8,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
             workload: serving.workload,
@@ -944,21 +944,6 @@ mod tests {
         sources: Vec<novarocks_connector_api::connector::CatalogActivitySource>,
     }
     impl novarocks_catalog::CatalogApplicationPort for ActivityCatalogPort {
-        fn create_catalog(
-            &self,
-            _: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            panic!("management may not mutate catalogs")
-        }
-        fn drop_catalog(
-            &self,
-            _: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            panic!("management may not mutate catalogs")
-        }
         fn admit_catalog(
             &self,
             _: &novarocks_connector_types::CatalogName,
@@ -1408,26 +1393,36 @@ mod tests {
             .await
             .expect("state body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("state json");
-        assert_eq!(json["schema_version"], 7);
+        assert_eq!(json["schema_version"], 8);
         let governance = &json["workload"]["governance"];
         assert!(governance.is_object());
-        for retired in [
-            "old_attempts",
-            "unknown_creates",
-            "control_ready",
-            "control_inflight",
-        ] {
-            assert!(governance.get(retired).is_none());
-        }
         for field in [
             "admitted_queries",
             "queued_queries",
-            "obligations",
-            "obligations_settled_with_evidence",
-            "obligations_tracking_ended_remote_unknown",
+            "peak_queued_queries",
+            "active_executions",
+            "pending_terminal_deliveries",
         ] {
-            assert_eq!(governance[field], 0, "{field}");
+            assert_eq!(governance[field].as_u64(), Some(0), "{field}");
         }
+        assert_eq!(
+            governance["remote_tracking"],
+            serde_json::json!({
+                "active": 0, "settled_with_evidence": 0, "ended_unknown": 0
+            })
+        );
+        assert_eq!(
+            governance["result_bytes"],
+            serde_json::json!([0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            governance["peak_result_bytes"],
+            serde_json::json!([0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            governance["result_window_positions"],
+            serde_json::json!([0, 0, 0, 0])
+        );
         assert_eq!(
             json["coordinator"],
             serde_json::json!({

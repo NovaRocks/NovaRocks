@@ -157,20 +157,10 @@ pub fn is_aggregate_topn_key_carrier(data_type: &DataType) -> bool {
 /// Installed single-key Aggregate TopN domain. A 16-byte carrier alone never
 /// establishes LARGEINT; the complete declared semantic identity is required.
 pub fn is_aggregate_topn_key_type(value_type: &novarocks_scalar_types::FunctionValueType) -> bool {
-    if value_type.value_type().temporal().is_some() {
-        return true;
-    }
-    use novarocks_scalar_types::ValueLogicalType;
-    match value_type.logical_type() {
-        ValueLogicalType::Physical => {
-            is_aggregate_topn_key_carrier(value_type.data_type())
-                && !matches!(value_type.data_type(), DataType::FixedSizeBinary(_))
-        }
-        ValueLogicalType::LargeInt => {
-            matches!(value_type.data_type(), DataType::FixedSizeBinary(16))
-        }
-        _ => false,
-    }
+    novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1
+        .supports_runtime_filter_key(value_type)
+        && (value_type.value_type().temporal().is_some()
+            || is_aggregate_topn_key_carrier(value_type.data_type()))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

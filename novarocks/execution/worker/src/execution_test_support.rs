@@ -69,7 +69,7 @@ pub fn test_scan_stream_host() -> novarocks_worker::ScanStreamHost {
         std::sync::OnceLock::new();
     let memory =
         MEMORY.get_or_init(|| novarocks_memory::LocalMemoryManager::for_coordinator(64 << 20));
-    novarocks_worker::ScanStreamHost::new(
+    novarocks_worker::ScanStreamHost::for_test(
         novarocks_worker::ScanPreparationConfig::default(),
         test_scan_stream_runtime(),
         memory.create_service_observation(),
@@ -142,16 +142,18 @@ impl ExchangeFrameTransmitter for UnusedTransport {
         _: RuntimeEndpoint,
         _: ExchangeStreamIdentity,
         _: ExchangeGrantWake,
-    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
+    ) -> Result<
+        novarocks_execution::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+        novarocks_execution_types::failure::FailureFact,
+    > {
         panic!("result-only fixture attempted subscription")
     }
-    fn forget_unit_facts(&self, _: ExchangeStreamIdentity) {}
     fn schedule_unit_retry(
         &self,
         _: std::time::Duration,
         _: ExchangeCallActivity,
-        _: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
+        _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         panic!("result-only fixture attempted retry")
     }
 }

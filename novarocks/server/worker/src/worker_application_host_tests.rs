@@ -125,3 +125,44 @@ fn host_accepts_an_empty_sealed_execution_role_binding_factory_set() {
     host.shutdown()
         .expect("empty catalog runtime host shuts down");
 }
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn a_scan_timer_exit_is_reported_while_the_worker_is_serving() {
+    let grpc_port = unused_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let mut host = WorkerApplicationHost::prepare(
+        worker_config(grpc_port, grpc_port, &runtime),
+        WorkerDataRuntime::new(
+            runtime.handle().clone(),
+            test_rpc_trust(),
+            WorkerRpcTransport::Plaintext,
+            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+        ),
+        None,
+    )
+    .unwrap();
+    assert!(host.poll_failure().unwrap().is_none());
+    host.scan_timer.interrupt_for_test();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let failure = loop {
+        if let Some(error) = host.poll_failure().unwrap() {
+            break error;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timer exit was not observed"
+        );
+        std::thread::yield_now();
+    };
+    assert_eq!(
+        failure.kind(),
+        super::WorkerApplicationErrorKind::Supervision
+    );
+    assert!(failure.to_string().contains("scan_preparation_timer"));
+    host.shutdown().unwrap();
+}

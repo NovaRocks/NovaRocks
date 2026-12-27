@@ -161,23 +161,21 @@ pub enum RelayFact {
 
 #[derive(Clone, Debug)]
 pub enum GovernanceFact {
-    /// WorkScope rejected registration at its original cancellation cut.
+    /// The statement stopped before remote tracking began.
     RegistrationCancelled {
         activation: AttemptActivationIdentity,
         reason: LogicalCancellationReason,
     },
-    ObligationRegistered {
+    RemoteTrackingStarted {
         activation: AttemptActivationIdentity,
     },
-    ObligationResolved {
+    RemoteTrackingSettled {
         activation: AttemptActivationIdentity,
     },
-    RemoteTrackingEnded {
+    RemoteTrackingEndedUnknown {
         activation: AttemptActivationIdentity,
     },
-    StageReleased,
     CancellationRequested,
-    WorkOwnerCompleted,
     Failed(QueryExecutionError),
 }
 

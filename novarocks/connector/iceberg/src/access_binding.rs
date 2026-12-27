@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use novarocks_connector_api::connector::{
-    ConnectorRequestContext, CredentialRenewalPath, StorageAccessRequest,
+    ConnectorRequestContext, CredentialRenewalPath, ResolvedVendedS3Access, StorageAccessRequest,
 };
 use novarocks_connector_types::{
     CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
@@ -45,6 +45,8 @@ use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
 
 use crate::catalog_config::{IcebergS3Deployment, IcebergS3DeploymentAuthority};
+
+mod grouping;
 
 /// Role-local resolver for exact deployment-bound credential references.
 ///
@@ -950,7 +952,21 @@ impl IcebergReadBinding {
         let Some(request) = self.request_context.as_ref() else {
             return self.resolve_access(location);
         };
-        let (domain, locations, access) = self.access_resolution(std::iter::once(location))?;
+        self.resolve_group_for_request(std::iter::once(location), request)
+            .await
+    }
+
+    /// Select access for every original URI and bind each HTTP call to the request.
+    pub(crate) async fn resolve_group_for_request<I, S>(
+        &self,
+        locations: I,
+        request: &ConnectorRequestContext,
+    ) -> Result<FsAccessHandle, ConnectorError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let (domain, locations, access) = self.access_resolution(locations)?;
         let cancellation = novarocks_fs::FileCancellation::from_connector_request(request);
         self.resources
             .access_resolver()
@@ -1167,6 +1183,21 @@ impl IcebergReadBinding {
         }
     }
 
+    fn resolve_vended_location(
+        &self,
+        owner: &novarocks_connector_types::CatalogHandle,
+        location: &str,
+    ) -> Result<ResolvedVendedS3Access, ConnectorError> {
+        let resolver = self
+            .request_context
+            .as_ref()
+            .and_then(ConnectorRequestContext::storage_resolver)
+            .ok_or_else(|| {
+                invalid("Iceberg vended object-store operation has no query storage resolver")
+            })?;
+        resolver.resolve_vended_s3(&StorageAccessRequest::try_new(owner.clone(), location)?)
+    }
+
     fn vended_access_resolution(
         &self,
         locations: Vec<String>,
@@ -1196,32 +1227,16 @@ impl IcebergReadBinding {
         else {
             unreachable!("vended path requires vended storage access");
         };
-        let context = self.request_context.as_ref().ok_or_else(|| {
-            invalid("Iceberg vended object-store operation has no query storage resolver")
-        })?;
-        let resolver = context.storage_resolver().ok_or_else(|| {
-            invalid("Iceberg vended object-store operation has no query storage resolver")
-        })?;
         let resolved = locations
             .iter()
-            .map(|location| {
-                StorageAccessRequest::try_new(owner.clone(), location)
-                    .and_then(|request| resolver.resolve_vended_s3(&request))
-            })
+            .map(|location| self.resolve_vended_location(owner, location))
             .collect::<Result<Vec<_>, _>>()?;
         let mut resolved = resolved.into_iter();
         let selected = resolved
             .next()
             .ok_or_else(|| invalid("Iceberg filesystem locations are empty"))?;
         if resolved.any(|other| {
-            other.storage_access_domain_id() != selected.storage_access_domain_id()
-                || other.lease_id() != selected.lease_id()
-                || other.epoch() != selected.epoch()
-                || other.matched_prefix() != selected.matched_prefix()
-                || other.renewal_path() != selected.renewal_path()
-                || other.seed_grant() != selected.seed_grant()
-                || other.provider().map(|source| source.identity())
-                    != selected.provider().map(|source| source.identity())
+            grouping::vended_selection(&other) != grouping::vended_selection(&selected)
         }) {
             return Err(invalid(
                 "Iceberg vended filesystem locations require different credential selections",
@@ -1419,6 +1434,17 @@ impl IcebergReadBinding {
         })
     }
 
+    fn node_local_definition(
+        &self,
+        credential_reference: &NodeLocalCredentialReference,
+    ) -> Result<AliyunEcsRamRoleConfig, ConnectorError> {
+        let resolver = self
+            .credential_resolver
+            .as_ref()
+            .ok_or_else(|| invalid("Iceberg node-local binding has no role-local resolver"))?;
+        resolver.resolve_node_local_object_store(self.credential_purpose, credential_reference)
+    }
+
     fn node_local_object_store_access(
         &self,
         locations: &[String],
@@ -1432,12 +1458,7 @@ impl IcebergReadBinding {
         else {
             return Err(invalid("Iceberg node-local storage binding is absent"));
         };
-        let resolver = self
-            .credential_resolver
-            .as_ref()
-            .ok_or_else(|| invalid("Iceberg node-local binding has no role-local resolver"))?;
-        let definition = resolver
-            .resolve_node_local_object_store(self.credential_purpose, credential_reference)?;
+        let definition = self.node_local_definition(credential_reference)?;
         let capability = AuthorityCapabilityPath::NodeLocalProvider {
             purpose: self.credential_purpose,
             principal: credential_reference.clone(),
@@ -1943,13 +1964,13 @@ mod tests {
         }
     }
 
-    const MULTI_VENDED_LOCATIONS: [&str; 2] = [
+    pub(super) const MULTI_VENDED_LOCATIONS: [&str; 2] = [
         "s3://warehouse/table/a/data.parquet",
         "s3://warehouse/table/b/data.parquet",
     ];
 
     #[derive(Clone, Copy, Debug)]
-    enum SelectionDifference {
+    pub(super) enum SelectionDifference {
         Lease,
         Epoch,
         Domain,
@@ -1960,9 +1981,9 @@ mod tests {
 
     /// Both values come through the real request resolver. Only the second
     /// location varies one actual selection dimension; no comparison is mocked.
-    struct TwoLocationVendedResolver {
-        difference: Option<SelectionDifference>,
-        calls: AtomicUsize,
+    pub(super) struct TwoLocationVendedResolver {
+        pub(super) difference: Option<SelectionDifference>,
+        pub(super) calls: AtomicUsize,
     }
     impl ConnectorStorageResolver for TwoLocationVendedResolver {
         fn resolve_vended_s3(
@@ -2312,7 +2333,7 @@ mod tests {
         }
     }
 
-    fn vending_binding(
+    pub(super) fn vending_binding(
         runtime: &tokio::runtime::Runtime,
         material: Option<IcebergRestAuthMaterial>,
         with_catalog_runtime: bool,
@@ -2947,7 +2968,7 @@ mod node_local_tests {
                 .map_err(file_error)
         }
     }
-    fn binding(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
+    pub(super) fn binding(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
         let properties = CatalogProperties::new(
             CatalogHandle::new(
                 CatalogName::parse("node-local-test").unwrap(),
@@ -3050,7 +3071,7 @@ mod deployment_tests {
         AliyunEcsStorageScope, FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner,
     };
 
-    fn template(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
+    pub(super) fn template(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
         IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -3060,7 +3081,7 @@ mod deployment_tests {
         )
     }
 
-    fn definition(version: u8) -> CatalogProperties {
+    pub(super) fn definition(version: u8) -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
                 CatalogName::parse("lake").unwrap(),
@@ -3122,7 +3143,7 @@ mod deployment_tests {
         }
     }
 
-    fn input(role: ClusterRole, endpoint: &str) -> IcebergS3DeploymentInput<'_> {
+    pub(super) fn input(role: ClusterRole, endpoint: &str) -> IcebergS3DeploymentInput<'_> {
         IcebergS3DeploymentInput {
             role,
             enabled: true,

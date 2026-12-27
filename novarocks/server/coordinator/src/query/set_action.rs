@@ -31,13 +31,14 @@ use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
 use crate::query_execution::planning::sql_cancellation_observation;
 use crate::query_execution::required_constant_eval::RequiredConstantInterpreter;
 use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
     GovernedStatementResidual, GovernedStatementVisibilitySealOutcome, StatementActionValue,
 };
 use novarocks_query::sql::session::registry::SessionPropertyRegistry;
+use novarocks_query::statement_error::StatementError;
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -146,7 +147,7 @@ impl GovernedStatementResidual for SetTail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
@@ -154,7 +155,7 @@ impl GovernedStatementResidual for SetTail {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
-        closed.map(|()| Ok(()))
+        closed.map(|()| Ok(ResidualDisposition::Retired))
     }
 }
 
@@ -293,7 +294,7 @@ impl GovernedStatementAction for SetStatementAction {
             if target.is_some() {
                 return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "SET residual receiver is occupied",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
             }
             *target = Some(self.tail.take().expect("the original whole-SET residual"));

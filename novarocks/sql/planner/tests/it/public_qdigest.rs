@@ -87,11 +87,11 @@ fn qdigest_ordered_builder_and_merge_use_the_window_owner() {
 fn public_digest_merges_preserve_all_nominal_domains_in_one_query() {
     let plan = compile(
         "WITH d AS (
-        SELECT approx_set(i) h, qdigest_agg(i) b, qdigest_agg(r) r, qdigest_agg(f) f
+        SELECT approx_set(i) h, qdigest_agg(i) b, qdigest_agg(r) r, qdigest_agg(f) f, tdigest_agg(i, f) td
         FROM (VALUES (1, BIGINT '1', REAL '1.5', DOUBLE '2.0'),
                      (2, BIGINT '2', REAL '2.5', DOUBLE '3.0')) t(g,i,r,f)
         GROUP BY g)
-        SELECT merge(h), merge(b), merge(r), merge(f) FROM d",
+        SELECT merge(h), merge(b), merge(r), merge(f), merge(td) FROM d",
     );
     let domains = plan
         .plan()
@@ -108,6 +108,7 @@ fn public_digest_merges_preserve_all_nominal_domains_in_one_query() {
             ResultValueDomain::QDigestBigint,
             ResultValueDomain::QDigestReal,
             ResultValueDomain::QDigestDouble,
+            ResultValueDomain::TDigest,
         ]
     );
 }
@@ -151,4 +152,25 @@ fn qdigest_orders_only_the_selected_channels_beside_hll_merge() {
         use ResultValueDomain::*;
         assert_eq!(domains, [HyperLogLog, QDigestReal, QDigestReal]);
     }
+}
+
+#[test]
+fn tdigest_and_qdigest_ordering_and_overloads_keep_their_own_domains() {
+    let plan = compile(
+        "SELECT tdigest_agg(DISTINCT i ORDER BY k) OVER (ORDER BY k),
+                qdigest_agg(i ORDER BY k) OVER (ORDER BY k),
+                merge(CAST(NULL AS tdigest) ORDER BY k) OVER (ORDER BY k),
+                value_at_quantile(tdigest_agg(x, i) OVER (), 0.5e0),
+                value_at_quantile(qdigest_agg(i) OVER (), 0.5e0)
+        FROM (VALUES (1, BIGINT '1', REAL '2.5'),(2, BIGINT '2', REAL '3.5')) t(k,i,x)",
+    );
+    let fields = &plan.plan().result_port().unwrap().fields;
+    assert_eq!(fields[0].domain, ResultValueDomain::TDigest);
+    assert_eq!(fields[1].domain, ResultValueDomain::QDigestBigint);
+    assert_eq!(fields[2].domain, ResultValueDomain::TDigest);
+    assert_eq!(
+        fields[3].ty.data_type(),
+        &arrow::datatypes::DataType::Float64
+    );
+    assert_eq!(fields[4].ty.data_type(), &arrow::datatypes::DataType::Int64);
 }

@@ -157,7 +157,7 @@ def wait_running(config, plan, ecs, instance_id, image_id, *, now=None, sleep=ti
 
 
 
-def delete_exact(config, ecs, instance_id, expected_tags, *, deadline=None, now=None, sleep=time.sleep):
+def delete_exact(config, ecs, instance_id, expected_tags, *, deadline=None, now=None, sleep=time.sleep, force=True):
     now = now or (lambda: datetime.now(timezone.utc))
     # Cleanup gets its own observation budget even when the work deadline expired.
     cleanup_end = now() + timedelta(minutes=config['deadline']['teardown_reserve_minutes'])
@@ -168,7 +168,7 @@ def delete_exact(config, ecs, instance_id, expected_tags, *, deadline=None, now=
         raise ValueError('exact instance lookup returned an unexpected identity')
     owned(config, values[0], expected_tags)
     try:
-        ecs.call('DeleteInstance', RegionId=config['region'], InstanceId=instance_id, Force=True)
+        ecs.call('DeleteInstance', RegionId=config['region'], InstanceId=instance_id, Force=force)
     except (APIError, TimeoutError, ConnectionError) as error:
         if isinstance(error, APIError) and error.code not in ('InvalidInstanceId.NotFound', 'TransportUnknown', 'RequestTimeout'):
             raise

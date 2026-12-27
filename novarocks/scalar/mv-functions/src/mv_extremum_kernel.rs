@@ -136,14 +136,20 @@ impl MvExtremumBuildKernel {
                 let order = current
                     .value
                     .as_deref()
-                    .map(|value| bytes::compare(incoming.value, value, work))
+                    .map(|value| bytes::compare(incoming.value, value, self.input_type(), work))
                     .transpose()?;
                 if order.is_none_or(|value| value == prefer) {
                     // The original byte owner performs the actual selected
                     // copy and uses its original representation-capacity bound.
                     let fresh = BytesExtremaState { value: None };
-                    let bytes = bytes::replacement(&fresh, Some(incoming), self.operation, work)?
-                        .ok_or_else(|| {
+                    let bytes = bytes::replacement(
+                        &fresh,
+                        Some(incoming),
+                        self.operation,
+                        self.input_type(),
+                        work,
+                    )?
+                    .ok_or_else(|| {
                         internal("MV winning byte extremum did not retain its source value")
                     })?;
                     current.value = Some(bytes);

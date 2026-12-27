@@ -110,23 +110,16 @@ pub fn read_selected_bytes<'a>(
 pub fn compare(
     candidate: &[u8],
     current: &[u8],
+    declaration: &FunctionValueType,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Ordering, KernelFailure> {
-    for (a, b) in candidate.iter().zip(current) {
-        let order = a.cmp(b);
-        work.step()?;
-        if order != Ordering::Equal {
-            return Ok(order);
-        }
-    }
-    let order = candidate.len().cmp(&current.len());
-    work.step()?;
-    Ok(order)
+    crate::ExtremaOrder::compare_bytes(candidate, current, declaration, work)
 }
 pub fn replacement(
     state: &BytesExtremaState,
     source: Option<SelectedBytes<'_>>,
     operation: ExtremaOperation,
+    declaration: &FunctionValueType,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Option<Vec<u8>>, KernelFailure> {
     let Some(SelectedBytes {
@@ -138,7 +131,7 @@ pub fn replacement(
         return Ok(None);
     };
     let replace = if let Some(current) = &state.value {
-        compare(bytes, current, work)?
+        compare(bytes, current, declaration, work)?
             == match operation {
                 ExtremaOperation::Min => Ordering::Less,
                 ExtremaOperation::Max => Ordering::Greater,

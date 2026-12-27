@@ -28,7 +28,7 @@ use std::num::{NonZeroU16, TryFromIntError};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Operation {
-    RowConverter,
+    KeyColumn,
     Lexsort,
     Take,
     Batch,
@@ -117,21 +117,17 @@ mod tests {
     use super::*;
     use std::error::Error;
     #[test]
-    fn real_arrow_converter_refusal_keeps_sdk_source_and_drops_field() {
+    fn real_arrow_batch_refusal_keeps_sdk_source_and_drops_field() {
         use arrow::datatypes::{DataType, Field};
         use std::sync::Arc;
-        let field = Arc::new(Field::new(
-            "ResourceExhausted",
-            // A Map entries field must be Struct. Arrow 60 supports valid Maps;
-            // this malformed declaration exercises its actual constructor error.
-            DataType::Int32,
-            false,
-        ));
+        let field = Arc::new(Field::new("ResourceExhausted", DataType::Int32, false));
         let weak = Arc::downgrade(&field);
-        let malformed = DataType::Map(field.clone(), false);
-        let source = arrow::row::RowConverter::new(vec![arrow::row::SortField::new(malformed)])
-            .expect_err("Map entries must be a Struct");
-        let failure = arrow(Operation::RowConverter, source);
+        let source = arrow::record_batch::RecordBatch::try_new(
+            Arc::new(arrow::datatypes::Schema::new(vec![Arc::clone(&field)])),
+            vec![],
+        )
+        .expect_err("missing column");
+        let failure = arrow(Operation::Batch, source);
         assert_eq!(failure.failure_fact().class(), FailureClass::Invariant);
         assert_eq!(failure.failure_fact().resource(), None);
         let source = failure

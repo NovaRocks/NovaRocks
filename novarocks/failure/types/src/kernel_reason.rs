@@ -66,6 +66,15 @@ pub const INVALID_QDIGEST: FailureReason =
 /// A QDigest rank was outside [0, 1], including NaN.
 pub const INVALID_QDIGEST_QUANTILE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(66).unwrap());
+/// A public TDigest value cannot be decoded.
+pub const INVALID_TDIGEST: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(67).unwrap());
+/// A TDigest quantile is outside the closed unit interval.
+pub const INVALID_TDIGEST_QUANTILE: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(68).unwrap());
+/// A TDigest observation is not finite.
+pub const INVALID_TDIGEST_SAMPLE: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(69).unwrap());
 
 pub const UNKNOWN_EPOCH_TIME_ZONE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(54).unwrap());

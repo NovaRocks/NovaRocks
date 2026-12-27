@@ -15,7 +15,7 @@
 //! Observe the actual constructor inputs and lifetime, never a memory grant.
 use super::stages::{AnalyticChunkConstruction, UnscopedWork};
 use super::*;
-use arrow::array::{RecordBatch, RecordBatchOptions, StructArray, UInt32Array};
+use arrow::array::{RecordBatch, RecordBatchOptions, StructArray};
 use arrow::buffer::NullBuffer;
 use arrow::datatypes::SchemaRef;
 
@@ -33,7 +33,6 @@ struct Constructors<'a> {
     births: Vec<Birth>,
     bodies: usize,
     refusal: Option<(usize, KernelFailure)>,
-    taken: Vec<ArrayRef>,
     slices: Vec<ArrayRef>,
 }
 impl<'a> Constructors<'a> {
@@ -44,7 +43,6 @@ impl<'a> Constructors<'a> {
             births: Vec::new(),
             bodies: 0,
             refusal: None,
-            taken: Vec::new(),
             slices: Vec::new(),
         }
     }
@@ -100,24 +98,6 @@ impl AnalyticInputWork for Constructors<'_> {
     }
     fn boundary(&mut self) -> Result<(), Self::Failure> {
         self.original.boundary()
-    }
-    fn take_column(
-        &mut self,
-        _: &mut Self::Scope,
-        source: &Chunk,
-        ordinal: usize,
-        indices: &Arc<UInt32Array>,
-    ) -> Result<ArrayRef, stages::AnalyticCopyFailure<Self::Failure>> {
-        match UnscopedWork.take_column(&mut (), source, ordinal, indices) {
-            Ok(column) => {
-                self.taken.push(Arc::clone(&column));
-                Ok(column)
-            }
-            Err(stages::AnalyticCopyFailure::OriginalArrow { source, .. }) => {
-                Err(stages::AnalyticCopyFailure::original_arrow(source))
-            }
-            Err(stages::AnalyticCopyFailure::Control(never)) => match never {},
-        }
     }
     fn slice_column(
         &mut self,
@@ -220,31 +200,6 @@ fn c02_p2_constructor_fast_paths_have_no_birth() {
     let input = ints(vec![Some(1), Some(2)]);
     let single = stages::gather(std::slice::from_ref(&input), &mut work).unwrap();
     assert!(Arc::ptr_eq(&single.value.columns()[0], &input.columns()[0]));
-    for source in [ints(vec![]), ints(vec![Some(1)]), input.clone()] {
-        let result = stages::regroup(&source, &[], None, &mut work).unwrap();
-        assert!(Arc::ptr_eq(
-            &result.value.columns()[0],
-            &source.columns()[0]
-        ));
-    }
-    for source in [ints(vec![]), ints(vec![Some(1)])] {
-        let trace_start = control.trace().len();
-        let key = Arc::clone(&source.columns()[0]);
-        let result = stages::regroup(&source, &[key], None, &mut work).unwrap();
-        assert_eq!(&control.trace()[trace_start..], &[0, 0]);
-        assert!(Arc::ptr_eq(
-            &result.value.columns()[0],
-            &source.columns()[0]
-        ));
-        assert!(work.births.is_empty());
-        assert_eq!(work.bodies, 0);
-    }
-    let key = Arc::clone(&input.columns()[0]);
-    let identity = stages::regroup(&input, &[key], None, &mut work).unwrap();
-    assert!(Arc::ptr_eq(
-        &identity.value.columns()[0],
-        &input.columns()[0]
-    ));
     let empty = ints(vec![]);
     let split = stages::split(
         empty.chunk_schema_ref(),
@@ -256,36 +211,6 @@ fn c02_p2_constructor_fast_paths_have_no_birth() {
     assert!(split.value.is_empty());
     assert!(work.births.is_empty());
     assert_eq!(work.bodies, 0);
-}
-
-#[test]
-fn c02_p2_constructor_regroup_consumes_actual_taken_columns_and_stable_ties() {
-    let source = ints(vec![Some(10), None, Some(20), Some(30)]);
-    let keys: ArrayRef = Arc::new(Int32Array::from(vec![Some(2), Some(1), Some(1), None]));
-    let control = Control::new(None);
-    let mut work = Constructors::new(&control);
-    let result = stages::regroup(&source, &[keys], None, &mut work).unwrap();
-    assert_eq!(work.births.len(), 1);
-    assert_eq!(work.bodies, 1);
-    let birth = &work.births[0];
-    assert_eq!(birth.stage, AnalyticInputStage::Regroup);
-    assert!(birth.batch_schema.is_none());
-    assert!(Arc::ptr_eq(&birth.schema, &source.chunk_schema_ref()));
-    assert!(Arc::ptr_eq(&birth.columns[0], &work.taken[0]));
-    assert_eq!(
-        result.value.columns()[0]
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap()
-            .iter()
-            .collect::<Vec<_>>(),
-        vec![Some(30), None, Some(20), Some(10)]
-    );
-    let original =
-        Chunk::try_new_with_columns(source.chunk_schema_ref(), work.taken.clone()).unwrap();
-    assert_eq!(result.value.record_batch(), original.record_batch());
-    assert_eq!(result.value.chunk_schema_ref(), original.chunk_schema_ref());
-    assert!(!Arc::ptr_eq(&result.value.schema(), &source.schema()));
 }
 
 #[test]
@@ -361,11 +286,6 @@ fn evaluate<W: AnalyticInputWork>(
     let inputs = [ints(vec![Some(2), None]), ints(vec![Some(1), Some(0)])];
     match stage {
         AnalyticInputStage::Gather => drop(stages::gather(&inputs, work)?),
-        AnalyticInputStage::Regroup => {
-            let source = ints(vec![Some(2), None, Some(1), Some(0)]);
-            let key: ArrayRef = Arc::new(Int32Array::from(vec![2, 1, 1, 0]));
-            drop(stages::regroup(&source, &[key], None, work)?);
-        }
         AnalyticInputStage::OutputSplit => {
             let column: ArrayRef =
                 Arc::new(Int32Array::from(vec![Some(2), None, Some(1), Some(0)]));
@@ -381,11 +301,7 @@ fn evaluate<W: AnalyticInputWork>(
 }
 #[test]
 fn c02_p2_constructor_defaults_keep_original_control_trace_and_scope() {
-    for stage in [
-        AnalyticInputStage::Gather,
-        AnalyticInputStage::Regroup,
-        AnalyticInputStage::OutputSplit,
-    ] {
+    for stage in [AnalyticInputStage::Gather, AnalyticInputStage::OutputSplit] {
         let original_control = Control::new(None);
         let mut original = Work::new(&original_control, Arc::new(AtomicUsize::new(0)));
         assert!(evaluate(stage, &mut original).is_ok());
@@ -453,11 +369,7 @@ fn c02_p2_constructor_original_split_data_full_text_scope_and_no_footer() {
 
 #[test]
 fn c02_p2_constructor_seven_typed_refusals_stop_before_body_and_successor() {
-    for stage in [
-        AnalyticInputStage::Gather,
-        AnalyticInputStage::Regroup,
-        AnalyticInputStage::OutputSplit,
-    ] {
+    for stage in [AnalyticInputStage::Gather, AnalyticInputStage::OutputSplit] {
         let control = Control::new(None);
         let mut success = Constructors::new(&control);
         assert!(evaluate(stage, &mut success).is_ok());

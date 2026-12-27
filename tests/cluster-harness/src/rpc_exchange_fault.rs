@@ -2169,7 +2169,12 @@ pub(super) async fn forward(
                     } else {
                         poll_fn(|cx| std::task::Poll::Ready(response.poll_reset(cx))).await
                     };
-                    return Err(forwarding_output_failure("response-headers", reset, error));
+                    return Err(forwarding_output_failure(
+                        downstream,
+                        "response-headers",
+                        reset,
+                        error,
+                    ));
                 }
             };
             let output_id = output.stream_id().as_u32();

@@ -3653,6 +3653,7 @@ fn qualify_inner_shadowing_column_refs(
             )),
         },
         ExprKind::WindowCall {
+            key_sources,
             name,
             args,
             distinct,
@@ -3667,6 +3668,7 @@ fn qualify_inner_shadowing_column_refs(
             value_type: expr.value_type,
 
             kind: ExprKind::WindowCall {
+                key_sources,
                 name,
                 args: args
                     .into_iter()
@@ -5076,6 +5078,7 @@ fn replace_placeholder_in_expr(
             }
         }
         ExprKind::WindowCall {
+            key_sources,
             name,
             args,
             distinct,
@@ -5090,6 +5093,7 @@ fn replace_placeholder_in_expr(
             value_type: expr.value_type.clone(),
 
             kind: ExprKind::WindowCall {
+                key_sources: key_sources.clone(),
                 name: name.clone(),
                 args: args
                     .iter()

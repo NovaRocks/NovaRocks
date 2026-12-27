@@ -277,7 +277,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
         drop(candidate);
         drop(catalog);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -336,6 +336,6 @@ async fn mutation_purpose_refuses_direct_and_cte_system_sources_in_the_catalog_r
         );
         drop(catalog);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }

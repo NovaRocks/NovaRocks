@@ -358,6 +358,24 @@ pub enum EqualityScope {
 pub struct EqualityFieldGroup(Arc<[(i32, PrimitiveType)]>);
 
 impl EqualityFieldGroup {
+    /// A Current window may need a dropped key to reconstruct its From
+    /// endpoint. Bind the *whole* group against one real historical schema
+    /// in that case, preserving all malformed-ID and type failures.
+    pub(crate) fn binding_schema<'a>(
+        ids: impl IntoIterator<Item = i32>,
+        current: &'a Schema,
+        historical: Option<&'a Schema>,
+    ) -> (&'a Schema, Option<i32>) {
+        if let Some(historical) = historical
+            && let Some(id) = ids
+                .into_iter()
+                .find(|&id| current.field_by_id(id).is_none())
+        {
+            return (historical, Some(id));
+        }
+        (current, None)
+    }
+
     pub fn bind(ids: &[i32], schema: &Schema) -> Result<Self> {
         if ids.is_empty() {
             return Err(Error::new(

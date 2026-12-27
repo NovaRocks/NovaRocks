@@ -154,3 +154,21 @@ fn collection_overloads_keep_independent_array_and_map_result_types() {
         assert_eq!(field.ty.data_type(), &DataType::Int64);
     }
 }
+
+#[test]
+fn ordered_float_and_char_keys_stay_out_of_grouped_topn_and_ordered_filters() {
+    for ty in ["DOUBLE", "REAL", "CHAR(4)"] {
+        let sql = format!(
+            "SELECT c, COUNT(*) AS n FROM (SELECT CAST(k AS {ty}) AS c FROM fixture.source) t GROUP BY c ORDER BY c LIMIT 1"
+        );
+        let source = sql_source_in(installed![Aggregate, Conversion], &sql, DataType::Utf8);
+        assert_eq!(grouped_state_topns(&source), 0, "{ty}");
+        assert_eq!(ordered_filters(&source), 0, "{ty}");
+    }
+    let source = sql_source_in(
+        installed![Aggregate],
+        "SELECT k, COUNT(*) FROM fixture.source GROUP BY k ORDER BY k LIMIT 1",
+        DataType::Float64,
+    );
+    assert_eq!(ordered_filters(&source), 0);
+}

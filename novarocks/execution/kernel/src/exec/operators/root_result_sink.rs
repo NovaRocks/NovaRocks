@@ -75,6 +75,8 @@ impl OperatorFactory for RootResultSinkOperatorFactory {
         Box::new(RootResultSinkOperator {
             writer,
             holding: None,
+            #[cfg(novarocks_dev_controls)]
+            input_observation: None,
             finishing: false,
             complete: false,
             next: NextStep::NeedInput,
@@ -86,6 +88,9 @@ struct RootResultSinkOperator {
     writer: Option<Box<dyn RootResultWriter>>,
     /// Rows of the batch the writer is still encoding.
     holding: Option<u64>,
+    #[cfg(novarocks_dev_controls)]
+    input_observation:
+        Option<std::sync::Arc<dyn crate::runtime::memory_test_control::RootInputObservation>>,
     finishing: bool,
     /// End is published.
     complete: bool,
@@ -162,6 +167,24 @@ impl RootResultSinkOperator {
             .ok_or_else(|| RootReceiverFailure::InvalidDop.into())
     }
 
+    fn accept(&mut self, _ctx: &DriverStep<'_>, input: RawInput) -> ExecutionResult<()> {
+        let input = input.into_chunk();
+        #[cfg(novarocks_dev_controls)]
+        if !input.is_empty()
+            && let Some(observe) = _ctx.root_input_control()
+        {
+            // Share the original buffers only across the synchronous accept.
+            // Only the selected observer can keep a post-stop alias.
+            self.writer()?.accept(input.clone())?;
+            if let Some(observation) = observe(&input)? {
+                self.writer()?.observe_input(observation.clone());
+                self.input_observation = Some(observation);
+            }
+            return Ok(());
+        }
+        self.writer()?.accept(input)
+    }
+
     fn writable(&mut self, reason: WaitReason, generation: u64) -> ExecutionResult<WaitFact> {
         Ok(WaitFact {
             reason,
@@ -227,9 +250,7 @@ impl StepOperator for RootResultSinkOperator {
             };
         }
         let rows = input.rows() as u64;
-        let accepted = self
-            .writer()
-            .and_then(|writer| writer.accept(input.into_chunk()));
+        let accepted = self.accept(ctx, input);
         InputResult::Accepted(accepted.map(|()| {
             self.holding = Some(rows);
             self.next = NextStep::Runnable;
@@ -242,6 +263,15 @@ impl StepOperator for RootResultSinkOperator {
         let waiting = matches!(&self.next, NextStep::Wait(wait) if !wait.is_ready());
         if idle || waiting {
             return Ok(StepResult::new(None, self.next.clone(), 0));
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observation) = &self.input_observation {
+            ctx.checkpoint()?;
+            if let Some(wait) = observation.wait()? {
+                self.next = NextStep::Wait(wait);
+                return Ok(StepResult::new(None, self.next.clone(), 0));
+            }
+            self.input_observation = None;
         }
         let step = self.writer()?.advance();
         let mut rows = 0;

@@ -262,7 +262,7 @@ impl RpcListener {
     )]
     #[expect(
         clippy::disallowed_methods,
-        reason = "The RPC listener owns its runtime service task; see ADR-0218."
+        reason = "The RPC listener owns its runtime service task; see ADR-0414."
     )]
     fn start_inner<S, F, H>(
         host: &str,
@@ -538,7 +538,7 @@ pub(crate) struct TransportExecutor(pub(crate) Option<novarocks_memory::LaneShar
 impl TransportExecutor {
     #[expect(
         clippy::disallowed_methods,
-        reason = "The original RPC transport service starts and drains its connection and stream tasks; see ADR-0218."
+        reason = "The original RPC transport service starts and drains its connection and stream tasks; see ADR-0414."
     )]
     fn start<F>(&self, make: impl FnOnce() -> F + 'static)
     where

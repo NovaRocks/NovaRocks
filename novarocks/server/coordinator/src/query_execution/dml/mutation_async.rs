@@ -204,23 +204,32 @@ impl PreparedMutationFacts {
         .await
         .map_err(|error| format!("begin connector write session: {error}"))?;
         // Same receiving owns the accepted session before query shaping can fail.
-        let (mut query, kind, assertion) = match self.as_ref() {
-            Self::Update(p) => build_update_mor_producer(
-                &p.target,
-                &p.stmt,
-                p.current_catalog.as_deref(),
-                &p.target_columns,
-                &p.target_ref,
-            )?,
-            Self::Merge(p) => build_merge_mor_producer(
-                &p.target,
-                &p.stmt,
-                p.current_catalog.as_deref(),
-                &p.target_columns,
-                p.insert_columns_resolved.as_deref(),
-                &p.target_ref,
-            )?,
-        };
+        let facts = Arc::clone(self);
+        let cpu = crate::query_execution::dml::planning_cpu::WritePlanningCpu::new(
+            state,
+            self.execution(),
+        )?;
+        let (mut query, kind, assertion) = cpu
+            .run("mutation_source", move |_| {
+                Ok::<_, DmlError>(match facts.as_ref() {
+                    Self::Update(p) => build_update_mor_producer(
+                        &p.target,
+                        &p.stmt,
+                        p.current_catalog.as_deref(),
+                        &p.target_columns,
+                        &p.target_ref,
+                    )?,
+                    Self::Merge(p) => build_merge_mor_producer(
+                        &p.target,
+                        &p.stmt,
+                        p.current_catalog.as_deref(),
+                        &p.target_columns,
+                        p.insert_columns_resolved.as_deref(),
+                        &p.target_ref,
+                    )?,
+                })
+            })
+            .await?;
         let from = mutation_match_select(&mut query)?;
         let (target_factor, preparations, explicit_branch) = match self.as_ref() {
             Self::Update(p) => {
@@ -272,7 +281,7 @@ impl PreparedMutationFacts {
             state: state.clone(),
             facts: Arc::clone(self),
             session,
-            query,
+            query: Arc::new(query),
             kind,
             assertion,
             bindings,
@@ -285,7 +294,7 @@ pub(crate) struct PreparedMorMutationWrite {
     state: DmlExecutionKernel,
     facts: Arc<PreparedMutationFacts>,
     session: Arc<ConnectorWriteSession>,
-    query: novarocks_sql_parser::ast::Query,
+    query: Arc<novarocks_sql_parser::ast::Query>,
     kind: DmlChangeStreamKind,
     assertion: Option<DmlPreExpandKeyedAssert>,
     bindings: Arc<QueryTableBindingStore>,
@@ -312,7 +321,7 @@ impl PreparedMorMutationWrite {
                 bindings: &self.bindings,
                 match_read: &self.match_read,
                 session: &self.session,
-                query: &self.query,
+                query: Arc::clone(&self.query),
                 kind: self.kind.clone(),
                 assertion: self.assertion.clone(),
                 routes,
@@ -333,7 +342,7 @@ pub(crate) struct RoutedMutationWrite<'a> {
     pub bindings: &'a Arc<QueryTableBindingStore>,
     pub match_read: &'a crate::catalog_application::query_materializer::QueryLocalTableOverlay,
     pub session: &'a Arc<ConnectorWriteSession>,
-    pub query: &'a novarocks_sql_parser::ast::Query,
+    pub query: Arc<novarocks_sql_parser::ast::Query>,
     pub kind: DmlChangeStreamKind,
     pub assertion: Option<DmlPreExpandKeyedAssert>,
     pub routes: Vec<novarocks_sql::planning::dml::DmlChangeStreamRoute>,
@@ -368,119 +377,92 @@ pub(crate) async fn compile_routed_mutation_write(
         std::slice::from_ref(match_read),
         connector,
     )?;
-    let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
-    let assignments = mutation_write_assignments(query, &kind, &routes, &control)
-        .map_err(DmlError::from_compile)?;
-    let qualifications = crate::query_execution::compiler::observe_dml_catalog_qualifications(
-        query,
-        Some(target.catalog.as_str()),
-        &target.namespace,
-        &control,
-        bindings.as_ref(),
-        state.catalog_application().map(Arc::as_ref),
-    )
-    .map_err(DmlError::from_compile)?;
+    let cpu = crate::query_execution::dml::planning_cpu::WritePlanningCpu::new(state, execution)?;
     // Mutation change streams fix every other optimizer setting.
     let optimizer_settings = novarocks_sql::compiler::SessionOptimizerSettings {
         cost_estimation_worker_count: execution.optimizer_settings().cost_estimation_worker_count,
         ..dml_change_stream_optimizer_settings()
     };
-    let mut preparation =
-        novarocks_sql::compiler::SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
-            execution.sql_statement_input(Box::new(query.clone()), false),
+    let (bound, (kind, routes, _)) = cpu
+        .bind(
+            state,
+            execution,
+            bindings,
+            connector,
             novarocks_sql::compiler::SqlSessionContext {
                 sql_semantics: execution.sql_semantics().clone(),
-                // The old analyzer materializer supplied this effective catalog
-                // for unqualified mutation sources; freeze that same fact here.
                 current_catalog: Some(target.catalog.clone()),
                 current_database: target.namespace.clone(),
                 optimizer_settings,
             },
-            control.clone(),
             novarocks_sql::compiler::SqlCompileIntent::ChangeStreamWrite,
-            qualifications,
+            true,
+            move |control| {
+                let assignments = mutation_write_assignments(&query, &kind, &routes, control)?;
+                Ok(((*query).clone(), (kind, routes, assignments)))
+            },
+            |(_, _, assignments), _| Ok(assignments.clone()),
         )
-        .map_err(DmlError::from_compile)?;
-    if let Some(assignments) = assignments {
-        preparation = preparation
-            .with_write_assignments(assignments)
-            .map_err(DmlError::from_compile)?;
-    }
-    while !preparation.needs().is_empty() {
-        let facts = connector
-            .resolve_catalog_relations(preparation.needs())
-            .await
-            .map_err(DmlError::from_compile)?;
-        preparation = preparation
-            .continue_catalog(facts.into_boxed_slice())
-            .map_err(DmlError::from_compile)?;
-    }
-    bindings.seal_catalog_observations().await;
-    let bound = connector
-        .bind_dml_source(
-            preparation,
-            state.function_catalog().as_ref(),
-            Arc::clone(state.sealed_functions()),
-            state.constant_policy(),
-        )
-        .await
-        .map_err(DmlError::from_compile)?;
+        .await?;
     let workers = crate::query_execution::planning::wait_for_workers(execution)
         .await
         .map_err(DmlError::from)?;
+    let planning = async {
+        use crate::query_execution::planning::statistics::QueryStatisticsContext;
+        use novarocks_sql::compiler::SqlOptimizeRequest;
+        let analyzed = cpu.run("logical", move |_| bound.plan()).await?;
+        let statistics = QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
+            state,
+            Arc::clone(bindings),
+            context,
+        )
+        .await?;
+        bindings
+            .row_mutation_match_binding()?
+            .ok_or("row mutation lost its original target binding")?;
+        let (completion, needs) = cpu
+            .run("optimize", move |control| {
+                let optimize_request =
+                    SqlOptimizeRequest::new(analyzed, &statistics, workers, control);
+                let policy = optimize_request.decimal_overflow_policy();
+                novarocks_sql::planning::dml::begin_final_dml_change_stream(
+                    DmlChangeStreamCompileRequest {
+                        optimize_request,
+                        kind,
+                        routes,
+                        statistics_targets,
+                        pre_expand_keyed_assert: assertion,
+                        shape: novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
+                    },
+                    policy,
+                )
+            })
+            .await?;
+        let sink = novarocks_query::preparation::ReadAccessSink::new();
+        let facts = connector.resolve_connector_reads(&needs, &sink).await?;
+        connector
+            .close()
+            .await
+            .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
+        let access = sink
+            .try_into_access()
+            .map_err(|(error, _)| error.to_string())?;
+        let options =
+            Some(options.unwrap_or_else(crate::query_execution::contract::synthetic_query_options));
+        let state = state.clone();
+        let session = Arc::clone(session);
+        let capacity =
+            crate::query_execution::physical_encoding::encoding_capacity(execution)?.clone();
+        cpu.encode(connector, move |control| {
+            finish_change_stream_write(
+                &state, completion, facts, access, &session, options, &control, &capacity,
+            )
+        })
+        .await
+    };
     execution
         .cancellation()
-        .within_planning_limit(
-            async {
-                let analyzed = bound.plan().map_err(DmlError::from_compile)?;
-    let statistics = crate::query_execution::planning::statistics::QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
-        state, Arc::clone(bindings), context,
-    ).await?;
-    bindings
-        .row_mutation_match_binding()?
-        .ok_or("row mutation lost its original target binding")?;
-    let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
-        analyzed,
-        &statistics,
-        workers,
-        control.clone(),
-    );
-    let decimal_overflow_policy = optimize_request.decimal_overflow_policy();
-    let (completion, needs) = novarocks_sql::planning::dml::begin_final_dml_change_stream(
-        DmlChangeStreamCompileRequest {
-            optimize_request,
-            kind,
-            routes,
-            statistics_targets,
-            pre_expand_keyed_assert: assertion,
-            shape: novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
-        },
-        decimal_overflow_policy,
-    )?;
-    let sink = novarocks_query::preparation::ReadAccessSink::new();
-    let facts = connector.resolve_connector_reads(&needs, &sink).await?;
-    connector
-        .close()
-        .await
-        .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
-    let access = sink
-        .try_into_access()
-        .map_err(|(error, _)| error.to_string())?;
-    let options =
-        Some(options.unwrap_or_else(crate::query_execution::contract::synthetic_query_options));
-    finish_change_stream_write(
-        state,
-        completion,
-        facts,
-        access,
-        session,
-        options,
-        &control,
-        crate::query_execution::physical_encoding::encoding_capacity(execution)?,
-    )
-            },
-            DmlError::from_compile,
-        )
+        .within_planning_limit(planning, DmlError::from_compile)
         .await
 }
 

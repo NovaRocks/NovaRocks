@@ -24,7 +24,7 @@ use crate::column_id::ColumnId;
 fn needed_enforcers_distribution_mismatch() {
     let required = PhysicalPropertySet::gather();
     let provided = PhysicalPropertySet::any();
-    let enforcers = needed_enforcers(&required, &provided);
+    let enforcers = needed_enforcers(&required, &provided, None);
     assert_eq!(enforcers.len(), 1);
     assert!(matches!(
         enforcers[0],
@@ -36,7 +36,7 @@ fn needed_enforcers_distribution_mismatch() {
 fn needed_enforcers_no_mismatch() {
     let required = PhysicalPropertySet::any();
     let provided = PhysicalPropertySet::gather();
-    let enforcers = needed_enforcers(&required, &provided);
+    let enforcers = needed_enforcers(&required, &provided, None);
     assert!(enforcers.is_empty());
 }
 
@@ -142,7 +142,7 @@ fn shuffle_join_output_needs_enforcer_for_narrower_shuffle_agg_requirement() {
         ordering: OrderingSpec::Any,
     };
 
-    let enforcers = needed_enforcers(&required, &provided);
+    let enforcers = needed_enforcers(&required, &provided, None);
     assert_eq!(enforcers.len(), 1);
     match &enforcers[0] {
         EnforcerKind::Distribution(DistributionSpec::HashPartitioned { cols, source }) => {
@@ -151,4 +151,25 @@ fn shuffle_join_output_needs_enforcer_for_narrower_shuffle_agg_requirement() {
         }
         other => panic!("expected ShuffleAgg([c10]) distribution enforcer, got {other:?}"),
     }
+}
+
+#[test]
+fn exchanging_an_ordered_input_requires_sorting_again() {
+    let ordering = OrderingSpec::Required(vec![crate::optimizer::property::SortKey {
+        column: ColumnId(1),
+        asc: true,
+        nulls_first: false,
+    }]);
+    let provided = PhysicalPropertySet {
+        distribution: DistributionSpec::Any,
+        ordering: ordering.clone(),
+    };
+    let required = PhysicalPropertySet {
+        distribution: DistributionSpec::Gather,
+        ordering,
+    };
+    assert!(matches!(
+        needed_enforcers(&required, &provided, None).as_slice(),
+        [EnforcerKind::Distribution(_), EnforcerKind::Sort(_)]
+    ));
 }

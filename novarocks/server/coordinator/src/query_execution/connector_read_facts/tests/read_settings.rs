@@ -95,10 +95,13 @@ fn bound_catalog_read_settings_reach_relation() {
     let host = ConnectorControlHost::new();
     let pin = |host: &ConnectorControlHost, name, incarnation| {
         let selected_catalog_name = CatalogName::parse(name).unwrap();
-        host.register(novarocks_catalog::test_support::test_control_binding_for(
-            selected_catalog_name.clone(),
-            incarnation,
-        ))
+        novarocks_catalog::test_support::register_binding(
+            host,
+            novarocks_catalog::test_support::test_control_binding_for(
+                selected_catalog_name.clone(),
+                incarnation,
+            ),
+        )
         .unwrap();
         host.acquire_current(&selected_catalog_name).unwrap()
     };

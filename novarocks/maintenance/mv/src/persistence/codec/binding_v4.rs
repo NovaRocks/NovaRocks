@@ -408,12 +408,13 @@ mod tests {
         assert!(!mv_read_binding_matches(&published, &current));
         let old = RebuildEvidence {
             binding: published.digests(),
+            source_mappings: crate::freshness::MvSourceMappings::from_binding(&published),
             interpretation: encoded.revision(),
             mapping: encoded.revision(),
         };
         let new = RebuildEvidence {
             binding: current.digests(),
-            ..old
+            ..old.clone()
         };
         assert_eq!(
             classify_current_binding::<String>(old, Ok(ReplacementEvidence::Complete(new))),

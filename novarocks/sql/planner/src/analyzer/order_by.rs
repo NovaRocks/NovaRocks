@@ -126,7 +126,7 @@ impl AnalyzerContext<'_> {
             self.check_control()?;
             let key = match output_ordinal(&item.sort_key, outputs.len())? {
                 Some(position) => {
-                    check_orderable(&outputs[position].value_type, item.sort_key.span())?;
+                    check_orderable(self, &outputs[position].value_type, item.sort_key.span())?;
                     QuerySortKey::Output(position)
                 }
                 None => self.analyze_sort_key(item, &scope, &mut select_items)?,
@@ -249,7 +249,7 @@ impl AnalyzerContext<'_> {
         let bindings = &scope.bindings;
         let first_grouping_call = self.grouping_call_count();
         let mut key = self.analyze_expr(&item.sort_key, &scope.names)?;
-        check_orderable(&key.value_type, span)?;
+        check_orderable(self, &key.value_type, span)?;
         if let Some(position) = bindings.position(&key) {
             return Ok(QuerySortKey::Output(position));
         }
@@ -736,6 +736,7 @@ fn output_ordinal(key: &ast::Expr, outputs: usize) -> Result<Option<usize>, Anal
 }
 
 fn check_orderable(
+    analyzer: &AnalyzerContext<'_>,
     value_type: &novarocks_scalar_types::FunctionValueType,
     span: Span,
 ) -> Result<(), AnalyzeError> {
@@ -748,6 +749,15 @@ fn check_orderable(
     if value_type.value_type().contains_json_leaf() {
         return Err(AnalyzeError::type_mismatch(
             "ORDER BY requires an orderable type; the sort key contains JSON",
+            span,
+        ));
+    }
+    if !novarocks_functions::position_order::is_orderable_type(
+        value_type.value_type(),
+        &mut || analyzer.check_control(),
+    )? {
+        return Err(AnalyzeError::type_mismatch(
+            "ORDER BY requires an orderable type",
             span,
         ));
     }

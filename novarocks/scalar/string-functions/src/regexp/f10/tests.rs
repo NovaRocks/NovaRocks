@@ -207,3 +207,13 @@ fn regexp_f10_search_scratch_refusal_releases_previously_admitted_backing() {
     drop(program);
     host.released();
 }
+
+#[test]
+fn regexp_f10_default_progress_callback_preserves_real_search_results() {
+    with_search("a+z", |search, work| {
+        let mut source = "a".repeat(MAX_UNOBSERVED_KERNEL_WORK as usize + 1);
+        assert_eq!(search.count(&source, work).unwrap(), 0);
+        source.push('z');
+        assert_eq!(search.count(&source, work).unwrap(), 1);
+    });
+}

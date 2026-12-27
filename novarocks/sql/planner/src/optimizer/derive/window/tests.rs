@@ -164,206 +164,37 @@ fn output_properties_window_without_partition_by_is_gather() {
 }
 
 #[test]
-fn required_properties_disjoint_partition_windows_gather() {
+fn window_groups_require_their_own_distribution_and_preserve_the_actual_layout() {
     let mut scalars = ScalarArena::new();
-    let op = window_op(
-        &mut scalars,
-        vec![
-            test_window(
-                "by_a",
-                ColumnId::new_for_test(1101),
-                vec![test_col(ColumnId(1), "a")],
-            ),
-            test_window(
-                "by_b",
-                ColumnId::new_for_test(1102),
-                vec![test_col(ColumnId(2), "b")],
-            ),
-        ],
-    );
-
-    let reqs = op.derive_required(&scalars, &PhysicalPropertySet::any(), 1);
-
-    assert_eq!(reqs.len(), 1);
-    assert_eq!(reqs[0].distribution, DistributionSpec::Gather);
-}
-
-#[test]
-fn output_properties_disjoint_partition_windows_gather() {
-    let mut scalars = ScalarArena::new();
-    let op = window_op(
-        &mut scalars,
-        vec![
-            test_window(
-                "by_a",
-                ColumnId::new_for_test(1111),
-                vec![test_col(ColumnId(1), "a")],
-            ),
-            test_window(
-                "by_b",
-                ColumnId::new_for_test(1112),
-                vec![test_col(ColumnId(2), "b")],
-            ),
-        ],
-    );
-
-    let props = op.derive_output(&scalars, &[&PhysicalPropertySet::gather()]);
-
-    assert_eq!(props.distribution, DistributionSpec::Gather);
-}
-
-#[test]
-fn required_properties_nested_partition_windows_use_common_subset() {
-    let mut scalars = ScalarArena::new();
-    let op = window_op(
-        &mut scalars,
-        vec![
-            test_window(
-                "by_a",
-                ColumnId::new_for_test(1201),
-                vec![test_col(ColumnId(1), "a")],
-            ),
-            test_window(
-                "by_a_b",
-                ColumnId::new_for_test(1202),
-                vec![test_col(ColumnId(1), "a"), test_col(ColumnId(2), "b")],
-            ),
-        ],
-    );
-
-    let reqs = op.derive_required(&scalars, &PhysicalPropertySet::any(), 1);
-
-    assert_eq!(reqs.len(), 1);
-    match &reqs[0].distribution {
-        DistributionSpec::HashPartitioned { cols, source } => {
-            assert_eq!(*source, HashSource::ShuffleAgg);
-            assert_eq!(cols.as_slice(), &[ColumnId(1)]);
-        }
-        other => panic!("expected ShuffleAgg([a]), got {other:?}"),
+    let a = test_col(ColumnId(1), "a");
+    let b = test_col(ColumnId(2), "b");
+    let by_a = DistributionSpec::shuffle_agg([ColumnId(1)]);
+    let by_b = DistributionSpec::shuffle_agg([ColumnId(2)]);
+    for (keys, expected, actual) in [
+        (vec![a.clone()], by_a.clone(), by_a.clone()),
+        (vec![b.clone()], by_b.clone(), by_b),
+        (
+            vec![a, b],
+            DistributionSpec::shuffle_agg([ColumnId(1), ColumnId(2)]),
+            by_a,
+        ),
+        (vec![], DistributionSpec::Gather, DistributionSpec::Gather),
+    ] {
+        let op = window_op(
+            &mut scalars,
+            vec![test_window("by_keys", ColumnId::new_for_test(1101), keys)],
+        );
+        let required = op
+            .derive_required(&scalars, &PhysicalPropertySet::any(), 1)
+            .remove(0);
+        assert_eq!(required.distribution, expected);
+        let input = PhysicalPropertySet {
+            distribution: actual,
+            ordering: required.ordering.clone(),
+        };
+        assert!(input.satisfies(&required));
+        assert_eq!(op.derive_output(&scalars, &[&input]), input);
     }
-}
-
-#[test]
-fn required_properties_mixed_partition_and_global_window_gathers() {
-    let partition = TypedExpr {
-        kind: ExprKind::ColumnRef {
-            column_id: ColumnId(2),
-            qualifier: None,
-            column: "k".into(),
-        },
-        value_type: novarocks_scalar_types::FunctionValueType::new(
-            arrow::datatypes::DataType::Int64,
-            false,
-        ),
-    };
-    let partitioned = WindowExpr {
-        name: "cume_dist".into(),
-        args: vec![],
-        binding: crate::analysis::test_window_binding(
-            "cume_dist",
-            &[],
-            arrow::datatypes::DataType::Float64,
-            false,
-        ),
-        function_order_by: vec![],
-        aggregate_binding: None,
-        partition_by: vec![partition],
-        order_by: vec![],
-        window_frame: None,
-        ignore_nulls: false,
-        distinct: false,
-        output_name: "partitioned".into(),
-        output_column_id: ColumnId::new_for_test(1301),
-        result_type: arrow::datatypes::DataType::Float64,
-    };
-    let global = WindowExpr {
-        name: "percent_rank".into(),
-        args: vec![],
-        binding: crate::analysis::test_window_binding(
-            "percent_rank",
-            &[],
-            arrow::datatypes::DataType::Float64,
-            false,
-        ),
-        function_order_by: vec![],
-        aggregate_binding: None,
-        partition_by: vec![],
-        order_by: vec![],
-        window_frame: None,
-        ignore_nulls: false,
-        distinct: false,
-        output_name: "global".into(),
-        output_column_id: ColumnId::new_for_test(1302),
-        result_type: arrow::datatypes::DataType::Float64,
-    };
-    let mut scalars = ScalarArena::new();
-    let op = window_op(&mut scalars, vec![partitioned, global]);
-
-    let reqs = op.derive_required(&scalars, &PhysicalPropertySet::any(), 1);
-
-    assert_eq!(reqs.len(), 1);
-    assert_eq!(reqs[0].distribution, DistributionSpec::Gather);
-}
-
-#[test]
-fn output_properties_mixed_partition_and_global_window_gathers() {
-    let partition = TypedExpr {
-        kind: ExprKind::ColumnRef {
-            column_id: ColumnId(2),
-            qualifier: None,
-            column: "k".into(),
-        },
-        value_type: novarocks_scalar_types::FunctionValueType::new(
-            arrow::datatypes::DataType::Int64,
-            false,
-        ),
-    };
-    let partitioned = WindowExpr {
-        name: "cume_dist".into(),
-        args: vec![],
-        binding: crate::analysis::test_window_binding(
-            "cume_dist",
-            &[],
-            arrow::datatypes::DataType::Float64,
-            false,
-        ),
-        function_order_by: vec![],
-        aggregate_binding: None,
-        partition_by: vec![partition],
-        order_by: vec![],
-        window_frame: None,
-        ignore_nulls: false,
-        distinct: false,
-        output_name: "partitioned".into(),
-        output_column_id: ColumnId::new_for_test(1311),
-        result_type: arrow::datatypes::DataType::Float64,
-    };
-    let global = WindowExpr {
-        name: "percent_rank".into(),
-        args: vec![],
-        binding: crate::analysis::test_window_binding(
-            "percent_rank",
-            &[],
-            arrow::datatypes::DataType::Float64,
-            false,
-        ),
-        function_order_by: vec![],
-        aggregate_binding: None,
-        partition_by: vec![],
-        order_by: vec![],
-        window_frame: None,
-        ignore_nulls: false,
-        distinct: false,
-        output_name: "global".into(),
-        output_column_id: ColumnId::new_for_test(1312),
-        result_type: arrow::datatypes::DataType::Float64,
-    };
-    let mut scalars = ScalarArena::new();
-    let op = window_op(&mut scalars, vec![partitioned, global]);
-
-    let props = op.derive_output(&scalars, &[&PhysicalPropertySet::gather()]);
-
-    assert_eq!(props.distribution, DistributionSpec::Gather);
 }
 
 #[test]

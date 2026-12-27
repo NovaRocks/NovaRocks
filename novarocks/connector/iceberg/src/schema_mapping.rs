@@ -239,6 +239,38 @@ pub(crate) fn encode_name_mapping(mapping: &NameMapping) -> Result<String, Strin
         .map_err(|error| format!("encode canonical schema.name-mapping.default: {error}"))
 }
 
+/// Keep each existing entry under the same parent, in order, with exactly
+/// its published aliases. An added subtree must identify every new field.
+pub(crate) fn added_mapping_ids(previous: &NameMapping, current: &NameMapping) -> Option<Vec<i32>> {
+    fn visit<'a>(
+        previous: impl Iterator<Item = &'a MappedField>,
+        current: impl Iterator<Item = &'a MappedField>,
+        added: &mut Vec<i32>,
+    ) -> Option<()> {
+        let mut old = previous.peekable();
+        for field in current {
+            let children = field.fields().iter().map(Arc::as_ref);
+            if let Some(original) = old.next_if(|entry| entry.field_id() == field.field_id()) {
+                if original.names() != field.names() {
+                    return None;
+                }
+                visit(original.fields().iter().map(Arc::as_ref), children, added)?;
+            } else {
+                added.push(field.field_id()?);
+                visit(std::iter::empty(), children, added)?;
+            }
+        }
+        old.next().is_none().then_some(())
+    }
+    let mut added = Vec::new();
+    visit(
+        previous.fields().iter(),
+        current.fields().iter(),
+        &mut added,
+    )?;
+    Some(added)
+}
+
 fn validate_name_mapping_json(value: &serde_json::Value) -> Result<(), String> {
     fn visit(fields: &serde_json::Value, ids: &mut HashSet<i64>) -> Result<(), String> {
         let fields = fields

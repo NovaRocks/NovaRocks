@@ -23,18 +23,21 @@
 -- 1. Create/reset source table.
 -- 2. Insert deterministic ordered rows with nullable values.
 -- 3. Compute SUM/COUNT over FOLLOWING frame and assert ordered output.
+-- query 1
 CREATE TABLE ${case_db}.t_analytic_rows_following_empty_frame (
     grp VARCHAR(10),
     ts INT,
     v INT
 ) WITH (format_version = 3);
 
+-- query 2
 INSERT INTO ${case_db}.t_analytic_rows_following_empty_frame VALUES
     ROW('A', 1, 10),
     ROW('A', 2, 20),
     ROW('A', 3, NULL),
     ROW('A', 4, 40);
 
+-- query 3
 SELECT
     grp,
     ts,
@@ -50,9 +53,16 @@ SELECT
 FROM ${case_db}.t_analytic_rows_following_empty_frame
 ORDER BY grp, ts;
 
+-- query 4
 SELECT ts,
        nth_value(ts,1) OVER w AS head_ts, last_value(v) IGNORE NULLS OVER w AS tail_v,
        count(*) OVER w AS n
 FROM ${case_db}.t_analytic_rows_following_empty_frame
 WINDOW w AS (PARTITION BY grp ORDER BY ts ROWS BETWEEN 1 PRECEDING AND (4-ts) FOLLOWING EXCLUDE CURRENT ROW)
 ORDER BY ts;
+
+-- query 5
+SELECT i, count(*) OVER w AS n, count(x) OVER w AS present_n, sum(x) OVER w AS total
+FROM (VALUES (1,BIGINT '2'),(2,NULL),(3,BIGINT '-2'),(4,NULL)) t(i,x)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)
+ORDER BY i;

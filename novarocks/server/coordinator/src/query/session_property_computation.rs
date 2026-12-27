@@ -17,14 +17,17 @@
 
 //! One frozen SET computation runs on the original supervised planning CPU.
 use super::property_cpu_context::PropertyCpuContext;
+use super::query_session_action::QueryFamily;
 use novarocks_expression::RequiredExpressionRowError;
 use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::sql::session::registry::{
     SessionCatalogPropertyPort, SessionPropertyRegistry, SessionPropertyType,
     sql_session_property_error_at,
 };
 use novarocks_query::sql::{session::SessionSqlState, session_admit::SessionAdmitError};
 use novarocks_query::{session_effects::SessionEffects, session_error::QueryServiceError};
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, TemporalValue, TimeZoneKey, ValueKind,
 };
@@ -34,7 +37,6 @@ use novarocks_sql::compiler::{
     prepare_required_constant,
 };
 use novarocks_sql_parser::{Span, ast};
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::{Arc, RwLock};
 
 /// Semantic input from a typed statement owner. P09 moves the original
@@ -65,7 +67,7 @@ pub(crate) struct SessionPropertyCpuInput {
     pub(crate) registry: Arc<SessionPropertyRegistry>,
     pub(crate) interpreter: Arc<crate::RequiredConstantInterpreter>,
     pub(crate) control: SqlCompileControl,
-    pub(crate) scope: WorkScope,
+    pub(crate) scope: StatementContext,
     pub(crate) window: ResultWindowAlias,
     pub(crate) catalog: Arc<RwLock<novarocks_sql::planning::catalog::PlannerMemoryCatalog>>,
     pub(crate) functions: Arc<dyn SqlFunctionCatalog>,
@@ -166,11 +168,19 @@ impl SessionPropertyCpuInput {
 pub(super) enum PropertyPhase {
     Deadline,
     Admitted,
-    // DESCRIBE already has its own statement permit.
+    // Top-level queries before admission, or DESCRIBE under its own permit.
     All,
 }
 
 impl PropertyPhase {
+    fn before_admission(statement: &QueryFamily) -> Self {
+        match statement {
+            QueryFamily::Read(_) => Self::All,
+            QueryFamily::Explain(_) => Self::Deadline,
+            QueryFamily::Show(_) => unreachable!("SHOW has no query properties"),
+        }
+    }
+
     fn includes(self, property: &ast::SessionProperty) -> bool {
         match self {
             Self::Deadline => SessionPropertyRegistry::determines_statement_deadline(property),
@@ -184,7 +194,7 @@ pub(crate) struct QuerySessionPropertyCpuInput {
     pub(super) phase: PropertyPhase,
     pub(crate) source: Arc<str>,
     pub(super) parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
-    pub(super) statement: super::query_session_action::QueryFamily,
+    pub(super) statement: QueryFamily,
     pub(crate) original: SessionSqlState,
     pub(crate) registry: Arc<SessionPropertyRegistry>,
     pub(crate) catalogs: novarocks_query::sql::catalog::SessionCatalogService,
@@ -192,7 +202,7 @@ pub(crate) struct QuerySessionPropertyCpuInput {
 }
 
 pub(crate) struct PreparedQuerySession {
-    pub(super) statement: super::query_session_action::QueryFamily,
+    pub(super) statement: QueryFamily,
     pub(super) parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     pub(crate) state: SessionSqlState,
 }
@@ -336,7 +346,7 @@ pub(super) struct QuerySessionPreparation {
 
 #[derive(Clone, Copy)]
 enum PreparationPhase {
-    Deadline,
+    BeforeAdmission,
     Queue,
     Properties,
     Contexts,
@@ -347,7 +357,7 @@ pub(super) struct QuerySessionPreparationInput {
     pub(super) access: novarocks_access_control::StatementAccess,
     pub(super) source: Arc<str>,
     pub(super) parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
-    pub(super) statement: super::query_session_action::QueryFamily,
+    pub(super) statement: QueryFamily,
     pub(super) original: SessionSqlState,
     pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     pub(super) compiler: super::compiler::CoordinatorQueryCompiler,
@@ -383,7 +393,7 @@ impl QuerySessionPreparation {
                 catalogs: input.catalogs,
                 statement_time: input.statement_time,
             },
-            phase: PreparationPhase::Deadline,
+            phase: PreparationPhase::BeforeAdmission,
             computation: None,
             effective: Some(PreparedQuerySession {
                 statement: input.statement,
@@ -432,19 +442,18 @@ impl QuerySessionPreparation {
             let prepared = self.effective.as_ref().expect("the original query input");
             let properties = &prepared.statement.query().session_properties;
             let phase = match self.phase {
-                Deadline => {
+                BeforeAdmission => {
                     self.phase = Queue;
-                    if !properties
-                        .iter()
-                        .any(SessionPropertyRegistry::determines_statement_deadline)
-                    {
+                    let phase = PropertyPhase::before_admission(&prepared.statement);
+                    if !properties.iter().any(|property| phase.includes(property)) {
                         continue;
                     }
-                    Some(PropertyPhase::Deadline)
+                    Some(phase)
                 }
                 Queue => {
+                    let explain = matches!(prepared.statement, QueryFamily::Explain(_));
                     std::task::ready!(self.poll_admission(owner, cx))?;
-                    self.phase = Properties;
+                    self.phase = if explain { Properties } else { Contexts };
                     continue;
                 }
                 Properties => {
@@ -477,7 +486,7 @@ impl QuerySessionPreparation {
             }
             let window = owner
                 .result_window_alias()
-                .filter(|alias| alias.is_for_scope(owner.scope()))
+                .filter(|alias| alias.belongs_to(owner.scope().results()))
                 .ok_or_else(|| {
                     super::internal_error("query session CPU lacks its original retention")
                 })?;
@@ -554,25 +563,32 @@ impl QuerySessionPreparation {
     ) -> std::task::Poll<Result<(), QueryServiceError>> {
         use std::task::Poll;
         if self.admission.is_none() {
-            let execution = self
+            let state = &self
                 .effective
                 .as_ref()
                 .expect("received the original session CPU")
-                .state
-                .execution_settings();
-            let timeout = execution.query_max_run_time();
+                .state;
+            let timeout = state.execution_settings().query_max_run_time();
+            let priority = state
+                .property_inputs()
+                .query_priority()
+                .map_err(novarocks_query::sql::session::session_property_error)?;
             use novarocks_query::session_control::SessionQueryAdmissionError;
-            self.admission = Some(owner.queue_after_session_preparation(timeout).map_err(
-                |error| match error {
-                    SessionQueryAdmissionError::BindDeadline(
-                        novarocks_workload_control::WorkError::ArithmeticOverflow,
-                    ) => super::internal_error("query deadline exceeds monotonic clock range"),
-                    SessionQueryAdmissionError::BindDeadline(error)
-                    | SessionQueryAdmissionError::Queue(error) => {
-                        session_query_work_error(owner, error)
-                    }
-                },
-            )?);
+            self.admission = Some(
+                owner
+                    .queue_after_session_preparation(timeout, priority)
+                    .map_err(|error| match error {
+                        SessionQueryAdmissionError::BindDeadline(
+                            novarocks_query::statement_error::StatementError::Admission(
+                                novarocks_query_admission::AdmissionError::DeadlineOverflow,
+                            ),
+                        ) => super::internal_error("query deadline exceeds monotonic clock range"),
+                        SessionQueryAdmissionError::BindDeadline(error)
+                        | SessionQueryAdmissionError::Queue(error) => {
+                            session_query_work_error(owner, error)
+                        }
+                    })?,
+            );
         }
         let grant = match self.admission.as_mut().unwrap().as_mut().poll(cx) {
             Poll::Pending => return Poll::Pending,
@@ -591,9 +607,12 @@ impl QuerySessionPreparation {
 
 fn session_query_work_error(
     owner: &novarocks_query::session_control::GovernedActionContext<'_>,
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> QueryServiceError {
-    if matches!(error, novarocks_workload_control::WorkError::Cancelled(_)) {
+    if matches!(
+        error,
+        novarocks_query::statement_error::StatementError::Cancelled(_)
+    ) {
         let view = owner.query_cancellation();
         if let Some(reason) = view.reason() {
             return novarocks_query::session_outcome::cancellation_error(reason);
@@ -601,7 +620,11 @@ fn session_query_work_error(
     }
     if matches!(
         error,
-        novarocks_workload_control::WorkError::QueryQueueFull(_)
+        novarocks_query::statement_error::StatementError::Admission(
+            novarocks_query_admission::AdmissionError::QueryQueueFull(_)
+                | novarocks_query_admission::AdmissionError::Closed
+                | novarocks_query_admission::AdmissionError::NonPositiveQueryPriority
+        )
     ) {
         return novarocks_query::session_outcome::governed_statement_begin_error(
             novarocks_query::session_control::GovernedQueryStatementBeginError::Admission(error),
@@ -614,7 +637,7 @@ struct SessionPropertyEvaluation<'a> {
     interpreter: &'a crate::RequiredConstantInterpreter,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     control: &'a SqlCompileControl,
-    scope: &'a WorkScope,
+    scope: &'a StatementContext,
     window: &'a ResultWindowAlias,
     catalog: &'a RwLock<novarocks_sql::planning::catalog::PlannerMemoryCatalog>,
     functions: &'a Arc<dyn SqlFunctionCatalog>,

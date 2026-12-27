@@ -5,6 +5,10 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0406
+    scope: "Rule 4 only. Exact retraction is also available on contiguous frames."
+    link: "ADR-0406-share-typed-ordering-and-preserve-window-frames.md"
 related:
   - "ADR-0400-resolve-window-definitions-before-normalizing-calls.md"
   - "ADR-0274-window-setup-precedes-tracked-batch-output.md"

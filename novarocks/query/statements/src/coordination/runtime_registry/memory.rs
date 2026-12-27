@@ -21,9 +21,10 @@ use super::{
     Arc, Instant, LogicalExecutionRuntimeRegistryHandle, LogicalExecutionRuntimeReservation, Mutex,
     QueryId, RegistryEntry,
 };
+use crate::cancellation::deadlines::CancellationReceipt;
+use crate::statement_error::StatementError;
 use crate::{session_control::StatementMemoryControl, sql::session::ClusterMemoryLimits};
 use novarocks_coordination_types::{ClusterMemoryFailure, QueryExecutionError};
-use novarocks_workload_control::{WorkCancellationRequestOutcome, WorkError};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug)]
@@ -59,8 +60,8 @@ pub enum MemoryRequest {
     Sealed,
     Withdrawn,
     Failed {
-        error: WorkError,
-        recorded: Option<novarocks_workload_control::CancellationReason>,
+        error: StatementError,
+        recorded: Option<novarocks_query_admission::CancellationReason>,
     },
 }
 
@@ -182,16 +183,49 @@ impl LogicalExecutionRuntimeRegistryHandle {
             .filter_map(|(query, generation, target)| {
                 let slot = target.control.lock().unwrap();
                 let control = slot.as_ref()?;
-                control
-                    .cancellation
-                    .accepts_request()
-                    .then_some(MemoryCandidate {
-                        query,
-                        generation,
-                        limits: control.limits.unwrap_or(deployment),
-                    })
+                control.cancellation.is_open().then_some(MemoryCandidate {
+                    query,
+                    generation,
+                    limits: control.limits.unwrap_or(deployment),
+                })
             })
             .collect()
+    }
+
+    /// Only a still-installed candidate of the original generation can
+    /// participate in an exclusive probe window. Its statement is known
+    /// before the first attempt starts. Never return another Root's token.
+    #[cfg(novarocks_dev_controls)]
+    pub fn memory_candidates_belong_to(
+        &self,
+        candidates: &[MemoryCandidate],
+        participants: &[crate::session_control::StatementToken],
+    ) -> bool {
+        let mut targets = vec![];
+        {
+            let state = self.lock();
+            for candidate in candidates {
+                let Some(RegistryEntry::RuntimeInstalled(entry)) =
+                    state.entries.get(&candidate.query)
+                else {
+                    continue; // The original has already retired.
+                };
+                if entry.registration.generation != candidate.generation {
+                    return false;
+                }
+                if let Some(target) = &entry.memory {
+                    targets.push(target.clone());
+                }
+            }
+        }
+        targets.into_iter().all(|target| {
+            let slot = target.control.lock().unwrap();
+            slot.as_ref().is_none_or(|control| {
+                control
+                    .statement_token()
+                    .is_some_and(|token| participants.contains(&token))
+            })
+        })
     }
 
     pub fn request_memory_failure(
@@ -227,14 +261,10 @@ impl LogicalExecutionRuntimeRegistryHandle {
             failure,
             crate::session_control::StatementRequestGuard { _original: slot },
         ) {
-            Ok(Some(WorkCancellationRequestOutcome::Requested)) => {
-                MemoryRequest::Requested(target.end)
-            }
-            Ok(Some(WorkCancellationRequestOutcome::AlreadyRequested(_))) => {
-                MemoryRequest::AlreadyRequested
-            }
-            Ok(Some(WorkCancellationRequestOutcome::SuccessSealed)) => MemoryRequest::Sealed,
-            Ok(None) => MemoryRequest::Withdrawn,
+            Ok(Some(CancellationReceipt::Requested)) => MemoryRequest::Requested(target.end),
+            Ok(Some(CancellationReceipt::AlreadyRequested(_))) => MemoryRequest::AlreadyRequested,
+            Ok(Some(CancellationReceipt::SuccessSealed)) => MemoryRequest::Sealed,
+            Ok(None | Some(CancellationReceipt::Rejected(_))) => MemoryRequest::Withdrawn,
             Err(error) => MemoryRequest::Failed {
                 error,
                 recorded: control.cancellation.recorded_reason(),

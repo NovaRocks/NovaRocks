@@ -236,6 +236,17 @@ else: sys.exit(13)
                 self.assertNotIn('SPARK_IMAGE', path.read_text())
                 self.assertIn('REST_MV_IMAGE', path.read_text())
 
+    def test_oss_rest_uses_only_the_v2_adapter_while_spark_also_builds_hadoop_s3a(self):
+        selected = inputs.load_inputs(ROOT / 'versions.json', platform='linux/amd64', consumer='iceberg-rest-oss')
+        for name in ('iceberg-rest-oss', 'rest-mv-oss', 'iceberg-spark-oss'):
+            with self.subTest(name=name):
+                recipe = selected['derived_images'][name]
+                spark = name == 'iceberg-spark-oss'
+                self.assertEqual(recipe['build_args']['SERVICE_KIND'], 'spark' if spark else 'rest')
+                jars = recipe['artifacts']
+                self.assertTrue(any(j.startswith('iceberg-aws-bundle-') for j in jars))
+                self.assertEqual(any(j.startswith('aws-java-sdk-bundle-') for j in jars), spark)
+
     def test_result_file_is_complete_despite_cold_pull_diagnostics(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);recipe=root/'versions.json';recipe.write_text(json.dumps(self.trino_recipe()))

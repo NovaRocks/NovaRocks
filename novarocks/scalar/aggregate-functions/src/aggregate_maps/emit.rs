@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 use super::*;
-use crate::aggregate_window_adapter::tracked::{WindowChannel, compare_order};
 use arrow_array::StructArray;
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
 use novarocks_functions::aggregate_scalar::{
@@ -51,26 +50,6 @@ impl Kernel {
             count = checked_map_output_offset(count, state.entries.len())?;
             offsets.push(count);
             let ordered = !frame && !self.plan.ordering.is_empty();
-            let mut order = scratch(
-                if ordered { self.plan.ordering.len() } else { 0 },
-                &state.alloc,
-            )?;
-            if ordered {
-                for (i, ty) in self.contract.order_argument_types().enumerate() {
-                    let mut column = Vec::with_capacity(state.rows.len());
-                    for row in state.rows.iter() {
-                        work.step()?;
-                        column.push(row[i + 1].as_ref());
-                    }
-                    let array = build_tracked_scalar_array(
-                        ty.data_type(),
-                        Some(ty.value_type()),
-                        column,
-                        &mut ScalarWork::new(Some(work)),
-                    )?;
-                    order.push(WindowChannel::column(array));
-                }
-            }
             for entry in &state.entries {
                 work.step()?;
                 keys.push(Some(&entry.key));
@@ -92,7 +71,15 @@ impl Kernel {
                     let mut temp = scratch(indices.len(), &state.alloc)?;
                     temp.resize(indices.len(), 0);
                     stable_positions(&mut indices, &mut temp, work, |l, r, w| {
-                        compare_order(&self.plan.ordering, &order, l, r, w)
+                        let (left, right) = (state.rows.row(l), state.rows.row(r));
+                        let mut scalar = ScalarWork::new(Some(w));
+                        for (i, key) in self.plan.ordering.iter().enumerate() {
+                            let order = key.compare(&left[i + 1], &right[i + 1], &mut scalar)?;
+                            if !order.is_eq() {
+                                return Ok(order);
+                            }
+                        }
+                        Ok(std::cmp::Ordering::Equal)
                     })?;
                     &indices
                 } else {

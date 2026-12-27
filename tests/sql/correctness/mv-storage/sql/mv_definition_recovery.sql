@@ -18,12 +18,12 @@ CREATE MATERIALIZED VIEW target_mv AS SELECT id, v FROM source_table;
 ALTER TABLE source_table RENAME COLUMN v TO lost;
 
 -- query 2
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 3
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,view=true,table-commits=1
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,view=true,table-commits=2
 SELECT 1;
 
 -- query 4
@@ -32,7 +32,7 @@ ALTER TABLE source_table RENAME COLUMN lost TO v;
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=source_table,logical-rows=1
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=source_table,logical-rows=1
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 6
@@ -44,12 +44,12 @@ INSERT INTO source_table VALUES (2, 20);
 ALTER TABLE source_table RENAME COLUMN v TO lost;
 
 -- query 8
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 9
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=3,full-refreshes=1
 SELECT 1;
 
 -- query 10
@@ -58,7 +58,7 @@ ALTER TABLE source_table RENAME COLUMN lost TO v;
 
 -- query 11
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,table-commits=3,full-refreshes=2,full-refresh-last=true,source=source_table,logical-rows=2
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,table-commits=4,full-refreshes=2,full-refresh-last=true,source=source_table,logical-rows=2
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 12

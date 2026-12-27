@@ -90,8 +90,44 @@ fn actual_list_constructor_refusal_releases_its_input_field() {
 }
 
 #[test]
-fn real_unordered_sort_failure_precedes_optional_footer() {
-    use novarocks_functions::{KernelEvaluationControl, kernel_input::EvaluationCheckpoints};
+fn array_order_places_nan_with_nested_unordered_values_and_keeps_peers_stable() {
+    use novarocks_functions::FunctionValueType;
+    type Scalar = TrackedAggScalarValue<HostAggregateAllocator>;
+    let values = [
+        [Some(Scalar::Int64(0)), None],
+        [Some(Scalar::Int64(1)), Some(Scalar::Float64(f64::NAN))],
+        [Some(Scalar::Int64(2)), Some(Scalar::Float64(1.0))],
+        [Some(Scalar::Int64(3)), Some(Scalar::Float64(-1.0))],
+        [Some(Scalar::Int64(4)), Some(Scalar::Float64(-f64::NAN))],
+    ];
+    for (ascending, first, expected) in [
+        (true, true, [0, 1, 4, 3, 2]),
+        (true, false, [3, 2, 1, 4, 0]),
+        (false, true, [0, 2, 3, 1, 4]),
+        (false, false, [1, 4, 2, 3, 0]),
+    ] {
+        let keys = [RetainedOrder::new(
+            &FunctionValueType::new(DataType::Float64, true),
+            ascending,
+            first,
+        )];
+        let mut rows = values.each_ref().map(|r| r.as_slice());
+        sort_rows(&mut rows, &keys, &mut ScalarWork::new(None)).unwrap();
+        assert_eq!(
+            rows.map(|r| match r[0] {
+                Some(Scalar::Int64(id)) => id,
+                _ => panic!(),
+            }),
+            expected
+        );
+    }
+}
+
+#[test]
+fn array_order_first_control_refusal_has_no_footer() {
+    use novarocks_functions::{
+        FunctionValueType, KernelEvaluationControl, kernel_input::EvaluationCheckpoints,
+    };
     use std::{
         sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
         time::Duration,
@@ -99,12 +135,11 @@ fn real_unordered_sort_failure_precedes_optional_footer() {
     struct NoFooter(AtomicUsize);
     impl KernelEvaluationControl for NoFooter {
         fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
-            assert_eq!(
-                self.0.fetch_add(1, AtomicOrdering::SeqCst),
-                0,
-                "no footer after actual NaN refusal"
-            );
-            Ok(())
+            match self.0.fetch_add(1, AtomicOrdering::SeqCst) {
+                0 => Ok(()),
+                1 => Err(KernelFailure::Cancelled),
+                _ => panic!("no footer after sort cancellation"),
+            }
         }
         fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
             panic!("sort does not wait")
@@ -120,13 +155,25 @@ fn real_unordered_sort_failure_precedes_optional_footer() {
         )),
     ];
     let right = [None, Some(TrackedAggScalarValue::Float64(1.0))];
-    let mut rows = [left.as_slice(), right.as_slice()];
-    let failure = sort_rows(&mut rows, &[true], &[false], &mut work).unwrap_err();
-    assert_eq!(
-        failure.failure_fact(),
-        novarocks_functions::DataFailureReason::InvalidValue.failure_fact()
+    let mut rows = (0..512)
+        .map(|i| {
+            if i % 2 == 0 {
+                left.as_slice()
+            } else {
+                right.as_slice()
+            }
+        })
+        .collect::<Vec<_>>();
+    let key = RetainedOrder::new(
+        &FunctionValueType::new(DataType::Float64, false),
+        true,
+        false,
     );
-    assert_eq!(control.0.load(AtomicOrdering::SeqCst), 1);
+    assert!(matches!(
+        sort_rows(&mut rows, &[key], &mut work),
+        Err(KernelFailure::Cancelled)
+    ));
+    assert_eq!(control.0.load(AtomicOrdering::SeqCst), 2);
 }
 
 // The private run addresses distinguish stable appends from a rebuilt Vec.
@@ -145,8 +192,7 @@ fn ordinary_array_merge_keeps_positions_and_candidates_across_runs() {
     let list_type = DataType::List(item.clone());
     let spec = ArrayAggConfig {
         distinct: false,
-        ascending: &[],
-        nulls_first: &[],
+        ordering: &[],
         output_type: &list_type,
         intermediate_type: Some(&list_type),
         input_arg_type: Some(item.data_type()),
@@ -164,9 +210,9 @@ fn ordinary_array_merge_keeps_positions_and_candidates_across_runs() {
         Arc::new(StringArray::from(values.clone())),
         None,
     ));
-    merge_row(&mut state, &input, 0, &mut work).unwrap();
+    merge_row(&mut state, &input, 0, &[], &mut work).unwrap();
     let first = state.rows.row(0).as_ptr();
-    merge_row(&mut state, &input, 1, &mut work).unwrap();
+    merge_row(&mut state, &input, 1, &[], &mut work).unwrap();
     assert_eq!(state.rows.row(0).as_ptr(), first);
     let partial = build_array(&spec, [&state, &empty].into_iter(), true, &mut work).unwrap();
     let partial = partial.as_any().downcast_ref::<ListArray>().unwrap();

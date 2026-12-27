@@ -30,9 +30,9 @@ async fn scan_candidates(
 ) -> Result<Vec<IcebergReadFile>, ConnectorError> {
     let schema = domain.endpoint().schema().unwrap();
     let mut projections = PartitionProjections::new(
-        &schema,
+        Arc::new(schema),
         table.metadata().format_version(),
-        predicate,
+        Arc::new(predicate.clone()),
         owned_backing::ScanBacking::new(
             context
                 .filter(|context| context.io_admission().is_some())
@@ -43,18 +43,18 @@ async fn scan_candidates(
     super::scan_candidates(table, domain, context, None, prepared, &mut projections).await
 }
 
-fn pruning_partition(value: &str) -> Struct {
+pub(crate) fn pruning_partition(value: &str) -> Struct {
     Struct::from_iter([Some(Literal::string(value.to_owned()))])
 }
 
 #[derive(Default)]
-pub(super) struct MetadataBackingProbe {
+pub(crate) struct MetadataBackingProbe {
     requests: Vec<u64>,
-    pub(super) live: u64,
+    pub(crate) live: u64,
     refuse: Option<usize>,
 }
 
-pub(super) struct MetadataProbePort(pub(super) Arc<std::sync::Mutex<MetadataBackingProbe>>);
+pub(crate) struct MetadataProbePort(pub(crate) Arc<std::sync::Mutex<MetadataBackingProbe>>);
 
 struct MetadataProbeReceipt {
     probe: Arc<std::sync::Mutex<MetadataBackingProbe>>,
@@ -563,9 +563,9 @@ async fn every_kept_projection_adds_to_the_admitted_total() {
             ..MetadataBackingProbe::default()
         };
         let mut projections = PartitionProjections::new(
-            schema,
+            Arc::clone(schema),
             FormatVersion::V3,
-            &predicate,
+            Arc::new(predicate.clone()),
             owned_backing::ScanBacking::new(Some(&Arc::new(context.clone()))),
         );
         let result = projections

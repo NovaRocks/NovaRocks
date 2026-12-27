@@ -462,7 +462,7 @@ fn scan_with_gather_uses_enforcer() {
         .get(&(gid, PhysicalPropertySet::gather()))
         .unwrap();
     // Scan provides Any, Gather requires Gather -> needs enforcer.
-    assert!(winner.enforcer.is_some());
+    assert!(!winner.enforcers.is_empty());
 }
 
 #[test]
@@ -492,8 +492,8 @@ fn search_records_cumulative_cost_estimate_for_scan_with_gather_enforcer() {
     };
     let scan_estimate = super::super::cost::compute_cost_estimate(&scan_input).sanitized();
     let enforcer = winner
-        .enforcer
-        .as_ref()
+        .enforcers
+        .first()
         .expect("gather requirement should require distribution enforcer");
     let enforcer_estimate = super::super::derive::estimate_enforcer_cost_estimate(
         &enforcer.kind,
@@ -540,8 +540,8 @@ fn search_records_operator_and_enforcer_explain_costs_separately() {
     };
     let scan_estimate = super::super::cost::compute_cost_estimate(&scan_input).sanitized();
     let enforcer = winner
-        .enforcer
-        .as_ref()
+        .enforcers
+        .first()
         .expect("gather requirement should require distribution enforcer");
     let enforcer_estimate = super::super::derive::estimate_enforcer_cost_estimate(
         &enforcer.kind,
@@ -553,8 +553,9 @@ fn search_records_operator_and_enforcer_explain_costs_separately() {
     assert_cost_estimate_close(&winner.operator_cost_estimate, &scan_estimate);
     assert_cost_estimate_close(
         winner
-            .enforcer_cost_estimate
-            .as_ref()
+            .enforcers
+            .first()
+            .map(|step| &step.cost_estimate)
             .expect("enforcer explain cost"),
         &enforcer_estimate,
     );
@@ -592,8 +593,9 @@ fn a_winner_keeps_the_cost_below_its_own_enforcer() {
         // 200 bytes for each of three workers.
         assert_eq!(cumulative.network_cost, 600.);
         let gathered = winner
-            .enforcer_cost_estimate
-            .as_ref()
+            .enforcers
+            .first()
+            .map(|step| &step.cost_estimate)
             .map_or(0., |gather| gather.network_cost);
         assert_eq!(
             gathered,
@@ -674,7 +676,7 @@ fn search_parent_cost_estimate_includes_child_winner_estimate() {
         "project should optimize its single child with Any properties"
     );
     assert!(
-        parent_winner.enforcer.is_none(),
+        parent_winner.enforcers.is_empty(),
         "Any requirement should not add a parent enforcer"
     );
 
@@ -849,9 +851,8 @@ fn winner_new_keeps_total_cost_in_sync_with_estimate() {
         estimate.clone(),
         estimate.clone(),
         None,
-        None,
         &options,
-        None,
+        vec![],
         PhysicalPropertySet::gather(),
         PropertyAlternativeKind::Default,
         vec![PhysicalPropertySet::any()],
@@ -878,9 +879,8 @@ fn cost_estimate_for_total_preserves_large_finite_total() {
         estimate.clone(),
         estimate,
         None,
-        None,
         &options,
-        None,
+        vec![],
         PhysicalPropertySet::gather(),
         PropertyAlternativeKind::Default,
         vec![PhysicalPropertySet::any()],
@@ -907,7 +907,7 @@ fn legacy_winner_preserves_total_above_dimension_cap() {
         3,
         total_cost,
         &options,
-        None,
+        vec![],
         PhysicalPropertySet::gather(),
         PropertyAlternativeKind::Default,
         vec![PhysicalPropertySet::any()],
@@ -1080,7 +1080,7 @@ fn search_reuses_child_shuffle_output_without_top_hash_enforcer() {
         vec![left_required.clone(), right_required.clone()]
     );
     assert!(
-        winner.enforcer.is_none(),
+        winner.enforcers.is_empty(),
         "partitioned join output should satisfy parent directly"
     );
 
@@ -1089,7 +1089,7 @@ fn search_reuses_child_shuffle_output_without_top_hash_enforcer() {
         .get(&(left, winner.child_props[0].clone()))
         .expect("left child winner");
     assert!(
-        left_winner.enforcer.is_none(),
+        left_winner.enforcers.is_empty(),
         "left child shuffle output should be reused directly"
     );
     assert_eq!(left_winner.output, winner.child_props[0]);
@@ -1099,7 +1099,7 @@ fn search_reuses_child_shuffle_output_without_top_hash_enforcer() {
         .get(&(right, winner.child_props[1].clone()))
         .expect("right child winner");
     assert!(
-        right_winner.enforcer.is_none(),
+        right_winner.enforcers.is_empty(),
         "right child shuffle output should be reused directly"
     );
     assert_eq!(right_winner.output, winner.child_props[1]);
@@ -1234,7 +1234,7 @@ fn equivalent_columns_only_satisfy_join_requests_in_either_cache_order() {
         for (required, exchange) in order {
             ctx.optimize_group(&memo, root, &required).unwrap();
             let w = &ctx.winners[&(root, required.clone())];
-            assert_eq!(w.enforcer.is_some(), exchange, "{required:?}");
+            assert_eq!(!w.enforcers.is_empty(), exchange, "{required:?}");
             let actual = if exchange {
                 required
             } else {
@@ -1301,8 +1301,8 @@ fn only_the_input_group_can_prove_a_join_partition() {
             assert_eq!(w.child_outputs[0], actual);
             assert_eq!(
                 ctx.winners[&(left, w.child_props[0].clone())]
-                    .enforcer
-                    .is_none(),
+                    .enforcers
+                    .is_empty(),
                 proven
             );
             let expected = match kind {
@@ -1357,8 +1357,8 @@ fn set_operations_reuse_exact_join_partitions() {
             );
             assert!(
                 ctx.winners[&(child, w.child_props[index].clone())]
-                    .enforcer
-                    .is_none()
+                    .enforcers
+                    .is_empty()
             );
         }
     }
@@ -1378,7 +1378,7 @@ fn reversed_join_key_positions_need_an_exchange() {
     let mut ctx = SearchContext::new_for_test(empty_stats_input());
     let required = hash_request(&[11, 10], HashSource::ShuffleJoin);
     ctx.optimize_group(&memo, left, &required).unwrap();
-    assert!(ctx.winners[&(left, required)].enforcer.is_some());
+    assert!(!ctx.winners[&(left, required)].enforcers.is_empty());
 }
 
 mod distribution_policy;

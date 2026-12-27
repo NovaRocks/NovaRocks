@@ -20,6 +20,7 @@
 //! The object store remains the source of truth. This proxy delays each real
 //! GET or HEAD, forwards the signed request, and counts the actual requests.
 //! It never records credentials, headers, object names, or response bodies.
+//! Writes pass through at once and are neither delayed, held nor recorded.
 
 use anyhow::{Context, Result, ensure};
 use axum::Router;
@@ -43,7 +44,7 @@ use tokio::task::JoinHandle as TokioJoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 use tower::{Layer, Service};
 
-const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EVENT_ENTRIES: usize = 32_768;
 
 /// An opaque fixture label. The path is matched exactly but is never logged.
@@ -947,6 +948,54 @@ fn observed_range(request: &Request) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn downstream_url(state: &ProxyState, request: &Request) -> String {
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or("/");
+    format!(
+        "{}{}",
+        state.downstream.as_str().trim_end_matches('/'),
+        path_and_query
+    )
+}
+
+/// Pass one signed write through, so that a cluster behind this proxy can
+/// also create the tables it reads.
+async fn forward_write(state: &ProxyState, request: Request) -> Response {
+    let url = downstream_url(state, &request);
+    let (parts, body) = request.into_parts();
+    let mut headers = parts.headers;
+    headers.remove(header::CONNECTION);
+    headers.remove(header::TRANSFER_ENCODING);
+    let forwarded = async {
+        let body = axum::body::to_bytes(body, MAX_BODY_BYTES).await.ok()?;
+        let response = state
+            .client
+            .request(parts.method, url)
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        let mut builder = Response::builder().status(response.status());
+        for (name, value) in response.headers() {
+            if name != header::CONNECTION && name != header::TRANSFER_ENCODING {
+                builder = builder.header(name.clone(), value.clone());
+            }
+        }
+        builder.body(Body::from(response.bytes().await.ok()?)).ok()
+    };
+    match forwarded.await {
+        Some(response) => response,
+        None => {
+            state.upstream_errors.fetch_add(1, Ordering::AcqRel);
+            error_response(StatusCode::BAD_GATEWAY)
+        }
+    }
+}
+
 async fn forward_read(
     State(state): State<Arc<ProxyState>>,
     ConnectInfo(connection): ConnectInfo<ObservedConnection>,
@@ -958,7 +1007,7 @@ async fn forward_read(
     } else if method == Method::HEAD {
         state.heads.fetch_add(1, Ordering::AcqRel);
     } else {
-        return error_response(StatusCode::METHOD_NOT_ALLOWED);
+        return forward_write(&state, request).await;
     }
 
     let hold = {
@@ -1021,16 +1070,7 @@ async fn forward_read(
     if !state.delay.is_zero() {
         tokio::time::sleep(state.delay).await;
     }
-    let path_and_query = request
-        .uri()
-        .path_and_query()
-        .map(|value| value.as_str())
-        .unwrap_or("/");
-    let url = format!(
-        "{}{}",
-        state.downstream.as_str().trim_end_matches('/'),
-        path_and_query
-    );
+    let url = downstream_url(&state, &request);
     let mut headers = request.headers().clone();
     headers.remove(header::CONNECTION);
     headers.remove(header::TRANSFER_ENCODING);
@@ -1102,7 +1142,7 @@ async fn forward_read(
                 state
                     .upstream_bytes_read
                     .fetch_add(chunk.len() as u64, Ordering::AcqRel);
-                if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                if bytes.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
                     state.upstream_errors.fetch_add(1, Ordering::AcqRel);
                     event.kind = DelayedS3EventKind::UpstreamError;
                     state.record(event);
@@ -1819,6 +1859,39 @@ mod tests {
         assert_eq!(proxy.snapshot().upstream_bytes_read, 3);
         assert_eq!(proxy.snapshot().completed_response_bytes, 3);
         assert_eq!(upstream.request_count(), 2);
+    }
+
+    #[test]
+    fn passes_writes_through_without_counting_them_as_reads() {
+        let upstream = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("test-key"))
+            .expect("start upstream S3 fixture");
+        let proxy = DelayedS3Proxy::start(DelayedS3Config {
+            downstream: upstream.endpoint().to_string(),
+            delay: Duration::ZERO,
+        })
+        .expect("start delayed proxy");
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("create client");
+        let signed = "AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log";
+        let url = format!("{}/bucket/data/written", proxy.endpoint());
+        let put = client
+            .put(&url)
+            .header(header::AUTHORIZATION, signed)
+            .body("abcdef")
+            .send()
+            .expect("send signed PUT");
+        assert!(put.status().is_success(), "{}", put.status());
+        assert_eq!(proxy.snapshot().gets + proxy.snapshot().heads, 0);
+        assert!(proxy.event_log().is_empty());
+        let read = client
+            .get(&url)
+            .header(header::AUTHORIZATION, signed)
+            .send()
+            .expect("read the object back");
+        assert_eq!(read.bytes().expect("read body"), "abcdef");
+        assert_eq!(proxy.snapshot().upstream_errors, 0);
     }
 
     #[test]

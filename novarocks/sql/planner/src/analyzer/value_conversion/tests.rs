@@ -97,6 +97,7 @@ fn hyperloglog_and_qdigest_require_explicit_binary_casts() {
         (Sketch::QDigestBigint, Type::QDigestBigint),
         (Sketch::QDigestReal, Type::QDigestReal),
         (Sketch::QDigestDouble, Type::QDigestDouble),
+        (Sketch::TDigest, Type::TDigest),
     ];
     let nominal =
         |domain| FunctionValueType::try_with_logical_type(DataType::Binary, true, domain).unwrap();

@@ -523,23 +523,12 @@ impl ArrayOwner {
             }
             validate_contract(self.operation, &contract, &mut work)?;
             work.flush().map_err(compile_failure)?;
-            let (ascending, nulls_first): (Vec<_>, Vec<_>) =
-                if let Some(state) = contract.state_interpretation() {
-                    state
-                        .order_keys
-                        .iter()
-                        .map(|key| (key.ascending, key.nulls_first))
-                        .unzip()
-                } else {
-                    contract
-                        .order_keys()
-                        .iter()
-                        .map(|key| (key.ascending, key.nulls_first))
-                        .unzip()
-                };
+            let ordering = novarocks_functions::aggregate_scalar::RetainedOrder::for_call(
+                &contract, &mut work,
+            )?;
+            work.flush().map_err(compile_failure)?;
             let prepared = Arc::new(ArrayKernel {
-                ascending: ascending.into_boxed_slice(),
-                nulls_first: nulls_first.into_boxed_slice(),
+                ordering,
                 contract,
                 operation: self.operation,
             });

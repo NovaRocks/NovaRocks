@@ -529,6 +529,7 @@ fn a_file_whose_statistics_are_disjoint_from_the_static_predicate_is_pruned() {
             files_pruned: 0,
             files_expanded: 1,
             splits_emitted: 1,
+            ..SplitSourceProfile::default()
         },
         "static pruning must not be reported as runtime-filter avoided work"
     );
@@ -573,8 +574,7 @@ fn a_completed_dynamic_filter_prunes_a_file_before_split_expansion() {
         SplitSourceProfile {
             files_considered: 1,
             files_pruned: 1,
-            files_expanded: 0,
-            splits_emitted: 0,
+            ..SplitSourceProfile::default()
         }
     );
 }

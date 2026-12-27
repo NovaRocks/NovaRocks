@@ -503,34 +503,24 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             sender.prepare(memory)?;
         }
         self.memory = memory.cloned();
-        let task = runtime_error.task_execution_control();
-        // Existing unit tests deliberately keep a Local error/health oracle.
-        // Their explicit fixture token does not exist in a production target.
-        #[cfg(test)]
-        let local_test_token = task
-            .is_none()
-            .then(crate::runtime::execution_services::test_io_control);
-        #[cfg(test)]
-        let task = task.or(local_test_token.as_ref());
-        let task = task.ok_or_else(|| {
-            ExecutionFailure::from_domain(crate::runtime::task_control::MissingTaskExecutionControl)
-        })?;
         let start = self.start.take().ok_or(WriterFailure::AlreadyBound)?;
         let shared = Arc::clone(&self.shared);
         let config = self.config;
         self.runtime_error = Some(runtime_error.clone());
         // The frame owns the receiver and every accepted command from here on,
         // so cancelling an unpolled task still releases them.
-        self.join = Some(executor.spawn_task_actor(task, memory, observation, || {
-            let frame = WriterActorFrame::new(
-                start,
-                shared,
-                config,
-                runtime_error.clone(),
-                memory.cloned(),
-            );
-            supervise_actor(frame)
-        })?);
+        self.join = Some(
+            executor.spawn_task_actor(&runtime_error, memory, observation, || {
+                let frame = WriterActorFrame::new(
+                    start,
+                    shared,
+                    config,
+                    runtime_error.clone(),
+                    memory.cloned(),
+                );
+                supervise_actor(frame)
+            })?,
+        );
         Ok(())
     }
 

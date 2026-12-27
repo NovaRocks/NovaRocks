@@ -65,6 +65,11 @@ pub(in crate::query_execution::maintenance) fn two_failures(
 ) -> (Arc<MetadataIoAdmission>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let wake = Arc::new(MetadataWake::new());
     let source = Arc::new(MetadataIoAdmission {
+        statement: novarocks_query::cancellation::deadlines::StatementService::test_ready(
+            Default::default(),
+        )
+        .test_query()
+        .statement,
         wake: Arc::clone(&wake),
         original: Mutex::new(None),
         body_returned: BodyReturn::default(),

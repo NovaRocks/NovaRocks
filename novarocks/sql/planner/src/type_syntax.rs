@@ -105,6 +105,7 @@ fn declaration_syntax(declaration: &SqlType) -> Result<ast::TypeName, TypeSyntax
         SqlType::QDigestBigint => "qdigest(bigint)",
         SqlType::QDigestReal => "qdigest(real)",
         SqlType::QDigestDouble => "qdigest(double)",
+        SqlType::TDigest => "tdigest",
         SqlType::Binary => "VARBINARY",
         SqlType::Boolean => "BOOLEAN",
         SqlType::Date => "DATE",

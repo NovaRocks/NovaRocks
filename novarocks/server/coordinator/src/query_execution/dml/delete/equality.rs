@@ -321,7 +321,7 @@ async fn prepare_equality_delete_rows<'a>(
         match_read: None,
         state: state.clone(),
         target: target.clone(),
-        delete_query,
+        delete_query: Arc::new(delete_query),
         write_plan: super::DeleteWritePlan::Direct(sql_write_input),
         table_bindings,
         execution,

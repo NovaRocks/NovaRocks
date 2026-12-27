@@ -31,6 +31,7 @@ pub(crate) enum RestFixture {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FixtureVariant {
     pub rest: RestFixture,
+    pub storage: FixtureStorageKind,
     pub prepared_dataset: Option<PreparedDatasetRequirement>,
     pub publication_proxy: bool,
     pub mv_hook: bool,
@@ -43,7 +44,7 @@ impl FixtureVariant {
             _ => RestFixture::Shared,
         };
         let exclusive = rest == RestFixture::Mv;
-        let minio = exclusive || storage == FixtureStorageKind::Minio;
+        let minio = storage == FixtureStorageKind::Minio;
         ensure!(
             requirements.conditions.prepared_dataset.is_none()
                 || (!exclusive && storage == FixtureStorageKind::Minio),
@@ -55,6 +56,7 @@ impl FixtureVariant {
         );
         Ok(Self {
             rest,
+            storage,
             prepared_dataset: requirements.conditions.prepared_dataset.clone(),
             publication_proxy: requirements.publication_proxy,
             mv_hook: requirements.mv_hook,
@@ -186,5 +188,7 @@ mod tests {
         let labels = fixture_by_storage(&req);
         assert_eq!(labels["minio"], "mv-rest+publication+mv-hook");
         assert_eq!(labels["aliyun-oss"], "mv-rest+publication+mv-hook");
+        req.requires_minio_static_credentials = true;
+        assert!(!fixture_by_storage(&req).contains_key("aliyun-oss"));
     }
 }

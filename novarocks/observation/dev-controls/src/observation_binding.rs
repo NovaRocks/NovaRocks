@@ -103,6 +103,7 @@ pub struct Authorized {
     pub run_token: String,
     pub target_session_id: String,
     pub max_events: usize,
+    pub memory_events_only: bool,
     pub attempt_id: Option<u64>,
     pub direct_execution: Option<QueryExecutionId>,
     pub target_process_receipt: Option<PathBuf>,
@@ -207,6 +208,7 @@ impl ObservationBindings {
                     "statement_run_token",
                     "target_session_id",
                     "max_events",
+                    "memory_events_only",
                     "attempt_id",
                 ][..]
             };
@@ -291,6 +293,11 @@ impl ObservationBindings {
             if !bind && target_session_id != session {
                 return Err("Execution observation grant names another backend session".into());
             }
+            let memory_events_only = match object.get("memory_events_only") {
+                None => false,
+                Some(serde_json::Value::Bool(true)) if action == Action::ExchangeSnapshot => true,
+                Some(_) => return Err("memory events require a selected Exchange snapshot".into()),
+            };
             let max_events = if bind || action.injection() {
                 1
             } else {
@@ -327,6 +334,7 @@ impl ObservationBindings {
                 run_token,
                 target_session_id,
                 max_events,
+                memory_events_only,
                 attempt_id,
                 direct_execution,
                 target_process_receipt,

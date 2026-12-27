@@ -445,13 +445,14 @@ impl SourceKernel for ExchangeOperator {
                         .pending
                         .take()
                         .expect("the zero-row Unit is in custody");
-                    let obligation = self
+                    let handoff = self
                         .receiver
                         .as_ref()
                         .expect("prepared receiver")
                         .handoff(vec![(empty.stream, empty.sequence)]);
-                    return Ok(StepResult::new(None, NextStep::Runnable, 0)
-                        .with_exchange_handoff(obligation));
+                    return Ok(
+                        StepResult::new(None, NextStep::Runnable, 0).with_exchange_handoff(handoff)
+                    );
                 }
                 if !self.builder.is_empty() {
                     Self::reserve_publication(&mut self.contributions, &mut self.handoff_buffer)?;
@@ -626,33 +627,30 @@ impl ExchangeOperator {
                 }
             }
         }
-        let obligation = self
+        let handoff = self
             .receiver
             .as_ref()
             .expect("prepared receiver")
             .handoff(completed);
         #[cfg(novarocks_dev_controls)]
-        let obligation = {
+        let handoff = {
             let details = self.builder.take_flush_observation();
-            self.observe_candidate(obligation, sources, observed_units.zip(details))
+            self.observe_candidate(handoff, sources, observed_units.zip(details))
         };
         let rows = chunk.len() as u64;
-        Ok(
-            StepResult::new(Some(chunk), NextStep::Runnable, rows)
-                .with_exchange_handoff(obligation),
-        )
+        Ok(StepResult::new(Some(chunk), NextStep::Runnable, rows).with_exchange_handoff(handoff))
     }
 
     #[cfg(novarocks_dev_controls)]
     fn observe_candidate(
         &self,
-        obligation: exchange::ExchangeHandoffObligation,
+        handoff: exchange::ExchangeInputHandoff,
         sources: Vec<(ExchangeSource, usize)>,
         batch: Option<(
             usize,
             crate::exec::chunk::output_batch::OutputBatchObservation,
         )>,
-    ) -> exchange::ExchangeHandoffObligation {
+    ) -> exchange::ExchangeInputHandoff {
         let (Some(destination), Some(observer), Some((edge, source_fragment))) = (
             self.destination_task,
             self.test_observer
@@ -660,14 +658,14 @@ impl ExchangeOperator {
                 .filter(|observer| observer.is_active()),
             self.observed_edge,
         ) else {
-            return obligation;
+            return handoff;
         };
         let observer = Arc::clone(observer);
         let witnessed = Arc::clone(&self.witnessed_data_sources);
         let driver_id = self.driver_id;
         let key = self.endpoint.key();
         let rows: usize = sources.iter().map(|(_, rows)| rows).sum();
-        obligation.with_observation(move || {
+        handoff.with_observation(move || {
             if let Some((units, batch)) = batch {
                 let event = novarocks_observation_markers::EXCHANGE_SOURCE_BATCH;
                 let execution = destination.query_execution_id();

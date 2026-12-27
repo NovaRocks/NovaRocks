@@ -141,7 +141,7 @@ fn ranges(
 struct Selector<'a> {
     metadata: &'a TableMetadata,
     schema: &'a Schema,
-    projections: PartitionProjections<'a>,
+    projections: PartitionProjections,
     /// Each load stands for one parse of the spec and of its partition type.
     loads: usize,
 }
@@ -150,15 +150,15 @@ impl<'a> Selector<'a> {
     fn new(
         metadata: &'a TableMetadata,
         schema: &'a Schema,
-        predicate: &'a TupleDomain<IcebergColumnHandle>,
+        predicate: &TupleDomain<IcebergColumnHandle>,
     ) -> Self {
         Self {
             metadata,
             schema,
             projections: PartitionProjections::new(
-                schema,
+                Arc::new(schema.clone()),
                 metadata.format_version(),
-                predicate,
+                Arc::new(predicate.clone()),
                 ScanBacking::new(None),
             ),
             loads: 0,

@@ -23,14 +23,15 @@ use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
 use novarocks_query::serving_admission::CoordinatorServingAdmission;
 use novarocks_query::session_control::QueryControlService;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::system_tables::{
     QUERY_OBSERVATION_TIME, SystemTableError, SystemTableRequest,
 };
+use novarocks_query_results::ResultPayloadBytes;
 use novarocks_scalar_types::{
     CompileControlError, TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey,
 };
 use novarocks_sql::{compiler::SqlRuleRecord, system_table::SystemTableKeyValues};
-use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -236,7 +237,7 @@ impl WorkerSnapshot {
             .try_window_alias()
             .map_err(work_error)?
             .track_snapshot_bytes(0)
-            .map_err(work_error)?;
+            .map_err(|e| work_error(e.into()))?;
         Ok(Self {
             rows: Vec::new(),
             held,
@@ -255,16 +256,18 @@ impl WorkerSnapshot {
             let next = capacity
                 .max(1)
                 .checked_mul(2)
-                .ok_or_else(|| work_error(WorkError::ArithmeticOverflow))?;
+                .ok_or_else(|| work_error(StatementError::ArithmeticOverflow))?;
             let planned = array_layout::<WorkerNode>(next)?.size();
-            self.held.try_grow(planned as u64).map_err(work_error)?;
+            self.held
+                .try_grow(planned as u64)
+                .map_err(|e| work_error(e.into()))?;
             self.rows
                 .try_reserve_exact(next - self.rows.len())
                 .map_err(|_| control_error(CompileControlError::ResourceExhausted))?;
             let previous = array_layout::<WorkerNode>(capacity)?.size();
             self.held
                 .release_destroyed(previous as u64)
-                .map_err(work_error)?;
+                .map_err(|e| work_error(e.into()))?;
         }
         let id = self.copy_text(id)?;
         let version = self.copy_text(version)?;
@@ -282,7 +285,9 @@ impl WorkerSnapshot {
         let Some(text) = text else {
             return Ok(None);
         };
-        self.held.try_grow(text.len() as u64).map_err(work_error)?;
+        self.held
+            .try_grow(text.len() as u64)
+            .map_err(|e| work_error(e.into()))?;
         let mut copy = String::new();
         copy.try_reserve_exact(text.len())
             .map_err(|_| control_error(CompileControlError::ResourceExhausted))?;
@@ -291,7 +296,7 @@ impl WorkerSnapshot {
     }
 }
 
-fn work_error(error: WorkError) -> SystemTableError {
+fn work_error(error: StatementError) -> SystemTableError {
     control_error(CompileControlError::Source(
         novarocks_failure_types::SharedFailureCause::new(error),
     ))
@@ -355,7 +360,7 @@ async fn emit_query(
         .admission
         .as_ref()
         .filter(|_| request.requires(5))
-        .map(|admission| [admission.group().as_str().to_owned()]);
+        .map(|admission| [admission.admission.group().as_str().to_owned()]);
     batches
         .push_values(&[
             V::Utf8(row.query_id.as_str()),

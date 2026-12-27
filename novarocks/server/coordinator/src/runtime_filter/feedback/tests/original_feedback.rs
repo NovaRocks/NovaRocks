@@ -27,6 +27,7 @@ fn original_feedback_close_releases_initial_wait_and_refuses_reconfiguration() {
     assert!(state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
     let feedback =
         TaskRuntimeFilterFeedback::parse(&task_envelope(execution, 7, [9; 32], exact(41))).unwrap();
+    let prepared = PreparedFeedback::new(&declaration(process), |_| None).unwrap();
     state.close();
     assert!(!state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
     state.close();
@@ -36,7 +37,7 @@ fn original_feedback_close_releases_initial_wait_and_refuses_reconfiguration() {
     );
     assert!(!state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
     assert!(state.state.lock().unwrap().channels[&7].winner.is_none());
-    assert!(state.configure(declaration(process), |_| None).is_err());
+    assert!(state.install(prepared).is_err());
     assert!(state.state.lock().unwrap().closed);
 }
 

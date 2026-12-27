@@ -793,6 +793,7 @@ fn rewrite_expr_children_with<E>(
             rewrite_child(inner)?,
         )),
         ExprKind::WindowCall {
+            key_sources,
             name,
             args,
             distinct,
@@ -804,6 +805,7 @@ fn rewrite_expr_children_with<E>(
             window_frame,
             ignore_nulls,
         } => ExprKind::WindowCall {
+            key_sources: key_sources.clone(),
             name: name.clone(),
             args: (args
                 .iter()

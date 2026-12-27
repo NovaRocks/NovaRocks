@@ -262,7 +262,11 @@ fn lower_sql_type(
             .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
             .map_err(QueryServiceError::from_compile_control)?;
         if let Some(
-            domain @ (V::HyperLogLog | V::QDigestBigint | V::QDigestReal | V::QDigestDouble),
+            domain @ (V::HyperLogLog
+            | V::QDigestBigint
+            | V::QDigestReal
+            | V::QDigestDouble
+            | V::TDigest),
         ) = value.domain()
         {
             return Ok(if domain == V::HyperLogLog {

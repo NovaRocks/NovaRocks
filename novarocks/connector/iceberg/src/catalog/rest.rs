@@ -986,8 +986,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         &self,
         table: CatalogTableName,
         binding: crate::access_binding::IcebergReadBinding,
-        validator: Option<&super::CatalogMetadataValidator>,
-    ) -> Result<super::CatalogMetadataLoad, ConnectorError> {
+    ) -> Result<super::CatalogCommitBase, ConnectorError> {
         use novarocks_connector_api::connector::ConnectorOperationControl;
         let context = binding.request_context().ok_or_else(|| {
             ConnectorError::new(
@@ -1001,8 +1000,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             .listing
             .run(
                 context,
-                self.endpoints
-                    .load_complete_metadata(&ident, validator, context),
+                self.endpoints.load_complete_metadata(&ident, context),
             )
             .await?;
         context.check_active()?;

@@ -24,7 +24,9 @@ use crate::catalog_application::command::{IcebergTableMutation, PreparedIcebergT
 use crate::catalog_application::statement::{ColumnPath, connector_schema_path};
 use crate::connector::metadata_maintenance::MetadataMaintenanceIntent;
 use crate::mv::domain::ref_flow::{self, PreparedRefMutation, TrinoTagAction};
-use crate::table_maintenance::{ParsedMaintenanceAction, ParsedMaintenanceStatement};
+use crate::table_maintenance::{
+    ParsedMaintenanceAction, ParsedMaintenanceStatement, result::MaintenanceReportShape,
+};
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorExpireSnapshotsExecute, ConnectorRequestContext,
 };
@@ -49,12 +51,15 @@ use novarocks_query::{
             ProcedureArgumentDefault, ProcedureRetentionDuration, TableProcedureKind,
             invalid_procedure_argument,
         },
-        trino_table_command::bind_trino_table_execute,
+        trino_table_command::{bind_trino_materialized_view_execute, bind_trino_table_execute},
     },
 };
 use novarocks_result_types::ClientPresentationFamily;
 use novarocks_scalar_types::PureCompileControl;
-use novarocks_sql_parser::{Span, ast::TrinoTableExecute};
+use novarocks_sql_parser::{
+    Span,
+    ast::{TrinoMaterializedViewExecute, TrinoTableExecute},
+};
 use novarocks_table_maintenance::MaintenanceTarget;
 
 pub(crate) enum PreparedTableExecute {
@@ -87,6 +92,7 @@ pub(super) struct MetadataPreparation {
     pub(super) target: MaintenanceTarget,
     pub(super) planning: ConnectorControlPlanningPin,
     pub(super) intent: MetadataMaintenanceIntent,
+    pub(super) mv_step: Option<super::super::MvMaintenanceStep>,
 }
 
 impl MaintenanceCommandExecutor {
@@ -97,27 +103,88 @@ impl MaintenanceCommandExecutor {
         statement: &TrinoTableExecute,
         kind: TableProcedureKind,
     ) -> novarocks_access_control::AccessResult {
-        use novarocks_access_control::CatalogAction;
-        access
-            .check_catalog(
-                catalog,
-                CatalogAction::ExecuteTableProcedure {
-                    table: table.clone(),
-                    procedure: statement.procedure_name.value.to_lowercase(),
-                },
-            )
-            .await?;
-        // WHERE is rejected by the original binder for every supported procedure.
         let branch = statement.table.branch.as_ref().map(|id| id.value.clone());
-        access
-            .check_select_from_columns(catalog, table.clone(), branch.clone(), Default::default())
-            .await?;
+        Self::check_procedure_access(
+            access,
+            catalog,
+            table.clone(),
+            branch.clone(),
+            &statement.procedure_name.value,
+        )
+        .await?;
         if kind == TableProcedureKind::AddFiles {
+            use novarocks_access_control::CatalogAction;
             access
                 .check_catalog(catalog, CatalogAction::InsertIntoTable { table, branch })
                 .await?;
         }
         Ok(())
+    }
+
+    pub(crate) async fn check_mv_procedure(
+        access: &novarocks_access_control::StatementAccess,
+        catalog: &str,
+        view: novarocks_access_control::TableName,
+        statement: &TrinoMaterializedViewExecute,
+    ) -> novarocks_access_control::AccessResult {
+        Self::check_procedure_access(access, catalog, view, None, &statement.procedure_name.value)
+            .await
+    }
+
+    async fn check_procedure_access(
+        access: &novarocks_access_control::StatementAccess,
+        catalog: &str,
+        target: novarocks_access_control::TableName,
+        branch: Option<String>,
+        procedure: &str,
+    ) -> novarocks_access_control::AccessResult {
+        use novarocks_access_control::CatalogAction;
+        access
+            .check_catalog(
+                catalog,
+                CatalogAction::ExecuteTableProcedure {
+                    table: target.clone(),
+                    procedure: procedure.to_lowercase(),
+                },
+            )
+            .await?;
+        // WHERE is rejected by the original binder for every supported procedure.
+        access
+            .check_select_from_columns(catalog, target, branch, Default::default())
+            .await
+    }
+
+    /// The retained catalog supplies all statement-level inputs. No private
+    /// table lookup or per-table default belongs to this projection.
+    pub(crate) fn bind_mv_procedure(
+        source: &str,
+        statement: &TrinoMaterializedViewExecute,
+        planning: &ConnectorControlPlanningPin,
+        execution: &QueryExecutionContext,
+        statement_started_at: SystemTime,
+        constants: &mut dyn DdlPropertyConstantPort,
+    ) -> Result<BoundMaintenanceProcedure, CommandError> {
+        let descriptor = planning.binding().descriptor();
+        let control =
+            crate::query_execution::planning::sql_compile_control_from_execution(execution);
+        let bound = bind_trino_materialized_view_execute(
+            source,
+            statement,
+            &descriptor.connector_name,
+            constants,
+            descriptor.catalog_name.as_str(),
+            &control,
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        project_maintenance(
+            source,
+            statement.span,
+            bound,
+            statement_started_at,
+            &control,
+            |property| session_minimum(execution, planning, property),
+        )
+        .map_err(crate::query::procedure_command_error)
     }
 
     /// Called in the original statement's preparation, with its own constant
@@ -194,6 +261,7 @@ impl MaintenanceCommandExecutor {
             bound,
             statement_started_at,
             &control,
+            |property| session_minimum(execution, &planning, property),
             |keys, if_exists| {
                 planning
                     .binding()
@@ -209,48 +277,80 @@ impl MaintenanceCommandExecutor {
         )
         .map_err(crate::query::procedure_command_error)?;
 
-        if let Procedure::AddFiles(arguments) = procedure {
-            return Ok(PreparedTableExecute::AddFiles(
-                crate::query_execution::dml::add_files::ResolvedAddFiles {
-                    target,
-                    planning,
-                    arguments,
-                },
-            ));
-        }
+        let procedure = match procedure {
+            Procedure::Maintenance(procedure) => procedure,
+            Procedure::AddFiles(arguments) => {
+                return Ok(PreparedTableExecute::AddFiles(
+                    crate::query_execution::dml::add_files::ResolvedAddFiles {
+                        target,
+                        planning,
+                        arguments,
+                    },
+                ));
+            }
 
-        if let Procedure::CatalogMutation(mutation) = procedure {
-            return Ok(PreparedTableExecute::Mutation(
-                PreparedTableProcedureMutation::Table(PreparedIcebergTableMutation {
-                    target,
-                    catalog_name: selected_catalog_name,
-                    planning,
-                    mutation,
-                    storage_observation: self.kernel.mv_storage_observation().clone(),
-                }),
-            ));
-        }
+            Procedure::CatalogMutation(mutation) => {
+                return Ok(PreparedTableExecute::Mutation(
+                    PreparedTableProcedureMutation::Table(PreparedIcebergTableMutation {
+                        target,
+                        catalog_name: selected_catalog_name,
+                        planning,
+                        mutation,
+                        storage_observation: self.kernel.mv_storage_observation().clone(),
+                    }),
+                ));
+            }
 
-        if let Procedure::Tag(action) = procedure {
-            let prepared = ref_flow::prepare_resolved_tag(
-                self.kernel.mv_storage_observation().as_ref(),
-                &target,
-                planning,
-                action,
-                connector,
-            )?;
-            return Ok(PreparedTableExecute::Mutation(
-                PreparedTableProcedureMutation::Reference(prepared),
-            ));
-        }
+            Procedure::Tag(action) => {
+                let prepared = ref_flow::prepare_resolved_tag(
+                    self.kernel.mv_storage_observation().as_ref(),
+                    &target,
+                    planning,
+                    action,
+                    connector,
+                )?;
+                return Ok(PreparedTableExecute::Mutation(
+                    PreparedTableProcedureMutation::Reference(prepared),
+                ));
+            }
+        };
 
         let target = MaintenanceTarget {
             catalog: target.catalog,
             namespace: target.namespace,
             table: target.table,
         };
+        self.prepare_bound_maintenance(
+            context,
+            execution,
+            connector,
+            target,
+            planning,
+            procedure,
+            family,
+            None,
+            #[cfg(novarocks_dev_controls)]
+            observation,
+        )
+    }
+
+    pub(crate) fn prepare_bound_maintenance(
+        &self,
+        context: MaintenanceRequestContext<'_>,
+        execution: &QueryExecutionContext,
+        connector: &ConnectorRequestContext,
+        target: MaintenanceTarget,
+        planning: ConnectorControlPlanningPin,
+        procedure: BoundMaintenanceProcedure,
+        family: ClientPresentationFamily,
+        mv_step: Option<super::super::MvMaintenanceStep>,
+        #[cfg(novarocks_dev_controls)] observation: Option<
+            crate::preparation_diagnostics::StatementObservationHandle,
+        >,
+    ) -> Result<PreparedTableExecute, CommandError> {
+        let mv_target = mv_step.as_ref().map(|step| step.target.constraint());
         match procedure {
-            Procedure::Optimize {
+            BoundMaintenanceProcedure::Optimize {
                 file_size_threshold_bytes,
             } => super::super::rewrite_job::direct::prepare_resolved_optimize(
                 &self.kernel,
@@ -258,7 +358,8 @@ impl MaintenanceCommandExecutor {
                     self.kernel.clone(),
                     execution.clone(),
                     connector.clone(),
-                ),
+                )
+                .with_mv_step(mv_step),
                 target,
                 file_size_threshold_bytes,
                 &planning,
@@ -269,31 +370,23 @@ impl MaintenanceCommandExecutor {
             )
             .map(PreparedTableExecute::Action)
             .map_err(crate::query::maintenance_command_error),
-            Procedure::RemoveOrphanFiles {
+            BoundMaintenanceProcedure::RemoveOrphanFiles {
                 older_than_ms,
-                duration,
-            } => {
-                use novarocks_connector_types::REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY;
-                let retention = frozen_retention(
-                    execution,
-                    &planning,
-                    duration,
-                    REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
-                )?;
-                super::super::cleanup_action::prepare(
-                    &self.kernel,
-                    target,
-                    older_than_ms,
-                    retention,
-                    planning,
-                    execution,
-                    connector,
-                    family,
-                )
-                .map(PreparedTableExecute::Action)
-                .map_err(crate::query::maintenance_command_error)
-            }
-            Procedure::RewriteManifests => self.prepare_bound_metadata(
+                retention,
+            } => super::super::cleanup_action::prepare(
+                &self.kernel,
+                target,
+                older_than_ms,
+                retention,
+                planning,
+                execution,
+                connector,
+                family,
+                mv_step,
+            )
+            .map(PreparedTableExecute::Action)
+            .map_err(crate::query::maintenance_command_error),
+            BoundMaintenanceProcedure::RewriteManifests => self.prepare_bound_metadata(
                 context,
                 execution,
                 connector,
@@ -303,46 +396,31 @@ impl MaintenanceCommandExecutor {
                     use_caching: None,
                     spec_id: None,
                 },
-                MetadataMaintenanceIntent::TrinoOptimizeManifests,
+                MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target },
+                mv_step,
             ),
-            Procedure::ExpireSnapshots {
+            BoundMaintenanceProcedure::ExpireSnapshots {
                 older_than_ms,
                 retain_last,
-                duration,
-                clean_expired_metadata,
-            } => {
-                use novarocks_connector_types::EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY;
-                let retention = frozen_retention(
-                    execution,
-                    &planning,
-                    duration,
-                    EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
-                )?;
-                self.prepare_bound_metadata(
-                    context,
-                    execution,
-                    connector,
-                    target,
-                    planning,
-                    ParsedMaintenanceAction::ExpireSnapshots {
-                        older_than_ms: Some(older_than_ms),
-                        retain_last,
-                    },
-                    MetadataMaintenanceIntent::TrinoExpireSnapshots {
-                        older_than_ms,
-                        retain_last,
-                        inputs: ConnectorExpireSnapshotsExecute {
-                            retention,
-                            clean_expired_metadata,
-                        },
-                    },
-                )
-            }
-            Procedure::AddFiles(_) => unreachable!("ADD FILES has its original DML owner"),
-            Procedure::CatalogMutation(_) => {
-                unreachable!("table mutations have their catalog owner")
-            }
-            Procedure::Tag(_) => unreachable!("tags have their reference mutation owner"),
+                inputs,
+            } => self.prepare_bound_metadata(
+                context,
+                execution,
+                connector,
+                target,
+                planning,
+                ParsedMaintenanceAction::ExpireSnapshots {
+                    older_than_ms: Some(older_than_ms),
+                    retain_last,
+                },
+                MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                    mv_target,
+                    older_than_ms,
+                    retain_last,
+                    inputs,
+                },
+                mv_step,
+            ),
         }
     }
 
@@ -355,6 +433,7 @@ impl MaintenanceCommandExecutor {
         planning: ConnectorControlPlanningPin,
         action: ParsedMaintenanceAction,
         intent: MetadataMaintenanceIntent,
+        mv_step: Option<super::super::MvMaintenanceStep>,
     ) -> Result<PreparedTableExecute, CommandError> {
         let lease = self
             .kernel
@@ -377,6 +456,7 @@ impl MaintenanceCommandExecutor {
                 target,
                 planning,
                 intent,
+                mv_step,
             },
         )
         .map(PreparedTableExecute::Metadata)
@@ -385,6 +465,16 @@ impl MaintenanceCommandExecutor {
 
 #[derive(Debug, PartialEq)]
 enum Procedure {
+    Maintenance(BoundMaintenanceProcedure),
+    AddFiles(crate::query_execution::dml::add_files::AddFilesArguments),
+    CatalogMutation(IcebergTableMutation),
+    Tag(TrinoTagAction),
+}
+
+/// One immutable binding can prepare multiple operations. An absent
+/// retain_last stays absent until the connector prepares that particular table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BoundMaintenanceProcedure {
     Optimize {
         file_size_threshold_bytes: u64,
     },
@@ -392,16 +482,32 @@ enum Procedure {
     ExpireSnapshots {
         older_than_ms: i64,
         retain_last: Option<u32>,
-        duration: ConnectorMaintenanceDuration,
-        clean_expired_metadata: bool,
+        inputs: ConnectorExpireSnapshotsExecute,
     },
     RemoveOrphanFiles {
         older_than_ms: i64,
-        duration: ConnectorMaintenanceDuration,
+        retention: ConnectorMaintenanceRetention,
     },
-    AddFiles(crate::query_execution::dml::add_files::AddFilesArguments),
-    CatalogMutation(IcebergTableMutation),
-    Tag(TrinoTagAction),
+}
+
+impl BoundMaintenanceProcedure {
+    pub(crate) fn kind(self) -> TableProcedureKind {
+        match self {
+            Self::Optimize { .. } => TableProcedureKind::Optimize,
+            Self::RewriteManifests => TableProcedureKind::OptimizeManifests,
+            Self::ExpireSnapshots { .. } => TableProcedureKind::ExpireSnapshots,
+            Self::RemoveOrphanFiles { .. } => TableProcedureKind::RemoveOrphanFiles,
+        }
+    }
+
+    pub(crate) fn report_shape(self) -> MaintenanceReportShape {
+        match self {
+            Self::Optimize { .. } => MaintenanceReportShape::Optimize,
+            Self::RewriteManifests => MaintenanceReportShape::OptimizeManifests,
+            Self::ExpireSnapshots { .. } => MaintenanceReportShape::ExpireSnapshots,
+            Self::RemoveOrphanFiles { .. } => MaintenanceReportShape::OrphanCleanup,
+        }
+    }
 }
 
 fn project_schema_change(
@@ -549,30 +655,18 @@ fn project_bound(
     bound: BoundTableProcedure<'_>,
     statement_started_at: SystemTime,
     control: &dyn PureCompileControl,
+    minimum: impl FnOnce(&str) -> Result<Option<ConnectorMaintenanceDuration>, QueryServiceError>,
     prepare_unsets: impl FnOnce(&[String], bool) -> Result<Vec<ConnectorPropertyChange>, ConnectorError>,
 ) -> Result<Procedure, QueryServiceError> {
     let kind = bound.declaration().kind();
     match kind {
-        TableProcedureKind::Optimize => {
-            let (slot, argument) = bound.into_arguments().next().ok_or_else(invariant)?;
-            let file_size_threshold_bytes = match argument {
-                BoundProcedureArgument::Present {
-                    value: BoundProcedureValue::FileSizeThreshold(size),
-                    ..
-                } => size.bytes(),
-                BoundProcedureArgument::Omitted | BoundProcedureArgument::ExplicitDefault(_) => {
-                    let Some(ProcedureArgumentDefault::DataSizeBytes(bytes)) = slot.default else {
-                        return Err(invariant());
-                    };
-                    bytes
-                }
-                _ => return Err(invariant()),
-            };
-            return Ok(Procedure::Optimize {
-                file_size_threshold_bytes,
-            });
+        TableProcedureKind::Optimize
+        | TableProcedureKind::OptimizeManifests
+        | TableProcedureKind::ExpireSnapshots
+        | TableProcedureKind::RemoveOrphanFiles => {
+            project_maintenance(source, span, bound, statement_started_at, control, minimum)
+                .map(Procedure::Maintenance)
         }
-        TableProcedureKind::OptimizeManifests => return Ok(Procedure::RewriteManifests),
         TableProcedureKind::AddFiles => {
             use crate::query_execution::dml::add_files::AddFilesArguments;
 
@@ -608,25 +702,67 @@ fn project_bound(
                     _ => return Err(invariant()),
                 }
             }
-            return Ok(Procedure::AddFiles(arguments));
+            Ok(Procedure::AddFiles(arguments))
         }
         TableProcedureKind::MoveColumn | TableProcedureKind::SetColumnNotNull => {
-            return project_schema_change(source, span, bound)
+            project_schema_change(source, span, bound)
                 .map(IcebergTableMutation::Schema)
-                .map(Procedure::CatalogMutation);
+                .map(Procedure::CatalogMutation)
         }
         TableProcedureKind::UnsetExtraProperties => {
-            return project_property_unsets(source, span, bound, control, prepare_unsets)
+            project_property_unsets(source, span, bound, control, prepare_unsets)
                 .map(IcebergTableMutation::UnsetProperties)
-                .map(Procedure::CatalogMutation);
+                .map(Procedure::CatalogMutation)
         }
         TableProcedureKind::CreateTag | TableProcedureKind::DropTag => {
-            return ref_flow::project_trino_tag(source, span, bound).map(Procedure::Tag);
+            ref_flow::project_trino_tag(source, span, bound).map(Procedure::Tag)
         }
-        TableProcedureKind::ExpireSnapshots | TableProcedureKind::RemoveOrphanFiles => {}
         #[cfg(novarocks_dev_controls)]
-        TableProcedureKind::AddEqualityDelete => return Err(invariant()),
+        TableProcedureKind::AddEqualityDelete => Err(invariant()),
     }
+}
+
+fn project_maintenance(
+    source: &str,
+    span: Span,
+    bound: BoundTableProcedure<'_>,
+    statement_started_at: SystemTime,
+    control: &dyn PureCompileControl,
+    minimum: impl FnOnce(&str) -> Result<Option<ConnectorMaintenanceDuration>, QueryServiceError>,
+) -> Result<BoundMaintenanceProcedure, QueryServiceError> {
+    use novarocks_connector_types::{
+        EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+        REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
+    };
+
+    let kind = bound.declaration().kind();
+    let property = match kind {
+        TableProcedureKind::Optimize => {
+            let (slot, argument) = bound.into_arguments().next().ok_or_else(invariant)?;
+            let file_size_threshold_bytes = match argument {
+                BoundProcedureArgument::Present {
+                    value: BoundProcedureValue::FileSizeThreshold(size),
+                    ..
+                } => size.bytes(),
+                BoundProcedureArgument::Omitted | BoundProcedureArgument::ExplicitDefault(_) => {
+                    let Some(ProcedureArgumentDefault::DataSizeBytes(bytes)) = slot.default else {
+                        return Err(invariant());
+                    };
+                    bytes
+                }
+                _ => return Err(invariant()),
+            };
+            return Ok(BoundMaintenanceProcedure::Optimize {
+                file_size_threshold_bytes,
+            });
+        }
+        TableProcedureKind::OptimizeManifests => {
+            return Ok(BoundMaintenanceProcedure::RewriteManifests);
+        }
+        TableProcedureKind::ExpireSnapshots => EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+        TableProcedureKind::RemoveOrphanFiles => REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
+        _ => return Err(invariant()),
+    };
 
     let mut retention = None;
     let mut retain_last = None;
@@ -675,49 +811,48 @@ fn project_bound(
     let (retention, value_span) = retention.ok_or_else(invariant)?;
     let older_than_ms =
         relative_cutoff(source, value_span, &retention, statement_started_at, kind)?;
-    let duration = retention.connector_duration();
+    let retention = ConnectorMaintenanceRetention {
+        requested: retention.connector_duration(),
+        session_minimum: minimum(property)?,
+    };
     match kind {
-        TableProcedureKind::ExpireSnapshots => Ok(Procedure::ExpireSnapshots {
+        TableProcedureKind::ExpireSnapshots => Ok(BoundMaintenanceProcedure::ExpireSnapshots {
             older_than_ms,
             retain_last,
-            duration,
-            clean_expired_metadata,
+            inputs: ConnectorExpireSnapshotsExecute {
+                retention,
+                clean_expired_metadata,
+            },
         }),
-        TableProcedureKind::RemoveOrphanFiles => Ok(Procedure::RemoveOrphanFiles {
+        TableProcedureKind::RemoveOrphanFiles => Ok(BoundMaintenanceProcedure::RemoveOrphanFiles {
             older_than_ms,
-            duration,
+            retention,
         }),
         _ => Err(invariant()),
     }
 }
 
-fn frozen_retention(
+fn session_minimum(
     execution: &QueryExecutionContext,
     planning: &ConnectorControlPlanningPin,
-    requested: ConnectorMaintenanceDuration,
     property: &str,
-) -> Result<ConnectorMaintenanceRetention, CommandError> {
+) -> Result<Option<ConnectorMaintenanceDuration>, QueryServiceError> {
     use novarocks_query::sql::session::registry::SessionPropertyValue;
     let binding = planning.binding();
     let key = LocalConnectorBindingKey {
         catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
-    let session_minimum = match execution
+    match execution
         .session_property_inputs()
         .read_catalog_override_for_binding(&key, property)
     {
-        None => None,
-        Some(SessionPropertyValue::Varchar(value)) => Some(
-            ConnectorMaintenanceDuration::parse(value)
-                .ok_or_else(|| crate::query::procedure_command_error(invariant()))?,
-        ),
-        Some(_) => return Err(crate::query::procedure_command_error(invariant())),
-    };
-    Ok(ConnectorMaintenanceRetention {
-        requested,
-        session_minimum,
-    })
+        None => Ok(None),
+        Some(SessionPropertyValue::Varchar(value)) => ConnectorMaintenanceDuration::parse(value)
+            .map(Some)
+            .ok_or_else(invariant),
+        Some(_) => Err(invariant()),
+    }
 }
 
 fn relative_cutoff(

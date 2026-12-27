@@ -37,7 +37,7 @@ use crate::{
     },
     runtime::{
         exchange::{
-            ExchangeHandoffObligation, ExchangeInputUnit, ExchangeReceiverPin, ExchangeUnitPoll,
+            ExchangeInputHandoff, ExchangeInputUnit, ExchangeReceiverPin, ExchangeUnitPoll,
         },
         observable::Observable,
         task::{ExecutionFailure, ExecutionReason, ExecutionResult},
@@ -722,7 +722,7 @@ pub(crate) struct SourceBoundSummary {
 /// leave that handoff unfulfilled and follow the original Task failure path.
 pub(crate) struct ReceivedSummary {
     summary: SourceBoundSummary,
-    handoff: ExchangeHandoffObligation,
+    handoff: ExchangeInputHandoff,
 }
 
 pub(crate) enum SummaryRead {

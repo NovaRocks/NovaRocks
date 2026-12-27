@@ -101,11 +101,11 @@ alternative	statement	34	dropMaterializedView	0	DROP MATERIALIZED VIEW IF EXISTS
 optional	statement	35		1	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	supported	accept	reviewed-grammar-path	none
 alternative	statement	35	renameMaterializedView	0	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	supported	accept	reviewed-grammar-path	none
 alternative	statement	36	setMaterializedViewProperties	0	ALTER MATERIALIZED VIEW m SET PROPERTIES refresh_paused = true	supported	accept	reviewed-grammar-path	none
-optional	statement	37		1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	37		2	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	37		3	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	37		4	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	37	materializedViewExecute	0	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	37		1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
+optional	statement	37		2	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
+optional	statement	37		3	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
+optional	statement	37		4	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
+alternative	statement	37	materializedViewExecute	0	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
 optional	statement	38		1	DROP VIEW IF EXISTS v	supported	accept	reviewed-grammar-path	none
 alternative	statement	38	dropView	0	DROP VIEW IF EXISTS v	supported	accept	reviewed-grammar-path	none
 alternative	statement	39	renameView	0	ALTER VIEW v RENAME TO w	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -1905,10 +1905,10 @@ alternative	statement	32		g4.b1	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	
 alternative	statement	32		g5.b1	CREATE VIEW v WITH (a = DEFAULT) AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	34		g1.b1	DROP MATERIALIZED VIEW IF EXISTS m	supported	accept	reviewed-grammar-path	none
 alternative	statement	35		g1.b1	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	supported	accept	reviewed-grammar-path	none
-alternative	statement	37		g1.b1.g1.b1.g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	37		g1.b1.g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	37		g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	37		g2.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	37		g1.b1.g1.b1.g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
+alternative	statement	37		g1.b1.g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
+alternative	statement	37		g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
+alternative	statement	37		g2.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	supported	accept	reviewed-grammar-path	none
 alternative	statement	38		g1.b1	DROP VIEW IF EXISTS v	supported	accept	reviewed-grammar-path	none
 alternative	statement	41		g1.b1.g1.b1	CALL c.system.proc(?, x => ?)	supported	accept	reviewed-grammar-path	none
 alternative	statement	41		g1.b1	CALL c.system.proc(?, x => ?)	supported	accept	reviewed-grammar-path	none

@@ -33,7 +33,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- Int32/UNION input has no admitted Partial scan filter, and the Global probe
 -- trace does not cross that lower TopN. Final ranking still uses Global groups.
 -- @skip_result_check=true
--- @result_contains=LOCAL TOP-N (limit=10, offset=0) [city ASC NULLS FIRST]
+-- @result_contains=LOCAL TOP-N (limit=10, offset=0) [city ASC NULLS LAST]
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [city])
 -- @result_contains=HASH AGGREGATE (LOCAL, group by: [city])
 -- @result_not_contains=domain = OrderedBound
@@ -56,7 +56,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
 -- @skip_result_check=true
 -- @result_contains=LOCAL TOP-N
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [city])
--- @result_contains=domain = OrderedBound(key=Int32 ASC NULLS FIRST, inclusive=true)
+-- @result_contains=domain = OrderedBound(key=Int32 ASC NULLS LAST, inclusive=true)
 -- @result_contains=activation = NonBlockingLive(Batch)
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, SUM(sales)

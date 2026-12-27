@@ -166,13 +166,8 @@ impl EvidenceContext {
         use novarocks_connector_api::connector::ConnectorRequestContext;
         use novarocks_resource_api::stop::StopSource;
         let inherited = original.necessary_finalization_deadline_cap();
-        let deadline = match self.phase() {
-            EvidencePhase::Reclamation => self.deadline(),
-            EvidencePhase::Evidence | EvidencePhase::Finalization => {
-                inherited.map_or(self.deadline(), |cap| cap.min(self.deadline()))
-            }
-        };
-        let stop = if inherited.is_some() && self.phase() != EvidencePhase::Reclamation {
+        let deadline = inherited.map_or(self.deadline(), |cap| cap.min(self.deadline()));
+        let stop = if inherited.is_some() {
             // This is the necessary phase's own control, not the statement's
             // business stop. A nested publication must not replace it.
             original.stop().clone()
@@ -195,8 +190,7 @@ impl EvidenceContext {
             }
             request
         };
-        // Cleanup keeps its independent deadline, but cannot erase a parent
-        // restriction and thereby turn a later publication into fresh authority.
+        // Preserve the parent's restriction for any nested publication.
         if let Some(cap) = inherited {
             request = request.with_necessary_finalization_deadline_cap(cap);
         }
@@ -395,12 +389,7 @@ pub(crate) mod tests {
             .unwrap()
             .for_io(&necessary)
             .unwrap();
-        let cleanup = policy
-            .begin_reclamation()
-            .unwrap()
-            .for_io(&necessary)
-            .unwrap();
-        for context in [&necessary, &nested_io, &final_io, &cleanup] {
+        for context in [&necessary, &nested_io, &final_io] {
             assert_eq!(context.identity(), original.identity());
             assert_eq!(context.initiation(), original.initiation());
             assert!(Arc::ptr_eq(
@@ -433,8 +422,8 @@ pub(crate) mod tests {
             (0, 0),
             "control projection is not a mutation"
         );
-        let operations = [&necessary, &nested_io, &final_io, &cleanup]
-            .map(|context| context.open_publication().unwrap());
+        let operations =
+            [&necessary, &nested_io, &final_io].map(|context| context.open_publication().unwrap());
         gate.close();
         for operation in operations {
             assert_eq!(
@@ -442,7 +431,7 @@ pub(crate) mod tests {
                 ConnectorErrorKind::Cancelled
             );
         }
-        assert_eq!(gate.counts(), (4, 0));
+        assert_eq!(gate.counts(), (3, 0));
         phase_stop.request_stop();
         for context in [&nested_io, &final_io] {
             assert_eq!(context.deadline(), grant.deadline());
@@ -451,11 +440,5 @@ pub(crate) mod tests {
                 ConnectorErrorKind::Cancelled
             );
         }
-        assert!(cleanup.deadline() > grant.deadline());
-        assert!(cleanup.check_active().is_ok());
-        assert_eq!(
-            cleanup.necessary_finalization_deadline_cap(),
-            Some(grant.deadline())
-        );
     }
 }

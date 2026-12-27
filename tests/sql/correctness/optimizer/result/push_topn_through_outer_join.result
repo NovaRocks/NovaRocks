@@ -8,11 +8,11 @@ PLAN FRAGMENT 0
   PARTITION: UNPARTITIONED
 0:PROJECT [l.id, l.score, payload]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST]
+  1:TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
       Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     2:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id])
         Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      3:TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST]
+      3:TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
           Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
         4:GATHER
       5:BROADCAST EXCHANGE
@@ -25,7 +25,7 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: UNPARTITIONED
-6:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST]
+6:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   7:SCAN ${case_db}.topn_outer_left (alias=l)
       Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
@@ -116,7 +116,7 @@ PLAN FRAGMENT 0
   PARTITION: UNPARTITIONED
 0:PROJECT [l.id, l.score, payload]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST]
+  1:TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
       Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     2:GATHER
 PLAN FRAGMENT 1
@@ -127,7 +127,7 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST]
+3:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id])
       Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
@@ -214,7 +214,7 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST]
+0:TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   1:GATHER
 PLAN FRAGMENT 1
@@ -225,7 +225,7 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 1
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST]
+2:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   3:PROJECT [l.id, l.score, r.payload]
       Estimates: {rows: 1004 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}

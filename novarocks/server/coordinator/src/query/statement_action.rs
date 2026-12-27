@@ -175,6 +175,13 @@ impl CoordinatorQuerySession {
         ready
             .install(receipt)
             .map_err(|error| decision.select_error(error))?;
+        if let Some(driver) = waiter.residual_driver() {
+            self.service.query_reaper.monitor(
+                decision.query_id().clone(),
+                novarocks_query::reclaim::QueryWorkKind::SuccessResidual,
+                driver,
+            );
+        }
         ready.take_protocol(&cancellation)
     }
 }

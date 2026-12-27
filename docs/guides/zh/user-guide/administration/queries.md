@@ -97,10 +97,18 @@ FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failure
 
 ## 单次执行与重提
 
-读取 `/novarocks/v1/cluster` 时核对 schema 7。`workload.governance.admitted_queries`
+读取 `/novarocks/v1/cluster` 时核对 schema 8。`workload.governance.admitted_queries`
 是已授予许可的语句数，`queued_queries` 和 `peak_queued_queries` 是真实排队数及峰值。
-分别观察 `obligations`、
-`obligations_settled_with_evidence` 与 `obligations_tracking_ended_remote_unknown`。
+`workload.active.statement` 包含已领取未结算的语句，即使还没有会话。
+`workload.governance` 下的 `active_executions` 统计活动执行。
+`remote_tracking.active` 是当前跟踪数，`settled_with_evidence` 和 `ended_unknown`
+分别累计有证据结清和结束跟踪时远端仍未知的次数。
+
+例如计数命令已发布计数行，客户端还没取统计终页。这时活动语句、授予、排队、执行和远端跟踪
+可以都为零，`pending_terminal_deliveries` 仍为 1。等待统计也算在内。并发取页和重放不会多计。
+FE 排空会继续等到首次交给 HTTP 或停止等待。降到零不能证明客户端已收到响应。
+
+`result_window_positions` 按客户端、局部、内部、关闭四类列出持有的位置数。
 `result_bytes` 和 `peak_result_bytes` 依次记录缓冲、快照、内部数据、重放和响应。
 也可读取 `novarocks_coordinator_result_bytes{kind,stat}`。重放和响应可能引用同一载荷。
 按原查询 ID 查 `infoUri` 的 `resourceGroupId`、`queryStats.queuedTime` 及 `nova` 的
