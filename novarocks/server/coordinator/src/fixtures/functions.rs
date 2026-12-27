@@ -18,7 +18,7 @@
 //! Function authors selected by each planning fixture.
 pub(crate) use novarocks_aggregate_functions::AggregateFunctions as Aggregate;
 pub(crate) use novarocks_collection_functions::CollectionFunctions as Collection;
-pub(crate) use novarocks_conversion_functions::ConversionFunctions as Conversion;
+
 pub(crate) use novarocks_functions::testkit::{
     bundle_metadata, installed_bundles as installed, scalar_subset,
 };

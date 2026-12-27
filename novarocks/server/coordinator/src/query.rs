@@ -98,15 +98,15 @@ pub(crate) use novarocks_statistics::analyze_property_computation;
 mod catalog_action;
 pub(crate) mod catalog_property_computation;
 pub(crate) mod compiler;
-pub(crate) mod ctas_action;
-pub(crate) mod delete_action;
+pub(crate) use novarocks_table_write::actions::ctas_action;
+
 mod explain_action;
 pub(crate) use explain_action::prepare_delete_explain;
 pub(crate) use query_session_action::QueryActionEnvironment;
 mod command_task;
-pub(crate) mod insert_action;
+
 mod maintenance_action;
-pub(crate) mod mutation_action;
+
 pub(crate) mod mv_action;
 mod mv_maintenance_action;
 pub(crate) mod mv_property_action;
@@ -125,7 +125,8 @@ mod table_create_action;
 pub(crate) mod table_mutation_action;
 pub(crate) mod table_property_computation;
 pub(crate) mod trino_statement;
-pub(crate) mod write_action;
+#[cfg(test)]
+pub(crate) use novarocks_table_write::actions::write_action;
 
 const DEFAULT_CATALOG: &str = "default_catalog";
 
@@ -645,53 +646,7 @@ fn routed_distributed_query_failure(
     }
 }
 
-fn dml_result<T>(result: Result<T, crate::dml::DmlError>) -> Result<T, RoutedExecutionError> {
-    result.map_err(|error| {
-        if let Some(original) = error.application_error() {
-            let original = match error.publication_terminal() {
-                Some(terminal) => original
-                    .clone()
-                    .attach_publication_terminal(terminal.clone()),
-                None => original.clone(),
-            };
-            return RoutedExecutionError::Application(original);
-        }
-        if let Some(input) = error.execution_failure().cloned() {
-            return RoutedExecutionError::Execution {
-                input: Box::new(input),
-                terminal: error.publication_terminal().cloned(),
-                compile_control: error.compile_control_error(),
-                external_effect_disposition: None,
-            };
-        }
-        if let Some(control) = error.compile_control_error() {
-            if let Some(terminal) = error.publication_terminal().cloned() {
-                return RoutedExecutionError::Publication {
-                    message: error.to_string(),
-                    terminal,
-                    compile_control: Some(control),
-                };
-            }
-            RoutedExecutionError::Control(control)
-        } else if let Some(user_error) = error.user_error().cloned() {
-            RoutedExecutionError::User(user_error)
-        } else {
-            let message = match error.engine_error_code() {
-                Some(code) => format!("[{}] {error}", code.as_str()),
-                None => error.to_string(),
-            };
-            match error.publication_terminal().cloned() {
-                Some(terminal) => RoutedExecutionError::Publication {
-                    message,
-                    terminal,
-                    compile_control: None,
-                },
-                None => RoutedExecutionError::Engine(message),
-            }
-        }
-    })
-}
-
+use novarocks_table_write::actions::dml_result;
 /// The worker may have selected an execution failure before cleanup outlived
 /// the caller deadline. A local timeout cannot replace that accepted input.
 /// Publication and rich control facts remain independent sidecars when the

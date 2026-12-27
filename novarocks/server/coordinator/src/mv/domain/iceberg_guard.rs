@@ -19,8 +19,8 @@ pub(crate) mod drops;
 pub(crate) mod inventory;
 
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
-    ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableObjectCaptureRequest,
+    ConnectorTableResolution,
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector,
@@ -73,37 +73,6 @@ impl IcebergMvUserMutation {
     }
 }
 
-/// Reject a user mutation of an Iceberg-backed materialized-view table.
-///
-/// The guard observes the canonical managed marker through the exact-generation
-/// document lease. Command kernels use this entry directly; they must not
-/// reconstruct an application facade or obtain a connector through the retired
-/// connector registry.
-pub fn reject_if_iceberg_mv_table_with_ports(
-    connector_control: &dyn ConnectorControlResolver,
-    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
-    target: &ResolvedTableTarget,
-    mutation: IcebergMvUserMutation,
-    context: novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<(), String> {
-    if target.connector_name.as_str() != "iceberg" {
-        return Ok(());
-    }
-
-    let catalog_name = CatalogName::parse(&target.catalog)
-        .map_err(|error| format!("parse Iceberg catalog identity for MV guard: {error}"))?;
-    let exact_lease =
-        ConnectorControlResolver::acquire_current(connector_control, &catalog_name)
-            .map_err(|error| format!("acquire exact Iceberg generation for MV guard: {error}"))?;
-    reject_if_iceberg_mv_table_with_planning_pin_and_context(
-        storage_observation,
-        &exact_lease,
-        target,
-        mutation,
-        context,
-    )
-}
-
 /// Apply the MV mutation guard through an already-admitted exact generation
 /// and request context. Query-scoped callers use this form so any vended REST
 /// response contributes to the same attempt collector rather than reopening
@@ -123,6 +92,65 @@ pub(crate) use novarocks_catalog::protection::StorageGuardError as IcebergMvMuta
 
 pub(crate) struct PrivateTableProtection;
 
+use novarocks_table_write::protection::{WriteMutation, WriteProtection};
+pub(crate) struct WriteTableProtection(
+    pub std::sync::Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
+);
+impl From<WriteMutation> for IcebergMvUserMutation {
+    fn from(value: WriteMutation) -> Self {
+        match value {
+            WriteMutation::Insert => Self::Insert,
+            WriteMutation::Update => Self::Update,
+            WriteMutation::Delete => Self::Delete,
+            WriteMutation::Merge => Self::Merge,
+            WriteMutation::Truncate => Self::Truncate,
+        }
+    }
+}
+#[async_trait::async_trait]
+impl WriteProtection for WriteTableProtection {
+    fn check_target(
+        &self,
+        exact_lease: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        mutation: WriteMutation,
+        context: ConnectorRequestContext,
+    ) -> Result<(), String> {
+        reject_if_iceberg_mv_table_with_planning_pin_and_context(
+            self.0.as_ref(),
+            exact_lease,
+            target,
+            mutation.into(),
+            context,
+        )
+    }
+    async fn check_target_async(
+        &self,
+        exact_lease: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        mutation: WriteMutation,
+        context: ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+        reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
+            self.0.as_ref(),
+            exact_lease,
+            target,
+            mutation.into(),
+            context,
+        )
+        .await
+    }
+    fn check_admitted(
+        &self,
+        exact_lease: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        mutation: WriteMutation,
+        metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        context: ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+        reject_from_admitted_iceberg_table(exact_lease, target, mutation.into(), metadata, context)
+    }
+}
 #[async_trait::async_trait]
 impl novarocks_catalog::protection::TableProtection for PrivateTableProtection {
     fn check_alter(

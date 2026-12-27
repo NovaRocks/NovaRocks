@@ -69,3 +69,8 @@ pub use description::*;
 pub use fact_source::*;
 pub use final_plan::*;
 pub use runtime_access::*;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+
+pub mod access_checks;

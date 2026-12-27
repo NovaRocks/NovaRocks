@@ -113,6 +113,8 @@ impl TerminalSamples {
             previous: Default::default(),
         };
         register_collectors(&samples.registry).unwrap();
+        // Match the FE scrape before taking the first counter delta.
+        ensure_label_families();
         samples.previous = samples.read();
         samples
     }

@@ -102,3 +102,21 @@ impl<B> CompilationAccess<B> {
         self.creator_mode
     }
 }
+
+impl<C: super::bindings::CatalogBindings> CompilationAccess<super::bindings::BindingScope<C, ()>> {
+    /// Add the installed storage reader without obtaining new table ids, pins,
+    /// view owners, catalog access or result capacity.
+    pub fn with_storage<M>(
+        self,
+        storage: M,
+    ) -> CompilationAccess<super::bindings::BindingScope<C, M>> {
+        CompilationAccess {
+            bindings: Arc::new(self.bindings.with_storage(storage)),
+            view_owners: self.view_owners,
+            connector_context: self.connector_context,
+            current_catalog: self.current_catalog,
+            capacity: self.capacity,
+            creator_mode: self.creator_mode,
+        }
+    }
+}

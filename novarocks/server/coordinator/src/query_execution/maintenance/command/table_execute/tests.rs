@@ -133,7 +133,7 @@ fn project(source: &str) -> Result<Procedure, QueryServiceError> {
 #[test]
 fn development_equality_procedure_keeps_original_rows_for_the_typed_sink() {
     use crate::query_execution::dml::delete::equality::{
-        PreparedEqualityDelete, tests::assert_prepared_equality_delete_sink,
+        PreparedEqualityDelete, assertions::assert_prepared_equality_delete_sink,
     };
 
     let sql = "ALTER TABLE t EXECUTE add_equality_delete(columns => ARRAY['key'], rows => ARRAY[ROW(9007199254740993.125), ROW(-9007199254740993.125)])";

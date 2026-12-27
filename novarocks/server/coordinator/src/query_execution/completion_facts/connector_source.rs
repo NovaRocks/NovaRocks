@@ -167,45 +167,6 @@ impl CoordinatorCompletionCustody {
         }
     }
 
-    /// Bind the source and check its access on the installed statement owner.
-    /// The caller plans the result inside its own planning segment.
-    pub(crate) async fn bind_dml_source(
-        &self,
-        cpu: &crate::query_execution::dml::planning_cpu::WritePlanningCpu,
-        preparation: novarocks_sql::compiler::SqlDmlCatalogPreparation,
-        state: &crate::query_execution::kernels::DmlExecutionKernel,
-    ) -> Result<novarocks_sql::compiler::SqlBoundQuery, novarocks_sql::compiler::SqlCompileError>
-    {
-        use novarocks_sql::compiler::{
-            SqlCompileError, SqlDmlAnalysisProgress, SqlFactBatch, SqlNeedBatch,
-        };
-        let functions = Arc::clone(state.function_catalog());
-        let sealed_functions = Arc::clone(state.sealed_functions());
-        let policy = state.constant_policy();
-        let progress = cpu
-            .run("begin_analysis", move |_| {
-                preparation.begin_analysis(functions.as_ref(), sealed_functions, policy)
-            })
-            .await?;
-        let mut analyzed = match progress {
-            SqlDmlAnalysisProgress::Ready(analyzed) => Ok(*analyzed),
-            SqlDmlAnalysisProgress::TableSequence(pending) => {
-                let batch = SqlNeedBatch::TableSequenceArguments(pending.needs());
-                match self.resolve_analysis_facts(batch).await? {
-                    SqlFactBatch::TableSequenceArguments(facts) => {
-                        cpu.run("resume", move |_| pending.resume(facts)).await
-                    }
-                    _ => Err(SqlCompileError::Compilation(
-                        "completion table sequence port returned another fact family".into(),
-                    )),
-                }
-            }
-        }?;
-        self.check_relation_access(&analyzed.take_relation_access())
-            .await?;
-        Ok(analyzed)
-    }
-
     pub(crate) async fn check_relation_access(
         &self,
         relations: &[novarocks_sql::compiler::AccessRecord],
@@ -215,7 +176,7 @@ impl CoordinatorCompletionCustody {
             .await
     }
 
-    async fn resolve_analysis_facts(
+    pub(super) async fn resolve_analysis_facts(
         &self,
         batch: novarocks_sql::compiler::SqlNeedBatch,
     ) -> Result<novarocks_sql::compiler::SqlFactBatch, novarocks_sql::compiler::SqlCompileError>

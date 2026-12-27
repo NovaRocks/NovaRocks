@@ -20,9 +20,23 @@ pub mod consumer;
 pub mod write_result;
 pub mod write_session;
 
+pub mod actions;
 pub mod attempt;
+pub mod backend;
+pub mod compiler;
+pub mod data_mutation;
+pub mod dml;
 pub mod dml_publication;
+pub mod execution;
+pub mod kernel;
 mod observability;
 mod package_writes;
+pub mod planning;
+pub mod protection;
 pub mod selection;
 pub mod statement_publication;
+pub mod target_facts;
+pub mod write_target;
+
+#[cfg(test)]
+mod test_functions;

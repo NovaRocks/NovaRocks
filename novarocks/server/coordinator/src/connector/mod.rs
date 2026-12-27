@@ -15,12 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub mod backend;
-pub mod data_mutation;
 pub mod metadata_maintenance;
 pub use novarocks_catalog::connector::mutation;
 
-pub mod write_target;
+pub use novarocks_table_write::write_target;
 
 #[cfg(test)]
 mod application;
@@ -34,12 +32,12 @@ pub mod fixture;
 #[cfg(test)]
 pub mod scan_model;
 
-pub use novarocks_catalog::connector::{acquire_metadata_planning_pin, connector_write_default_at};
+pub use novarocks_catalog::connector::acquire_metadata_planning_pin;
+#[cfg(test)]
+pub use novarocks_catalog::connector::connector_write_default_at;
 pub(crate) use novarocks_catalog::connector::{
-    connector_write_column, connector_write_input, metadata_binding_typed,
-    metadata_namespace_exists_async, metadata_read_reference_facts_with_planning_pin_async,
-    require_current_write_authority, sql_column_from_connector_binding,
-    sql_columns_from_connector_metadata,
+    connector_write_input, metadata_binding_typed, metadata_namespace_exists_async,
+    require_current_write_authority, sql_columns_from_connector_metadata,
 };
 
 #[cfg(test)]

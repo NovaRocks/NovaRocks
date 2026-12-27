@@ -778,6 +778,29 @@ pub trait StorageViews {
 
 /// Exact application authority paired with one compiler request.
 pub struct BindingScope<C: CatalogBindings, M> {
+    tables: Arc<StatementTables<C>>,
+    pub mv: M,
+}
+
+impl<C: CatalogBindings, M> std::ops::Deref for BindingScope<C, M> {
+    type Target = StatementTables<C>;
+    fn deref(&self) -> &Self::Target {
+        &self.tables
+    }
+}
+
+impl<C: CatalogBindings> BindingScope<C, ()> {
+    /// Attach the storage observer when installing the statement fact source.
+    /// All lookup, sealing and receipt state stays in the original allocation.
+    pub(super) fn with_storage<M>(&self, mv: M) -> BindingScope<C, M> {
+        BindingScope {
+            tables: self.tables.clone(),
+            mv,
+        }
+    }
+}
+
+pub struct StatementTables<C: CatalogBindings> {
     allocator: Mutex<SqlTableBindingAllocator>,
     exact_binding_receipts: ExactBindingReceiptStore,
     entries: Mutex<HashMap<QueryTableBindingKey, CatalogResolutionResult<StoredBinding>>>,
@@ -787,7 +810,6 @@ pub struct BindingScope<C: CatalogBindings, M> {
     bound_catalogs: Mutex<BTreeMap<CatalogName, C::Generation>>,
 
     pub catalog: C,
-    pub mv: M,
     pub observed_relations: tokio::sync::Mutex<C::Observations>,
     catalog_observations_sealed: AtomicBool,
     pub table_changes_sources: tokio::sync::Mutex<
@@ -898,20 +920,22 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
         let allocator = SqlTableBindingAllocator::new_unique()?;
         let exact_binding_receipts = ExactBindingReceiptStore::new(&allocator);
         Ok(Self {
-            allocator: Mutex::new(allocator),
-            exact_binding_receipts,
-            entries: Mutex::new(HashMap::new()),
-            by_id: Mutex::new(HashMap::new()),
-            bound_catalogs: Mutex::new(BTreeMap::new()),
-            catalog: C::default(),
             mv: M::default(),
-            observed_relations: tokio::sync::Mutex::new(Default::default()),
-            catalog_observations_sealed: AtomicBool::new(false),
-            table_changes_sources: tokio::sync::Mutex::new(HashMap::new()),
-            table_changes_calls: tokio::sync::Mutex::new(Vec::new()),
-            local_views: Mutex::new(None),
-            #[cfg(any(test, feature = "test-support"))]
-            sealed_for_topology_replan: AtomicBool::new(false),
+            tables: Arc::new(StatementTables {
+                allocator: Mutex::new(allocator),
+                exact_binding_receipts,
+                entries: Mutex::new(HashMap::new()),
+                by_id: Mutex::new(HashMap::new()),
+                bound_catalogs: Mutex::new(BTreeMap::new()),
+                catalog: C::default(),
+                observed_relations: tokio::sync::Mutex::new(Default::default()),
+                catalog_observations_sealed: AtomicBool::new(false),
+                table_changes_sources: tokio::sync::Mutex::new(HashMap::new()),
+                table_changes_calls: tokio::sync::Mutex::new(Vec::new()),
+                local_views: Mutex::new(None),
+                #[cfg(any(test, feature = "test-support"))]
+                sealed_for_topology_replan: AtomicBool::new(false),
+            }),
         })
     }
 

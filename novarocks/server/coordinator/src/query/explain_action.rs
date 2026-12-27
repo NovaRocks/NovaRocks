@@ -27,9 +27,7 @@ use crate::query::compiler::{ExplainPreparationPorts, PreparedAsyncExplain, Prep
 use crate::query_execution::completion_facts::{
     CoordinatorCompletionCustody, CoordinatorPlanningCpuSource,
 };
-use crate::query_execution::dml::delete::{
-    self, DeleteExplainStatementInput, DeletePath, OwnedDeleteStatement,
-};
+use crate::query_execution::dml::delete::{self, DeletePath, OwnedDeleteStatement};
 use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::logical_execution::OriginalComputationStart;
 use novarocks_connector_api::connector::{
@@ -426,7 +424,7 @@ struct ExplainStatementAction {
     // Outside the polled preparation F: async unwind may destroy its fields.
     connector_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
-    prefix: Option<Arc<CoordinatorCompletionCustody>>,
+    prefix: Option<Arc<novarocks_table_write::planning::WriteSource>>,
     preparation_health: Option<StatementBackendHealthFailure>,
     connector_close: Option<ConnectorClose>,
     connector_close_result: Option<Result<(), StatementBackendHealthFailure>>,
@@ -868,8 +866,24 @@ struct DeleteExplainPreparation {
     target: crate::catalog_application::resolver::ResolvedTableTarget,
     planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     input: DeleteExplainStatementInput,
-    prefix: Arc<CoordinatorCompletionCustody>,
+    prefix: Arc<novarocks_table_write::planning::WriteSource>,
     sources: ExplainActionSources,
+}
+
+/// Original Root and matching-read inputs for a read-only DELETE explanation.
+pub struct DeleteExplainStatementInput {
+    pub(crate) statement: OwnedDeleteStatement,
+    pub(crate) sql: Arc<str>,
+    pub(crate) context: novarocks_query::admitted_query_context::RequestContext,
+    pub(crate) command: novarocks_query::api::CommandContext,
+    pub(crate) query_options: QueryOptions,
+    pub(crate) detail: novarocks_query::sql::session::ExplainDetail,
+    pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
+    pub(crate) environment: crate::query::QueryActionEnvironment,
+    pub(crate) family: novarocks_result_types::ClientPresentationFamily,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) observation:
+        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
 pub(crate) fn prepare_delete_explain(
@@ -891,7 +905,7 @@ pub(crate) fn prepare_delete_explain(
         let error = crate::catalog_application::resolver::TargetResolutionError::from(error);
         error.into_service()
     })?;
-    let prefix = CoordinatorCompletionCustody::new();
+    let prefix = kernel.source();
     let admission = ExplainActionAdmission {
         scope: input.command.scope().clone(),
         family: input.family,
@@ -959,7 +973,7 @@ async fn make_delete_explain_preparation(
         &statement,
         &input.context,
         &connector,
-        &prefix,
+        prefix.as_ref(),
     )
     .await;
     prefix.close().await?;
@@ -1079,7 +1093,7 @@ struct ExplainActionAdmission {
     scope: novarocks_query::cancellation::deadlines::StatementContext,
     family: novarocks_result_types::ClientPresentationFamily,
     planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-    prefix: Option<Arc<CoordinatorCompletionCustody>>,
+    prefix: Option<Arc<novarocks_table_write::planning::WriteSource>>,
     preparation_bytes: usize,
     #[cfg(novarocks_dev_controls)]
     observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,

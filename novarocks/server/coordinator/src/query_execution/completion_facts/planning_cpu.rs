@@ -2125,3 +2125,30 @@ mod map64_planning_worker_tests {
         owners.shutdown().await;
     }
 }
+
+#[async_trait::async_trait]
+impl novarocks_table_write::actions::ctas_action::trino::CtasPlanningCpu
+    for CoordinatorPlanningCpuSource
+{
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
+        self.local_health_failure()
+    }
+    fn poll_closed(
+        &self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), StatementBackendHealthFailure>> {
+        self.poll_closed(cx)
+    }
+    async fn ctas_properties(
+        &self,
+        input: crate::query::ctas_action::trino::TrinoCtasPropertyInput,
+    ) -> Result<
+        Result<
+            crate::query_execution::dml::ctas::CtasCommand,
+            novarocks_query::session_error::QueryServiceError,
+        >,
+        StatementBackendHealthFailure,
+    > {
+        self.ctas_properties(input).await
+    }
+}

@@ -1,0 +1,310 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use std::any::Any;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::execution::truncate::{
+    PreparedTruncate, TruncateEffect, TruncateFailureKind, TruncatePrepared, TruncateTarget,
+};
+use novarocks_cluster_types::ClusterRole;
+use novarocks_connector_types::LakePublicationDisposition;
+use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
+use novarocks_query::cancellation::QueryCancellationSource;
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Committed,
+    CommittedFinalizationFailed,
+    CommitUnknown,
+    AuthoredUnknown,
+    KnownUncommitted,
+}
+
+struct FakePrepared;
+
+impl TruncatePrepared for FakePrepared {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct FakeTruncateEngine {
+    execute: Mode,
+    adjudicate: Mode,
+    authored_unknown: novarocks_failure_types::SharedFailureCause,
+    plan_calls: AtomicUsize,
+    execute_calls: AtomicUsize,
+    adjudicate_calls: AtomicUsize,
+}
+
+impl FakeTruncateEngine {
+    fn new(execute: Mode, adjudicate: Mode) -> Self {
+        Self {
+            execute,
+            adjudicate,
+            authored_unknown: authored_unknown(),
+            plan_calls: AtomicUsize::new(0),
+            execute_calls: AtomicUsize::new(0),
+            adjudicate_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn outcome(&self, mode: Mode) -> TruncateOutcome {
+        match mode {
+            Mode::Committed | Mode::CommittedFinalizationFailed => {
+                TruncateOutcome::KnownCommitted {
+                    effect: TruncateEffect::Applied,
+                    finalization: if matches!(mode, Mode::CommittedFinalizationFailed) {
+                        TruncateFinalization::Failed(failure("cache invalidation failed"))
+                    } else {
+                        TruncateFinalization::Complete
+                    },
+                }
+            }
+            Mode::CommitUnknown | Mode::AuthoredUnknown => TruncateOutcome::CommitUnknown {
+                failure: if matches!(mode, Mode::AuthoredUnknown) {
+                    TruncateFailure {
+                        kind: TruncateFailureKind::AuthoredCommit(self.authored_unknown.clone()),
+                        message: "catalog response lost".into(),
+                    }
+                } else {
+                    failure("catalog response lost")
+                },
+            },
+            Mode::KnownUncommitted => TruncateOutcome::KnownUncommitted {
+                failure: failure("catalog rejected mutation"),
+            },
+        }
+    }
+}
+
+impl TruncateEngine for FakeTruncateEngine {
+    fn plan_truncate(
+        &self,
+        request: PlanTruncateRequest,
+    ) -> Result<PreparedTruncate, TruncatePlanError> {
+        self.plan_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(PreparedTruncate {
+            facts: TruncatePlanFacts {
+                catalog: "ice".to_string(),
+                namespace: "db".to_string(),
+                table: "orders".to_string(),
+                target_ref: match request.command.target {
+                    TruncateTarget::Main => "main".into(),
+                    TruncateTarget::WholeBranch(name) => name,
+                },
+            },
+            handle: Arc::new(FakePrepared),
+        })
+    }
+
+    fn execute_truncate(&self, _prepared: &dyn TruncatePrepared) -> TruncateOutcome {
+        self.execute_calls.fetch_add(1, Ordering::SeqCst);
+        self.outcome(self.execute)
+    }
+
+    fn adjudicate_truncate(&self, _prepared: &dyn TruncatePrepared) -> TruncateOutcome {
+        self.adjudicate_calls.fetch_add(1, Ordering::SeqCst);
+        self.outcome(self.adjudicate)
+    }
+}
+
+fn failure(message: &str) -> TruncateFailure {
+    TruncateFailure {
+        kind: TruncateFailureKind::Unavailable,
+        message: message.to_string(),
+    }
+}
+
+fn context() -> RequestContext {
+    let cancellation = QueryCancellationSource::new();
+    RequestContext::admit(RequestAdmission::new(
+        Some("ice".to_string()),
+        "db".to_string(),
+        ClusterRole::Coordinator,
+        novarocks_query::statement_workers::testkit::statement_workers(0),
+        Some(Instant::now() + Duration::from_secs(30)),
+        cancellation.view(),
+        Default::default(),
+        novarocks_query::preparation::request::test_statement_settings(),
+        Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+            novarocks_result_types::TrinoJsonFacts {
+                parametric_datetime: true,
+                parametric_interval: false,
+                variant: true,
+                variant_binary: true,
+                number: false,
+            },
+        )),
+    ))
+}
+
+fn command() -> TruncateCommand {
+    TruncateCommand {
+        target_parts: vec!["ice".to_string(), "db".to_string(), "orders".to_string()],
+        target: TruncateTarget::Main,
+    }
+}
+
+fn execute_test_truncate(engine: &FakeTruncateEngine) -> Result<(), DmlError> {
+    let service = DmlService::new();
+    let prepared = service.prepare_truncate(engine, command(), &context(), None)?;
+    service.execute_prepared_truncate(engine, prepared)
+}
+
+#[test]
+fn direct_truncate_uses_data_mutation_marker_family() {
+    assert_eq!(
+        LakePublicationFamily::DataMutation.as_str(),
+        "data_mutation"
+    );
+}
+
+#[test]
+fn planned_truncate_does_not_send_until_the_second_edge() {
+    let engine = FakeTruncateEngine::new(Mode::Committed, Mode::Committed);
+    let prepared = DmlService::new()
+        .prepare_truncate(&engine, command(), &context(), None)
+        .expect("plan truncate without send");
+
+    assert_eq!(engine.plan_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 0);
+
+    DmlService::new()
+        .execute_prepared_truncate(&engine, prepared)
+        .expect("explicit send succeeds");
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn unknown_is_adjudicated_once_and_exact_positive_commits_without_cleanup() {
+    let engine = FakeTruncateEngine::new(Mode::CommitUnknown, Mode::Committed);
+    execute_test_truncate(&engine).expect("exact positive adjudication commits");
+    assert_eq!(engine.plan_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn unknown_or_negative_adjudication_never_retries_or_mutates() {
+    let engine = FakeTruncateEngine::new(Mode::CommitUnknown, Mode::KnownUncommitted);
+    let error = execute_test_truncate(&engine).expect_err("negative adjudication remains unknown");
+    let terminal = error.publication_terminal().expect("explicit terminal");
+    assert_eq!(
+        terminal.disposition(),
+        LakePublicationDisposition::CommitUnknown
+    );
+    assert!(terminal.do_not_retry());
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn finalization_failure_preserves_known_committed_terminal() {
+    let engine = FakeTruncateEngine::new(Mode::CommittedFinalizationFailed, Mode::Committed);
+    let error = execute_test_truncate(&engine).expect_err("finalization failure is visible");
+    let terminal = error.publication_terminal().expect("explicit terminal");
+    assert_eq!(
+        terminal.disposition(),
+        LakePublicationDisposition::KnownCommitted
+    );
+    assert!(terminal.do_not_retry());
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn truncate_and_whole_branch_delete_preserve_definite_rejections() {
+    let service = DmlService::new();
+    for target in [
+        TruncateTarget::Main,
+        TruncateTarget::WholeBranch("audit".into()),
+    ] {
+        let disposition = LakePublicationDisposition::KnownUncommitted;
+        let engine = FakeTruncateEngine::new(Mode::KnownUncommitted, Mode::Committed);
+        let prepared = service
+            .prepare_truncate(
+                &engine,
+                TruncateCommand {
+                    target,
+                    ..command()
+                },
+                &context(),
+                None,
+            )
+            .expect("prepare");
+        let error = service
+            .execute_prepared_truncate(&engine, prepared)
+            .unwrap_err();
+        assert_eq!(
+            error.publication_terminal().unwrap().disposition(),
+            disposition
+        );
+        assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+fn authored_unknown() -> novarocks_failure_types::SharedFailureCause {
+    use novarocks_failure_types::{
+        BoundedDetail, FailureClass, FailureFact, FailureProjection, SharedFailureCause,
+        connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN,
+    };
+    #[derive(Debug)]
+    struct LostCommit;
+    impl std::fmt::Display for LostCommit {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("catalog response lost")
+        }
+    }
+    impl std::error::Error for LostCommit {}
+    impl FailureProjection for LostCommit {
+        fn failure_fact(&self) -> FailureFact {
+            FailureFact::new(FailureClass::Dependency, ICEBERG_COMMIT_STATE_UNKNOWN)
+        }
+    }
+    SharedFailureCause::from_prefixed_public_detail(
+        LostCommit,
+        "Failed to commit during truncate: ",
+        "[CommitUnknown] ",
+        BoundedDetail::truncating("catalog response lost"),
+    )
+}
+
+#[test]
+fn truncate_adjudication_keeps_the_original_typed_unknown_and_does_not_resend() {
+    let engine = FakeTruncateEngine::new(Mode::AuthoredUnknown, Mode::KnownUncommitted);
+    let error = execute_test_truncate(&engine).unwrap_err();
+    let original = error.application_error().unwrap().failure_cause().unwrap();
+    assert_eq!(original, &engine.authored_unknown);
+    assert_eq!(
+        original.prefixed_public_detail(),
+        Some("Failed to commit during truncate: [CommitUnknown] catalog response lost")
+    );
+    let terminal = error.publication_terminal().unwrap();
+    assert_eq!(
+        terminal.disposition(),
+        LakePublicationDisposition::CommitUnknown
+    );
+    assert!(terminal.do_not_retry());
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 1);
+}

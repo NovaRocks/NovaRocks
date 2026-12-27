@@ -31,7 +31,7 @@ mod dependency_artifact_records;
 #[cfg(test)]
 mod dependency_artifact_storage;
 pub mod distributed_rewrite;
-pub mod dml;
+pub use novarocks_table_write::execution as dml;
 pub(crate) mod internal_consumer;
 pub(crate) use novarocks_query::internal_result_cpu;
 pub mod kernels;
@@ -69,9 +69,9 @@ pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;
 #[cfg(test)]
 pub(crate) mod static_fragment;
+pub(crate) use novarocks_catalog::table_exists_source;
 #[cfg(test)]
 pub use novarocks_statistics::collection as statistics;
-pub(crate) mod table_exists_source;
 #[cfg(test)]
 pub(crate) use novarocks_table_write::write_result;
 pub(crate) use novarocks_table_write::write_session;

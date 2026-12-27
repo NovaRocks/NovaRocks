@@ -11,11 +11,24 @@ workspace = true
 doctest = false
 
 [features]
-test-support = ["novarocks-catalog/test-support", "novarocks-query/test-support", "dep:arrow"]
+test-support = ["novarocks-catalog/test-support", "novarocks-query/test-support"]
 
 [dependencies]
+chrono.workspace = true
+recursive.workspace = true
+novarocks-query-admission.workspace = true
+async-trait.workspace = true
+novarocks-access-control.workspace = true
+novarocks-catalog-types.workspace = true
+novarocks-functions.workspace = true
+novarocks-sql.workspace = true
+novarocks-sql-parser.workspace = true
+novarocks-user-error.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-expression-types.workspace = true
 hex.workspace = true
-arrow = { workspace = true, optional = true }
+arrow.workspace = true
 prometheus.workspace = true
 once_cell.workspace = true
 tracing.workspace = true
@@ -40,13 +53,18 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
-arrow.workspace = true
+novarocks-access-control-testkit.workspace = true
+novarocks-local-compiler.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-value-functions.workspace = true
 novarocks-catalog = { workspace = true, features = ["test-support"] }
 novarocks-execution.workspace = true
 novarocks-local-program.workspace = true
 novarocks-mv.workspace = true
 novarocks-query = { workspace = true, features = ["test-support"] }
-novarocks-query-admission.workspace = true
 novarocks-secret.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 

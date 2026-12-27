@@ -174,3 +174,5 @@ impl crate::CatalogApplicationPort for ObservedCatalogAdmission {
             .expect("one original admission per observation phase")
     }
 }
+
+pub mod schema;

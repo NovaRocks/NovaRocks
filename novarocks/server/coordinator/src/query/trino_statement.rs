@@ -923,7 +923,7 @@ impl CoordinatorQuerySession {
                         command: input.command,
                         deadline: input.deadline,
                         cancellation: input.cancellation,
-                        compiler: self.service.query_compiler.clone(),
+                        compiler: Arc::new(self.service.query_compiler.clone()),
                         interpreter: self.service.required_constant_interpreter.clone(),
                     },
                 );
@@ -1395,7 +1395,7 @@ impl CoordinatorQuerySession {
         node: ast::TrinoDelete,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use crate::query_execution::dml::delete::DeleteExplainStatementInput;
+        use super::explain_action::DeleteExplainStatementInput;
 
         let CommandEntry { statement, input } = entry;
         let Some(family) = input.explain_family else {
@@ -1409,9 +1409,9 @@ impl CoordinatorQuerySession {
                 routed_execution_service_error(dml_result::<()>(Err(error)).unwrap_err())
             })
             .and_then(|delete| {
-                self.service
-                    .delete_engine
-                    .prepare_explain_action(DeleteExplainStatementInput {
+                super::prepare_delete_explain(
+                    self.service.delete_engine.explain_kernel(),
+                    DeleteExplainStatementInput {
                         statement: delete,
                         sql: source,
                         context: input.request,
@@ -1423,7 +1423,8 @@ impl CoordinatorQuerySession {
                         family,
                         #[cfg(novarocks_dev_controls)]
                         observation: input.observation,
-                    })
+                    },
+                )
             });
         self.run_trino_action(statement, action).await
     }

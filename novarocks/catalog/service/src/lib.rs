@@ -78,3 +78,5 @@ pub mod test_support;
     all(not(novarocks_dev_controls), debug_assertions)
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
+
+pub mod table_exists_source;

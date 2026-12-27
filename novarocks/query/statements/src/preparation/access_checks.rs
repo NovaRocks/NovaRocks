@@ -1,0 +1,123 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use novarocks_sql::compiler::{CatalogRelationFact, SqlCompileError};
+pub async fn wait_for_access<T>(
+    stop: &novarocks_resource_api::stop::StopToken,
+    span: novarocks_sql_parser::Span,
+    check: impl Future<Output = novarocks_access_control::AccessResult<T>>,
+) -> Result<T, SqlCompileError> {
+    tokio::select! {
+        biased;
+        () = stop.stopped() => Err(SqlCompileError::Cancelled),
+        result = check => result.map_err(|error| SqlCompileError::access(error, span)),
+    }
+}
+
+// Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
+/// Resolve identities after collecting the whole batch, including local views.
+/// Blank owners are rejected by the analyzer at the original view reference.
+pub async fn complete_view_owners(
+    facts: &mut [CatalogRelationFact],
+    owners: &crate::admitted_query_context::ViewOwners,
+    groups: &dyn novarocks_access_control::UserGroups,
+    stop: &novarocks_resource_api::stop::StopToken,
+) -> Result<(), SqlCompileError> {
+    use novarocks_connector_types::ViewExecutionMode;
+    use novarocks_sql::compiler::CatalogRelationOutcome;
+    for fact in facts {
+        if let CatalogRelationOutcome::View(view) = fact.outcome()
+            && let ViewExecutionMode::Definer { owner } = &view.execution_mode
+            && !owner.trim().is_empty()
+        {
+            let subject = wait_for_access(
+                stop,
+                novarocks_sql_parser::SYNTHETIC,
+                owners.resolve(groups, owner),
+            )
+            .await?;
+            fact.set_view_owner(subject);
+        }
+    }
+    Ok(())
+}
+
+pub async fn check_access_record(
+    stop: &novarocks_resource_api::stop::StopToken,
+    access: &novarocks_access_control::StatementAccess,
+    read: &novarocks_sql::compiler::AccessRecord,
+) -> Result<(), SqlCompileError> {
+    use novarocks_access_control::{AccessError, CatalogAction, TableName};
+    use novarocks_sql::compiler::{AccessTarget, CheckSubject};
+    let subject = match &read.context.subject {
+        CheckSubject::Statement => &access.subject,
+        CheckSubject::Explicit(subject) => subject,
+    };
+    let delegated = read.context.delegated;
+    let (catalog, action) = match &read.target {
+        AccessTarget::Relation(target) => {
+            let table = TableName::new(&target.relation.namespace, &target.relation.table);
+            let branch = target.branch.clone();
+            let columns = target.columns.clone();
+            (
+                &target.relation.catalog,
+                if delegated {
+                    CatalogAction::CreateViewWithSelectFromColumns {
+                        table,
+                        branch,
+                        columns,
+                    }
+                } else {
+                    CatalogAction::SelectFromColumns {
+                        table,
+                        branch,
+                        columns,
+                    }
+                },
+            )
+        }
+        AccessTarget::Function {
+            catalog,
+            schema,
+            function,
+        } => {
+            let schema = schema.clone();
+            let function = function.clone();
+            (
+                catalog,
+                if delegated {
+                    CatalogAction::CreateViewWithExecuteFunction { schema, function }
+                } else {
+                    CatalogAction::ExecuteFunction { schema, function }
+                },
+            )
+        }
+    };
+    wait_for_access(stop, read.span, async {
+        access
+            .policy
+            .check_catalog(subject, catalog, &action)
+            .await
+            .map_err(|error| match error {
+                AccessError::Denied(message) if delegated => AccessError::Denied(format!(
+                    "View owner does not have sufficient privileges: {message}"
+                )),
+                other => other,
+            })
+    })
+    .await
+}

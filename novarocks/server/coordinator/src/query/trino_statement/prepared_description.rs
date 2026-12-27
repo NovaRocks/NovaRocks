@@ -481,7 +481,7 @@ async fn run_description(
                     source: source.clone(),
                     control: control.clone(),
                     parameters: job.parameters.clone(),
-                    compiler: job.compiler.clone(),
+                    compiler: Arc::new(job.compiler.clone()),
                     interpreter: job.interpreter.clone(),
                     cpu,
                 })

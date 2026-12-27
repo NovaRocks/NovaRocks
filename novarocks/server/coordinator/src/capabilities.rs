@@ -231,27 +231,66 @@ impl DmlEnginePorts {
         self
     }
 
+    pub(crate) fn completion_fact_owners(
+        &self,
+    ) -> Result<crate::query_execution::completion_facts::CompletionFactOwners, String> {
+        let (blocking, data, dispatch) = self
+            .write_runtime
+            .as_ref()
+            .ok_or_else(|| "INSERT original execution handles are not installed".to_owned())?;
+        Ok(
+            crate::query_execution::completion_facts::CompletionFactOwners::new(
+                crate::query_execution::completion_facts::read_apply_operations_bytes(
+                    data.task_message_limits(),
+                )?,
+                Arc::clone(&self.catalog_service),
+                self.catalog_application.clone(),
+                Arc::clone(&self.connector_control_host),
+                Arc::clone(&self.unified_statistics),
+                self.mv_index.clone(),
+                Arc::clone(&self.mv_storage_observation),
+                dispatch.clone(),
+                blocking.clone(),
+                Arc::clone(&self.view_service),
+                self.system_relations.clone(),
+                Arc::new(novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter::new(
+                    Arc::clone(&self.sealed_functions),
+                    self.constant_policy,
+                )),
+            ),
+        )
+    }
+
     fn kernel(&self) -> domain::DmlExecutionKernel {
+        use crate::query_execution::completion_facts::{
+            CoordinatorCompletionCustody, write::InstalledWriteFacts,
+        };
+        let owners = self.completion_fact_owners();
         let kernel = domain::DmlExecutionKernel::new(
             domain::DmlPlanningServices::new(
                 Arc::clone(&self.functions),
                 Arc::clone(&self.catalog_service),
                 self.constant_policy,
                 self.static_plan_carrier.clone(),
-                Arc::clone(&self.view_service),
-                self.system_relations.clone(),
                 Arc::clone(&self.sealed_functions),
             ),
             self.catalog_application.clone(),
             Arc::clone(&self.connector_control),
             Arc::clone(&self.connector_control_host),
             Arc::clone(&self.unified_statistics),
-            Arc::clone(&self.mv_storage_observation),
-            self.mv_index.clone(),
+            Arc::new(move || {
+                Arc::new(InstalledWriteFacts {
+                    custody: CoordinatorCompletionCustody::new(),
+                    owners: owners.clone(),
+                })
+            }),
+            Arc::new(crate::mv::domain::iceberg_guard::WriteTableProtection(
+                self.mv_storage_observation.clone(),
+            )),
         );
         match &self.write_runtime {
-            Some((blocking, data, dispatch)) => {
-                kernel.with_write_runtime(blocking.clone(), data.clone(), dispatch.clone())
+            Some((blocking, _, dispatch)) => {
+                kernel.with_write_runtime(blocking.clone(), dispatch.clone())
             }
             None => kernel,
         }

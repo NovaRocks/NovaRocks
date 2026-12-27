@@ -32,57 +32,9 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_scalar_types::CompileControlError;
 
 pub use novarocks_catalog::connector::schema_creation::*;
-/// Test connector authors supply complete declarations; source Fields carry
-/// only the connector's physical/attribute facts, never semantic defaults.
-#[cfg(test)]
-pub(crate) fn declared_test_metadata(
-    header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
-    source: arrow::datatypes::SchemaRef,
-    bindings: Vec<novarocks_scalar_types::FunctionValueType>,
-) -> ConnectorTableMetadata {
-    let context = crate::connector::application::test_request_context();
-    with_schema_creation(&context, |creation| {
-        declared_test_metadata_with_creation(header, source, bindings, creation)
-    })
-    .expect("explicit complete test connector metadata")
-}
-
-#[cfg(test)]
-pub(crate) fn declared_test_metadata_with_creation(
-    header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
-    source: arrow::datatypes::SchemaRef,
-    bindings: Vec<novarocks_scalar_types::FunctionValueType>,
-    creation: &mut ConnectorReadSchemaCreation<'_>,
-) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
-    assert_eq!(source.fields().len(), bindings.len());
-    let schema = creation.arc(arrow::datatypes::Schema::new(
-        source
-            .fields()
-            .iter()
-            .zip(&bindings)
-            .map(|(field, value)| {
-                arrow::datatypes::Field::new(
-                    field.name(),
-                    value.data_type().clone(),
-                    value.nullable(),
-                )
-            })
-            .collect::<Vec<_>>(),
-    ))?;
-    let storage = creation.storage();
-    let execution = {
-        let (request, work) = creation.observers();
-        novarocks_connector_types::ConnectorReadExecutionSchema::try_new_observed(
-            schema,
-            bindings.into_boxed_slice(),
-            storage,
-            |layout| request(layout).map_err(PureConnectorCompileError::Control),
-            |units| work(units).map_err(PureConnectorCompileError::Control),
-        )?
-    };
-    ConnectorTableMetadata::try_new_typed(header, source, execution, creation)
-}
-
+pub(crate) use novarocks_catalog::test_support::schema::{
+    declared_test_metadata, declared_test_metadata_with_creation,
+};
 #[cfg(test)]
 mod tests {
     use super::*;
