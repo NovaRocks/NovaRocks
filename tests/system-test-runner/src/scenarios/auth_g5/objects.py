@@ -19,6 +19,9 @@
 from collections import Counter
 import re
 import time
+from urllib.request import Request, urlopen
+import json
+from mvs import ddl, totals, version
 
 from client import ALL, check, wait_for
 from g4_common import EAST, unchanged
@@ -354,8 +357,46 @@ def expiration(p):
         actor.expect(query, before)
 
 
+def orphans(p):
+    p.schema = "g5_ownership"
+    c = p.nova
+    etl, bob = c.as_user("etl"), c.as_user("bob")
+    p.orders(c)
+    etl.sql("CREATE SCHEMA lake.g5_moved")
+    name = "regional"
+    storage, state = p.create_mv(c, ddl(c, name, totals(c, "orders")), name)
+    etl.sql(f"REFRESH MATERIALIZED VIEW lake.{p.schema}.{name}")
+    current = version(p, name)
+    uuid = p.metadata(storage, p.schema)["metadata"]["table-uuid"]
+    check(state and current["storage-table"]["name"] == storage, "missing physical owner")
+    query = ("SELECT table_name,owner_storage_table,owner_storage_uuid "
+             "FROM system.runtime.materialized_view_storage_orphans "
+             f"WHERE catalog_name='lake' AND schema_name='{p.schema}'")
+
+    def visible(physical):
+        p.policy(dict(schemas=[dict(user="etl", owner=True)],
+                      tables=[RUNTIME, rule(p.schema, physical, user="bob"),
+                              rule(p.schema, ".*", user="bob", rights=[])]))
+
+    visible(state)
+    bob.expect(query, [])
+    data = dict(source=dict(namespace=[p.schema], name=name),
+                destination=dict(namespace=["g5_moved"], name=name))
+    move = Request(p.fixture["rest"] + "/v1/views/rename", json.dumps(data).encode(),
+                   {"Content-Type": "application/json"})
+    with urlopen(move, timeout=20) as response:
+        check(response.status in (200, 204), "view move")
+    check(current in p.metadata(name, "g5_moved", "views")["metadata"]["versions"],
+          "wrong public definition moved")
+    bob.expect(query, [[state, storage, uuid]])
+    visible(name)
+    bob.expect(query, [])
+    p.policy()
+
+
 def run(p):
     expiration(p)
+    orphans(p)
     queries(p)
     for client in p.clients:
         columns(p, client)

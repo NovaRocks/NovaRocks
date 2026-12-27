@@ -18,6 +18,7 @@
 """Ordinary view delegation and MV refresh identities, including a real storage reset."""
 from contextlib import nullcontext
 import json
+import time
 
 from client import ALL, PROVIDE, check, wait_for
 import stock
@@ -221,8 +222,8 @@ def materialized(p, c):
         uuid = p.metadata(physical, p.schema)["metadata"]["table-uuid"]
         state = (" FROM system.runtime.materialized_view_states WHERE "
                  f"catalog_name='lake' AND schema_name='{p.schema}' AND name='{name}'")
-        bob.expect("SELECT base_tables,target_uuid,manageability_reason,upstream_materialized_views"
-                   + state, [[[t], uuid, None, []]])
+        bob.expect("SELECT base_tables,last_refresh_rows,target_uuid,manageability_reason,upstream_materialized_views"
+                   + state, [[[t], 3, uuid, None, []]])
         grant(extra=[rule("runtime", "materialized_view_states", user="bob", catalog="system",
                           denied=["last_refresh_rows"])])
         bob.denied("SELECT last_refresh_rows" + state)
@@ -287,7 +288,52 @@ def nested(p):
     p.policy()
 
 
+def foreign(p):
+    # An Iceberg view with a storage-table property, but no NovaRocks
+    # publication. Reading it requires expansion, even on an empty storage.
+    p.catalog, p.schema = "lake", "g5_foreign"
+    c = p.nova
+    p.orders(c)
+    etl = c.as_user("etl")
+    etl.sql(f"CREATE TABLE {at(c, 'external_storage')} (id bigint) WITH (format_version=3)")
+    rest(p, f"namespaces/{p.schema}/views", {
+        "name": "external_rows",
+        "schema": {"type": "struct", "schema-id": 0, "fields": [
+            {"id": 1, "name": "id", "required": False, "type": "long"}]},
+        "view-version": {
+            "version-id": 1, "schema-id": 0, "timestamp-ms": int(time.time() * 1000),
+            "summary": {}, "default-namespace": [p.schema],
+            "representations": [
+                {"type": "sql", "sql": "SELECT id FROM orders", "dialect": "trino"}],
+            "storage-table": {"namespace": [p.schema], "name": "external_storage"}},
+        "properties": {"trino.run-as-owner": "etl"}})
+    p.view("external_rows", "etl", p.schema)
+    query = f"SELECT id FROM {at(c, 'external_rows')} ORDER BY id"
+
+    def policy(owner, reader):
+        p.policy(dict(tables=[rule(p.schema, "orders", user="etl", rights=owner),
+                              rule(p.schema, "orders", rights=reader),
+                              rule(p.schema, "external_storage", rights=[])]))
+
+    policy(["SELECT"], [])
+    c.reject(query, "'etl'", "orders")
+    policy(PROVIDE, [])
+    c.expect(query, [[1], [2], [3]])
+    set_owner(p, "external_rows", None)
+    c.reject(query, "orders")
+    policy([], ["SELECT"])
+    c.expect(query, [[1], [2], [3]])
+    with unchanged(p):
+        c.as_user("scheduler").sql(refresh_sql(c, "external_rows"), "NOT_SUPPORTED")
+    set_owner(p, "external_rows", "etl")
+    p.policy()
+    with unchanged(p):
+        c.as_user("scheduler").reject(refresh_sql(c, "external_rows"),
+                                      "not managed by NovaRocks", error="NOT_SUPPORTED")
+
+
 def run(p):
+    foreign(p)
     ordinary(p)
     delegated_function(p)
     for c in p.clients:

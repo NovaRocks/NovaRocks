@@ -21,6 +21,7 @@ import http.client
 
 from client import ALL, check, wait_for
 from g4_common import EAST, unchanged
+from mvs import unchanged as unchanged_lake
 from lake import rule
 from mvs import at, catalog, ddl, head, refresh as refresh_sql, rows, totals, version
 
@@ -297,7 +298,26 @@ def append(p, c):
     p.policy()
 
 
+def incompatible_output(p):
+    p.catalog, p.schema = "lake", "g5_fixed_output"
+    etl = p.nova.as_user("etl")
+    etl.sql(f"CREATE SCHEMA lake.{p.schema}")
+    base = at(etl, "source_rows")
+    etl.sql(f"CREATE TABLE {base} (id integer) WITH (format_version=3)")
+    etl.sql(f"INSERT INTO {base} VALUES (1)")
+    p.create_mv(etl, ddl(etl, "fixed_rows", f"SELECT id FROM {base}"), "fixed_rows")
+    query = refresh_sql(etl, "fixed_rows")
+    etl.sql(query)
+    etl.sql(f"ALTER TABLE {base} ALTER COLUMN id SET DATA TYPE BIGINT")
+    etl.sql(f"INSERT INTO {base} VALUES (BIGINT '2147483648')")
+    etl.expect(f"SELECT max(id) FROM {base}", [[2147483648]])
+    with unchanged_lake(p):
+        for prefix in ("EXPLAIN ", ""):
+            etl.sql(prefix + query, "VIEW_IS_STALE")
+
+
 def run(p):
+    incompatible_output(p)
     for client in p.clients:
         orders(p, client)
         writes(p, client)
