@@ -501,7 +501,10 @@ impl Body {
                 id: root,
                 inputs: Box::from([child]),
                 required_inputs: Box::from([properties.clone()]),
-                output_properties: properties,
+                output_properties: novarocks_physical_plan::PhysicalProperties {
+                    local: novarocks_physical_plan::LocalLayout::Unknown,
+                    ..properties
+                },
                 output: OutputPort {
                     node: root,
                     columns: Box::from([input]),

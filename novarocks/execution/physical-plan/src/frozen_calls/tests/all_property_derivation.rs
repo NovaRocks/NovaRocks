@@ -483,7 +483,13 @@ fn all_derivation_child_first_shared_union_hash_join_uses_stronger_actual_candid
     .unwrap();
     assert_eq!(candidate.len(), 5);
     for id in [u32::MAX, 0, 7, 1, 2] {
-        assert_eq!(candidate[&NodeId::new(id)], properties());
+        let mut expected = properties();
+        if id != 2 {
+            // Values, the projections and UNION ALL have a single producer.
+            // The hash join does not publish a local layout.
+            expected.local = crate::LocalLayout::Single;
+        }
+        assert_eq!(candidate[&NodeId::new(id)], expected);
     }
     assert_eq!(
         fixture.fragment.nodes()[&NodeId::new(0)].output_properties,
@@ -693,11 +699,11 @@ fn all_derivation_wide_real_project_graph_quantum_uses_same_immutable_source() {
     let control = DeriveControl::default();
     let (candidate, _) = run(&fixture, &FragmentCuts::default(), &control).unwrap();
     assert_eq!(candidate.len(), 320);
-    assert!(
-        candidate
-            .values()
-            .all(|candidate| *candidate == properties())
-    );
+    assert!(candidate.values().all(|candidate| *candidate
+        == PhysicalProperties {
+            local: crate::LocalLayout::Single,
+            ..properties()
+        }));
     assert!(control.trace.lock().unwrap().contains(&256));
     prefixes(
         |control| run(&fixture, &FragmentCuts::default(), control),

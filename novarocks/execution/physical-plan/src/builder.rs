@@ -341,6 +341,7 @@ impl FragmentBuilder {
         let columns = source.output.columns.clone();
         let mut output_properties = source.output_properties.clone();
         if matches!(spec, crate::RowCountAssertionSpec::PerKeyAtMostOne { .. }) {
+            output_properties.local = crate::LocalLayout::Unknown;
             output_properties.ordering = Box::default();
         }
         let required = crate::PhysicalProperties {

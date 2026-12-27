@@ -75,7 +75,19 @@ fn insert(
             expressions: None,
             inputs: inputs.into_boxed_slice(),
             required_inputs: required.into_iter().map(property).collect(),
-            output_properties: property(provided),
+            output_properties: {
+                let mut output = property(provided);
+                if matches!(
+                    kind,
+                    NodeKind::SetOp {
+                        kind: SetOperationKind::UnionAll,
+                        ..
+                    }
+                ) {
+                    output.local = novarocks_physical_plan::LocalLayout::Single;
+                }
+                output
+            },
             output: OutputPort {
                 node: id,
                 columns: values.into_boxed_slice(),

@@ -643,6 +643,7 @@ fn replica_property_derivation_keeps_final_child_ordering_repeated_columns_and_c
         validate(&fixture).unwrap();
         let child = fixture.fragment.nodes()[&fixture.fragment.root()].inputs[0];
         let expected = PhysicalProperties {
+            local: crate::LocalLayout::Single,
             ordering: Box::from([OrderingKey {
                 value: ValueId::new(0),
                 direction: SortDirection::Descending,

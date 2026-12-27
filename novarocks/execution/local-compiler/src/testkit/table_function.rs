@@ -300,7 +300,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
             Box::from([VALUES]),
             Box::from([passthrough_requirement(&input)]),
             PhysicalProperties {
-                local: novarocks_physical_plan::LocalLayout::Unknown,
+                local: input.local.clone(),
                 distribution: input.distribution.clone(),
                 row_multiplicity: input.row_multiplicity,
                 ordering: Box::default(),

@@ -498,7 +498,7 @@ fn partition_sort_fails_without_exact_ordering_facts() {
     let partition_sort = PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(PlanSortNode {
             for_window: false,
-            items: vec![sort_item(&input, true, false)],
+            items: vec![],
             analytic_partition_by: vec![column_ref(&input)],
             output_columns: vec![input.clone()],
             offset: None,

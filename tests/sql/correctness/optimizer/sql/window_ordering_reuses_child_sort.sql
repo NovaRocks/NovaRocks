@@ -42,7 +42,8 @@ ORDER BY id NULLS FIRST;
 -- query 3
 -- The single producer preserves its ordering within each destination.
 -- @skip_result_check=true
--- @result_contains=LOCAL EXCHANGE HashToLanes
+-- @result_contains=LOCAL EXCHANGE
+-- @result_contains=HashToLanes H=[
 -- @result_contains=scope=PartitionLanes
 -- @result_contains=prefix=2, sort=Direct
 -- @result_not_contains=lane-input [

@@ -83,6 +83,7 @@ fn append_count_chain(
         let call = count.call(id, phase, arguments, output);
         let required = builder.node_output_properties(input).unwrap().clone();
         let mut produced = required.clone();
+        produced.local = novarocks_physical_plan::LocalLayout::Unknown;
         produced.ordering = Box::default();
         let kind = if node == grouped {
             let order = ordering

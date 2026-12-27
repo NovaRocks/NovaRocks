@@ -757,7 +757,7 @@ pub fn finish_router_writer_fixture(
                     },
                 ]),
                 output_properties: PhysicalProperties {
-                    local: crate::LocalLayout::Unknown,
+                    local: crate::LocalLayout::Single,
                     distribution: Distribution::Singleton,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),

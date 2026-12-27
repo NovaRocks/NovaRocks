@@ -2382,6 +2382,7 @@ fn validate_assertion_properties_from(
     let required = node.required_inputs.first()?;
     let mut expected = input.clone();
     if matches!(spec, crate::RowCountAssertionSpec::PerKeyAtMostOne { .. }) {
+        expected.local = crate::LocalLayout::Unknown;
         expected.ordering = Box::default();
     }
     let actual = target.actual(node, &expected);

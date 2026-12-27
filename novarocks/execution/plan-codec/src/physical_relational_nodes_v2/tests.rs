@@ -2619,7 +2619,7 @@ fn lane_routing_and_row_number_execution_roundtrip_without_implicit_modes() {
             for kind in [
                 p::NodeKind::LocalExchange(p::LocalExchange::Gather),
                 p::NodeKind::LocalExchange(p::LocalExchange::HashToLanes(Box::from([
-                    p::ValueId::new(1),
+                    p::ValueId::new(7),
                 ]))),
                 p::NodeKind::RowNumber(p::RowNumberSpec {
                     window: spec.clone(),

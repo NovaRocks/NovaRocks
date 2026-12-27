@@ -553,8 +553,6 @@ enum LinearPipelineStep<'a> {
     ),
 }
 
-// Design: ADR-0361 (docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)
-#[recursive::recursive]
 fn publish_stream(
     build: &mut PipelineBuildResult,
     node: &novarocks_local_program::ProgramNode,
@@ -623,6 +621,8 @@ fn check_window_stream(
     Ok(())
 }
 
+// Design: ADR-0361 (docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)
+#[recursive::recursive]
 fn build_node(
     program: &Arc<LocalProgram>,
     mut id: ProgramNodeId,
