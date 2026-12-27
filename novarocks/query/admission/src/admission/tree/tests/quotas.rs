@@ -585,31 +585,33 @@ async fn weighted_fair_recovery_work_depends_on_live_candidates() {
             let barrier = Arc::new(Barrier::new(2));
             let gate = barrier.clone();
             let other = q.clone();
-            let submitter = std::thread::spawn(move || {
-                gate.wait();
-                let start = WallClock::now();
-                let mut entry = submit(&other, &[("other", settings(1, 0))], 1);
-                let elapsed = start.elapsed();
-                entry.finish();
-                elapsed
+            std::thread::scope(|scope| {
+                let submitter = scope.spawn(move || {
+                    gate.wait();
+                    let start = WallClock::now();
+                    let mut entry = submit(&other, &[("other", settings(1, 0))], 1);
+                    let elapsed = start.elapsed();
+                    entry.finish();
+                    elapsed
+                });
+                let recovery = q.update(|queue, _| {
+                    assert_eq!((queue.nonzero.len(), queue.waiting_roots.len()), (1, 1));
+                    let start = WallClock::now();
+                    queue.recover(Instant::now());
+                    start.elapsed()
+                });
+                let (scheduling, candidates) = q.update(|queue, pending| {
+                    let candidates = queue.waiting.len();
+                    barrier.wait();
+                    let start = WallClock::now();
+                    queue.advance_waiting_roots(pending);
+                    (start.elapsed(), candidates)
+                });
+                let concurrent = submitter.join().unwrap();
+                eprintln!(
+                    "history={history} recover_groups=1 waiting_roots=1 candidates={candidates} recovery={recovery:?} scheduling={scheduling:?} concurrent_submit={concurrent:?}"
+                );
             });
-            let recovery = q.update(|queue, _| {
-                assert_eq!((queue.nonzero.len(), queue.waiting_roots.len()), (1, 1));
-                let start = WallClock::now();
-                queue.recover(Instant::now());
-                start.elapsed()
-            });
-            let (scheduling, candidates) = q.update(|queue, pending| {
-                let candidates = queue.waiting.len();
-                barrier.wait();
-                let start = WallClock::now();
-                queue.advance_waiting_roots(pending);
-                (start.elapsed(), candidates)
-            });
-            let concurrent = submitter.join().unwrap();
-            eprintln!(
-                "history={history} recover_groups=1 waiting_roots=1 candidates={candidates} recovery={recovery:?} scheduling={scheduling:?} concurrent_submit={concurrent:?}"
-            );
             counts(&q, &[root], width, 0);
             for entry in &mut entries {
                 entry.finish();
