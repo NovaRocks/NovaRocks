@@ -241,7 +241,7 @@ fn variables_belong_to_one_selector_and_have_one_definition() {
     let mut twice = document(json!({"source": "(?<tool>.*)", "group": "a.bi-${tool}"}));
     let other = json!({"user": "(?<tool>.*)", "group": "a.bi-${tool}"});
     twice["selectors"].as_array_mut().unwrap().push(other);
-    assert_eq!(accepted(&twice).selectors.len(), 2);
+    assert_eq!(accepted(&twice).selectors().len(), 2);
 
     for (selector, field, reason) in [
         (
