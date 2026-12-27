@@ -4628,14 +4628,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "novarocks-observation-markers",
- "novarocks-server-application",
+ "novarocks-server-process",
  "novarocks-test-support",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "novarocks-server-application"
+name = "novarocks-server-process"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -5179,7 +5179,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-fs",
  "novarocks-iceberg",
- "novarocks-server-application",
+ "novarocks-server-process",
  "parquet",
  "tokio",
 ]

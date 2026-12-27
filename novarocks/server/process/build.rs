@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[path = "../../build-support/development.rs"]
+#[path = "../../../build-support/development.rs"]
 mod development;
 
 fn main() {

@@ -208,7 +208,7 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
 #[test]
 fn async_parquet_fill_survives_task_exit_and_hits_only_on_the_same_worker() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../novarocks/storage/fs/tests/data/writer-corpus/pyarrow");
+        .join("../../../novarocks/storage/fs/tests/data/writer-corpus/pyarrow");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("pyarrow-manifest.json")).unwrap())
             .unwrap();

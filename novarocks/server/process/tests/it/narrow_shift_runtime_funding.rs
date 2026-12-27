@@ -46,7 +46,7 @@ fn expected(name: &str, ty: &DataType) -> i64 {
 
 #[test]
 fn narrow_shift_frames_keep_values_and_required_validity_until_the_last_alias() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
             for nullable in [false, true] {
@@ -123,7 +123,7 @@ fn narrow_shift_frames_keep_values_and_required_validity_until_the_last_alias() 
 
 #[test]
 fn original_nine_complete_nullable_wrappers_keep_both_backings_and_ordinary_attribution() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
             let (memory, binding) = binding();
@@ -186,7 +186,7 @@ fn original_nine_complete_nullable_wrappers_keep_both_backings_and_ordinary_attr
 
 #[test]
 fn original_narrow_empty_small_and_rounding_bands_keep_ordinary_attribution() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
             for rows in [0, 3, 63, 64, 65, 127, 128, 129, 511, 512, 513] {
@@ -253,7 +253,7 @@ fn original_narrow_empty_small_and_rounding_bands_keep_ordinary_attribution() {
 
 #[test]
 fn original_sparse_and_broadcast_wrappers_keep_selected_rows_with_original_arguments() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let selected_rows: Vec<usize> = (0..8192).step_by(2).collect();
     let selection = Selection::try_sparse(8192, &selected_rows).unwrap();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {

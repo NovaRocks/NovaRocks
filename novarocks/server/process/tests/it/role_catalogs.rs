@@ -17,7 +17,7 @@
 
 use std::{fs, path::Path};
 
-use novarocks_server_application::launch::{
+use novarocks_server_process::launch::{
     ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 

@@ -82,7 +82,7 @@ fn native_json_task_keeps_original_backing_until_last_backing_alias_on_another_t
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let (memory, binding) = binding(309);
     let (runtime, _pump) = pooled_runtime_for_names(memory, &["json_parse"]);
     let program = program_for_arguments(
@@ -149,7 +149,7 @@ fn json_value_task_publishes_typed_parse_data_and_requires_an_allocation_host() 
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let (memory, binding) = binding(311);
     let (runtime, _pump) = pooled_runtime_for_names(memory, &["json_parse"]);
     let program = program_for_arguments(
@@ -218,7 +218,7 @@ fn selected_json_text_releases_each_ordinary_backing() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for reversed in [false, true] {
         let (memory, binding) = binding(401);
         let names = ["json_parse", "json_format"];
@@ -381,7 +381,7 @@ fn selected_json_path_keeps_the_original_work_through_the_last_output_alias() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let (memory, binding) = binding(411);
     let (runtime, _pump) = pooled_runtime_for_names(memory, &["__json_path_query"]);
     let (program, site) = compile_json_path_root(
@@ -431,7 +431,7 @@ fn selected_json_path_merges_dynamic_defaults_before_task_memory_retires() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let (memory, binding) = binding(412);
     let (runtime, _pump) = pooled_runtime_for_names(memory, &["__json_path_value"]);
     let (program, site) = compile_json_path_root(
@@ -505,7 +505,7 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let (memory, binding) = binding(402);
     let (runtime, _pump) = pooled_runtime_for_names(memory, &["json_parse"]);
     let program = program_for_arguments(
@@ -574,7 +574,7 @@ fn check_wildcard_refund() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    let _allocator = novarocks_server_process::memory_observation::snapshot();
 
     const LOW_LIMIT: u64 = 64 << 10;
     const HIGH_LIMIT: u64 = 12 << 20;
@@ -623,12 +623,12 @@ fn check_wildcard_refund() {
         let scope = binding.memory_context();
         let baseline = scope.accounted_bytes();
         assert!(scope.peak_bytes() < LOW_LIMIT);
-        let process_before = novarocks_server_application::memory_observation::snapshot();
+        let process_before = novarocks_server_process::memory_observation::snapshot();
         let output = binding
             .run_attributed(|| frame.evaluate(&input))
             .unwrap()
             .unwrap();
-        let process_after = novarocks_server_application::memory_observation::snapshot();
+        let process_after = novarocks_server_process::memory_observation::snapshot();
         assert!(
             process_after.allocated_total_bytes - process_before.allocated_total_bytes > LOW_LIMIT
         );
@@ -684,7 +684,7 @@ fn check_dynamic_candidate_release() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    let _allocator = novarocks_server_process::memory_observation::snapshot();
     const ROWS: usize = 256;
     const CANDIDATES: usize = 512;
     let candidates = (1..=CANDIDATES)
@@ -728,7 +728,7 @@ fn check_dynamic_candidate_release() {
 
     let scope = binding.memory_context();
     let baseline = scope.accounted_bytes();
-    let process_before = novarocks_server_application::memory_observation::snapshot();
+    let process_before = novarocks_server_process::memory_observation::snapshot();
     let output = binding
         .run_attributed(|| frame.evaluate(&input))
         .unwrap()
@@ -742,7 +742,7 @@ fn check_dynamic_candidate_release() {
     // candidate batches would meet the reporting quantum and exceed the limit.
     let candidate_bytes = (ROWS * size_of::<i64>()) as u64;
     let peak = scope.peak_bytes();
-    let process_after = novarocks_server_application::memory_observation::snapshot();
+    let process_after = novarocks_server_process::memory_observation::snapshot();
     assert!(
         process_after.allocated_total_bytes - process_before.allocated_total_bytes
             >= candidate_bytes
@@ -797,7 +797,7 @@ fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits()
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    let _allocator = novarocks_server_process::memory_observation::snapshot();
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
     let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 0, 12 << 20).unwrap());
     let query = manager

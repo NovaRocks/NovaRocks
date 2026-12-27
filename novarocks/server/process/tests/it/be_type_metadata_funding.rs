@@ -148,7 +148,7 @@ fn token(value: &String) -> RecordRef {
 #[test]
 fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
     // Reference the Server library, which installs the only GLOBAL wrapper.
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let binding = binding(16 << 20);
     let source = source();
     let source_token = token(
@@ -236,7 +236,7 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
 
 #[test]
 fn materialized_type_metadata_hits_original_task_limit_before_publication() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let source = source();
     let binding = binding(16 << 10);
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
@@ -276,7 +276,7 @@ fn materialized_type_metadata_hits_original_task_limit_before_publication() {
 
 #[test]
 fn original_type_host_preserves_original_worker_stop() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let source = source();
     let binding = binding(16 << 20);
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));

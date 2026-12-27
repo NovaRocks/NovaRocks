@@ -44,7 +44,7 @@ const EPOCH: &str = "builtin.scalar/from_unixtime/v1";
 
 #[test]
 fn frozen_statement_time_survives_independent_worker_preparations() {
-    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    let _allocator = novarocks_server_process::memory_observation::snapshot();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
     let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default().with_statement_time(

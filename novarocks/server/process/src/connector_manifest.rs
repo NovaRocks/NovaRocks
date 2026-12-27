@@ -652,7 +652,7 @@ mod tests {
             .unwrap();
         let observation: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tools/trino-config-inventory/trino_484_session_reference.json"
+            "/../../../tools/trino-config-inventory/trino_484_session_reference.json"
         )))
         .unwrap();
         let expected = observation["profiles"]["iceberg"]

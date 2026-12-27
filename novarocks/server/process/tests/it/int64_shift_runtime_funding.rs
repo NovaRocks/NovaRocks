@@ -33,7 +33,7 @@ fn program(
 }
 #[test]
 fn original_production_frame_values_keep_memory_scope_through_alias_last_free() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for name in NAMES {
         let (memory, binding) = binding();
         let (runtime, _pump) = runtime(memory);
@@ -103,7 +103,7 @@ fn original_production_frame_values_keep_memory_scope_through_alias_last_free() 
 }
 #[test]
 fn original_complete_wrapper_nullable_buffers_keep_memory_scope_through_alias_last_free() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for name in NAMES {
         let (memory, binding) = binding();
         let (runtime, _pump) = runtime(memory);
@@ -183,7 +183,7 @@ fn original_complete_wrapper_nullable_buffers_keep_memory_scope_through_alias_la
 }
 #[test]
 fn original_complete_wrapper_empty_and_small_use_ordinary_backing() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for rows in [0, 3] {
         let (memory, binding) = binding();
         let (runtime, _pump) = runtime(memory);

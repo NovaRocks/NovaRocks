@@ -18,8 +18,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use novarocks_server_application::deployment_config::{Diagnostic, DiagnosticKind, Impact};
-use novarocks_server_application::launch::{
+use novarocks_server_process::deployment_config::{Diagnostic, DiagnosticKind, Impact};
+use novarocks_server_process::launch::{
     ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 
@@ -539,7 +539,7 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
 
 #[test]
 fn explicitly_requested_whole_query_protections_require_an_owner() {
-    use novarocks_server_application::deployment_config::{ProtectionScope, ProtectionStatus};
+    use novarocks_server_process::deployment_config::{ProtectionScope, ProtectionStatus};
     let fixture = Directory::role("fe");
     for (config, user, total) in [
         ("", 20, 40),
@@ -1126,7 +1126,7 @@ fn resource_group_content_errors_name_the_property_and_the_field() {
 #[test]
 fn documented_resource_groups_are_checked_and_still_refused() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-        "../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
+        "../../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
     );
     let fixture = Directory::role("fe");
     fixture.write("groups.json", fs::read(example).unwrap());

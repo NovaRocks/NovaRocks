@@ -126,7 +126,7 @@ fn program(
 
 #[test]
 fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_orders() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for name in BITWISE {
         for nullable_wrapper in [false, true] {
             for reverse in [false, true] {
@@ -244,7 +244,7 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
 }
 #[test]
 fn original_bitwise_small_empty_and_rounding_wrappers_need_no_binding() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for name in BITWISE {
         for n in [0, 3, 63, 64, 65, 127, 128, 129, 511, 512, 513] {
             let (memory, binding) = binding();
@@ -308,7 +308,7 @@ fn original_bitwise_small_empty_and_rounding_wrappers_need_no_binding() {
 
 #[test]
 fn original_bitwise_sparse_scalar_and_compact_wrappers_keep_actual_arity_and_selection() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let selected_rows = (0..8192).step_by(2).collect::<Vec<_>>();
     let selection = Selection::try_sparse(8192, &selected_rows).unwrap();
     for name in BITWISE {
@@ -420,7 +420,7 @@ fn original_bitwise_sparse_scalar_and_compact_wrappers_keep_actual_arity_and_sel
 
 #[test]
 fn shared_original_shift_wrappers_keep_their_exact_fixture_contract() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     let (memory, binding) = binding();
     let (runtime, _pump) = runtime(memory);
     let program = program_typed("bitwise_left_shift", &DataType::Int64, &binding);

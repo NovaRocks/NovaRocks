@@ -25,7 +25,7 @@ use novarocks_query::sql::session::registry::{
     CatalogPropertyIdentity, PropertyDeclaration, SessionPropertyBaseline,
     SessionPropertyDefaultSource as Source, SessionPropertySupport as Support,
 };
-use novarocks_server_application::connector_manifest::ConnectorManifest;
+use novarocks_server_process::connector_manifest::ConnectorManifest;
 use std::fmt::Write;
 
 fn cell(text: &str) -> String {
@@ -117,7 +117,7 @@ fn session() -> Result<String> {
 
 fn functions() -> Result<String> {
     use novarocks_functions::FunctionKind;
-    use novarocks_server_application::{
+    use novarocks_server_process::{
         composition::compose_process_function_set, static_plan::ServerStaticPlan,
     };
 

@@ -83,7 +83,7 @@ TABLE sales ORDER BY id;
 
 - 前两条读取和最后一次复查都得到 `id integer`、`amount integer`。顺序为 `(1,100)`、`(2,200)`、`(2,200)`、`(3,NULL)`。一旦少了一笔重复值或丢失列名，不能用行数接近作为通过依据。
 - `TABLE sales WHERE id=1` 返回 `SYNTAX_ERROR`，位置为第一行第 13 列的 WHERE。改写条件可用 `SELECT * FROM sales WHERE id=1`。
-- 创建物化视图返回 `GENERIC_INTERNAL_ERROR`，消息含 `TABLE query bodies`。这里文法已接受输入，[物化视图的检查](../../../../../novarocks/server/coordinator/src/mv/domain/analysis/mod.rs)在 `validate_mv_select_raw_clauses_in_set_expr` 拒绝查询体。`SHOW TABLES` 查不到新对象。若服务曾成功创建，先检查本次对象及版本差异，不能照抄本次的失败清理。
+- 创建物化视图返回 `GENERIC_INTERNAL_ERROR`，消息含 `TABLE query bodies`。这里文法已接受输入，[物化视图的检查](../../../../../novarocks/maintenance/mv/src/domain/analysis/mod.rs)在 `validate_mv_select_raw_clauses_in_set_expr` 拒绝查询体。`SHOW TABLES` 查不到新对象。若服务曾成功创建，先检查本次对象及版本差异，不能照抄本次的失败清理。
 
 ## 如何同步用法并撤销
 

@@ -22,7 +22,7 @@ const BUILD_KIND: &str = "test-controls";
 #[cfg(not(novarocks_dev_controls))]
 const BUILD_KIND: &str = "normal-build";
 
-#[path = "../../../build-support/information.rs"]
+#[path = "../../../../build-support/information.rs"]
 mod information;
 pub use information::BuildInformation;
 

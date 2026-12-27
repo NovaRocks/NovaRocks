@@ -30,7 +30,7 @@ use super::report::DiagnosticKind;
 use super::resource::ProtectionKey;
 
 pub(crate) const SERVER: Component = Component {
-    name: "novarocks-server-application",
+    name: "novarocks-server-process",
     issue: None,
 };
 

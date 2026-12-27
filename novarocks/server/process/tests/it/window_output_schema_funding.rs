@@ -388,7 +388,7 @@ fn observed_original_facts(journal: &ProjectMetadataJournal) {
 
 #[test]
 fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for (input_type, schema_first) in [
         (bigint(), true),
         (nested(), true),
@@ -517,7 +517,7 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
 }
 
 fn check_window_metadata_occurrences() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for label_bytes in [1, 512] {
         let binding = binding(64 << 20);
         let tracker = construction_tracker();
@@ -544,7 +544,7 @@ fn check_window_metadata_occurrences() {
             )
             .unwrap();
         let process_before =
-            novarocks_server_application::memory_observation::attribution_snapshot().process;
+            novarocks_server_process::memory_observation::attribution_snapshot().process;
         let output = prepare_window_metadata_graph_for_test(
             compiled,
             Arc::new(functions.seal().unwrap()),
@@ -557,7 +557,7 @@ fn check_window_metadata_occurrences() {
         )
         .unwrap();
         let process_after =
-            novarocks_server_application::memory_observation::attribution_snapshot().process;
+            novarocks_server_process::memory_observation::attribution_snapshot().process;
         if label_bytes < 512 {
             assert!(
                 output.occurrences.iter().all(|o| o.schema.slots()[1]

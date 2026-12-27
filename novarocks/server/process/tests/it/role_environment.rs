@@ -19,8 +19,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use novarocks_server_application::app_config::NovaRocksConfig;
-use novarocks_server_application::launch::{
+use novarocks_server_process::app_config::NovaRocksConfig;
+use novarocks_server_process::launch::{
     ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 

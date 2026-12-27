@@ -44491,7 +44491,7 @@
       "id": "access-control",
       "impact": "security",
       "loader_key": "access-control.name",
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": "access-control.config-files",
       "path_selection": "replace-nonempty-list",
       "roles": [
@@ -44511,7 +44511,7 @@
       "id": "cache-manager",
       "impact": "performance",
       "loader_key": "cache-manager.name",
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": "cache-manager.config-files",
       "path_selection": "replace-list",
       "roles": [
@@ -44534,7 +44534,7 @@
       "id": "catalog-store",
       "impact": "persistence",
       "loader_key": null,
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -44578,7 +44578,7 @@
       "id": "event-listener",
       "impact": "observability",
       "loader_key": "event-listener.name",
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": "event-listener.config-files",
       "path_selection": "replace-nonempty-list",
       "roles": [
@@ -44739,7 +44739,7 @@
       "id": "spooling-manager",
       "impact": "result-semantics",
       "loader_key": "spooling-manager.name",
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [

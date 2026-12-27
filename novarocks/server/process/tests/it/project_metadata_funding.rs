@@ -312,7 +312,7 @@ fn observed_original_facts(journal: &ProjectMetadataJournal) {
 }
 #[test]
 fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_thread_last_free() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
+    let _ = novarocks_server_process::memory_observation::snapshot();
     for ty in [json(), nested()] {
         let binding = binding(64 << 20);
         let tracker = construction_tracker();
@@ -432,7 +432,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     use novarocks_execution_types::{ExchangeEdgeId, FragmentNodeId};
     use novarocks_execution_types::{StageId, TaskId};
     use novarocks_worker_execution::worker_task_execution::observe_original_worker_preparation;
-    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    let _allocator = novarocks_server_process::memory_observation::snapshot();
     const LIMIT: u64 = 8 << 10;
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
     let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 0, LIMIT).unwrap());
