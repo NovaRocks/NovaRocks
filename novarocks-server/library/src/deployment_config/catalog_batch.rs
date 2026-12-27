@@ -147,7 +147,6 @@ pub(crate) fn prepare_role_catalogs(
     directory: &mut RoleDirectory,
 ) -> Result<PreparedCatalogDeployment> {
     let registry = directory.registry();
-    super::plugins::inspect_role(directory, registry)?;
     const CONFIG_DIR: &str = "catalog.config-dir";
     const DISABLED: &str = "catalog.disabled-catalogs";
     const SKIP: &str = "novarocks.catalog.skip-catalogs";

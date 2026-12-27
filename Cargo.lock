@@ -4955,6 +4955,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-test-resource-group-admission"
+version = "0.1.0"
+dependencies = [
+ "novarocks-query-admission",
+ "novarocks-server-application",
+]
+
+[[package]]
 name = "novarocks-test-support"
 version = "0.1.0"
 dependencies = [

@@ -687,7 +687,8 @@ pub(crate) fn compose_coordinator_role_config(
         logical_supervisor,
         workload,
         capacity_profile,
-    );
+    )
+    .with_resource_groups(config.prepared_resource_groups.clone());
     // The coordinator freezes packages under the same structural admission
     // the backend receiver uses.
     let execution = CoordinatorExecutionConfig::new(

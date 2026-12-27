@@ -38,27 +38,6 @@ const MANAGER: &str = "resource-groups.configuration-manager";
 const CONFIG_FILE: &str = "resource-groups.config-file";
 const FILE: Option<&str> = Some("Resource group manager file");
 
-pub(super) fn inspect(
-    directory: &mut RoleDirectory,
-    file: fs::File,
-    origin: &Source,
-) -> Result<(), Diagnostic> {
-    // Until role assembly installs the manager, refuse every well-formed file.
-    match load(directory, file, origin) {
-        Ok(_)
-        | Err(Diagnostic {
-            kind: DiagnosticKind::Unsupported(Impact::ResourceProtection),
-            content: Some(_),
-            ..
-        }) => Err(directory.error(
-            origin,
-            DiagnosticKind::UnsupportedPlugin(Impact::ResourceProtection),
-            Some("Selected Trino plugin file"),
-        )),
-        Err(error) => Err(error),
-    }
-}
-
 pub(super) fn load(
     directory: &mut RoleDirectory,
     mut file: fs::File,

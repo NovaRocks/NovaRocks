@@ -854,3 +854,65 @@ fn coordination_settings_are_role_local_and_preview_the_resolved_value() {
         }
     }
 }
+
+#[test]
+fn file_admission_uses_the_prepared_manager_without_reopening_files() {
+    use novarocks_query_admission::{
+        QueryAdmission, QueryPriority, SelectionCriteria, StatementScheduling,
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let properties = dir.join("resource-groups.properties");
+    let groups = dir.join("groups.json");
+    fs::write(
+        &properties,
+        "resource-groups.configuration-manager=file\nresource-groups.config-file=etc/groups.json\n",
+    )
+    .unwrap();
+    fs::write(&groups, r#"{"rootGroups":[{"name":"jobs","hardConcurrencyLimit":2}],"selectors":[{"group":"jobs"}]}"#).unwrap();
+    let prepare = |public: &str| {
+        write_config(dir, true, "127.0.0.1", (19081, 18041, 19082), public, "");
+        single(ClusterRole::Coordinator, dir)
+    };
+    for key in ["query.max-concurrent-queries", "query.max-queued-queries"] {
+        for value in ["0", "2147483648"] {
+            let error = launch_error(prepare(&format!("{key}={value}\n")));
+            assert!(error.contains(key), "{error}");
+        }
+    }
+    let role = prepare("query.max-concurrent-queries=1\nquery.max-queued-queries=1\n").unwrap();
+    fs::remove_file(properties).unwrap();
+    fs::remove_file(groups).unwrap();
+    let manager = role.config.prepared_resource_groups.unwrap();
+    let admission = QueryAdmission::with_manager(manager, std::task::Waker::wake);
+    admission.open();
+    let submit = || {
+        let group = admission
+            .select(SelectionCriteria {
+                user: "alice",
+                groups: &[],
+                original_user: "alice",
+                authenticated_user: None,
+                source: None,
+                client_tags: &Default::default(),
+                estimates: Default::default(),
+                query_text: "SELECT 1",
+                query_type: None,
+            })
+            .unwrap();
+        admission
+            .statement()
+            .submit(
+                StatementScheduling {
+                    group,
+                    priority: QueryPriority::DEFAULT,
+                },
+                None,
+            )
+            .unwrap()
+    };
+    let claims = [submit(), submit()];
+    assert_eq!(admission.snapshot().admitted_queries, 2);
+    drop(claims);
+    assert_eq!(admission.snapshot().admitted_queries, 0);
+}
