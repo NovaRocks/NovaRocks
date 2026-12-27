@@ -5,3 +5,28 @@ id	x
 1	20
 2	NULL
 3	NULL
+
+-- query 2
+-- types	integer	varchar(1)	bigint
+id	item	pos
+101	A	1
+101	NULL	2
+101	A	3
+102	NULL	NULL
+103	NULL	NULL
+104	NULL	1
+
+-- query 3
+-- types	integer	varchar(1)	bigint
+id	item	pos
+101	A	1
+101	NULL	2
+101	A	3
+104	NULL	1
+
+-- query 4
+-- types	bigint
+pos
+1
+2
+3

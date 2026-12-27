@@ -1397,62 +1397,76 @@ fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
         driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
         operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
     };
-    let mut spec = Spec::unnest(false);
-    spec.outputs.push(Out::Ordinality);
-    let program = single_program(&rows(), &spec, false).unwrap();
-    let state = RuntimeState::for_local_execution(None, None, None, None, None);
-    let factory = TableFunctionOperatorFactory::try_new(
-        program.clone(),
-        program.graph().root(),
-        state.error_state(),
-    )
-    .unwrap();
-    let mut operator = factory.create(1, 0);
-    operator.set_construction_factory(
-        super::super::aggregate_fixture::runtime_construction_factory(
-            LayoutProbe::new("table withdrawal"),
+    for (numbered, reason) in [
+        (false, ExitReason::DemandEnded),
+        (true, ExitReason::Canceled),
+    ] {
+        let mut spec = Spec::unnest(false);
+        if numbered {
+            spec.outputs.push(Out::Ordinality);
+        }
+        let program = single_program(&rows(), &spec, false).unwrap();
+        let state = RuntimeState::for_local_execution(None, None, None, None, None);
+        let factory = TableFunctionOperatorFactory::try_new(
+            program.clone(),
+            program.graph().root(),
             state.error_state(),
-        ),
-    );
-    operator.prepare().unwrap();
-    operator.bind_runtime_state(&state).unwrap();
-    let input = projected_input(
-        &program,
-        vec![
-            Some(vec![Some(10)]),
-            None,
-            Some(vec![]),
-            None,
-            Some((20..33).map(Some).collect()),
-        ],
-    );
-    let source = Arc::downgrade(&input.columns()[1]);
-    let pages = WorkPages::new(ScanOutputPolicy {
-        max_rows: std::num::NonZeroU32::new(4).unwrap(),
-        ..ENGINE_OUTPUT_POLICY
-    });
-    let mut calls = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
-    calls.accept_without_output(input).unwrap();
-    let installed = calls.drive().unwrap();
-    assert_eq!(installed.committed_rows, 5);
-    let partial = calls.drive().unwrap();
-    assert!(partial.output.is_none());
-    assert!(matches!(partial.next, NextStep::Runnable));
-    let first = calls.drive().unwrap().output.unwrap();
-    assert_eq!(
-        int64_rows(&[first]),
-        [(10, 1), (20, 1), (21, 2), (22, 3)].map(|(child, pos)| vec![
-            Some(7),
-            Some(child),
-            Some(pos)
-        ])
-    );
-    assert!(source.upgrade().is_some());
-    drop(calls);
-    exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
-    // The Runner destroys an operator as soon as its exit ends.
-    drop(operator);
-    assert!(source.upgrade().is_none());
+        )
+        .unwrap();
+        let mut operator = factory.create(1, 0);
+        let probe = LayoutProbe::new("table withdrawal");
+        operator.set_construction_factory(
+            super::super::aggregate_fixture::runtime_construction_factory(
+                probe.clone(),
+                state.error_state(),
+            ),
+        );
+        operator.prepare().unwrap();
+        operator.bind_runtime_state(&state).unwrap();
+        let input = projected_input(
+            &program,
+            vec![
+                Some(vec![Some(10)]),
+                None,
+                Some(vec![]),
+                None,
+                Some((20..4097).map(Some).collect()),
+            ],
+        );
+        let source = Arc::downgrade(&input.columns()[1]);
+        let pages = WorkPages::new(ScanOutputPolicy {
+            max_rows: std::num::NonZeroU32::new(4).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        });
+        let mut calls = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
+        calls.accept_without_output(input).unwrap();
+        let installed = calls.drive().unwrap();
+        assert_eq!(installed.committed_rows, 5);
+        let partial = calls.drive().unwrap();
+        assert!(partial.output.is_none());
+        assert!(matches!(partial.next, NextStep::Runnable));
+        let first = calls.drive().unwrap().output.unwrap();
+        let mut expected = [(10, 1), (20, 1), (21, 2), (22, 3)]
+            .map(|(child, pos)| vec![Some(7), Some(child), Some(pos)]);
+        if !numbered {
+            for row in &mut expected {
+                row.pop();
+            }
+        }
+        assert_eq!(int64_rows(std::slice::from_ref(&first)), expected);
+        assert!(source.upgrade().is_some());
+        // Simulate a blocked downstream holding the first page. No further
+        // calls are needed to release the pending parent after cancellation.
+        let held = Arc::downgrade(first.columns().last().unwrap());
+        drop(calls);
+        exit_now(operator.as_mut(), reason).unwrap();
+        drop(operator);
+        assert!(source.upgrade().is_none());
+        assert!(held.upgrade().is_some());
+        drop(first);
+        assert!(held.upgrade().is_none());
+        assert_eq!(probe.current(), 0);
+    }
 }
 
 #[test]

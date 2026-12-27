@@ -300,6 +300,11 @@ impl<'a> super::AnalyzerContext<'a> {
         };
 
         let current_scope = AnalyzerScope::join(current_scope, right_scope, join_kind, &using);
+        if matches!(&right_rel, Relation::Unnest(unnest) if unnest.ordinality.is_some()) {
+            // A position alias can collide with another output or a parent
+            // name. Keep both occurrences visible to star and qualification.
+            current_scope.mark_table_function_name_collisions();
+        }
         let current_rel = Relation::Join(novarocks_sql_parser::ast::AstBox::new(JoinRelation {
             naa_author: None,
             left: current_rel,

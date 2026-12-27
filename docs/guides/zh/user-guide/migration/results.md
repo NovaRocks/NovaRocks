@@ -83,13 +83,13 @@ SELECT 2 IN (SELECT x FROM (VALUES 1) AS t(x) WHERE FALSE);
 SELECT v,sum(CASE WHEN v>1 THEN v END) OVER () AS total
 FROM (VALUES 1,2) t(v) ORDER BY v;
 SELECT id,x,ord FROM (VALUES (1,ARRAY[3,1,3])) AS t(id,a)
-CROSS JOIN UNNEST(a,sequence(1,cardinality(a))) AS u(x,ord)
+CROSS JOIN UNNEST(a) WITH ORDINALITY AS u(x,ord)
 ORDER BY id,ord;
 ```
 
 第一条把条件放进 [sum](../functions/aggregate.md#sum)，结果为 `(1,2)`、`(2,2)`，分别是 INTEGER、BIGINT。`sum(v) FILTER (WHERE v>1) OVER ()` 在 [Trino 484](https://github.com/trinodb/trino/blob/484/core/trino-main/src/main/java/io/trino/sql/analyzer/StatementAnalyzer.java#L4994-L4998) 和 NovaRocks 都返回 `NOT_SUPPORTED`。未入选的行交给 sum 的是 NULL。不能替换为零，否则全不入选时语义改变。普通分组聚合的 FILTER 不受这条窗口限制。
 
-第二条为非空数组显式提供跟元素一一对应的 [sequence](../functions/collections.md#sequence)，结果是 `(1,3,1)`、`(1,1,2)`、`(1,3,3)`。前两列为 INTEGER，序号是 BIGINT。两次出现的 3 位置不同。目标拒绝 `WITH ORDINALITY`。这里仅覆盖长度为正的单数组，空数组会使序列的终点变为 0，不能照搬。涉及多数组填充、空数组或保留左行时重新定义并验证。
+第二条按位置得到 `(1,3,1)`、`(1,1,2)`、`(1,3,3)`。前两列为 INTEGER，序号是 BIGINT。两次出现的 3 位置不同。多数组展开按最长数组编号。要保留空数组和 NULL 数组的父行，请使用[左连接展开](../functions/collections.md#按位置展开和保留空订单)，补行的序号为 NULL。
 
 ## 时间精度
 

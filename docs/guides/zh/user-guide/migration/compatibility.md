@@ -43,7 +43,8 @@ under the License.
 | [SELECT、VALUES、JOIN](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md) | 示例用法相同 | 从 [SELECT](../sql-statements/select.md) 找到对应子句。按[连接键重复与 NULL](../sql-statements/join.md)先算行数 |
 | `ORDER BY ASC`、`ORDER BY DESC`、`LIMIT` | 两端均默认 NULLS LAST | 对照[分页入选值](results.md#先确定哪几行会入选)，并列行还要约定取舍。旧版行为见[升级说明](README.md#升级后核对依赖排序的结果) |
 | `FETCH FIRST ... WITH TIES`、`INTERSECT ALL`、`EXCEPT ALL` | 不支持原写法 | [保留并列和重复次数](queries.md#窗口分页和集合)。去掉 ALL 可能改变收入或计费 |
-| `= ANY`、`WITH ORDINALITY` | 不支持且有替代（限所列输入） | [按输入限制改写](results.md)。只有能保持空值、行数与位置的场景才能切换 |
+| 关联数组 `UNNEST … WITH ORDINALITY` | 支持 | [位置与空数组](results.md#窗口与数组序号) |
+| `= ANY` | 不支持且有替代（限所列输入） | [按输入限制改写](results.md#量词与空值)。只有能保持空值和行数的场景才能切换 |
 | 窗口 `FILTER` | 两端共同限制 | [条件求和](results.md#窗口与数组序号)可在聚合参数中用 CASE |
 | `COUNT(DISTINCT x) OVER (...)` | 484 支持，目标拒绝 | [固定范围可预聚合](../functions/window-frame.md#比较分组与逐行求和)。滑动窗口不能套用 |
 | [json_extract_scalar](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/json.md) | <!-- ref:function (json, jsonpath) / (varchar(x), jsonpath) -->`json_extract_scalar` 已安装 | [JSON 与 VARCHAR 两种输入](../functions/json.md#json_extract_scalar)均返回文本，注意宽度和路径 |

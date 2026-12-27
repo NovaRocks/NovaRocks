@@ -253,6 +253,14 @@ fn ordinality_has_an_independent_anonymous_bigint_identity() {
             crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases,
         ),
         (
+            "SELECT u.x FROM source CROSS JOIN UNNEST(ja) WITH ORDINALITY AS u(x, x)",
+            crate::analyze_error::AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
+            "SELECT j FROM source CROSS JOIN UNNEST(ja) WITH ORDINALITY AS u(x, j)",
+            crate::analyze_error::AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
             "SELECT u.ordinality FROM source, UNNEST(ja) WITH ORDINALITY AS u",
             crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
         ),

@@ -23,6 +23,7 @@
 -- 1. Build deterministic outer rows.
 -- 2. Derive per-row multi-array arguments with uneven lengths and NULL arrays.
 -- 3. LEFT JOIN LATERAL UNNEST and assert ordered padded output.
+-- query 1
 SELECT b.id, x, y
 FROM (
     SELECT CAST(1 AS BIGINT) AS id
@@ -44,3 +45,45 @@ LEFT JOIN  UNNEST(
     )
 ) AS u(x, y) ON TRUE
 ORDER BY b.id, IFNULL(x, -1), y;
+
+-- query 2
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.zip_orders (
+    part BIGINT, id BIGINT, items ARRAY(INTEGER), qty ARRAY(INTEGER)
+) WITH (format_version = 3, partitioning = ARRAY['part']);
+
+-- query 3
+-- @skip_result_check=true
+INSERT INTO ${case_db}.zip_orders VALUES
+    (1, 101, ARRAY[7], ARRAY[3,4,5]), (2, 101, ARRAY[7,8], ARRAY[3]),
+    (3, 102, ARRAY[], NULL);
+
+-- query 4
+-- @skip_result_check=true
+INSERT INTO ${case_db}.zip_orders VALUES
+    (4, 103, NULL, ARRAY[]), (5, 104, ARRAY[NULL], NULL),
+    (6, 105, NULL, ARRAY[NULL,9]);
+
+-- query 5
+-- @explain_contains=EXCHANGE
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT id, item, n, pos
+FROM ${case_db}.zip_orders
+LEFT JOIN UNNEST(items, qty) WITH ORDINALITY AS u(item, n, pos) ON TRUE
+ORDER BY id, pos, item NULLS LAST;
+
+-- query 6
+-- @explain_contains=ordinality(v
+SELECT pos
+FROM ${case_db}.zip_orders
+CROSS JOIN UNNEST(items, qty) WITH ORDINALITY AS u(item, n, pos)
+ORDER BY pos;
+
+-- query 7
+SELECT count(*) AS rows_out
+FROM ${case_db}.zip_orders
+LEFT JOIN UNNEST(items, qty) WITH ORDINALITY AS u(item, n, pos) ON TRUE;
+
+-- query 8
+-- @skip_result_check=true
+DROP TABLE ${case_db}.zip_orders;

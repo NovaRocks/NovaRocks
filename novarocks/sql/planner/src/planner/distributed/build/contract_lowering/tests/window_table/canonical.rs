@@ -171,6 +171,14 @@ fn checked_table<'a>(
                         .contains(input)
                 );
             }
+            TableFunctionOutput::Ordinality(id) => {
+                assert_eq!(*id, value.id);
+                assert_eq!(ordinal + 1, outputs.len());
+                assert_eq!(value.ty, ValueType::new(DataType::Int64, true));
+                assert!(matches!(value.origin,
+                    ValueOrigin::NodeOutput {node: owner, output_ordinal}
+                    if owner == node.id && output_ordinal == ordinal as u32));
+            }
             TableFunctionOutput::FunctionResult { result_ordinal, .. } => {
                 let result = &results[*result_ordinal as usize];
                 let mut expected = result.clone();
@@ -519,6 +527,30 @@ fn canonical_window_table_none_and_null_keep_original_operational_presence() {
             ));
         }
     }
+}
+
+#[test]
+fn canonical_ordinality_only_projection_retains_both_length_sources() {
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Collection],
+        "SELECT pos FROM orders CROSS JOIN UNNEST([order_key],[order_key,order_key]) WITH ORDINALITY AS u(x,y,pos)",
+    );
+    let (fragment, node) = table_source(&owner);
+    let receipt = checked_table(&owner, fragment, node);
+    let FunctionResultType::Relation(results) = &receipt.canonical_selection().result_type else {
+        unreachable!()
+    };
+    assert_eq!(receipt.arguments().len(), 2);
+    assert_eq!(results.len(), 2);
+    let NodeKind::TableFunction { outputs, .. } = &node.kind else {
+        unreachable!()
+    };
+    assert!(matches!(
+        outputs.last(),
+        Some(TableFunctionOutput::Ordinality(_))
+    ));
+    assert_eq!(owner.plan().result_port().unwrap().fields.len(), 1);
+    assert_result(&owner);
 }
 
 #[test]

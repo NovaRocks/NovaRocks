@@ -105,7 +105,19 @@ SELECT entry FROM (VALUES (map(ARRAY['a'],ARRAY[7]))) t(m)
 CROSS JOIN UNNEST(map_entries(m)) AS u(entry);
 ```
 
-第一条得到 (1,a) 和 (2,NULL)。第二条订单 1 的两个计数都为 2。订单 2 的空数组在左连接中保留一行，`count(x)` 是 0，`count(*)` 是 1。直接传 MAP 会报错，先用 `map_entries` 转成数组，展开后每个键值对占一列 ROW。当前 `WITH ORDINALITY` 不支持。
+第一条得到 (1,a) 和 (2,NULL)。第二条订单 1 的两个计数都为 2。订单 2 的空数组在左连接中保留一行，`count(x)` 是 0，`count(*)` 是 1。直接传 MAP 会报错，先用 `map_entries` 转成数组，展开后每个键值对占一列 ROW。
+
+需要保留每个元素的位置时，加上 `WITH ORDINALITY`，并给最后一列起名。序号是 BIGINT，从每条左行的 1 开始。按父行和序号排序即可看清重复值的位置。
+
+```sql
+SELECT id, item, pos
+FROM (VALUES (101, ARRAY['A',NULL,'A']), (102, ARRAY[]),
+             (103, NULL), (104, ARRAY[NULL])) t(id, items)
+LEFT JOIN UNNEST(items) WITH ORDINALITY AS u(item, pos) ON TRUE
+ORDER BY id, pos;
+```
+
+订单 101 的两个 A 在第 1 和第 3 位，中间的 NULL 位于第 2 位。订单 102、103 都没有元素，左连接保留的行上 `pos` 为 NULL。订单 104 有一个值为 NULL 的元素，`pos` 为 1。多个数组共用一个序号，按最长数组的长度编号。
 
 ## 一张订单应当展开几行
 
@@ -821,7 +833,7 @@ MAP 的键唯一且非空，值可为空。下面的例子按键或按总数检�
 
 ## 在 FROM 中展开数组
 
-先提供左侧关系，再写 `CROSS JOIN UNNEST(...) AS u(...)`。普通交叉展开会丢掉只有空数组的左行，要保留左行用 `LEFT JOIN UNNEST(...) AS u(...) ON TRUE`。单独 FROM UNNEST、直接展开 MAP 和 WITH ORDINALITY 当前不支持。见[连接语句](../sql-statements/join.md)。
+先提供左侧关系，再写 `CROSS JOIN UNNEST(...) AS u(...)`。普通交叉展开会丢掉只有空数组的左行，要保留左行用 `LEFT JOIN UNNEST(...) AS u(...) ON TRUE`。用 `UNNEST(a,b) WITH ORDINALITY AS u(x,y,pos)` 同时取得两个数组的元素及位置。单独 FROM UNNEST 与直接展开 MAP 当前不支持。见[连接语句](../sql-statements/join.md)。
 
 ### `unnest`
 
