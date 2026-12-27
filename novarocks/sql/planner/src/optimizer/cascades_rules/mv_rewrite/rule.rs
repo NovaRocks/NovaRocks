@@ -254,7 +254,7 @@ fn try_rewrite_candidate(
     if cand.output_targets.len() != cand.mv.outputs.len() {
         return Ok(None);
     }
-    let mut scan_columns: Vec<OutputColumn> = Vec::new();
+    let mut outputs = Vec::new();
     let mut dims: Vec<(NormExpr, OutputColumn)> = Vec::new();
     let mut agg_cols: Vec<Option<OutputColumn>> = vec![None; cand.mv.outputs.len()];
     for (i, mv_out) in cand.mv.outputs.iter().enumerate() {
@@ -296,7 +296,7 @@ fn try_rewrite_candidate(
 
             is_internal: false,
         };
-        scan_columns.push(oc.clone());
+        outputs.push((oc.clone(), storage_type));
         match &mv_out.expr {
             SpjgOutputExpr::Dimension(e) => {
                 dims.push((
@@ -346,33 +346,26 @@ fn try_rewrite_candidate(
             .as_ref()
             .expect("MV rewrite rule retains only publication-proven candidates"),
     ));
-    let scan_group = memo.new_group(MExpr {
-        id: memo.next_expr_id(),
-        op: Operator::LogicalScan(ScanOp {
-            database: cand.target_database.clone(),
-            table: cand.target_table.clone(),
-            alias: None,
-            stats_ref: Some(cand.target_stats_ref),
-            columns: scan_columns.clone(),
-            predicates: vec![],
-            required_columns: None,
-            mv_rewritten_from: Some(rewrite_selection),
-        }),
-        children: vec![],
-    });
-    let mut child_group = scan_group;
-    if !compensation.is_empty() {
-        let predicate = candidate!(scalar_expr::combine_conjuncts(
+    let predicate = if compensation.is_empty() {
+        None
+    } else {
+        Some(candidate!(scalar_expr::combine_conjuncts(
             &mut memo.scalars,
             compensation,
             control
-        )?);
-        child_group = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalFilter(FilterOp { predicate }),
-            children: vec![scan_group],
-        });
-    }
+        )?))
+    };
+    let build_input = |memo: &mut Memo, required: &HashSet<ColumnId>| {
+        let input = build_mv_scan(memo, cand, rewrite_selection, outputs, required, control)?;
+        Ok::<_, crate::compiler::SqlCompileError>(match predicate {
+            Some(predicate) => memo.new_group(MExpr {
+                id: memo.next_expr_id(),
+                op: Operator::LogicalFilter(FilterOp { predicate }),
+                children: vec![input],
+            }),
+            None => input,
+        })
+    };
 
     // 6. Top operator: reproduce the matched group's output ColumnIds.
     Ok(match (shape, &cand.mv.aggregate) {
@@ -405,7 +398,7 @@ fn try_rewrite_candidate(
             );
             let mut required_columns = compensation_required_columns.clone();
             collect_project_required_columns(&memo.scalars, &items, &mut required_columns);
-            set_mv_scan_required_columns(memo, scan_group, &scan_columns, &required_columns);
+            let child_group = build_input(memo, &required_columns)?;
             Some(NewExpr {
                 op: Operator::LogicalProject(ProjectOp {
                     items,
@@ -449,7 +442,7 @@ fn try_rewrite_candidate(
             for aggregate in &aggregates {
                 collect_aggregate_required_columns(&memo.scalars, aggregate, &mut required_columns);
             }
-            set_mv_scan_required_columns(memo, scan_group, &scan_columns, &required_columns);
+            let child_group = build_input(memo, &required_columns)?;
             // DISTINCT over an SPJ MV is sound (detail rows preserved); args
             // were rewritten like any other above, so no special handling.
             Some(NewExpr {
@@ -521,12 +514,7 @@ fn try_rewrite_candidate(
                     }
                     let mut required_columns = compensation_required_columns.clone();
                     collect_project_required_columns(&memo.scalars, &items, &mut required_columns);
-                    set_mv_scan_required_columns(
-                        memo,
-                        scan_group,
-                        &scan_columns,
-                        &required_columns,
-                    );
+                    let child_group = build_input(memo, &required_columns)?;
                     Some(NewExpr {
                         op: Operator::LogicalProject(ProjectOp {
                             items,
@@ -652,12 +640,7 @@ fn try_rewrite_candidate(
                             &mut required_columns,
                         );
                     }
-                    set_mv_scan_required_columns(
-                        memo,
-                        scan_group,
-                        &scan_columns,
-                        &required_columns,
-                    );
+                    let child_group = build_input(memo, &required_columns)?;
                     let mut aggregate_visible_outputs =
                         candidate!(remap_visible_outputs_to_layout(
                             &original_agg.output_columns,
@@ -871,24 +854,86 @@ fn collect_aggregate_required_columns(
     }
 }
 
-fn set_mv_scan_required_columns(
+// Scan the connector's exact types. A policy-free publication can restore
+// the definition's required outputs above that scan, before compensation.
+fn build_mv_scan(
     memo: &mut Memo,
-    scan_group: GroupId,
-    scan_columns: &[OutputColumn],
-    required_column_ids: &HashSet<ColumnId>,
-) {
-    let required_columns = scan_columns
-        .iter()
-        .filter(|column| required_column_ids.contains(&column.column_id))
-        .map(|column| column.column_id)
-        .collect::<Vec<_>>();
-    let Some(expr) = memo.groups[scan_group].logical_exprs.first_mut() else {
-        return;
-    };
-    let Operator::LogicalScan(scan) = &mut expr.op else {
-        return;
-    };
-    scan.required_columns = Some(required_columns);
+    candidate: &MvRewriteCandidate,
+    selection: MvRewriteSelection,
+    outputs: Vec<(OutputColumn, novarocks_scalar_types::FunctionValueType)>,
+    required: &HashSet<ColumnId>,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<GroupId, crate::compiler::SqlCompileError> {
+    let project = outputs.iter().any(|(output, storage)| {
+        required.contains(&output.column_id) && output.value_type.nullable() != storage.nullable()
+    });
+    let mut columns = Vec::with_capacity(outputs.len());
+    let mut required_columns = Vec::new();
+    let mut items = Vec::new();
+    for (output, storage) in outputs {
+        let mut scan = output.clone();
+        let restore = output.value_type.nullable() != storage.nullable();
+        if restore {
+            scan.column_id = memo.factory.create(
+                Some(candidate.target_table.name.clone()),
+                scan.name.clone(),
+                storage.clone(),
+            );
+            scan.value_type = storage;
+        }
+        if required.contains(&output.column_id) {
+            required_columns.push(scan.column_id);
+            if project {
+                let mut expr = column_ref(&mut memo.scalars, &scan, control)?;
+                if restore {
+                    // The carrier is identical. No rounding or numeric conversion is involved.
+                    expr = memo.scalars.intern_observed(
+                        ScalarNode::Cast {
+                            cast_mode: None,
+                            child: expr,
+                            target: scan.value_type.data_type().clone(),
+                            decimal_overflow_policy:
+                                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
+                        },
+                        output.value_type,
+                        control,
+                    )?;
+                }
+                items.push(project_item(
+                    &mut memo.scalars,
+                    expr,
+                    output.name,
+                    output.column_id,
+                ));
+            }
+        }
+        columns.push(scan);
+    }
+    let scan = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalScan(ScanOp {
+            database: candidate.target_database.clone(),
+            table: candidate.target_table.clone(),
+            alias: None,
+            stats_ref: Some(candidate.target_stats_ref),
+            columns,
+            predicates: vec![],
+            required_columns: Some(required_columns),
+            mv_rewritten_from: Some(selection),
+        }),
+        children: vec![],
+    });
+    if !project {
+        return Ok(scan);
+    }
+    Ok(memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalProject(ProjectOp {
+            items,
+            output_qualifier: None,
+        }),
+        children: vec![scan],
+    }))
 }
 
 fn rewrite_aggregate_to_mv(
