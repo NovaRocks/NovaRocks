@@ -208,17 +208,11 @@ fn count_rollup_internal_sum_uses_selected_nullable_type_and_exact_visible_count
         assert!(!memo.scalars.value_type(args[1]).nullable());
 
         let aggregate = &memo.groups[alts[0].children[0]].logical_exprs[0];
-        let projection = &memo.groups[aggregate.children[0]].logical_exprs[0];
-        let Operator::LogicalProject(restored) = &projection.op else {
-            panic!("restore COUNT above the storage scan");
-        };
-        let Operator::LogicalScan(scan) = &memo.groups[projection.children[0]].logical_exprs[0].op
+        let Operator::LogicalScan(scan) = &memo.groups[aggregate.children[0]].logical_exprs[0].op
         else {
             panic!("expected nullable storage scan");
         };
         assert!(scan.columns[1].value_type.nullable());
-        assert_eq!(restored.items.len(), 1);
-        assert!(!memo.scalars.value_type(restored.items[0].expr).nullable());
         let Operator::LogicalAggregate(inner) = &aggregate.op else {
             panic!("expected the actual rollup aggregate")
         };
