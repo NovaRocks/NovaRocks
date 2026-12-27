@@ -39,13 +39,24 @@ use search::RegexpSearch;
 pub(super) use batch::RegexpOperation;
 
 struct PatternPrograms<'p> {
+    // Fixed for the entire call, so the stored text alone keys the memo.
+    pattern_width: Option<usize>,
     host: Arc<dyn AggregateStateAllocator>,
     memo: ControlledPatternMemo<'p, Program<'p>, &'static str, &'static str>,
 }
 
 impl<'p> PatternPrograms<'p> {
+    #[cfg(test)]
     fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+        Self::with_width(host, None)
+    }
+
+    fn with_width(
+        host: Arc<dyn AggregateStateAllocator>,
+        pattern_width: Option<usize>,
+    ) -> Result<Self, KernelFailure> {
         Ok(Self {
+            pattern_width,
             memo: ControlledPatternMemo::try_new(Arc::clone(&host))?,
             host,
         })
@@ -58,7 +69,7 @@ impl<'p> PatternPrograms<'p> {
     ) -> Result<Result<&Program<'p>, PatternRejection>, KernelFailure> {
         let host = &self.host;
         let outcome = self.memo.get_or_compile(pattern, work, |pattern, work| {
-            Program::compile(pattern, Arc::clone(host), work).map(|outcome| {
+            Program::compile(pattern, self.pattern_width, Arc::clone(host), work).map(|outcome| {
                 outcome.map_err(|rejection| match rejection {
                     PatternRejection::Data(message) => DeterministicPatternFailure::Data(message),
                     PatternRejection::Capability(message) => {

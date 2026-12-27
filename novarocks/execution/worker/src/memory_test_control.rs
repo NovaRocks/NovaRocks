@@ -31,6 +31,7 @@ use novarocks_execution::{
     },
 };
 use novarocks_execution_types::TaskIdentity;
+use novarocks_functions::RegexpPhase;
 use novarocks_memory::MemoryTrackingContext;
 use novarocks_resource_api::stop::StopToken;
 use std::{
@@ -347,18 +348,25 @@ impl Drop for Action {
 }
 
 impl TaskMemoryControl for MemoryHold {
-    fn before_search_flush(&self, _offset: usize, arrived: &dyn Fn(), stopped: &dyn Fn() -> bool) {
+    fn before_regexp_flush(
+        &self,
+        phase: RegexpPhase,
+        _offset: usize,
+        arrived: &dyn Fn(),
+        stopped: &dyn Fn() -> bool,
+    ) {
         if self.stop.is_stopped() || stopped() {
             return;
         }
-        let claim = match self
-            .controls
-            .claim_memory(self.task, MemoryPoint::BeforeSearchFlush)
-        {
+        let point = match phase {
+            RegexpPhase::Compile => MemoryPoint::BeforeCompileFlush,
+            RegexpPhase::Search => MemoryPoint::BeforeSearchFlush,
+        };
+        let claim = match self.controls.claim_memory(self.task, point) {
             Ok(Some((claim, _))) => claim,
             Ok(None) => return,
             Err(error) => {
-                tracing::error!(%error, "Search hold binding failed");
+                tracing::error!(%error, ?phase, "Regexp hold binding failed");
                 return;
             }
         };
@@ -367,7 +375,7 @@ impl TaskMemoryControl for MemoryHold {
             return;
         }
         arrived();
-        // Only the synchronous search thread may wait here. The original
+        // Only the synchronous regexp thread may wait here. The original
         // checkpoint following this callback is still the sole refusal owner.
         while !stopped() && claim.cancellation().is_active() {
             match claim.action_ended() {

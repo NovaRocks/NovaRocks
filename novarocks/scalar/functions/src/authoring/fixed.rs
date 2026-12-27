@@ -62,6 +62,9 @@ pub struct FixedRules {
     pub domain: Option<ValueLogicalType>,
     pub physical: Option<DataType>,
     pub check: Option<CheckInputs>,
+    /// A selected control may need the original CHAR declaration to perform
+    /// its own demand-time conversion instead of a VARCHAR retag.
+    pub preserve_char_argument: Option<usize>,
 }
 
 pub struct FixedResolver {
@@ -107,7 +110,10 @@ pub fn fixed_registration(
             None => signature.clone(),
         };
         ProtocolOverload {
-            display: vec![typed.public_signature(rules.domain)],
+            display: typed
+                .public_forms
+                .clone()
+                .unwrap_or_else(|| vec![typed.public_signature(rules.domain)]),
             signature: signature.clone().into(),
             result_pattern: result_pattern.into(),
             variant: (typed, signature),
@@ -327,6 +333,15 @@ impl FixedResolver {
     ) -> Result<(), FunctionBindingError> {
         for _value in argument_types.iter() {
             work.step()?;
+        }
+        if let Some(index) = self.rules.preserve_char_argument
+            && let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.get(index)
+            && crate::character_value::fixed_char_width(value_type).is_some()
+        {
+            let target = argument_types
+                .get_mut(index)
+                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            *target = value_type.clone();
         }
         if let Some(check) = self.rules.check {
             check(request.arguments, argument_types, work)?;

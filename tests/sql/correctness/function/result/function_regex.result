@@ -548,3 +548,44 @@ ab	abb	3	2	3
 -- types	varchar(65533)	varchar(65533)	bigint
 str	regex	_col2
 valid test	valid	1
+
+-- query 133
+-- types	boolean	boolean	boolean	array(varchar(5))	array(varchar(2))	array(varchar(0))	array(varchar(2))	array(varchar(2))
+found	missing	zero_width	fields	codepoints	empty_parts	terminal_match	priority
+true	false	true	["a","","b",""]	["","😀","é",""]	["",""]	["","",""]	["","b"]
+
+-- query 134
+-- types	boolean	array(varchar(2))	array(varchar(5))	varchar	varchar	varchar
+padded_pattern	trimmed_source	filled	empty_type	emoji_type	cast_type
+false	["a"]	["",""]	char(0)	char(2)	char(1)
+
+-- query 135
+-- types	bigint	integer	varchar(3)	array(varchar(3))	varchar(7)
+hits	pos	piece	pieces	replaced
+0	-1	NULL	[]	ala
+
+-- query 136
+-- types	boolean	array(varchar(8))	boolean	array(varchar(1))	boolean	array(varchar(1))
+skipped	skipped_parts	caught	caught_parts	missing_pattern	chosen
+NULL	NULL	NULL	NULL	NULL	["x"]
+
+-- query 141
+-- types	integer	boolean	array(varchar(8))	bigint
+p	matched	pieces	n
+1	true	["a","b",""]	2050
+2	NULL	NULL	2050
+3	NULL	NULL	2050
+4	false	["xy"]	2050
+5	true	["",""]	2050
+6	true	["","  "]	2050
+
+-- query 142
+-- types	integer	boolean	array(varchar(8))
+p	matched	pieces
+5	false	["ala"]
+6	true	["",""]
+
+-- query 143
+-- types	boolean	array(varchar)
+matched	pieces
+NULL	NULL

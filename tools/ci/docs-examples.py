@@ -127,7 +127,7 @@ def query(sql, *, source="SQL", columns=None, error=None):
             page = json.load(response)
         if page.get("error"):
             result = page["error"]
-            if error and result["errorName"] == error and "regexp_like" in result["message"]:
+            if error and result["errorName"] == error and "regexp" in result["message"].lower():
                 return []
             raise AssertionError(f"{source}: expected {error or 'success'}, got {result}")
         if page.get("columns"):
@@ -144,7 +144,7 @@ def query(sql, *, source="SQL", columns=None, error=None):
 def verify_report():
     # The February ledger and goals are independent of the SQL and rendered tables.
     location, sql = statement(MIGRATION, "report-source")
-    query(sql, source=location, error="FUNCTION_NOT_FOUND")
+    query(sql, source=location, error="NOT_SUPPORTED")
     examples = [
         (MIGRATION, "report-target",
          [("id", "integer"), ("valid", "boolean"), ("amount", "integer"), ("running", "bigint")],

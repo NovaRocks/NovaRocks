@@ -1316,6 +1316,7 @@ fn exact_control_intrinsic_coalesce_fresh_frozen_keeps_descriptor_and_skips_ordi
             fn start<'p>(
                 &self,
                 _: &DataType,
+                _: Option<usize>,
                 _: Arc<dyn crate::AggregateStateAllocator>,
                 _: &dyn crate::KernelEvaluationControl,
             ) -> Result<Box<dyn crate::RegexpBatchImplementation<'p> + 'p>, KernelFailure>

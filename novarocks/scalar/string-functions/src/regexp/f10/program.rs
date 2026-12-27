@@ -17,13 +17,17 @@
 
 //! Thompson graph construction with observed, host-owned storage and patching.
 
-use super::parse::{ClassTerm, Node, Parsed, PatternRejection, parse};
+#[cfg(test)]
+use super::parse::parse;
+use super::parse::{ClassTerm, Node, Parsed, PatternRejection, parse_with_width};
 use super::push_observed;
 use allocator_api2::vec::Vec as HostVec;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::kernel_control::internal;
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
-use novarocks_functions::{AggregateStateAllocator, KernelFailure};
+use novarocks_functions::{
+    AggregateStateAllocator, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK, RegexpPhase,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -97,12 +101,13 @@ pub(super) struct Program<'p> {
 impl<'p> Program<'p> {
     pub(super) fn compile(
         pattern: &'p str,
+        pattern_width: Option<usize>,
         host: Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Result<Self, PatternRejection>, KernelFailure> {
         work.flush()?;
         let allocator = HostAggregateAllocator::try_new_with_journal(host)?;
-        let parsed = match parse(pattern, &allocator, work)? {
+        let parsed = match parse_with_width(pattern, pattern_width, &allocator, work)? {
             Ok(parsed) => parsed,
             Err(rejection) => {
                 work.flush()?;
@@ -117,14 +122,31 @@ impl<'p> Program<'p> {
         allocator: HostAggregateAllocator,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
+        let mut assembled = 0;
+        Self::build_graph(parsed, allocator, work, &mut assembled)
+            .inspect_err(|_| work.regexp_stopped(RegexpPhase::Compile, assembled))
+    }
+
+    fn build_graph(
+        parsed: Parsed<'p>,
+        allocator: HostAggregateAllocator,
+        work: &mut EvaluationCheckpoints<'_>,
+        assembled: &mut usize,
+    ) -> Result<Self, KernelFailure> {
         let mut builder = Builder {
             states: HostVec::new_in(allocator.clone()),
             fragments: HostVec::new_in(allocator.clone()),
             patches: HostVec::new_in(allocator),
         };
+        // Count completed graph nodes on a cache miss. Report one boundary
+        // before wiring the final capture or publishing the candidate.
         for &node in &parsed.nodes {
             work.step()?;
             builder.append(node, work)?;
+            *assembled += 1;
+            if *assembled == MAX_UNOBSERVED_KERNEL_WORK as usize {
+                work.regexp_progress(RegexpPhase::Compile, *assembled)?;
+            }
         }
         let body = builder.pop()?;
         if !builder.fragments.is_empty() {
@@ -408,8 +430,8 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_functions::KernelEvaluationControl;
     use novarocks_functions::testkit::invocation::Host;
-    use novarocks_functions::{KernelEvaluationControl, MAX_UNOBSERVED_KERNEL_WORK};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -458,6 +480,70 @@ mod tests {
             Err(KernelFailure::Cancelled)
         ));
         assert_eq!(stop.full_observations.load(Ordering::Relaxed), 2);
+        host.released();
+    }
+
+    #[test]
+    fn regexp_f10_graph_refusal_leaves_the_pattern_unpublished() {
+        use super::super::PatternPrograms;
+        use novarocks_functions::testkit::{ControlEvent, EvaluationRecorder, Injection};
+
+        fn compile<'p>(
+            programs: &mut PatternPrograms<'p>,
+            pattern: &'p str,
+            control: &EvaluationRecorder,
+        ) -> Result<(), KernelFailure> {
+            let mut work = EvaluationCheckpoints::new(control);
+            programs.get(pattern, &mut work)?.unwrap();
+            work.finish()
+        }
+        let host = Host::with_limit(1 << 24);
+        let pattern = "é".repeat(1024);
+        let progress = ControlEvent::RegexpProgress {
+            phase: RegexpPhase::Compile,
+            offset: MAX_UNOBSERVED_KERNEL_WORK as usize,
+        };
+        let control = EvaluationRecorder::new(false, None);
+        compile(
+            &mut PatternPrograms::try_new(host.clone()).unwrap(),
+            &pattern,
+            &control,
+        )
+        .unwrap();
+        let first = control.snapshot();
+        let position = first
+            .events
+            .iter()
+            .position(|event| *event == progress)
+            .unwrap()
+            + 1;
+        let stop = EvaluationRecorder::new(
+            false,
+            Some(Injection {
+                position,
+                cause: KernelFailure::Cancelled,
+            }),
+        );
+        let mut programs = PatternPrograms::try_new(host.clone()).unwrap();
+        assert_eq!(
+            compile(&mut programs, &pattern, &stop),
+            Err(KernelFailure::Cancelled)
+        );
+        assert!(programs.memo.current().is_none());
+        assert_eq!(
+            stop.snapshot().events.last(),
+            Some(&ControlEvent::RegexpStopped {
+                phase: RegexpPhase::Compile,
+                offset: MAX_UNOBSERVED_KERNEL_WORK as usize,
+            })
+        );
+        let retry = EvaluationRecorder::new(false, None);
+        compile(&mut programs, &pattern, &retry).unwrap();
+        assert!(retry.snapshot().events.contains(&progress));
+        let hit = EvaluationRecorder::new(false, None);
+        compile(&mut programs, &pattern, &hit).unwrap();
+        assert!(!hit.snapshot().events.contains(&progress));
+        drop(programs);
         host.released();
     }
 
