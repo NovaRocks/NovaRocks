@@ -1531,12 +1531,12 @@ pub(super) fn verify_late_full(
             "repair expired {removed:?}, previous S history {before_repair:?}, retained {remaining:?}"
         );
     }
-    let done = actor_b.offset()?;
-    require_no_change_refresh(context, b, &refresh)?;
-    require_read_only_catalog_requests(actor_b.proxy, done.catalog)?;
     if force {
         b.execute(&reset)?;
     }
+    let done = actor_b.offset()?;
+    require_no_change_refresh(context, b, &refresh)?;
+    require_read_only_catalog_requests(actor_b.proxy, done.catalog)?;
     write_json(
         context,
         &format!("aggregate-{label}"),
