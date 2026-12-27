@@ -148,7 +148,7 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
             None,
             None,
             class,
-            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            novarocks_query_admission::StatementScheduling::for_default_group(),
         ))
         .unwrap();
 

@@ -1332,10 +1332,10 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     assert!(futures::poll!(&mut next).is_pending());
     assert_eq!(fixture.workload.admission.snapshot().queued_queries, 1);
 
-    let group = novarocks_query_admission::ResourceGroup::Global;
+    let group = &["global"];
     let queued = fixture.observe(&waiting, 2);
     let facts = &queued.admission.as_ref().unwrap().admission;
-    assert_eq!(facts.group(), group);
+    assert_eq!(facts.group().unwrap().segments(), group);
     assert!(facts.queued_at().is_some());
     assert!(facts.dequeued_at().is_none());
     assert!(
@@ -1353,11 +1353,29 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
         .service
         .begin_queued_governed_query_statement(third.token(), &admission, None, None, None)
         .await;
-    assert!(
-        matches!(outcome,Err(crate::session_control::GovernedQueryStatementBeginError::Admission(crate::statement_error::StatementError::Admission(novarocks_query_admission::AdmissionError::QueryQueueFull(g)))) if g==group)
-    );
+    assert!(matches!(
+        outcome,
+        Err(
+            crate::session_control::GovernedQueryStatementBeginError::Admission(
+                crate::statement_error::StatementError::Admission(
+                    novarocks_query_admission::AdmissionError::QueryQueueFull(
+                        novarocks_query_admission::QueueLimit::Default
+                    )
+                )
+            )
+        )
+    ));
     let refusal = fixture.observe(&refused, 2);
-    assert_eq!(refusal.admission.unwrap().admission.group(), group);
+    assert_eq!(
+        refusal
+            .admission
+            .unwrap()
+            .admission
+            .group()
+            .unwrap()
+            .segments(),
+        group
+    );
     assert_eq!(refusal.resource_group_wait, Duration::ZERO);
     assert_eq!(fixture.workload.admission.snapshot().queued_queries, 1);
     drop(third);
@@ -1414,7 +1432,16 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
             .released_at()
             .is_some()
     );
-    assert_eq!(historical.admission.unwrap().admission.group(), group);
+    assert_eq!(
+        historical
+            .admission
+            .unwrap()
+            .admission
+            .group()
+            .unwrap()
+            .segments(),
+        group
+    );
     assert_eq!(fixture.workload.admission.snapshot().admitted_queries, 0);
 }
 

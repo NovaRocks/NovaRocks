@@ -332,8 +332,8 @@ impl Serialize for QueryInfo<'_> {
         let mut query = serializer.serialize_map(None)?;
         query.serialize_entry("queryId", query_id)?;
         query.serialize_entry("state", base.state.as_str())?;
-        if let Some(admission) = &base.admission {
-            query.serialize_entry("resourceGroupId", &[admission.admission.group().as_str()])?;
+        if let Some(group) = base.admission.as_ref().and_then(|a| a.admission.group()) {
+            query.serialize_entry("resourceGroupId", group.segments())?;
         }
         query.serialize_entry("queryStats", &stats)?;
         query.serialize_entry("pruned", &detail.pruned)?;
@@ -400,25 +400,27 @@ impl Serialize for QueryNova<'_> {
         let mut nova = serializer.serialize_map(None)?;
         if let Some(admission) = &detail.observation.admission {
             let base = &detail.observation;
-            nova.serialize_entry(
-                "resourceGroupWaitMillis",
-                &base.resource_group_wait.as_millis(),
-            )?;
-            for (field, event) in [
-                ("queuedAt", admission.admission.queued_at()),
-                ("dequeuedAt", admission.admission.dequeued_at()),
-                ("grantedAt", admission.admission.granted_at()),
-                ("releasedAt", admission.admission.released_at()),
-            ] {
-                if let Some(time) = event.and_then(|event| base.group_event_time(event)) {
-                    nova.serialize_entry(field, &timestamp(time))?;
+            if admission.admission.group().is_some() {
+                nova.serialize_entry(
+                    "resourceGroupWaitMillis",
+                    &base.resource_group_wait.as_millis(),
+                )?;
+                for (field, event) in [
+                    ("queuedAt", admission.admission.queued_at()),
+                    ("dequeuedAt", admission.admission.dequeued_at()),
+                    ("grantedAt", admission.admission.granted_at()),
+                    ("releasedAt", admission.admission.released_at()),
+                ] {
+                    if let Some(time) = event.and_then(|event| base.group_event_time(event)) {
+                        nova.serialize_entry(field, &timestamp(time))?;
+                    }
                 }
-            }
-            if admission.admission.released_at().is_some() && base.end.is_some() {
-                let reason = base
-                    .error
-                    .map_or_else(|| base.state.as_str(), |error| error.name);
-                nova.serialize_entry("releaseReason", reason)?;
+                if admission.admission.released_at().is_some() && base.end.is_some() {
+                    let reason = base
+                        .error
+                        .map_or_else(|| base.state.as_str(), |error| error.name);
+                    nova.serialize_entry("releaseReason", reason)?;
+                }
             }
             let bytes = admission.results.snapshot();
             nova.serialize_entry(

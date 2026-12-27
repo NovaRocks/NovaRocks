@@ -19,10 +19,13 @@ use crate::{
     AdmissionConfig, AdmissionError, CancellationReason, DecisionOutcome, DecisionRecord,
     PlanningTimeLimit,
 };
+use crate::{
+    DefaultGroup, Manager, QueueLimit, ResourceGroup, ResourceGroupPath, SelectionCriteria,
+    StatementScheduling,
+};
 #[cfg(all(test, loom))]
 use loom::sync::Mutex;
 use novarocks_resource_api::{CountedPosition, PositionCount};
-use novarocks_resource_group_types::{QueryPriority, SelectionCriteria};
 #[cfg(not(all(test, loom)))]
 use std::sync::Mutex;
 use std::{
@@ -37,85 +40,104 @@ use tokio::time::Instant;
 mod delivery;
 use delivery::Notifications;
 
-/// Selected by the coordinator before planning the original statement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResourceGroup {
-    Global,
-}
-
-impl ResourceGroup {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Global => "global",
-        }
-    }
-}
-
-/// Default mode has one configured group. Selection never occupies a place.
-pub fn select_resource_group(_criteria: SelectionCriteria<'_>) -> ResourceGroup {
-    ResourceGroup::Global
-}
-
-/// Only the selection result and the effective priority cross the queue boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StatementScheduling {
-    pub group: ResourceGroup,
-    pub priority: QueryPriority,
-}
-
-impl StatementScheduling {
-    /// For work submitted without a client session.
-    pub const GLOBAL_DEFAULT: Self = Self {
-        group: ResourceGroup::Global,
-        priority: QueryPriority::DEFAULT,
-    };
-}
-
 /// Read-only admission facts. History may retain these without keeping a root,
 /// a permit or a wake target alive. The authority writes the decision once,
 /// under the same lock that transfers the running place.
 #[derive(Clone, Debug)]
 pub struct StatementAdmission {
-    group: ResourceGroup,
     events: Arc<AdmissionEvents>,
 }
 
 #[derive(Debug, Default)]
 struct AdmissionEvents {
+    path: OnceLock<ResourceGroupPath>,
     queued_at: OnceLock<Instant>,
     decision: OnceLock<Decision>,
     released: OnceLock<Instant>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Decision {
     Granted(Instant),
-    Rejected(Instant),
+    Rejected {
+        reason: AdmissionError,
+        decided_at: Instant,
+        removed_at: Option<Instant>,
+    },
+}
+
+/// A single projection cannot acquire later events while being serialized.
+#[derive(Clone, Debug)]
+pub struct AdmissionObservation {
+    group: Option<ResourceGroupPath>,
+    queued: Option<Instant>,
+    decision: Option<Decision>,
+    released: Option<Instant>,
+}
+
+impl AdmissionObservation {
+    pub fn group(&self) -> Option<&ResourceGroupPath> {
+        self.group.as_ref()
+    }
+    pub fn queued_at(&self) -> Option<Instant> {
+        self.queued
+    }
+    pub fn dequeued_at(&self) -> Option<Instant> {
+        self.queued?;
+        match &self.decision {
+            Some(Decision::Granted(at)) => Some(*at),
+            Some(Decision::Rejected { removed_at, .. }) => *removed_at,
+            None => None,
+        }
+    }
+    pub fn rejection(&self) -> Option<(&AdmissionError, Instant)> {
+        match &self.decision {
+            Some(Decision::Rejected {
+                reason, decided_at, ..
+            }) => Some((reason, *decided_at)),
+            _ => None,
+        }
+    }
+    pub fn granted_at(&self) -> Option<Instant> {
+        match self.decision {
+            Some(Decision::Granted(at)) => Some(at),
+            _ => None,
+        }
+    }
+    pub fn released_at(&self) -> Option<Instant> {
+        self.released
+    }
+    pub fn wait_duration(&self, now: Instant) -> Duration {
+        self.queued.map_or(Duration::ZERO, |start| {
+            self.dequeued_at()
+                .unwrap_or(now)
+                .saturating_duration_since(start)
+        })
+    }
 }
 
 impl StatementAdmission {
-    pub fn group(&self) -> ResourceGroup {
-        self.group
+    pub fn snapshot(&self) -> AdmissionObservation {
+        // Events are published once, in the opposite order. Read dependencies last.
+        AdmissionObservation {
+            released: self.events.released.get().copied(),
+            decision: self.events.decision.get().cloned(),
+            queued: self.events.queued_at.get().copied(),
+            group: self.events.path.get().cloned(),
+        }
     }
-
+    pub fn group(&self) -> Option<&ResourceGroupPath> {
+        self.events.path.get()
+    }
     pub fn queued_at(&self) -> Option<Instant> {
         self.events.queued_at.get().copied()
     }
-
     pub fn dequeued_at(&self) -> Option<Instant> {
-        self.queued_at()?;
-        match *self.events.decision.get()? {
-            Decision::Granted(at) | Decision::Rejected(at) => Some(at),
-        }
+        self.snapshot().dequeued_at()
     }
-
     pub fn granted_at(&self) -> Option<Instant> {
-        match *self.events.decision.get()? {
-            Decision::Granted(at) => Some(at),
-            Decision::Rejected(_) => None,
-        }
+        self.snapshot().granted_at()
     }
-
     pub fn released_at(&self) -> Option<Instant> {
         self.events.released.get().copied()
     }
@@ -159,6 +181,7 @@ struct Queue {
 }
 
 struct Scheduler {
+    manager: Manager,
     config: AdmissionConfig,
     queue: Mutex<Queue>,
     notify: Box<dyn Fn(Waker) + Send + Sync>,
@@ -199,12 +222,16 @@ impl QueryAdmission {
     ) -> Result<Self, AdmissionError> {
         config.validate()?;
         Ok(Self(Arc::new(Scheduler {
+            manager: Manager::Default(DefaultGroup::new(&config)),
             config,
             queue: Mutex::new(Queue::default()),
             notify: Box::new(notify),
         })))
     }
 
+    pub fn select(&self, criteria: SelectionCriteria<'_>) -> Result<ResourceGroup, AdmissionError> {
+        self.0.manager.select(criteria)
+    }
     pub fn open(&self) {
         self.0.queue.lock().unwrap().open = true;
     }
@@ -231,7 +258,6 @@ impl QueryAdmission {
             scheduler: self.clone(),
             request: Arc::new(Request {
                 observation: StatementAdmission {
-                    group: ResourceGroup::Global,
                     events: Arc::default(),
                 },
                 state: Mutex::new(State::default()),
@@ -270,10 +296,14 @@ impl QueryAdmission {
 impl Request {
     fn reject(&self, state: &mut State, error: AdmissionError, at: Instant) -> AdmissionError {
         state.record.decide(DecisionOutcome::Failed(error, at), at);
-        let DecisionOutcome::Failed(reason, _) = &state.record.outcome else {
+        let DecisionOutcome::Failed(reason, decided_at) = &state.record.outcome else {
             unreachable!("sealed statement entered admission")
         };
-        self.observation.decide(Decision::Rejected(at));
+        self.observation.decide(Decision::Rejected {
+            reason: reason.clone(),
+            decided_at: *decided_at,
+            removed_at: self.observation.queued_at().map(|_| at),
+        });
         state.phase = Phase::Rejected;
         reason.clone()
     }
@@ -323,12 +353,19 @@ impl StatementPlace {
                 return Err(self.request.reject(&mut state, AdmissionError::Closed, now));
             }
             // Design: ADR-0410 (docs/adr/ADR-0410-select-statement-groups-before-applying-session-overrides.md)
+            let selected = self.scheduler.0.manager.binding(&group)?;
+            self.request
+                .observation
+                .events
+                .path
+                .set(selected.path())
+                .expect("one group per statement");
             if queue.running < self.scheduler.0.config.query_concurrency_limit {
                 self.request.grant(&mut state, queue, window, now);
             } else if queue.waiting.len() >= self.scheduler.0.config.waiting_limit {
                 return Err(self.request.reject(
                     &mut state,
-                    AdmissionError::QueryQueueFull(group),
+                    AdmissionError::QueryQueueFull(QueueLimit::Default),
                     now,
                 ));
             } else if priority.value <= 0 {
@@ -435,9 +472,14 @@ impl StatementPlace {
             match state.phase {
                 Phase::Queued(_) => {
                     queue.waiting.retain(|r| !Arc::ptr_eq(r, &self.request));
-                    self.request
-                        .observation
-                        .decide(Decision::Rejected(Instant::now()));
+                    let DecisionOutcome::Failed(reason, decided_at) = &state.record.outcome else {
+                        unreachable!()
+                    };
+                    self.request.observation.decide(Decision::Rejected {
+                        reason: reason.clone(),
+                        decided_at: *decided_at,
+                        removed_at: Some(Instant::now()),
+                    });
                     state.phase = Phase::Rejected;
                     pending.wake.extend(state.waiter.take());
                 }

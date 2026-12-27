@@ -2246,7 +2246,7 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_millis(20),
         ));
         work.submit(
-            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            novarocks_query_admission::StatementScheduling::for_default_group(),
             None,
         )
         .unwrap()

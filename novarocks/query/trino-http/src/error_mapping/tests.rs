@@ -2567,13 +2567,13 @@ async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
     admission.open();
     let running = admission.statement();
     running
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap()
         .await
         .unwrap();
     let queued = admission.statement();
     let waiter = queued
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     admission.close();
     assert!(queued.observation().queued_at().is_some());
@@ -2612,10 +2612,10 @@ fn non_positive_priority_uses_only_the_public_queue_message() {
 fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
     use novarocks_query::session_control::GovernedQueryStatementBeginError;
     use novarocks_query::statement_error::StatementError;
-    use novarocks_query_admission::ResourceGroup;
+    use novarocks_query_admission::QueueLimit;
     let error = novarocks_query::session_outcome::governed_statement_begin_error(
         GovernedQueryStatementBeginError::Admission(StatementError::Admission(
-            novarocks_query_admission::AdmissionError::QueryQueueFull(ResourceGroup::Global),
+            novarocks_query_admission::AdmissionError::QueryQueueFull(QueueLimit::Default),
         )),
     );
     let wire = query_error(TrinoErrorSource::Service {

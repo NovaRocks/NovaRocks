@@ -594,7 +594,7 @@ mod tests {
             let position = statement
                 .place()
                 .submit(
-                    StatementScheduling::GLOBAL_DEFAULT,
+                    StatementScheduling::for_default_group(),
                     Some(results.admission_count(class).unwrap()),
                 )
                 .unwrap()
@@ -631,15 +631,15 @@ mod tests {
         let third = service.statement(None);
         let grant = first
             .submit(
-                StatementScheduling::GLOBAL_DEFAULT,
+                StatementScheduling::for_default_group(),
                 Some(ResultWindowClass::Client),
             )
             .unwrap();
         let queued = second
-            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .submit(StatementScheduling::for_default_group(), None)
             .unwrap();
         assert!(matches!(
-            third.submit(StatementScheduling::GLOBAL_DEFAULT, None),
+            third.submit(StatementScheduling::for_default_group(), None),
             Err(AdmissionError::QueryQueueFull(_))
         ));
         assert!(matches!(
@@ -719,7 +719,7 @@ mod fixtures {
             use futures::FutureExt;
             let statement = self.statement(deadline);
             let window = statement
-                .submit(StatementScheduling::GLOBAL_DEFAULT, class)
+                .submit(StatementScheduling::for_default_group(), class)
                 .unwrap()
                 .now_or_never()
                 .expect("fixture needs a free running position")
