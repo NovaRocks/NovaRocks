@@ -94,6 +94,14 @@ impl TrackedWindowOwner {
 }
 
 trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        novarocks_functions::WindowFinalization::Reusable
+    }
+
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        novarocks_functions::WindowAccess::Partition
+    }
+
     type Saved: Send;
     type Prefix: Send;
     fn prefix_bytes(&self, _: &Self::Prefix) -> usize {
@@ -308,6 +316,14 @@ struct TrackedWindowPartition<S: Strategy> {
 }
 
 impl<S: Strategy> PreparedWindowKernel for PreparedTrackedWindow<S> {
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        self.owner.access()
+    }
+
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        self.owner.finalization()
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
@@ -1277,6 +1293,13 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
 }
 
 impl Strategy for TrackedWindowOwner {
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        match self {
+            Self::Utf8Extrema(_) => novarocks_functions::WindowAccess::Frame,
+            Self::Array(_) | Self::Listagg(_) => novarocks_functions::WindowAccess::Partition,
+        }
+    }
+
     type Saved = ();
     type Prefix = ();
     fn contract(&self) -> &Arc<AggregateCallContract> {

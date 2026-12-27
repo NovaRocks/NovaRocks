@@ -119,6 +119,20 @@ fn copy_plan(
 }
 
 impl PreparedWindowKernel for PreparedOffset {
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        match (
+            self.contract.options().ignore_nulls(),
+            self.offset.and_then(|n| u64::try_from(n).ok()),
+        ) {
+            (false, Some(n)) => match self.operation {
+                OffsetOperation::Lead => WindowAccess::Lead(n),
+                OffsetOperation::Lag => WindowAccess::Lag(n),
+            },
+            _ => WindowAccess::Partition,
+        }
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }

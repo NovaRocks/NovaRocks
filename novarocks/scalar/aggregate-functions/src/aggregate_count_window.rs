@@ -108,6 +108,15 @@ fn reserve(rows: usize, work: &mut EvaluationCheckpoints<'_>) -> Result<Vec<i64>
 }
 
 impl PreparedWindowKernel for PreparedCountWindow {
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        WindowAccess::Frame
+    }
+
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        novarocks_functions::WindowFinalization::Reusable
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }

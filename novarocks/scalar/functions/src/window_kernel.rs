@@ -133,6 +133,27 @@ pub enum WindowPartitionRetention {
 }
 
 pub trait PreparedWindowKernel: Send + Sync + fmt::Debug + 'static {
+    /// Only an author that can decide without the partition tail opts into
+    /// earlier delivery. This never changes admission or modifier validation.
+    fn access(&self) -> crate::WindowAccess {
+        crate::WindowAccess::Partition
+    }
+
+    fn finalization(&self) -> crate::WindowFinalization {
+        crate::WindowFinalization::PerRow
+    }
+
+    /// Create the call state before the first ready row. A partition-only
+    /// author may obtain its actual extent from the first advance.
+    fn start_stream(
+        self: Arc<Self>,
+        _context: crate::WindowInvocationContext,
+        _allocator: Arc<dyn crate::AggregateStateAllocator>,
+        _control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn crate::WindowRowCursor>, crate::WindowEvaluationFailure> {
+        Err(invalid("prepared window owner has no segmented row cursor").into())
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract>;
     /// O(1) complete bound of one boxed partition body and owned heap for the
     /// given row count, including bounded growth on error exits. Borrowed

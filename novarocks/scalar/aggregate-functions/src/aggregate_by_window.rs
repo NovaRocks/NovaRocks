@@ -224,6 +224,10 @@ impl ByPartition<'_> {
     }
 }
 impl PreparedWindowKernel for TrackedByWindow {
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        novarocks_functions::WindowFinalization::Reusable
+    }
+
     fn has_complete_carrier_handoff(&self) -> bool {
         true
     }

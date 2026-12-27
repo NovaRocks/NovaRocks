@@ -496,6 +496,13 @@ fn run(
     work.finish()?;
     result
 }
+fn window_access(result: &FreshPhysicalWindowOccurrence) -> novarocks_functions::WindowAccess {
+    let PreparedPureKernel::Window(kernel) = result.preparation.prepared() else {
+        panic!("expected prepared window kernel")
+    };
+    kernel.access()
+}
+
 fn window_contract(result: &FreshPhysicalWindowOccurrence) -> &WindowCallContract {
     let PreparedPureKernel::Window(kernel) = result.preparation.prepared() else {
         panic!("actual WindowV1/ AggregateWindowV1 prepared representation")
@@ -623,6 +630,10 @@ fn window_occurrences_real_rank_row_number_keep_zero_channels_optional_frame_ign
                 assert_eq!(req.request().logical_argument_count, 0);
                 assert!(req.request().arguments.is_empty());
                 let result = prepared(&fragment, root, &roots, &pools, &catalog);
+                assert_eq!(
+                    window_access(&result),
+                    novarocks_functions::WindowAccess::Position
+                );
                 let contract = window_contract(&result);
                 assert_eq!(contract.options().ignore_nulls(), ignore);
                 assert_eq!(contract.options().frame().is_some(), some_frame);
@@ -737,6 +748,14 @@ fn window_occurrences_lead_lag_checked_default_nonzero_ordinal_keeps_original_d_
         );
         let result = prepared(&fragment, root, &roots, &pools, &catalog);
         assert_eq!(
+            window_access(&result),
+            if name == "lead" {
+                novarocks_functions::WindowAccess::Lead(1)
+            } else {
+                novarocks_functions::WindowAccess::Lag(1)
+            }
+        );
+        assert_eq!(
             window_contract(&result).call().selected().argument_types[2],
             FunctionArgumentType::Value(integer.clone())
         );
@@ -844,6 +863,12 @@ fn window_occurrences_ntile_constant_valid_null_and_dynamic_are_distinct_owner_p
             &Control::default(),
         );
         assert_eq!(outcome.is_ok(), mode == 0);
+        if let Ok(result) = &outcome {
+            assert_eq!(
+                window_access(result),
+                novarocks_functions::WindowAccess::Partition
+            );
+        }
         if mode != 0 {
             assert!(matches!(
                 outcome,
@@ -919,6 +944,10 @@ fn window_occurrences_count_over_keeps_single_signature_state_format_and_complet
             let roots = uses(&fragment, &catalog);
             let result = prepared(&fragment, root, &roots, &empty_pools, &catalog);
             let contract = window_contract(&result);
+            assert_eq!(
+                window_access(&result),
+                novarocks_functions::WindowAccess::Frame
+            );
             let aggregate = contract.aggregate().unwrap();
             assert_eq!(aggregate.phase(), AggregateKernelPhase::Single);
             assert_eq!(aggregate.intermediate_type(), &intermediate);

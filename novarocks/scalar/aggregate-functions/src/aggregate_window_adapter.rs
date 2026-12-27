@@ -345,6 +345,15 @@ impl<K: InlineAggregateWindowKernel> PreparedAggregateWindow<K> {
 }
 
 impl<K: InlineAggregateWindowKernel> PreparedWindowKernel for PreparedAggregateWindow<K> {
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        WindowAccess::Frame
+    }
+
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        novarocks_functions::WindowFinalization::Reusable
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }

@@ -209,6 +209,14 @@ fn nth_addresses(
 }
 
 impl PreparedWindowKernel for PreparedValue {
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        match self.operation {
+            ValueOperation::First | ValueOperation::Last => WindowAccess::Frame,
+            ValueOperation::Nth => WindowAccess::Partition,
+        }
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }

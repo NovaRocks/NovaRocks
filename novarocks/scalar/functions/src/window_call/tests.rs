@@ -915,3 +915,88 @@ fn output_projection_preserves_entry_and_midwork_outer_control_failures() {
         assert_first_quantum_failure(&control.work.lock().unwrap());
     }
 }
+
+// Inspect the original optional shape alongside the operator's effective one.
+#[test]
+fn frame_classification_uses_over_order_and_both_constant_proofs() {
+    use crate::{WindowAccess, WindowClass, effective_window_frame};
+    use WindowBound::*;
+    use WindowFrameUnits::*;
+    let options =
+        |frame| WindowCallOptions::try_new(frame, false, &CompileControl::default()).unwrap();
+    let implicit = options(None);
+    assert_eq!(implicit.frame(), None);
+    let plain = effective_window_frame::<()>(None, false);
+    assert_eq!(
+        (plain.units, plain.start, plain.end),
+        (Rows, UnboundedPreceding, UnboundedFollowing)
+    );
+    let ordered = effective_window_frame::<()>(None, true);
+    assert_eq!(
+        (ordered.units, ordered.start, ordered.end),
+        (Range, UnboundedPreceding, CurrentRow)
+    );
+    let frame = WindowAccess::Frame;
+    let row = WindowClass::Row { following: 0 };
+    assert_eq!(
+        frame.classify(false, &implicit, [None; 2]),
+        WindowClass::Partition
+    );
+    assert_eq!(
+        frame.classify(true, &implicit, [None; 2]),
+        WindowClass::Peer
+    );
+    assert_eq!(
+        WindowAccess::Position.classify(false, &implicit, [None; 2]),
+        row
+    );
+    assert_eq!(
+        WindowAccess::Lag(4).classify(true, &implicit, [None; 2]),
+        row
+    );
+    assert_eq!(
+        WindowAccess::Lead(4).classify(false, &implicit, [None; 2]),
+        WindowClass::Row { following: 4 }
+    );
+    let bounded = WindowFrame {
+        start: Preceding(()),
+        end: Following(()),
+        ..plain
+    };
+    for distances in [[None, Some(1)], [Some(1), None], [None, None]] {
+        assert_eq!(
+            frame.classify(true, &options(Some(bounded)), distances),
+            WindowClass::Partition
+        );
+    }
+    let fixed = [Some(0), Some(i64::MAX as u64)];
+    assert_eq!(
+        frame.classify(false, &options(Some(bounded)), fixed),
+        WindowClass::Row {
+            following: i64::MAX as u64
+        }
+    );
+    for shape in [
+        WindowFrame {
+            units: Groups,
+            ..bounded
+        },
+        WindowFrame {
+            units: Range,
+            ..bounded
+        },
+        WindowFrame {
+            exclusion: WindowFrameExclusion::Ties,
+            ..bounded
+        },
+        WindowFrame {
+            end: UnboundedFollowing,
+            ..bounded
+        },
+    ] {
+        assert_eq!(
+            frame.classify(true, &options(Some(shape)), fixed),
+            WindowClass::Partition
+        );
+    }
+}

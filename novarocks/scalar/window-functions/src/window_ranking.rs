@@ -57,6 +57,16 @@ fn output_capacity(rows: usize) -> Result<(), KernelFailure> {
 }
 
 impl PreparedWindowKernel for PreparedRanking {
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        match self.operation {
+            RankingOperation::RowNumber | RankingOperation::Rank | RankingOperation::DenseRank => {
+                WindowAccess::Position
+            }
+            RankingOperation::CumeDist | RankingOperation::PercentRank => WindowAccess::Partition,
+        }
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
