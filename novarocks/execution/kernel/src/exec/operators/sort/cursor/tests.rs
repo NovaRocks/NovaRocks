@@ -225,7 +225,6 @@ fn handoff_keeps_the_same_key_buffers_and_one_sort_consumer() {
     let pressure = crate::exec::pipeline::PressureTask::new(64 << 20);
     let stage = pressure.task.open_child("SortOperator").unwrap();
     let source = input(&[2, 5, 1]);
-    let query = pressure.task.query();
     let mut runs = stage
         .run(|| {
             let mut runs = Runs::default();
@@ -248,7 +247,7 @@ fn handoff_keeps_the_same_key_buffers_and_one_sort_consumer() {
     assert_eq!(sources.0[0].as_ref().unwrap().key(0).1.as_ptr(), before);
     let owner = cursor.memory.as_ref().unwrap();
     assert_eq!(owner.consumer(), &MemoryConsumer::Named("SortOperator"));
-    assert!(std::ptr::eq(owner.query(), query));
+    assert!(owner.same_context(&stage));
     assert_eq!(Arc::strong_count(&source), 4);
     drop(cursor);
     assert_eq!(Arc::strong_count(&source), 1);
