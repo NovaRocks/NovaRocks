@@ -556,33 +556,14 @@ fn evaluate_selection(
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
     let batch = novarocks_expression::EvaluationBatch::new(input);
-    evaluate_batch_selection(
-        instance, site, &batch, selection, activation, false, control,
-    )
-    .map(|(array, _)| array)
-}
-
-fn evaluate_batch_selection(
-    instance: &mut CompiledExpressionInstance,
-    site: ProgramRootRef,
-    batch: &novarocks_expression::EvaluationBatch<'_>,
-    selection: Selection<'_>,
-    activation: novarocks_functions::ScalarInvocationActivation,
-    allow_dictionary: bool,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<(ArrayRef, Option<usize>)> {
     // Required callers supply their actual row-demand policy. Direct Frame
     // callers may activate an empty invocation (e.g. the original IF else).
     let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
     let invocation = ScalarInvocationScope::new(selection, selection);
-    let result = if allow_dictionary {
-        instance.evaluate_projection_on_batch(batch, invocation, activation, control, &mut scope)
-    } else {
-        instance
-            .evaluate_on_batch(batch, invocation, activation, control, &mut scope)
-            .map(novarocks_expression::EvaluatedProjection::Ordinary)
-    };
-    finish_projection(result, site, control)
+    let result = instance
+        .evaluate_on_batch(&batch, invocation, activation, control, &mut scope)
+        .map(novarocks_expression::EvaluatedProjection::Ordinary);
+    finish_projection(result, site, control).map(|(array, _)| array)
 }
 
 fn finish_projection(
@@ -913,11 +894,6 @@ struct ProjectOperator {
 /// Only the bound ordinary Project can lend its prepared child this way.
 struct ProjectChild<'a>(&'a Chunk);
 
-enum ProjectInput<'a> {
-    Bound(novarocks_expression::ProjectBatch<'a>),
-    Independent(novarocks_expression::EvaluationBatch<'a>),
-}
-
 impl novarocks_expression::ProjectSource for ProjectChild<'_> {
     fn batch(&self) -> &RecordBatch {
         self.0.record_batch()
@@ -965,14 +941,12 @@ impl ProjectOperator {
 #[cfg(test)]
 pub(crate) fn project_chunk_with_source_observer(
     program: Arc<LocalProgram>,
+    node: ProgramNodeId,
     chunk: Chunk,
     observer: Arc<InputAdapterObserver>,
 ) -> ExecutionResult<Chunk> {
-    let factory = ProjectOperatorFactory::try_new(
-        program,
-        ProgramNodeId::new(3),
-        Arc::new(RuntimeErrorState::default()),
-    )?;
+    let factory =
+        ProjectOperatorFactory::try_new(program, node, Arc::new(RuntimeErrorState::default()))?;
     let mut operator = ProjectOperator {
         name: factory.name,
         program: factory.program,
@@ -1188,18 +1162,12 @@ impl TransformKernel for ProjectOperator {
         let bound = chunk.chunk_schema().is_typed() && self.has_bound_child();
         let instances = self.instances.as_mut().expect("instances were created");
         let mut columns = project_reserve(self.sites.len(), owner.as_ref())?;
-        let child = ProjectChild(&chunk);
         let input = chunk_evaluation_input(&chunk, &self.control);
+        let child = ProjectChild(&chunk);
         let batch = if bound {
-            ProjectInput::Bound(novarocks_expression::ProjectBatch::new(&child))
+            novarocks_expression::ProjectBatch::new(&child)
         } else {
-            ProjectInput::Independent(novarocks_expression::EvaluationBatch::new(input))
-        };
-        let selection = Selection::all(chunk.len());
-        let activation = if selection.is_empty() {
-            novarocks_functions::ScalarInvocationActivation::ValidateOnly
-        } else {
-            novarocks_functions::ScalarInvocationActivation::Activated
+            novarocks_expression::ProjectBatch::independent(input)
         };
         let mut encodings = project_reserve(self.sites.len(), owner.as_ref())?;
         for ((instance, site), slot) in instances.iter_mut().zip(&self.sites).zip(output.slots()) {
@@ -1209,26 +1177,13 @@ impl TransformKernel for ProjectOperator {
                     | arrow::datatypes::DataType::LargeUtf8
                     | arrow::datatypes::DataType::Utf8View
             );
-            let (column, original_dictionary) = match &batch {
-                ProjectInput::Bound(batch) => {
-                    let mut scope =
-                        crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(&self.control);
-                    finish_projection(
-                        instance.evaluate(batch, dictionary, &self.control, &mut scope),
-                        *site,
-                        &self.control,
-                    )?
-                }
-                ProjectInput::Independent(batch) => evaluate_batch_selection(
-                    instance.instance_mut(),
-                    *site,
-                    batch,
-                    selection,
-                    activation,
-                    dictionary,
-                    &self.control,
-                )?,
-            };
+            let mut scope =
+                crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(&self.control);
+            let (column, original_dictionary) = finish_projection(
+                instance.evaluate(&batch, dictionary, &self.control, &mut scope),
+                *site,
+                &self.control,
+            )?;
             // A checked exact Slot keeps the original keys and encoding
             // declaration together with their finite source lifetime.
             let encoding = if let Some(ordinal) = original_dictionary {

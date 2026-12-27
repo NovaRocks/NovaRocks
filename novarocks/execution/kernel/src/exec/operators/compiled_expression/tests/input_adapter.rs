@@ -427,6 +427,7 @@ fn project_and_writer_entries_observe_original_slot_before_complete_custody_capt
         } else {
             crate::exec::operators::compiled_expression::project_chunk_with_source_observer(
                 Arc::clone(&program),
+                novarocks_local_program::ProgramNodeId::new(3),
                 chunk,
                 observer,
             )

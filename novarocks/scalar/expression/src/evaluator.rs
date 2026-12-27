@@ -441,10 +441,6 @@ impl ProjectRoot {
         work.finish(result)
     }
 
-    pub fn instance_mut(&mut self) -> &mut CompiledExpressionInstance {
-        &mut self.instance
-    }
-
     pub fn evaluate<R>(
         &mut self,
         batch: &ProjectBatch<'_>,
@@ -1160,6 +1156,13 @@ fn check_structure(
                 "actual input fields differ from the frozen root port",
             ));
         }
+        for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
+            if !self::input::match_input_field_observed(expected, actual, || work.step())? {
+                return Err(invalid(
+                    "actual input fields differ from the frozen root port",
+                ));
+            }
+        }
         // LocalProgram already bound each root to the same direct child.
         // Compare its actual bindings once, including duplicate positions.
         if let Some((batch, _)) = input.project
@@ -1181,13 +1184,6 @@ fn check_structure(
                 }
             }
             batch.bindings_checked.set(true);
-        }
-        for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
-            if !self::input::match_input_field_observed(expected, actual, || work.step())? {
-                return Err(invalid(
-                    "actual input fields differ from the frozen root port",
-                ));
-            }
         }
         if let Some(batch) = shared {
             batch.record_structure(frozen);

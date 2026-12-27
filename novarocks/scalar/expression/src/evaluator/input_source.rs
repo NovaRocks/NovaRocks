@@ -26,7 +26,7 @@ use crate::{EvaluationInput, InputColumnProjection, InputSourceStorage, InputSto
 pub(super) struct FrameInput<'a> {
     input: EvaluationInput<'a>,
     pub(super) project: Option<(
-        &'a super::ProjectBatch<'a>,
+        &'a super::input::BoundProjectChild<'a>,
         &'a std::sync::Arc<InputColumnProjection>,
     )>,
     /// The current predicate's original input ordinals. The source remains intact.
@@ -64,7 +64,7 @@ impl<'a> FrameInput<'a> {
         columns: &'a std::sync::Arc<InputColumnProjection>,
     ) -> Self {
         Self {
-            project: Some((batch, columns)),
+            project: batch.bound.as_ref().map(|child| (child, columns)),
             ..Self::shared(&batch.shared)
         }
     }
