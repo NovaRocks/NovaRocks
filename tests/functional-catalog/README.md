@@ -1010,6 +1010,7 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_partition_hash`
 - `sql-case:join/join_predicate_expr_reuse`
 - `sql-case:join/join_predicate_move_around`
+- `sql-case:join/join_pruned_partition`
 - `sql-case:join/join_pruned_right_outer_bucket_shuffle`
 - `sql-case:join/join_range_direct_mapping`
 - `sql-case:join/join_reorder_no_op_invocations`
