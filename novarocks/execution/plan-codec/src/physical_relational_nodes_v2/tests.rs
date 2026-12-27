@@ -322,16 +322,14 @@ impl Fixture {
             value_limits(),
         )
         .unwrap();
-        let p::NodeKind::Window(spec) = &window.kind else {
-            panic!("expected original window source")
+        let calls = match &window.kind {
+            p::NodeKind::Window(spec)
+            | p::NodeKind::RowNumber(p::RowNumberSpec { window: spec, .. }) => spec.calls.as_ref(),
+            p::NodeKind::LocalExchange(_) => &[],
+            _ => panic!("expected original window or routing source"),
         };
-        let mut binding_sources = spec
-            .calls
-            .iter()
-            .map(|call| &call.binding)
-            .collect::<Vec<_>>();
-        let aggregate_sources = spec
-            .calls
+        let mut binding_sources = calls.iter().map(|call| &call.binding).collect::<Vec<_>>();
+        let aggregate_sources = calls
             .iter()
             .filter_map(|call| call.aggregate_binding.as_deref())
             .collect::<Vec<_>>();
@@ -384,7 +382,7 @@ impl Fixture {
                         ordinal as u32
                     },
                     source: binding,
-                    function_binding_id: (spec.calls.len() + ordinal) as u32,
+                    function_binding_id: (calls.len() + ordinal) as u32,
                     intermediate_value_type_id: Some(0),
                 },
             )
@@ -2611,26 +2609,27 @@ fn lane_routing_and_row_number_execution_roundtrip_without_implicit_modes() {
         unreachable!()
     };
     let c = Control::default();
-    fixture.with_tokens(
-        &window,
-        &c,
-        |values, expressions, read, functions, aggregates| {
-            let mut node = window.clone();
-            for kind in [
-                p::NodeKind::LocalExchange(p::LocalExchange::Gather),
-                p::NodeKind::LocalExchange(p::LocalExchange::HashToLanes(Box::from([
-                    p::ValueId::new(7),
-                ]))),
-                p::NodeKind::RowNumber(p::RowNumberSpec {
-                    window: spec.clone(),
-                    limit: None,
-                }),
-                p::NodeKind::RowNumber(p::RowNumberSpec {
-                    window: spec.clone(),
-                    limit: std::num::NonZeroU64::new(7),
-                }),
-            ] {
-                node.kind = kind;
+    for kind in [
+        p::NodeKind::LocalExchange(p::LocalExchange::Gather),
+        p::NodeKind::LocalExchange(p::LocalExchange::HashToLanes(Box::from([p::ValueId::new(
+            7,
+        )]))),
+        p::NodeKind::RowNumber(p::RowNumberSpec {
+            window: spec.clone(),
+            limit: None,
+        }),
+        p::NodeKind::RowNumber(p::RowNumberSpec {
+            window: spec.clone(),
+            limit: std::num::NonZeroU64::new(7),
+        }),
+    ] {
+        let mut node = window.clone();
+        node.kind = kind;
+        // The encoder identifies each binding by its original occurrence.
+        fixture.with_tokens(
+            &node,
+            &c,
+            |values, expressions, read, functions, aggregates| {
                 c.arm(None);
                 let (mut sent, _) =
                     encode_relational_node(&node, values, expressions, SOURCE, limits()).unwrap();
@@ -2658,7 +2657,7 @@ fn lane_routing_and_row_number_execution_roundtrip_without_implicit_modes() {
                     ));
                     assert!(decode(&sent).is_err());
                 }
-            }
-        },
-    );
+            },
+        );
+    }
 }

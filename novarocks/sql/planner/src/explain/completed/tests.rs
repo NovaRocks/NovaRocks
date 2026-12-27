@@ -965,7 +965,10 @@ fn wide_values_and_deep_join_chains_remain_budgeted_and_iterative() {
                 expressions: None,
                 id: node,
                 inputs: Box::from([root]),
-                required_inputs: Box::from([properties.clone()]),
+                required_inputs: Box::from([novarocks_physical_plan::PhysicalProperties {
+                    local: novarocks_physical_plan::LocalLayout::Unknown,
+                    ..properties.clone()
+                }]),
                 output_properties: properties.clone(),
                 output: novarocks_physical_plan::OutputPort {
                     node,
