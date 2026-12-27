@@ -521,6 +521,8 @@ impl RemoteTask {
             // status. Normal input withdrawal never replaces a contrary cause.
             return Some(if self.input_finished_normally() {
                 UpdateAdmission::DiscardedNoLongerNeeded
+            } else if self.awaiting_terminal_status {
+                UpdateAdmission::AwaitingTerminalStatus
             } else {
                 UpdateAdmission::DiscardedTerminal
             });

@@ -163,6 +163,77 @@ fn original_preparing_split_observes_canceling_two_then_canceled_three_without_n
     assert!(execution.next_intents(task).unwrap().is_empty());
 }
 #[test]
+fn a_new_split_during_termination_waits_without_sending_and_settles_once() {
+    use crate::split_delivery::SplitDeliverySettlement;
+
+    let node = PlanNodeId::new(7).unwrap();
+    for (pending, terminal, cause) in [
+        (
+            TaskState::Canceling,
+            TaskState::Canceled,
+            TerminationDetail::Canceled(CancelReason::UpstreamNoLongerNeeded),
+        ),
+        (
+            TaskState::Aborting,
+            TaskState::Aborted,
+            TerminationDetail::Aborted(AbortCause::QueryFailed),
+        ),
+    ] {
+        for stop_first in [false, true] {
+            let mut execution = many_tasks_with_split_node(1, Some(node));
+            let task = identity(&execution, 1);
+            execution.permit_split_supply(true);
+            let publish = |execution: &mut QueryTaskExecution, version, state| {
+                let status = TaskStatus::try_new(
+                    task,
+                    TaskStatusVersion::new(version).unwrap(),
+                    state,
+                    Some(cause.clone()),
+                    TaskOutputFacts::default(),
+                )
+                .unwrap()
+                .with_split_progress(crate::test_support::installed_queue(
+                    node,
+                    state == terminal,
+                ));
+                execution
+                    .apply_published(&status, &mut StatusReport::default())
+                    .unwrap();
+            };
+            publish(&mut execution, 2, pending);
+            let update = submission(task, node, SplitOffer::Seal);
+            execution.submit_split(update).unwrap();
+            assert!(execution.next_intents(task).unwrap().is_empty());
+            assert_eq!(execution.task(task.task_id()).unwrap().pending_updates(), 0);
+            assert!(execution.next_split_outcome().is_none());
+            assert!(!execution.splits_settled());
+            if stop_first {
+                execution.begin_terminal_cleanup();
+                execution.stop_split_deliveries();
+                assert!(execution.splits_settled());
+            }
+            publish(&mut execution, 3, terminal);
+            let outcome = execution.next_split_outcome().unwrap();
+            assert_eq!((outcome.task, outcome.payload), (task, update.payload));
+            if !stop_first && cause.is_success_compatible() {
+                assert!(matches!(
+                    outcome.settlement,
+                    SplitDeliverySettlement::DestinationFinished(_)
+                ));
+            } else {
+                assert!(matches!(
+                    outcome.settlement,
+                    SplitDeliverySettlement::Local(_)
+                ));
+            }
+            execution.stop_split_deliveries();
+            assert!(execution.next_split_outcome().is_none());
+            assert!(execution.splits_settled());
+        }
+    }
+}
+
+#[test]
 fn a_split_for_a_plan_node_the_descriptor_does_not_own_is_refused() {
     let mut execution = many_tasks_with_split_node(1, Some(PlanNodeId::new(7).unwrap()));
     let task = identity(&execution, 1);
