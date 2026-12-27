@@ -869,26 +869,23 @@ impl AggregateResolver {
                 ));
             }
         }
-        // Extrema need ordering even for nested leaves. The payload of
-        // min_by/max_by and equality keys such as COLOR have no such requirement.
-        let order_key = match name {
-            "min" | "max" => Some(0),
+        // A digest may be selected as a payload, but has no key relation,
+        // even when nested inside an otherwise orderable row or array.
+        let key_index = match name {
+            "min" | "max" | "map_agg" => Some(0),
             "min_by" | "max_by" => Some(1),
             _ => None,
         };
-        if let Some(key) = order_key.and_then(|i| arguments.value_type(i))
-            && !novarocks_functions::position_order::is_orderable_type(
-                key.value_type(),
-                &mut || work.step(),
-            )?
+        if let Some(key) = key_index.and_then(|i| arguments.value_type(i))
+            && (key.value_type().non_comparable_leaf().is_some()
+                || (name != "map_agg" && contains_color(key.value_type(), work)?))
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
-        if name == "map_agg"
+        if matches!(name, "min" | "max")
             && arguments
                 .value_type(0)
-                .and_then(|v| v.value_type().non_comparable_leaf())
-                .is_some()
+                .is_some_and(|value| value.logical_type() == ValueLogicalType::Json)
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
@@ -997,6 +994,27 @@ impl FunctionBindingResolver for AggregateResolver {
             }
         })
     }
+}
+
+// COLOR is an equality key, but cannot supply an ordering for extrema.
+// Inspect only this domain so existing aggregate state bindings for other
+// types retain their own eligibility rules.
+fn contains_color(
+    ty: &novarocks_scalar_types::ValueTypeRef,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, FunctionBindingError> {
+    work.step()?;
+    if ty.domain() == Some(ValueLogicalType::Color) {
+        return Ok(true);
+    }
+    for index in 0..ty.child_count() {
+        if let Some(child) = ty.child_type_at(index)
+            && contains_color(child, work)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn check_reduce_arguments(
