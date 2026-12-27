@@ -1551,12 +1551,14 @@ fn explicit_expiry_freezes_default_keep_count_when_retry_observes_a_new_table_pr
     )
     .unwrap();
     assert_eq!(payload.retain_last, Some(1));
-    let outcome =
-        executor
-            .block_on(lease.execute(
-                ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
-            ))
-            .unwrap();
+    assert_eq!(payload.table_uuid, table.metadata().uuid().to_string());
+    let original_payload = plan.connector_payload().clone();
+    let intent = plan.intent_digest();
+    let outcome = executor
+        .block_on(lease.execute(
+            ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap(),
+        ))
+        .unwrap();
     let ExternalMutationOutcome::KnownCommitted {
         effect: ExternalMutationEffect::Applied,
         receipt,
@@ -1567,6 +1569,12 @@ fn explicit_expiry_freezes_default_keep_count_when_retry_observes_a_new_table_pr
     };
     assert_eq!(receipt.summary().affected_versions, 1);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let attempt: serde_json::Value = serde_json::from_slice(receipt.connector_payload()).unwrap();
+    assert_eq!(attempt["attempt_ordinal"], 1);
+    assert_eq!(plan.connector_payload(), &original_payload);
+    assert_eq!(plan.intent_digest(), intent);
+    assert_eq!(receipt.plan_digest(), plan.plan_digest());
+    assert_eq!(receipt.intent_digest(), intent);
     let after = executor.block_on(
         crate::catalog::admission_test_support::load_static_fixture_table(
             &base.runtime,

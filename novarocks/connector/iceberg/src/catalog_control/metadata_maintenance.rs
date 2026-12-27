@@ -98,7 +98,6 @@ struct IcebergMetadataMaintenancePlanPayloadV1 {
     older_than_ms: Option<i64>,
     retain_last: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     clean_expired_metadata: bool,
 }
 

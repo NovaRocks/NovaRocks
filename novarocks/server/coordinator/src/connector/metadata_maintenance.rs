@@ -1211,6 +1211,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_execute_must_match_the_original_call_before_any_io() {
+        use crate::query_execution::maintenance::iceberg::execute_action_with_ports;
+        use novarocks_table_maintenance::{MaintenanceActionRequest, MaintenanceTarget};
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = Resolver::new(connector.clone());
+        let target = table(&connector.descriptor.catalog_name);
+        let request = |cutoff| MaintenanceActionRequest::ExpireSnapshots {
+            target: MaintenanceTarget {
+                catalog: target.catalog_name.as_str().to_owned(),
+                namespace: target.namespace.to_string(),
+                table: target.table.to_string(),
+            },
+            older_than_ms: Some(cutoff),
+            retain_last: Some(1),
+        };
+        let mut pending = None;
+        let missing = execute_action_with_ports(&mut pending, request(42))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            missing.effect,
+            Some(novarocks_coordination_types::ExecutionEffect::None)
+        );
+        let exact = resolver
+            .acquire_exact_metadata_maintenance(ConnectorControlRuntimeId::from_bytes([8; 16]))
+            .unwrap();
+        pending = Some(
+            MetadataMaintenanceCall::try_new_on_session(
+                exact,
+                ConnectorMutationOperationId::from_bytes([9; 16]),
+                target.clone(),
+                MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                    mv_target: None,
+                    older_than_ms: 42,
+                    retain_last: Some(1),
+                    inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                        retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                            requested:
+                                novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                            session_minimum: None,
+                        },
+                        clean_expired_metadata: false,
+                    },
+                },
+                context(),
+            )
+            .unwrap(),
+        );
+        let changed = execute_action_with_ports(&mut pending, request(43))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            changed.effect,
+            Some(novarocks_coordination_types::ExecutionEffect::None)
+        );
+        assert!(pending.is_some());
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn original_call_consumes_the_exact_maintenance_session() {
         let connector = FakeConnector::new(Mode::Committed);
         let resolver = Resolver::new(connector.clone());
