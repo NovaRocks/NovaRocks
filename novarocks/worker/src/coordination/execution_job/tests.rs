@@ -71,6 +71,7 @@ pub(crate) struct Host {
     pub(crate) entered: Notify,
     pub(crate) prepare: Gate,
     pub(crate) started: Notify,
+    pub(crate) manual_sampling: std::sync::atomic::AtomicBool,
     pub(crate) hold_next: std::sync::atomic::AtomicBool,
     pub(crate) before_install: Notify,
     pub(crate) second: Gate,
@@ -128,7 +129,7 @@ impl Host {
         }
     }
 }
-struct Fake(Arc<Host>);
+struct Fake(Arc<Host>, Mutex<Option<crate::TaskStatisticsFinalizer>>);
 /// A failed preparation that still has local work.
 struct Leaving(Arc<Host>);
 impl PreparationRollback for Leaving {
@@ -170,18 +171,20 @@ impl TaskPreparer for Host {
         if let Some(capture) = self.capture_filters.lock().unwrap().take() {
             capture.send(work.dynamic_filters).unwrap();
         }
-        work.statistics.bind_split_sampler(|| {
-            vec![novarocks_execution_types::SplitProgress {
-                plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),
-                received_through: None,
-                dequeued_through: None,
-                queued_items: 0,
-                queued_bytes: 0,
-                window_bytes: 128,
-                closed: false,
-            }]
-            .into()
-        });
+        if !self.manual_sampling.load(Ordering::SeqCst) {
+            work.statistics.bind_split_sampler(|| {
+                vec![novarocks_execution_types::SplitProgress {
+                    plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),
+                    received_through: None,
+                    dequeued_through: None,
+                    queued_items: 0,
+                    queued_bytes: 0,
+                    window_bytes: 128,
+                    closed: false,
+                }]
+                .into()
+            });
+        }
         if self.hold_next.swap(false, Ordering::SeqCst) {
             self.before_install.notify_one();
             self.second.block();
@@ -206,7 +209,10 @@ impl TaskPreparer for Host {
                 rollback: Some(Box::new(Leaving(self.clone()))),
             });
         }
-        Ok(Arc::new(Fake(self)))
+        Ok(Arc::new(Fake(
+            self,
+            Mutex::new(Some(work.final_statistics)),
+        )))
     }
 }
 impl TaskEndpoints for Host {
@@ -289,7 +295,10 @@ impl PreparedTask for Fake {
     }
     fn retire_execution(&self, _: StoppedExecution) -> ExecutionOutcome {
         self.0.record(Stage::Retiring);
+        let finalizer = self.1.lock().unwrap().take().unwrap();
+        let (_, _, _, counters) = finalizer.seal_with_profile_diagnostics(None);
         ExecutionOutcome {
+            counters: Some(counters),
             // Only a started Root Task can have produced its output.
             intent: if self.0.root.is_some()
                 && self.0.history.lock().unwrap().contains(&Stage::Starting)
@@ -548,8 +557,9 @@ async fn exercise(stop: Stage, disconnect: Option<Stage>, panic: Option<Stage>) 
                     ack.send(()).unwrap()
                 }
             }
-            NodeMessage::ExecutionOutcome { .. } => {
+            NodeMessage::ExecutionOutcome { outcome, .. } => {
                 assert!(stopped);
+                assert_eq!(outcome.counters.is_none(), panic == Some(Stage::Retiring));
                 let mode = run.execution.waits.retirement.take().unwrap();
                 if disconnect == Some(Stage::AwaitRetirement) {
                     drop(mode)

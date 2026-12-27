@@ -433,12 +433,13 @@ impl PreparedTask for Prepared {
                 .unwrap()
                 .take()
                 .expect("one final snapshot");
-            let (final_statistics, final_memory, final_split_progress) =
+            let (final_statistics, final_memory, final_split_progress, counters) =
                 finalizer.seal_with_profile_diagnostics(fact.profile());
             runtime.execution_counter_sink.stop_sampling();
             let intent = self.production(&runtime, &fact);
             ExecutionOutcome {
                 intent,
+                counters: Some(counters),
                 final_memory,
                 final_split_progress,
                 final_statistics,

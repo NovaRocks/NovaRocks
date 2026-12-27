@@ -30,7 +30,7 @@ from unittest.mock import Mock, patch
 from aliyun_ci import dev_cloud as cloud, dev_image, dev_image_binding as binding, dev_storage
 from aliyun_ci.config import validate_config
 from .test_dev_disk import Compute, example
-from .test_dev_task import ECS, NOW, OFFICIAL, Store, config
+from .test_dev_task import ECS, NOW, OFFICIAL, VOLUME, Store, config
 
 
 class StorageReceiptTests(unittest.TestCase):

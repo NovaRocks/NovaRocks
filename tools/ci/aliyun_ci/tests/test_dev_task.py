@@ -40,6 +40,7 @@ from aliyun_ci import source_bundle
 
 NOW = datetime(2026, 12, 4, 6, 42, tzinfo=timezone.utc)
 OFFICIAL = 'ubuntu_24_04_x64_20G_alibase_20261123.vhd'
+VOLUME = '95d53fd1-9aa5-412a-9d91-725dfe16b9bf'
 
 
 def config():
@@ -675,7 +676,9 @@ class DevTests(unittest.TestCase):
         action = dict(slot=1, sha=self.sha, tree='b'*40, test='rust', rust_filter=None, bundle_sha256='3'*64)
         original = make_request(opening, action, 'i-original')
         self.assertNotIn('checkout_layout', original)
-        first, second = [make_request(dict(opening, disk_owner=1, attempt=n), action, f'i-{n}') for n in (1, 2)]
+        retained = dict(opening, disk_owner=1, work_disk=dict(opening['work_disk'], uuid=VOLUME))
+        first, second = [make_request(dict(retained, attempt=n), action, f'i-{n}') for n in (1, 2)]
+        self.assertEqual((first['volume_uuid'], second['volume_uuid']), (VOLUME, VOLUME))
         self.assertEqual(first['checkout'], second['checkout'])
         self.assertEqual(first['home'] + '/.novarocks-dev/build/checkout', first['checkout'])
         self.assertEqual(original['round_dir'], first['round_dir'])

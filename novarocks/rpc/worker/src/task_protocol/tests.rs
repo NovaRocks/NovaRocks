@@ -275,8 +275,15 @@ fn revision_final_counters_stay_within_one_frame_at_maximum_width() {
         task,
         TaskStopVersion::new(u64::MAX).unwrap(),
         TaskExecutionCounters {
+            total_drivers: Some(u64::MAX),
+            queued_drivers: Some(u64::MAX),
+            running_drivers: Some(u64::MAX),
+            completed_drivers: Some(u64::MAX),
             processed_rows: Some(u64::MAX),
-            ..Default::default()
+            physical_input_bytes: Some(u64::MAX),
+            internal_network_input_bytes: Some(u64::MAX),
+            physical_written_bytes: Some(u64::MAX),
+            cpu_time_nanos: Some(u64::MAX),
         },
     );
     let expected =
@@ -291,7 +298,8 @@ fn revision_final_counters_stay_within_one_frame_at_maximum_width() {
     )
     .unwrap();
     check_exact_frame(&wire);
-    assert!(wire.encoded_len() <= expected && expected <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
+    assert_eq!(wire.encoded_len(), expected);
+    assert!(expected <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
     let decoded = decode_revision_status_event(&wire, FieldPath::root("revision")).unwrap();
     assert!(
         matches!(decoded.fact, CoveredStatusStreamFact::FinalCounters(actual) if actual == receipt)

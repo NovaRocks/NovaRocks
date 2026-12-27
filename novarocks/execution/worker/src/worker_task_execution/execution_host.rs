@@ -2063,6 +2063,8 @@ pub(crate) mod tests {
     pub(in crate::worker_task_execution) mod receiver_probe;
     mod result;
     mod root_output;
+    #[cfg(novarocks_dev_controls)]
+    mod terminal_counters;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, CompositeTaskEventSink,
         EstablishedQueryOptions, PreparationStopGuard, ReceiverConstructionAborted,
@@ -3998,6 +4000,10 @@ pub(crate) mod tests {
         >,
         reject_submit: AtomicBool,
         commit_pause: Mutex<Option<Arc<CallbackGate>>>,
+        #[cfg(novarocks_dev_controls)]
+        execution_pause: Mutex<Option<Arc<CallbackGate>>>,
+        #[cfg(novarocks_dev_controls)]
+        statistics: Mutex<BTreeMap<TaskIdentity, novarocks_worker::TaskStatisticsProducer>>,
         retire_pause: Mutex<Option<Arc<CallbackGate>>>,
         remove_pause: Mutex<Option<Arc<CallbackGate>>>,
         retired_mode: Mutex<Option<novarocks_worker::TaskIngressRetirement>>,
@@ -4013,6 +4019,10 @@ pub(crate) mod tests {
                 controls: Mutex::new(BTreeMap::new()),
                 reject_submit: AtomicBool::new(false),
                 commit_pause: Mutex::new(None),
+                #[cfg(novarocks_dev_controls)]
+                execution_pause: Mutex::default(),
+                #[cfg(novarocks_dev_controls)]
+                statistics: Mutex::default(),
                 retire_pause: Mutex::new(None),
                 remove_pause: Mutex::new(None),
                 retired_mode: Mutex::new(None),
@@ -4077,6 +4087,10 @@ pub(crate) mod tests {
             &self,
             stopped: novarocks_worker::StoppedExecution,
         ) -> novarocks_worker::ExecutionOutcome {
+            #[cfg(novarocks_dev_controls)]
+            if let Some(gate) = self.owner.execution_pause.lock().unwrap().clone() {
+                wait_callback_gate(&gate);
+            }
             self.inner.retire_execution(stopped)
         }
         fn retire_receiver(&self, mode: novarocks_worker::TaskIngressRetirement) {
@@ -4095,6 +4109,11 @@ pub(crate) mod tests {
             stop: &novarocks_worker::StopToken,
         ) -> Result<Arc<dyn PreparedTask>, novarocks_worker::PreparationFailure> {
             let task = work.descriptor.identity();
+            #[cfg(novarocks_dev_controls)]
+            self.statistics
+                .lock()
+                .unwrap()
+                .insert(task, work.statistics.clone());
             self.controls
                 .lock()
                 .unwrap()

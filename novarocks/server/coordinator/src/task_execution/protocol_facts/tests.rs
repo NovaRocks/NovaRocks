@@ -85,6 +85,7 @@ fn update(task: u32, status: TaskStatus) -> Update {
     let status = Arc::new(status);
     Update {
         index: task as usize - 1,
+        next_usage: None,
         writer_witness: status.writer().map(|_| Arc::clone(&status)),
         status: Some(status),
     }
@@ -754,4 +755,125 @@ fn core_publication_transfers_status_failure_witness_and_seal_in_one_revision() 
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn output_and_auxiliary_attempts_add_only_their_accepted_deltas() {
+    use crate::query_execution::logical_execution::OriginalComputationStart;
+    use crate::task_execution::statement::tests::fixtures::with_statement_owner;
+    use novarocks_execution_types::TaskStopVersion;
+    use novarocks_query::statement_usage::StatementUsage;
+
+    const MIB: u64 = 1 << 20;
+    let counters = |cpu: u64, input: u64| TaskExecutionCounters {
+        cpu_time_nanos: Some(cpu * 1_000_000),
+        physical_input_bytes: Some(input * MIB),
+        ..Default::default()
+    };
+    let sample = |slot, task, version, cpu, input| {
+        update(
+            slot,
+            TaskStatus::try_new(
+                task,
+                TaskStatusVersion::new(version).unwrap(),
+                TaskState::Running,
+                None,
+                TaskOutputFacts::default(),
+            )
+            .unwrap()
+            .with_execution_counters(counters(cpu, input)),
+        )
+    };
+    let stop = |task, cpu, input| {
+        TaskFinalCounters::actual_stopped(task, TaskStopVersion::FIRST, counters(cpu, input))
+    };
+    let task = |execution, id| {
+        TaskIdentity::new(
+            execution,
+            identity(1).stage_id(),
+            TaskId::new(id).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        )
+    };
+    let a = task(identity(1).query_execution_id(), 1);
+    let b = task(a.query_execution_id(), 2);
+    let c = task(
+        QueryExecutionId::new(QueryId::new(91, 8), AttemptId::new(1).unwrap()).unwrap(),
+        1,
+    );
+    with_statement_owner(|statement, _| {
+        let reader = statement.decision().usage_reader();
+        let check = |cpu_time_millis, input: u64| {
+            assert_eq!(
+                reader.read(),
+                StatementUsage {
+                    cpu_time_millis,
+                    physical_input_bytes: input * MIB,
+                }
+            )
+        };
+        let mut bind = |root: TaskIdentity, tasks, auxiliary| {
+            let mut start = OriginalComputationStart::default();
+            if auxiliary {
+                start.use_as_auxiliary();
+            }
+            let context = statement.action_context(None);
+            assert!(context.statement_execution_writer().is_none());
+            start.bind_statement_execution(&context);
+            let (mut publisher, _) = AttemptProtocolFactsPublisher::pair(
+                FrozenAttemptProtocol::from_tasks(
+                    plan(),
+                    root,
+                    tasks,
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap(),
+            );
+            publisher
+                .bind_identity(AttemptActivationIdentity::from_parts(
+                    71,
+                    root.query_execution_id(),
+                    1,
+                ))
+                .unwrap();
+            publisher.bind_statement_usage(start.statement_usage().unwrap());
+            publisher
+        };
+        let mut output = bind(a, [a, b].into(), false);
+        let mut auxiliary = bind(c, [c].into(), true);
+        check(0, 0);
+        output
+            .publish_updates(
+                1,
+                vec![sample(1, a, 1, 12, 8), sample(2, b, 1, 5, 4)],
+                None,
+                false,
+            )
+            .unwrap();
+        check(17, 12);
+        output
+            .publish_updates(
+                2,
+                vec![sample(1, a, 1, 12, 8), sample(2, b, 2, 7, 6)],
+                None,
+                false,
+            )
+            .unwrap();
+        check(19, 14);
+        output.observe_stop(stop(a, 15, 9)).unwrap();
+        check(22, 15);
+        output
+            .publish_updates(3, vec![sample(1, a, 2, 14, 9)], None, false)
+            .unwrap();
+        check(22, 15);
+        auxiliary
+            .publish_updates(1, vec![sample(1, c, 1, 6, 3)], None, false)
+            .unwrap();
+        check(28, 18);
+        output.observe_stop(stop(b, 10, 7)).unwrap();
+        drop(output);
+        auxiliary.observe_stop(stop(c, 8, 3)).unwrap();
+        check(33, 19);
+    });
 }

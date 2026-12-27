@@ -1,5 +1,5 @@
 ---
-id: ADR-0416
+id: ADR-0417
 title: "Apply row filters and column masks at relation boundaries"
 domain: [frontend-mv, runtime-role, sql-compiler]
 status: active

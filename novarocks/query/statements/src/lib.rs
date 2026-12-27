@@ -74,6 +74,7 @@ pub mod session;
 pub mod session_effects;
 pub mod session_value;
 pub mod statement_kind;
+pub mod statement_usage;
 
 /// Process-local serving admission whose transitions are driven by role composition.
 pub mod serving_admission;

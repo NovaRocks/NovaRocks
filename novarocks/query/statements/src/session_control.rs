@@ -1739,7 +1739,7 @@ impl GovernedQueryStatementOwner {
             return Ok(false);
         }
         self.accepted_delivery_cut = Some(ResultClosingCut::AcceptedCancellation);
-        Ok(self.scope.settle())
+        Ok(self.registration.decision.settle_admission())
     }
 
     /// The originating failure owner uses this only after its failure cut has
@@ -1753,7 +1753,7 @@ impl GovernedQueryStatementOwner {
             return Ok(false);
         }
         self.accepted_delivery_cut = Some(ResultClosingCut::OriginatingFailure);
-        Ok(self.scope.settle())
+        Ok(self.registration.decision.settle_admission())
     }
     pub fn seal_success_visibility(&mut self) -> GovernedStatementVisibilitySealOutcome {
         StatementVisibilityLoan {

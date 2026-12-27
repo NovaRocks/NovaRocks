@@ -78,6 +78,7 @@ mod show_metadata_type_signatures;
 mod sql_client;
 mod sql_client_ctas;
 mod sql_execution_controls;
+mod statement_usage;
 mod static_catalog_placement;
 mod table_maintenance;
 mod task_create_hold;

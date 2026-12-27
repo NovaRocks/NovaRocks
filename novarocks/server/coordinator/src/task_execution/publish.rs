@@ -179,6 +179,23 @@ impl Publications {
     fn apply(&mut self, publication: &Publication) -> Result<PublicationApplied, PublicationError> {
         match publication {
             Publication::Counter(observation) => {
+                if let novarocks_coordination_types::CounterObservation::Stopped(receipt) =
+                    observation
+                {
+                    self.protocol
+                        .observe_stop(*receipt)
+                        .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some(observer) = &self.protocol.usage_observation {
+                        observer.accepted(
+                            receipt.identity(),
+                            "stop",
+                            receipt.version().get(),
+                            receipt.final_counters(),
+                            0,
+                        );
+                    }
+                }
                 if let Some(writer) = self.protocol.statement_execution() {
                     writer
                         .observe_counter(self.activation.execution(), observation)
@@ -210,6 +227,24 @@ impl Publications {
                     .protocol
                     .publish_core_batch(self.activation, batch)
                     .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
+                #[cfg(novarocks_dev_controls)]
+                if published && let Some(observer) = &self.protocol.usage_observation {
+                    for status in batch.changes.iter().filter_map(|row| row.status.as_ref()) {
+                        if let Some(counters) = status.execution_counters() {
+                            observer.accepted(
+                                status.identity(),
+                                if status.is_terminal() {
+                                    "terminal"
+                                } else {
+                                    "running"
+                                },
+                                status.version().get(),
+                                counters,
+                                batch.owner_revision,
+                            );
+                        }
+                    }
+                }
                 // The delivery pump may finish before the last dequeue. Only
                 // the original protocol publisher sees the accepted final cut.
                 #[cfg(novarocks_dev_controls)]

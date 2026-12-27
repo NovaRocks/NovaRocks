@@ -25,6 +25,25 @@ const APPEND_HOLD: &str = "connector-write-append-hold";
 pub(super) const PARTITION_OBSERVATION_INDEX: usize = super::row_level_contract::OBSERVATION_COUNT;
 pub(super) const SELECTED_UPDATE_OBSERVATION_INDEX: usize = PARTITION_OBSERVATION_INDEX + 1;
 
+pub(super) const INSERT_OBSERVATION_INDEX: usize = SELECTED_UPDATE_OBSERVATION_INDEX + 1;
+
+pub(super) fn insert_observation(cluster_size: usize) -> StatementSpec {
+    use novarocks_observation_markers::ObservationAction::{TaskProtocol, WriterMarker};
+    StatementSpec {
+        sql: row_level_contract::partition_insert_sql(
+            row_level_contract::CATALOG,
+            row_level_contract::DATABASE,
+            1,
+        ),
+        faults: vec![],
+        observations: (0..cluster_size)
+            .flat_map(|index| {
+                [TaskProtocol, WriterMarker].map(|action| (index, action.as_str(), None))
+            })
+            .collect(),
+    }
+}
+
 pub(super) fn selected_update_observation(cluster_size: usize) -> StatementSpec {
     let mut spec = partition_observation(cluster_size);
     spec.sql = row_level_contract::selected_update_case2_sql(
@@ -354,7 +373,25 @@ mod tests {
         assert_eq!(specs.len(), PARTITION_OBSERVATION_INDEX);
         specs.push(partition_observation(3));
         specs.push(selected_update_observation(3));
-        assert_eq!(specs.len(), SELECTED_UPDATE_OBSERVATION_INDEX + 1);
+        assert_eq!(specs.len(), INSERT_OBSERVATION_INDEX);
+        specs.push(insert_observation(3));
+        let insert = &specs[INSERT_OBSERVATION_INDEX];
+        assert_eq!(
+            insert.sql,
+            "INSERT INTO row_level_writer.row_level_writer_db.partition_move_1 VALUES(1,10,0),(2,20,0)"
+        );
+        assert!(insert.faults.is_empty());
+        assert_eq!(insert.observations.len(), 6);
+        for index in 0..3 {
+            use novarocks_observation_markers::ObservationAction::{TaskProtocol, WriterMarker};
+            for action in [TaskProtocol, WriterMarker] {
+                assert!(
+                    insert
+                        .observations
+                        .contains(&(index, action.as_str(), None))
+                );
+            }
+        }
         assert_eq!(
             specs[..PARTITION_OBSERVATION_INDEX]
                 .iter()
