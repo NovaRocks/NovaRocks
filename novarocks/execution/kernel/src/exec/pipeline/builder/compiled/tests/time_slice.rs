@@ -397,7 +397,7 @@ fn sort_retains_one_input_charge_and_exits_under_partial_demand() {
         (Shape::Sort, true, Some(KernelFailure::DeadlineExceeded)),
         (
             Shape::TopN {
-                limit: 5,
+                limit: 8,
                 offset: 0,
             },
             true,
@@ -421,13 +421,8 @@ fn sort_retains_one_input_charge_and_exits_under_partial_demand() {
             .cloned()
             .unwrap()
             .for_operator(factory.memory_role(), None);
-        let query = binding.memory_context().query().clone();
+        let owner = binding.operator_memory_context().unwrap().clone();
         let state = state.with_query_memory(Some(binding));
-        let retained = || {
-            query.top_consumers().into_iter().any(|entry| {
-                entry.consumer == MemoryConsumer::Named("SortOperator") && entry.bytes > 0
-            })
-        };
         let mut op = factory.create(1, 0);
         op.set_construction_factory(aggregate_fixture::runtime_construction_factory(
             LayoutProbe::new("sort output"),
@@ -456,7 +451,10 @@ fn sort_retains_one_input_charge_and_exits_under_partial_demand() {
         }
         assert!(yields > 0);
         assert_eq!(committed, 8);
-        assert!(retained());
+        assert_eq!(
+            owner.context().unwrap().consumer(),
+            &MemoryConsumer::Named("SortOperator")
+        );
         assert_eq!(original.current(), original_bytes);
         driver.signal_eos().unwrap();
         let first = if receive {
@@ -490,7 +488,7 @@ fn sort_retains_one_input_charge_and_exits_under_partial_demand() {
             );
         }
         assert_eq!(original.current(), 0);
-        assert!(!retained());
+        assert_eq!(owner.context().unwrap().accounted_bytes(), 0);
     }
 }
 

@@ -119,7 +119,9 @@ pub use setop::{UnionAllSinkOperatorFactory, UnionAllSourceOperatorFactory};
 #[cfg(novarocks_dev_controls)]
 pub use sort::creation::test_support as sort_test_support;
 #[cfg(novarocks_dev_controls)]
-pub use sort_execution_test_support::{run_funded_program_for_test, run_sort_for_test};
+pub use sort_execution_test_support::{
+    run_funded_program_for_test, run_sort_for_test, sort_retention_for_test,
+};
 pub use table_finish::TableFinishOperatorFactory;
 pub use table_writer::TableWriterOperatorFactory;
 pub use values_source::ValuesSourceFactory;

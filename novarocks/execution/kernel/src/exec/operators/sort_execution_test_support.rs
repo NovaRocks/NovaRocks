@@ -90,3 +90,57 @@ pub fn run_sort_for_test(
         driver.collect_until_finished()
     })
 }
+
+/// Sample the original operator after sealing two runs, after the first
+/// merge step and after dropping the driver and operator. The caller must
+/// install the attribution hook in its isolated test process.
+pub fn sort_retention_for_test(
+    program: Arc<LocalProgram>,
+    node: ProgramNodeId,
+    construction: Arc<dyn InputConstructionFactory>,
+    chunk: &Chunk,
+) -> ExecutionResult<[u64; 3]> {
+    use crate::exec::pipeline::driver_step::WorkPages;
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use novarocks_memory::MemoryConsumer;
+    use std::num::NonZeroU32;
+
+    let state = RuntimeState::default().with_test_query_memory();
+    let factory = SortOperatorFactory::try_new(program, node, state.error_state())?;
+    let binding = state
+        .query_memory()
+        .unwrap()
+        .clone()
+        .for_operator(factory.memory_role(), None);
+    let query = binding.memory_context().query().clone();
+    let state = state.with_query_memory(Some(binding));
+    let used = || {
+        query
+            .top_consumers()
+            .into_iter()
+            .filter(|e| e.consumer == MemoryConsumer::Named("SortOperator"))
+            .map(|e| e.bytes)
+            .sum::<u64>()
+    };
+    let mut operator = factory.create(1, 0);
+    operator.set_construction_factory(construction);
+    operator.prepare()?;
+    operator.bind_runtime_state(&state)?;
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(64).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut driver = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
+    assert_eq!(chunk.len(), 2);
+    for _ in 0..64 {
+        driver.input_without_output(chunk.clone())?;
+    }
+    let sealed = used();
+    driver.signal_eos()?;
+    let step = driver.drive()?;
+    assert!(step.output.is_none());
+    let merging = used();
+    drop(driver);
+    drop(operator);
+    Ok([sealed, merging, used()])
+}

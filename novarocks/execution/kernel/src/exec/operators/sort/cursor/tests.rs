@@ -238,16 +238,6 @@ fn handoff_keeps_the_same_key_buffers_and_one_sort_consumer() {
         })
         .unwrap();
     let before = runs.sealed.0[0].as_ref().unwrap().key(0).1.as_ptr();
-    let used = || {
-        query
-            .top_consumers()
-            .into_iter()
-            .filter(|e| e.consumer == MemoryConsumer::Named("SortOperator"))
-            .map(|e| e.bytes)
-            .sum::<u64>()
-    };
-    assert!(used() > 0);
-    let retained = used();
     let cursor = stage
         .run(|| complete(mem::take(&mut runs), Some(stage.clone())))
         .unwrap();
@@ -256,11 +246,13 @@ fn handoff_keeps_the_same_key_buffers_and_one_sort_consumer() {
         unreachable!()
     };
     assert_eq!(sources.0[0].as_ref().unwrap().key(0).1.as_ptr(), before);
-    assert!(used() > 0 && used() <= retained);
+    let owner = cursor.memory.as_ref().unwrap();
+    assert_eq!(owner.consumer(), &MemoryConsumer::Named("SortOperator"));
+    assert!(std::ptr::eq(owner.query(), query));
     assert_eq!(Arc::strong_count(&source), 4);
     drop(cursor);
     assert_eq!(Arc::strong_count(&source), 1);
-    assert_eq!(used(), 0);
+    assert_eq!(stage.accounted_bytes(), 0);
     pressure.runtime.shutdown_driver_execution().unwrap();
 }
 
