@@ -71,15 +71,30 @@ impl StatementService {
     ) -> Result<Self, AdmissionError> {
         let dispatch: Dispatch = Arc::new(dispatch);
         let notify = dispatch.clone();
-        Ok(Self {
-            admission: QueryAdmission::new(config, move |w| notify(w))?,
+        let admission = QueryAdmission::new(config, move |w| notify(w))?;
+        Ok(Self::from_admission(admission, dispatch))
+    }
+
+    pub fn with_manager(
+        manager: Arc<dyn novarocks_query_admission::ConfigurationManager>,
+        dispatch: impl Fn(Waker) + Send + Sync + 'static,
+    ) -> Self {
+        let dispatch: Dispatch = Arc::new(dispatch);
+        let notify = dispatch.clone();
+        let admission = QueryAdmission::with_manager(manager, move |w| notify(w));
+        Self::from_admission(admission, dispatch)
+    }
+
+    fn from_admission(admission: QueryAdmission, dispatch: Dispatch) -> Self {
+        Self {
+            admission,
             results: QueryResults::default(),
             deadlines: Arc::new(Deadlines {
                 index: Mutex::default(),
                 changed: watch::Sender::new(()),
                 dispatch,
             }),
-        })
+        }
     }
 
     pub fn prepare(&self) -> StatementContext {
@@ -577,6 +592,26 @@ mod tests {
             ))
         );
         assert_eq!(sealed.place().outcome(), DecisionOutcome::Sealed);
+    }
+
+    #[tokio::test]
+    async fn internal_submission_claims_only_the_running_position() {
+        let service = service();
+        let statement = service.statement(None);
+        let history = statement.results().observation();
+        let claim = statement
+            .submit(
+                StatementScheduling::for_default_group(),
+                Some(ResultWindowClass::Internal),
+            )
+            .unwrap();
+        assert_eq!(history.snapshot().held_positions, [0; 4]);
+        assert!(claim.await.unwrap().is_none());
+        assert_eq!(service.admission.snapshot().admitted_queries, 1);
+        assert_eq!(history.snapshot().held_positions, [0; 4]);
+        assert!(statement.settle());
+        assert_eq!(service.admission.snapshot().admitted_queries, 0);
+        assert_eq!(history.snapshot().held_positions, [0; 4]);
     }
 
     #[tokio::test]
