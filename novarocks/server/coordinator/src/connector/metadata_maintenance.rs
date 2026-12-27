@@ -26,28 +26,37 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-#[cfg(test)]
-use novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesRequest;
 use novarocks_connector_api::connector::{
     ConnectorExpireSnapshotsExecute, ConnectorMetadataMaintenanceExecuteRequest,
     ConnectorMetadataMaintenanceExecution, ConnectorMetadataMaintenanceOperation,
     ConnectorMetadataMaintenanceOutcome, ConnectorMetadataMaintenancePlan,
-    ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceResolver,
-    ConnectorMetadataMaintenanceSession, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution,
-    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
+    ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceSession,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext,
+    ConnectorTableRequest, ConnectorTableResolution, ExternalMutationEffect,
+    ExternalMutationFinalization, ExternalMutationOutcome,
+};
+#[cfg(test)]
+use novarocks_connector_api::connector::{
+    ConnectorMaxCompactableDataFilesRequest, ConnectorMetadataMaintenanceResolver,
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
     ConnectorTableHandle, ConnectorTableIdentity,
 };
 
+#[cfg(test)]
 use novarocks_query::engine_error::EngineError;
 
 /// Statement-level intent before loading a connector-owned table handle on the
 /// exact maintenance lease.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MetadataMaintenanceIntent {
+    RefreshSnapshotExpiry {
+        handle: ConnectorTableHandle,
+        target: novarocks_connector_api::connector::ConnectorMvMaintenanceTarget,
+        older_than_ms: i64,
+        max_snapshots_to_expire: u32,
+    },
     TrinoOptimizeManifests {
         mv_target: Option<novarocks_connector_api::connector::ConnectorMvMaintenanceTarget>,
     },
@@ -65,6 +74,17 @@ impl MetadataMaintenanceIntent {
         table: ConnectorTableHandle,
     ) -> Result<ConnectorMetadataMaintenanceOperation, ConnectorError> {
         match self {
+            Self::RefreshSnapshotExpiry {
+                target,
+                older_than_ms,
+                max_snapshots_to_expire,
+                ..
+            } => ConnectorMetadataMaintenanceOperation::refresh_snapshot_expiry(
+                table,
+                target,
+                older_than_ms,
+                max_snapshots_to_expire,
+            ),
             Self::TrinoOptimizeManifests { mv_target } => {
                 let operation = ConnectorMetadataMaintenanceOperation::optimize_manifests(table);
                 Ok(match mv_target {
@@ -172,6 +192,7 @@ pub struct MetadataMaintenanceCall {
 impl MetadataMaintenanceCall {
     /// Pure lease/identity validation and stable future construction. No I/O is
     /// polled until this value has been installed in the caller's original row.
+    #[cfg(test)]
     pub fn try_new(
         resolver: &dyn ConnectorMetadataMaintenanceResolver,
         catalog_name: &CatalogName,
@@ -180,6 +201,18 @@ impl MetadataMaintenanceCall {
         intent: MetadataMaintenanceIntent,
         context: ConnectorRequestContext,
     ) -> Result<Self, ResolvedMetadataMaintenance> {
+        if matches!(
+            intent,
+            MetadataMaintenanceIntent::RefreshSnapshotExpiry { .. }
+        ) {
+            return Err(contract_failure(
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "refresh expiry requires the original maintenance session",
+                ),
+                MetadataMaintenanceSendState::ConfirmedNotSent,
+            ));
+        }
         if &table.catalog_name != catalog_name {
             return Err(contract_failure(
                 ConnectorError::new(
@@ -295,7 +328,63 @@ impl MetadataMaintenanceCall {
     }
 
     pub(crate) fn trino_execute(&self) -> Option<&MetadataMaintenanceIntent> {
-        Some(&self.intent)
+        match &self.intent {
+            MetadataMaintenanceIntent::RefreshSnapshotExpiry { .. } => None,
+            intent => Some(intent),
+        }
+    }
+
+    pub(crate) fn interrupted_refresh_outcome(
+        &self,
+        error: ConnectorError,
+    ) -> ResolvedMetadataMaintenance {
+        if let Some(Ok(outcome)) = self.retained_outcome() {
+            return project_terminal_outcome(outcome_after_frame_failure(outcome, &error));
+        }
+        let sent = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.execution.is_some() || session.execution_begin_unproven);
+        contract_failure(
+            error,
+            if sent {
+                MetadataMaintenanceSendState::PossiblySent
+            } else {
+                MetadataMaintenanceSendState::ConfirmedNotSent
+            },
+        )
+    }
+
+    /// A business receipt cannot close an outstanding execution. Resume the
+    /// original source directly, bypassing the cached business projection. A
+    /// poisoned frame has already failed and must never be polled again.
+    pub(crate) fn poll_refresh_exit(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), ConnectorError>> {
+        use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
+        if self.cleanup_responsibility() == R::Disposed {
+            return Poll::Ready(Ok(()));
+        }
+        let unproven = || {
+            ConnectorError::new(
+                ConnectorErrorKind::Internal,
+                "MV snapshot expiry returned without disposal or a live execution wait",
+            )
+        };
+        let session = self.session.as_mut().ok_or_else(unproven)?;
+        if let Some(Err(error)) = &session.connector_outcome {
+            return Poll::Ready(Err(error.clone()));
+        }
+        let execution = session.execution.as_mut().ok_or_else(unproven)?;
+        std::task::ready!(execution.poll_result(cx))?;
+        if execution.cleanup_responsibility() == R::Disposed {
+            Poll::Ready(Ok(()))
+        } else {
+            // Pending is the only progress registration on this source.
+            // A second terminal response with retained custody is not a wait.
+            Poll::Ready(Err(unproven()))
+        }
     }
 
     pub fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -425,12 +514,14 @@ pub async fn resolve_metadata_maintenance(
     call.resolve().await
 }
 
+#[cfg(test)]
 pub async fn execute_metadata_maintenance(
     call: &mut MetadataMaintenanceCall,
 ) -> Result<CompletedMetadataMaintenance, String> {
     completed_projection(call.resolve().await)
 }
 
+#[cfg(test)]
 fn completed_projection(
     result: ResolvedMetadataMaintenance,
 ) -> Result<CompletedMetadataMaintenance, String> {
@@ -534,22 +625,36 @@ impl MetadataMaintenanceSession {
         intent: MetadataMaintenanceIntent,
         context: ConnectorRequestContext,
     ) -> Result<Self, ResolvedMetadataMaintenance> {
-        let metadata = crate::connector::schema_creation::load_coordinator_table_async(
-            session.metadata().as_ref(),
-            ConnectorTableRequest {
-                table: table.clone(),
-                resolution: ConnectorTableResolution::StrictBaseTable,
-                context: context.clone(),
-            },
-        )
-        .await
-        .map_err(|error| ResolvedMetadataMaintenance::KnownUncommitted {
-            failure: KnownUncommittedMetadataMaintenance::Planning(error),
-            cleanup: ExternalMutationFinalization::Complete,
-        })?;
-        if metadata.identity != table
-            || metadata.table.owner() != &session.descriptor().catalog_name
+        let handle = if let MetadataMaintenanceIntent::RefreshSnapshotExpiry { handle, .. } =
+            &intent
         {
+            handle.clone()
+        } else {
+            let metadata = crate::connector::schema_creation::load_coordinator_table_async(
+                session.metadata().as_ref(),
+                ConnectorTableRequest {
+                    table: table.clone(),
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                    context: context.clone(),
+                },
+            )
+            .await
+            .map_err(|error| ResolvedMetadataMaintenance::KnownUncommitted {
+                failure: KnownUncommittedMetadataMaintenance::Planning(error),
+                cleanup: ExternalMutationFinalization::Complete,
+            })?;
+            if metadata.identity != table {
+                return Err(contract_failure(
+                    ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "connector metadata returned a different table identity",
+                    ),
+                    MetadataMaintenanceSendState::ConfirmedNotSent,
+                ));
+            }
+            metadata.table
+        };
+        if handle.owner() != &session.descriptor().catalog_name {
             return Err(contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -558,7 +663,7 @@ impl MetadataMaintenanceSession {
                 MetadataMaintenanceSendState::ConfirmedNotSent,
             ));
         }
-        let operation = intent.into_operation(metadata.table).map_err(|error| {
+        let operation = intent.into_operation(handle).map_err(|error| {
             ResolvedMetadataMaintenance::KnownUncommitted {
                 failure: KnownUncommittedMetadataMaintenance::Planning(error),
                 cleanup: ExternalMutationFinalization::Complete,
@@ -1302,6 +1407,61 @@ mod tests {
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 0);
         drop(call);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_expiry_uses_the_bound_handle_without_a_trino_lookup() {
+        use novarocks_connector_api::connector::{
+            ConnectorMvMaintenanceTarget, ConnectorMvStorageRole,
+        };
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = Resolver::new(connector.clone());
+        let session = resolver.maintenance_session().unwrap();
+        let table = table(&connector.descriptor.catalog_name);
+        let handle = ConnectorTableHandle::try_new(
+            table.catalog_name.clone(),
+            Bytes::from_static(b"original-state-handle"),
+        )
+        .unwrap();
+        let target = ConnectorMvMaintenanceTarget {
+            role: ConnectorMvStorageRole::AggregateState,
+            object: novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from_static(
+                b"original-object",
+            ))
+            .unwrap(),
+        };
+        let intent = MetadataMaintenanceIntent::RefreshSnapshotExpiry {
+            handle: handle.clone(),
+            target: target.clone(),
+            older_than_ms: 0,
+            max_snapshots_to_expire: 12,
+        };
+        let expected =
+            ConnectorMetadataMaintenanceOperation::refresh_snapshot_expiry(handle, target, 0, 12)
+                .unwrap();
+        let id = ConnectorMutationOperationId::from_bytes([6; 16]);
+        let digest = ConnectorMetadataMaintenancePlanningRequest::try_new(
+            id,
+            connector.key.clone(),
+            expected,
+            context(),
+        )
+        .unwrap()
+        .request_digest();
+        let mut call =
+            MetadataMaintenanceCall::try_new_on_session(session, id, table, intent, context())
+                .unwrap();
+        assert!(call.trino_execute().is_none());
+        assert!(!call.is_trino_expiry());
+        let ResolvedMetadataMaintenance::KnownCommitted(done) = call.resolve().await else {
+            panic!("refresh expiry did not complete")
+        };
+        assert_eq!(done.receipt.operation_id(), id);
+        assert_eq!(done.receipt.request_digest(), digest);
+        assert_eq!(done.effect, ExternalMutationEffect::Applied);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

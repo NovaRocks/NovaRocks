@@ -200,6 +200,35 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         )
     }
 
+    fn project_aggregate_state(
+        &self,
+        request: &KeyedDocumentObservationRequest,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        storage: &ConnectorTableObjectId,
+        published: Option<i64>,
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+        KeyedDocumentReadError,
+    > {
+        let observed = original_document_observation(
+            self,
+            &KeyedDocumentDefinitionRequest {
+                owner: request.owner.clone(),
+                catalog_handle: request.catalog_handle.clone(),
+                target: request.target.clone(),
+                context: request.context.clone(),
+            },
+            table,
+        )?;
+        project_aggregate_original(
+            observed.access.metadata(),
+            observed.access.metadata_location(),
+            request,
+            storage,
+            published,
+        )
+    }
+
     fn observe_aggregate_state<'a>(
         &'a self,
         request: &'a KeyedDocumentObservationRequest,
@@ -756,11 +785,27 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     }
 }
 
-fn project_keyed_original(
+fn project_aggregate_original(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    location: Option<&str>,
+    request: &KeyedDocumentObservationRequest,
+    storage: &ConnectorTableObjectId,
+    published: Option<i64>,
+) -> Result<
+    novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+    KeyedDocumentReadError,
+> {
+    validate_expected_object(&request.object_id, metadata)?;
+    let version = committed_version_from_metadata(metadata, location)?;
+    let current = super::keyed::project_view(metadata, request, version)?;
+    super::keyed::aggregate_state::observe(metadata, current, storage, published, &request.context)
+}
+
+fn original_document_observation<'a>(
     storage: &super::create::IcebergDocumentStorage,
     request: &KeyedDocumentDefinitionRequest,
-    table: &novarocks_connector_api::connector::ConnectorTableMetadata,
-) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
+    table: &'a novarocks_connector_api::connector::ConnectorTableMetadata,
+) -> Result<&'a crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts, KeyedDocumentReadError>{
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
     request.validate()?;
@@ -788,6 +833,15 @@ fn project_keyed_original(
         &request.target.namespace,
         &request.target.table,
     )?;
+    Ok(observed)
+}
+
+fn project_keyed_original(
+    storage: &super::create::IcebergDocumentStorage,
+    request: &KeyedDocumentDefinitionRequest,
+    table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
+    let observed = original_document_observation(storage, request, table)?;
     let metadata = observed.access.metadata();
     let (view, _) = super::keyed::view::project_observed_view(
         metadata,
@@ -1070,6 +1124,158 @@ mod tests {
             let original = ConnectorError::new(kind, "table load reports another failure");
             assert_eq!(aggregate_state_load_error(original.clone()), original);
         }
+    }
+
+    #[test]
+    fn state_projection_keeps_the_original_t7_observation_after_t6_expires() {
+        use crate::iceberg::TableUpdate;
+        use crate::iceberg::spec::{
+            FormatVersion, Operation, PartitionSpec, Schema, Snapshot, SnapshotReference,
+            SnapshotRetention, SortOrder, Summary, TableMetadata, TableMetadataBuilder,
+        };
+        use novarocks_connector_api::connector::{
+            ConnectorAggregateStateHistory, ConnectorRequestContext,
+            aggregate_state_create_documents,
+        };
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorTableIdentity, LocalConnectorBinding,
+        };
+
+        fn apply(metadata: TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
+            let mut builder = metadata.into_builder(None);
+            for update in updates {
+                builder = update.apply(builder).unwrap();
+            }
+            builder.build().unwrap().metadata
+        }
+
+        fn rewrite(metadata: TableMetadata, id: i64, operation: Operation) -> TableMetadata {
+            let snapshot = Snapshot::builder()
+                .with_snapshot_id(id)
+                .with_parent_snapshot_id(metadata.current_snapshot_id())
+                .with_sequence_number(metadata.next_sequence_number())
+                .with_timestamp_ms(metadata.last_updated_ms() + 1)
+                .with_manifest_list(format!("memory://warehouse/snap-{id}.avro"))
+                .with_schema_id(metadata.current_schema_id())
+                .with_row_range(metadata.next_row_id(), 0)
+                .with_summary(Summary {
+                    operation,
+                    additional_properties: Default::default(),
+                })
+                .build();
+            apply(
+                metadata,
+                vec![
+                    TableUpdate::AddSnapshot { snapshot },
+                    TableUpdate::SetSnapshotRef {
+                        ref_name: "main".into(),
+                        reference: SnapshotReference::new(
+                            id,
+                            SnapshotRetention::Branch {
+                                min_snapshots_to_keep: None,
+                                max_snapshot_age_ms: None,
+                                max_ref_age_ms: None,
+                            },
+                        ),
+                    },
+                ],
+            )
+        }
+
+        let storage = ConnectorTableObjectId::try_new(Bytes::from_static(
+            b"00000000-0000-0000-0000-000000000003",
+        ))
+        .unwrap();
+        let properties = crate::document_storage::keyed::write::create_properties(
+            &aggregate_state_create_documents(&storage).unwrap(),
+        )
+        .unwrap();
+        let original = TableMetadataBuilder::new(
+            Schema::builder().build().unwrap(),
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            "memory://warehouse/state".into(),
+            FormatVersion::V3,
+            properties,
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let six = rewrite(original, 6, Operation::Replace);
+        let seven = rewrite(six, 7, Operation::Replace);
+        let expired = apply(
+            seven.clone(),
+            vec![TableUpdate::RemoveSnapshots {
+                snapshot_ids: vec![6],
+            }],
+        );
+        let binding = LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+            "test",
+            [1; 16],
+            "test",
+        )
+        .unwrap();
+        let mut request = KeyedDocumentObservationRequest {
+            owner: binding.binding_key().clone(),
+            catalog_handle: CatalogHandle::new(
+                binding.binding_key().catalog_name.clone(),
+                CatalogVersion::from_bytes([2; 32]),
+            ),
+            target: ConnectorTableIdentity {
+                catalog_name: binding.binding_key().catalog_name.clone(),
+                namespace: "ns".into(),
+                table: "__novarocks_mv_state_test".into(),
+            },
+            object_id: table_object_id(&seven).unwrap(),
+            context: ConnectorRequestContext::try_new(
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+                novarocks_resource_api::stop::StopSource::default().view(),
+                novarocks_connector_types::testkit::statement_operation_identity(),
+            )
+            .unwrap(),
+        };
+        let before = project_aggregate_original(
+            &seven,
+            Some("memory://before"),
+            &request,
+            &storage,
+            Some(6),
+        )
+        .unwrap();
+        assert_eq!(before.current.current_snapshot, Some(7));
+        assert_eq!(
+            metadata_location(&before.current.metadata_version).unwrap(),
+            "memory://before"
+        );
+        assert_eq!(before.history, ConnectorAggregateStateHistory::Unchanged);
+        assert!(expired.snapshot_by_id(6).is_none());
+        let after = project_aggregate_original(
+            &expired,
+            Some("memory://after"),
+            &request,
+            &storage,
+            Some(5),
+        )
+        .unwrap();
+        assert_eq!(after.history, ConnectorAggregateStateHistory::Incomplete);
+        assert_ne!(
+            after.current.metadata_version,
+            before.current.metadata_version
+        );
+        let damaged = rewrite(expired, 8, Operation::Append);
+        assert!(
+            matches!(project_aggregate_original(&damaged, Some("memory://damaged"), &request, &storage, Some(7)),
+                Err(KeyedDocumentReadError::Invalid(error)) if error.kind() == ConnectorErrorKind::CorruptData
+            )
+        );
+        request.object_id = storage.clone();
+        assert!(
+            matches!(project_aggregate_original(&seven, Some("memory://before"), &request, &storage, Some(6)),
+                Err(KeyedDocumentReadError::Invalid(error)) if error.table_object_binding_failure() == Some(ConnectorTableObjectBindingFailure::Replaced)
+            )
+        );
     }
 
     #[test]

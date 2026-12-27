@@ -79,6 +79,7 @@ pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) result: MvKeyedDocumentProjection,
     pub(crate) result_target: MvTargetBinding,
     pub(crate) result_schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+    // The exact observation also belongs to progress-only work without a T write.
     pub(crate) state_target: Option<MvTargetBinding>,
     pub(crate) binding: novarocks_mv::persistence::aggregate_state::AggregateStateBinding,
     pub(crate) observation: novarocks_connector_api::connector::ConnectorAggregateStateObservation,

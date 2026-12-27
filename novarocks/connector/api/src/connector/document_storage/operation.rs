@@ -746,18 +746,55 @@ impl ConnectorDocumentStorage {
         storage: &ConnectorTableObjectId,
         published: Option<i64>,
     ) -> Result<super::ConnectorAggregateStateObservation, super::KeyedDocumentReadError> {
-        self.validate_keyed_request(&request)?;
-        if &request.object_id == storage
-            || !super::is_aggregate_state_table_name(&request.target.table)
-            || published.is_some_and(|snapshot| snapshot < 0)
-        {
-            return Err(invalid("aggregate state observation has an invalid target").into());
-        }
+        self.validate_aggregate_request(&request, storage, published)?;
         let observed = self
             .observation()?
             .observe_aggregate_state(&request, storage, published)
             .await?;
-        observed.current.validate_for(&request)?;
+        Self::validate_aggregate_observation(&request, storage, observed)
+    }
+
+    pub fn project_aggregate_state(
+        &self,
+        request: super::KeyedDocumentObservationRequest,
+        table: &crate::connector::ConnectorTableMetadata,
+        storage: &ConnectorTableObjectId,
+        published: Option<i64>,
+    ) -> Result<super::ConnectorAggregateStateObservation, super::KeyedDocumentReadError> {
+        self.validate_aggregate_request(&request, storage, published)?;
+        if request.target != table.identity || table.table.owner() != &request.owner.catalog_name {
+            return Err(
+                invalid("aggregate state projection has a different observed table").into(),
+            );
+        }
+        let observed = self
+            .observation()?
+            .project_aggregate_state(&request, table, storage, published)?;
+        Self::validate_aggregate_observation(&request, storage, observed)
+    }
+
+    fn validate_aggregate_request(
+        &self,
+        request: &super::KeyedDocumentObservationRequest,
+        storage: &ConnectorTableObjectId,
+        published: Option<i64>,
+    ) -> Result<(), ConnectorError> {
+        self.validate_keyed_request(request)?;
+        if &request.object_id == storage
+            || !super::is_aggregate_state_table_name(&request.target.table)
+            || published.is_some_and(|snapshot| snapshot < 0)
+        {
+            return Err(invalid("aggregate state observation has an invalid target"));
+        }
+        Ok(())
+    }
+
+    fn validate_aggregate_observation(
+        request: &super::KeyedDocumentObservationRequest,
+        storage: &ConnectorTableObjectId,
+        observed: super::ConnectorAggregateStateObservation,
+    ) -> Result<super::ConnectorAggregateStateObservation, super::KeyedDocumentReadError> {
+        observed.current.validate_for(request)?;
         if super::aggregate_state_storage_owner(&observed.current.slots)?.as_ref() != Some(storage)
         {
             return Err(
@@ -1197,4 +1234,68 @@ fn validate_catalog_handle(
 #[cfg(test)]
 mod tests {
     include!("operation_tests.rs");
+
+    // Both CREATE and the no-I/O projection validate against the same
+    // original request and S ownership slot.
+    #[test]
+    fn aggregate_projection_binds_the_original_object_owner_and_published_snapshot() {
+        let storage = ConnectorTableObjectId::try_new(Bytes::from_static(b"storage")).unwrap();
+        let mut input = request();
+        input.target.table =
+            aggregate_state_table_name(ConnectorMutationOperationId::from_bytes([3; 16])).into();
+        let observer = observation(Default::default(), false, false);
+        let lease = lease_with(Some(observer.clone()), None, Default::default());
+        assert!(
+            lease
+                .validate_aggregate_request(&input, &storage, Some(7))
+                .is_ok()
+        );
+        assert!(
+            lease
+                .validate_aggregate_request(&input, &storage, Some(-1))
+                .is_err()
+        );
+        assert!(
+            lease
+                .validate_aggregate_request(&input, &input.object_id, None)
+                .is_err()
+        );
+        let mut current = observer.observe_keyed_documents(input.clone()).unwrap();
+        for (name, value) in aggregate_state_create_documents(&storage).unwrap().slots {
+            current.slots.insert(
+                name,
+                ConnectorObservedSlot {
+                    value,
+                    writer: None,
+                },
+            );
+        }
+        let observed = ConnectorAggregateStateObservation {
+            current,
+            head: ConnectorAggregateStateHead::Unproven,
+            history: ConnectorAggregateStateHistory::Unchanged,
+        };
+        assert!(
+            ConnectorDocumentStorage::validate_aggregate_observation(
+                &input,
+                &storage,
+                observed.clone()
+            )
+            .is_ok()
+        );
+        assert!(
+            ConnectorDocumentStorage::validate_aggregate_observation(
+                &input,
+                &input.object_id,
+                observed.clone()
+            )
+            .is_err()
+        );
+        input.object_id =
+            ConnectorTableObjectId::try_new(Bytes::from_static(b"replacement")).unwrap();
+        assert!(
+            ConnectorDocumentStorage::validate_aggregate_observation(&input, &storage, observed)
+                .is_err()
+        );
+    }
 }
