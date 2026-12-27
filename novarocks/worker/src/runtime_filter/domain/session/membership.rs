@@ -271,7 +271,9 @@ impl WorkerRuntimeFilterSession {
                             )? {
                                 MembershipHandoff::Deliver => {}
                                 MembershipHandoff::Lose => {
-                                    return Ok(RuntimeFilterSubmitOutcome::CompletedWithoutArtifact);
+                                    return Ok(
+                                        RuntimeFilterSubmitOutcome::CompletedWithoutArtifact,
+                                    );
                                 }
                                 MembershipHandoff::Fail => {
                                     return self.fail(

@@ -173,17 +173,32 @@ struct Held {
     publisher: bool,
     tail: bool,
 }
-fn held(context: &mut ScenarioContext, before: &[String], case: Case) -> Result<Vec<Held>> {
+fn held(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    case: Case,
+) -> Result<Vec<Held>> {
     let mut found = Vec::new();
-    for (index, old) in before.iter().enumerate() {
+    for index in 0..REQUIRED_BACKENDS {
+        // ManagedProcess concatenates independently growing stdout and
+        // stderr snapshots. Identify the query from its original grant.
+        let evidence =
+            context
+                .handle()
+                .native_fault_evidence(index, case.action(), &selected.token)?;
+        if !evidence.hit {
+            continue;
+        }
+        let binding = evidence.binding.context("missing handoff binding")?;
+        let id = format!(
+            "{}:{}:{}",
+            binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+        );
         let log = context.handle().be_log_contents(index)?;
-        let appended = log
-            .strip_prefix(old)
-            .context("worker log rotated during handoff")?;
-        for line in appended
-            .lines()
-            .filter(|l| l.contains(markers::RF_MEMBERSHIP_HELD))
-        {
+        for line in log.lines().filter(|l| {
+            l.contains(markers::RF_MEMBERSHIP_HELD)
+                && marker_value(l, "execution_id=").ok() == Some(id.as_str())
+        }) {
             ensure!(
                 marker_value(line, "action=")? == case.action(),
                 "unexpected handoff {line}"
@@ -275,9 +290,6 @@ fn run(context: &mut ScenarioContext, selected: &SelectedStatement, case: Case) 
     );
     context.action(format!("{case:?} plan {plan}"));
     let baseline = resource_snapshot(context)?;
-    let before = (0..REQUIRED_BACKENDS)
-        .map(|i| context.handle().be_log_contents(i))
-        .collect::<Result<Vec<_>>>()?;
     let (pending, observation) = arm_selected(context, &client, selected, sql)?;
     let window = NativeFaultWindow::new(
         case.action(),
@@ -298,7 +310,7 @@ fn run(context: &mut ScenarioContext, selected: &SelectedStatement, case: Case) 
         let phase = (|| {
             ready.recv_timeout(context.remaining("receive membership query id")?)?;
             let producers = loop {
-                let states = held(context, &before, case)?;
+                let states = held(context, selected, case)?;
                 if states.len() >= if case.broadcast() { 3 } else { 2 } {
                     break states;
                 }
