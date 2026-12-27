@@ -19,9 +19,8 @@
 //! growth. Compare output to a stable full permutation of the fixture rows.
 use super::*;
 use crate::exec::chunk::typed_fixture;
-use crate::runtime::{
-    runtime_state::RuntimeErrorState, task::exchange::test_receiver_creation_factory,
-};
+use crate::exec::operators::aggregate_fixture::runtime_construction_factory;
+use crate::runtime::{layout_probe::LayoutProbe, runtime_state::RuntimeErrorState};
 use arrow::{
     array::{Array, Int32Array, StringViewArray, StringViewBuilder, StructArray},
     buffer::{Buffer, NullBuffer},
@@ -56,8 +55,12 @@ impl Observations {
 }
 
 fn control() -> RuntimeKernelControl {
-    let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-    control.bind_construction_factory(test_receiver_creation_factory());
+    let error = Arc::new(RuntimeErrorState::default());
+    let mut control = RuntimeKernelControl::new(error.clone());
+    control.bind_construction_factory(runtime_construction_factory(
+        LayoutProbe::new("incremental sort retention"),
+        error,
+    ));
     control
 }
 
@@ -225,6 +228,40 @@ fn stable_boundaries_match_every_prefix_with_and_without_order_keys() {
             }
         }
     }
+}
+
+#[test]
+fn sorting_resumes_in_the_same_heap_and_each_address_owns_the_payload() {
+    let source = ids(vec![4, 1, 2, 1, 3]);
+    let old = Arc::downgrade(&source);
+    let mut candidates = Candidates::new(PartitionRank::RowNumber, usize::MAX);
+    for (row, id) in [4, 1, 2, 1, 3].into_iter().enumerate() {
+        offer(&mut candidates, &source, row, &mut id_key(id), 1);
+    }
+    finish(&mut candidates, &source, &control(), 1);
+    drop(source);
+    let heap = match candidates.partitions.first_key_value().unwrap().1 {
+        Partition::Heap(entries) => entries.as_ptr(),
+        _ => panic!("expected an open heap"),
+    };
+    assert!(candidates.next(&mut StepWork::default(), 1).is_none());
+    let Partition::Sorting { entries, unsorted } =
+        candidates.partitions.first_key_value().unwrap().1
+    else {
+        panic!("expected an unfinished sort")
+    };
+    assert_eq!(entries.as_ptr(), heap);
+    assert!(*unsorted < entries.len() && *unsorted > 1);
+    let mut output = std::iter::from_fn(|| read(&mut candidates)).collect::<Vec<_>>();
+    assert_eq!(
+        output.iter().map(|a| a.row).collect::<Vec<_>>(),
+        [1, 3, 2, 4, 0]
+    );
+    assert!(candidates.batches.is_empty());
+    output.truncate(1);
+    assert!(old.upgrade().is_some());
+    drop(output);
+    assert!(old.upgrade().is_none());
 }
 
 #[test]
