@@ -231,11 +231,13 @@ REFRESH MATERIALIZED VIEW by_order;
 
 -- query 36
 -- @skip_result_check=true
-CREATE TABLE grades (id INT, grade INT) WITH (format_version = 3);
--- Keep the original files large enough for append to win the cost comparison.
--- The positive ids exercise both the initial default and the write default.
-INSERT INTO grades SELECT CAST(-n AS INTEGER), 0 FROM TABLE(sequence(1, 4096)) t(n);
-INSERT INTO grades VALUES (1, 0), (2, 0);
+CREATE TABLE grades (id INT, grade INT, ballast VARBINARY) WITH (format_version = 3);
+-- The optimizer charges 16 MiB for starting an exchange. Give the original
+-- files 20 MiB of incompressible payload so a one-row append can win.
+-- Only positive ids exercise the initial default and the write default.
+INSERT INTO grades SELECT CAST(-n AS INTEGER), 0, sha512(to_utf8(CAST(n AS VARCHAR)))
+FROM TABLE(sequence(1, 327680)) t(n);
+INSERT INTO grades (id, grade) VALUES (1, 0), (2, 0);
 CREATE MATERIALIZED VIEW passed AS SELECT id FROM grades WHERE grade = 42 AND id > 0;
 REFRESH MATERIALIZED VIEW passed;
 ALTER TABLE grades DROP COLUMN grade;
@@ -273,17 +275,24 @@ SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42 AND id > 0;
 
 -- query 42
 -- @skip_result_check=true
+-- @result_contains=MV optimizer cost AppendOnly:
+-- @result_contains=MV optimizer cost FullReplace:
+-- @result_contains=MV refresh: AppendOnly
+EXPLAIN REFRESH MATERIALIZED VIEW passed;
+
+-- query 43
+-- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.passed,publications=3,view=true,full-refreshes=2,binding-changes=1
 REFRESH MATERIALIZED VIEW passed;
 
--- query 43
+-- query 44
 -- @skip_result_check=true
 -- @result_rows_where=n=3
 -- @result_rows_expect=total=6
 -- @result_rows_count=1
 SELECT count(*) AS n, sum(id) AS total FROM passed;
 
--- query 44
+-- query 45
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS retained;

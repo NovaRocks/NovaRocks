@@ -100,7 +100,8 @@ CREATE TABLE recover (id INT, amount BIGINT) WITH (format_version = 3);
 -- The selective MV must beat a base scan on cost once the column name is restored.
 INSERT INTO recover SELECT CAST(-n AS INTEGER), -n FROM TABLE(sequence(1, 12000)) t(n);
 INSERT INTO recover VALUES (1, 10);
-CREATE MATERIALIZED VIEW recovered GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id FROM recover WHERE amount > 0;
+-- Keep the filter's required columns available in the SPJ rewrite candidate.
+CREATE MATERIALIZED VIEW recovered GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id, amount FROM recover WHERE amount > 0;
 REFRESH MATERIALIZED VIEW recovered;
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
