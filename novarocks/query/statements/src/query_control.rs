@@ -1413,7 +1413,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Internal,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .now_or_never()
             .expect("Root retention must not wait for a compute position")
@@ -1477,7 +1477,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Client,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();
@@ -3300,7 +3300,7 @@ mod tests {
                 None,
                 None,
                 novarocks_query_results::ResultWindowClass::Local,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap()
@@ -3501,7 +3501,7 @@ mod tests {
                     &workload.clone(),
                     Arc::<str>::from("WITH SESSION query_max_run_time = '500ms' SELECT 1"),
                     ResultWindowClass::Client,
-                    novarocks_query_admission::ResourceGroup::Global,
+                    novarocks_query_admission::ResourceGroup::Default,
                 )
                 .unwrap(),
         );
@@ -4008,7 +4008,7 @@ mod tests {
                         None,
                         None,
                         ResultWindowClass::Local,
-                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                        novarocks_query_admission::StatementScheduling::for_default_group(),
                     )
                     .await
                     .expect("same session can start its next real statement"),

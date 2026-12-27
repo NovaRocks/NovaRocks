@@ -34,7 +34,7 @@ use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
-    BindingRequirement, ExchangeInputOrder, LocalProgram, ProgramOutputRole,
+    BindingRequirement, ExchangeInputOrder, LocalProgram, ProgramOutputRole, StreamBatching,
 };
 use novarocks_physical_plan::{
     ChangeStreamWriterCut, ChangeStreamWriterCutField, ConnectorWriteRouteId, CutImport, CutValue,
@@ -171,6 +171,7 @@ fn assert_order(
     consumer: &LocalProgram,
     role: ProgramOutputRole,
     expected: ExchangeInputOrder,
+    batching: StreamBatching,
 ) {
     let branches = producer.graph().stream_branches().collect::<Vec<_>>();
     let [branch] = branches.as_slice() else {
@@ -184,6 +185,7 @@ fn assert_order(
     assert_eq!(input.role, role);
     assert_eq!(input.order, expected);
     assert_eq!(branch.contract().order, input.order);
+    assert_eq!(branch.batching(), batching);
 }
 
 #[test]
@@ -255,6 +257,7 @@ fn relational_stream_has_symmetric_unordered_contracts() {
         &consumer,
         ProgramOutputRole::Relational,
         ExchangeInputOrder::Unordered,
+        StreamBatching::PromptGather,
     );
 }
 
@@ -734,6 +737,10 @@ fn position_shards_stream_has_symmetric_ordered_contracts() {
         delivery: DeliveryRequirement::MustDrain,
     };
     let consumer = compiled_shard_writer(consumer, &cut, inputs.into_boxed_slice(), target);
+    let results = consumer.graph().stream_branches().next().unwrap();
+    assert_eq!(results.contract().role, ProgramOutputRole::WriterResults);
+    assert_eq!(results.contract().order, ExchangeInputOrder::Unordered);
+    assert_eq!(results.batching(), StreamBatching::Coalesce);
     let producer = package(
         finish(producer, root, FragmentSink::Stream { edge: STREAM }),
         FragmentCuts {
@@ -751,5 +758,6 @@ fn position_shards_stream_has_symmetric_ordered_contracts() {
         &consumer,
         ProgramOutputRole::PositionShards { group, target },
         ExchangeInputOrder::OrderedPerStream,
+        StreamBatching::Coalesce,
     );
 }

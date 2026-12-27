@@ -50,6 +50,12 @@ impl ConnectorProcessLocalPayload {
         })
     }
 
+    /// Clones of a single observation share their erased allocation. An
+    /// independently acquired observation never matches by payload contents.
+    pub fn same_observation(&self, other: &Self) -> bool {
+        self.owner == other.owner && Arc::ptr_eq(&self.value, &other.value)
+    }
+
     /// Validate the complete connector generation before opening the content.
     /// Connectors use their retained binding key here: `value` checks the
     /// instance and private type, but cannot establish the incarnation fence.

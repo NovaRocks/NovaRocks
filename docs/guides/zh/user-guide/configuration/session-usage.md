@@ -123,7 +123,7 @@ DROP TABLE sales;
 
 `SET SESSION query_priority = 3` · `WITH SESSION query_priority = 7 SELECT 1` · `RESET SESSION query_priority`
 
-提交时还可用 `X-Trino-Resource-Estimate` 提供独立的 `EXECUTION_TIME`、`CPU_TIME` 和 `PEAK_MEMORY`，例如 `CPU_TIME=1s,PEAK_MEMORY=1GB`。时间换算为毫秒，内存换算为字节。完全同名时取最后一个已解码值。大小写不同的同一资源须换算后相等，例如 `CPU_TIME=1s,cpu_time=1000ms`。编码错误、名称未知、值无效、值冲突或换算结果超出有符号 64 位整数范围都会在登记查询前返回 HTTP 400。默认组不按估计值排序，资源组文件仍不能启用。
+提交时还可用 `X-Trino-Resource-Estimate` 提供独立的 `EXECUTION_TIME`、`CPU_TIME` 和 `PEAK_MEMORY`，例如 `CPU_TIME=1s,PEAK_MEMORY=1GB`。时间换算为毫秒，内存换算为字节。完全同名时取最后一个已解码值。大小写不同的同一资源须换算后相等，例如 `CPU_TIME=1s,cpu_time=1000ms`。编码错误、名称未知、值无效、值冲突或换算结果超出有符号 64 位整数范围都会在登记查询前返回 HTTP 400。默认组不按估计值排序。[文件资源组](../administration/resources.md#启用文件资源组)可按估计值选组，排队后的顺序取决于各级调度策略。
 
 ### `novarocks_explain_detail`
 

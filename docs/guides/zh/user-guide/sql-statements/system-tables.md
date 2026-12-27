@@ -72,7 +72,8 @@ Iceberg 的 `information_schema.columns` 和 `system.jdbc.columns` 逐表列举�
 
 ### system.runtime.queries
 
-按原查询 ID 取当前状态、阶段用时和错误，结束记录会过期。语句文本可能含敏感常量。
+按原查询 ID 取当前状态、阶段用时和错误，结束记录会过期。`resource_group_id` 在准入器接收申请前为 NULL，
+接收后按实际分段显示[所选组路径](../administration/resources.md#按查询-id-排查拒绝)，组名和语句文本都可能含敏感常量。
 
 `query_id varchar`、`state varchar`、`user varchar`、`source varchar`、`query varchar`、`resource_group_id array(varchar)`、`queued_time_ms bigint`、`analysis_time_ms bigint`、`planning_time_ms bigint`、`created timestamp(3) with time zone`、`started timestamp(3) with time zone`、`last_heartbeat timestamp(3) with time zone`、`end timestamp(3) with time zone`、`error_type varchar`、`error_code varchar`。
 

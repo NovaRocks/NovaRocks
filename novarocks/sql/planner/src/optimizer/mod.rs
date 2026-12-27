@@ -45,6 +45,7 @@ pub(crate) mod scalar;
 pub(crate) mod scalar_expr;
 pub(crate) mod search;
 pub(crate) mod statistics;
+pub(crate) mod statistics_demand;
 pub(crate) mod stats;
 pub(crate) mod stats_input;
 #[cfg(test)]
@@ -908,13 +909,16 @@ fn should_skip_single_dedup_implementation(
             .any(|expr| is_split_global_aggregate(&expr.op))
 }
 
+fn pure_group_dedup(keys: usize, calls: usize) -> bool {
+    keys != 0 && calls == 0
+}
+
 fn is_single_pure_group_dedup(op: &Operator) -> bool {
     matches!(
         op,
         Operator::LogicalAggregate(agg)
             if agg.stage == operator::AggStage::Single
-                && !agg.group_by.is_empty()
-                && agg.aggregates.is_empty()
+                && pure_group_dedup(agg.group_by.len(), agg.aggregates.len())
     )
 }
 

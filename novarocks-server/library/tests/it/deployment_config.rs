@@ -1062,10 +1062,8 @@ fn resource_group_file_paths_follow_the_role_directories() {
         "./etc/groups.json",
         absolute.to_str().unwrap(),
     ] {
-        let origin = select(path);
-        let refusal = fixture.refuses("fe", UNSUPPORTED_GROUPS, None);
-        assert_eq!(refusal.source.path, origin.canonicalize().unwrap());
-        assert_eq!(refusal.content, None);
+        select(path);
+        fixture.prepare("fe").unwrap();
     }
     // Other relative paths belong to the data directory, which has no file.
     select("groups.json");
@@ -1080,7 +1078,7 @@ fn resource_group_file_paths_follow_the_role_directories() {
             data.path().display()
         ),
     );
-    fixture.refuses("fe", UNSUPPORTED_GROUPS, None);
+    fixture.prepare("fe").unwrap();
 }
 
 #[test]
@@ -1121,10 +1119,8 @@ fn resource_group_content_errors_name_the_property_and_the_field() {
     }
 }
 
-/// The complete example of the Trino documentation is correct, but its groups
-/// cannot run yet.
 #[test]
-fn documented_resource_groups_are_checked_and_still_refused() {
+fn documented_resource_groups_require_physical_scan_quotas() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
     );
@@ -1134,7 +1130,17 @@ fn documented_resource_groups_are_checked_and_still_refused() {
         GROUPS,
         format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
     );
-    fixture.refuses("fe", UNSUPPORTED_GROUPS, None);
+    let refusal = fixture.refuses(
+        "fe",
+        DiagnosticKind::Unsupported(Impact::ResourceProtection),
+        Some(GROUP_FILE_KEY),
+    );
+    let content = refusal.content.unwrap();
+    assert_eq!(
+        content.path.as_deref(),
+        Some("rootGroups[0].hardPhysicalDataScanLimit")
+    );
+    assert!(content.reason.contains("RG-06"));
 }
 
 #[test]

@@ -194,7 +194,7 @@ impl Scenario for Documents {
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let start = match self.kind {
             Kind::Expiry => ManagedMvRestFixture::start_with_spark_unbound,
-            Kind::Consistent => ManagedMvRestFixture::start_aggregate,
+            Kind::Consistent => ManagedMvRestFixture::start_with_selected_storage,
             Kind::Keyed => ManagedMvRestFixture::start_unbound,
         };
         let (fixture, mut launch) = start(root, deadline)?.launch_recorded(root, self.catalog())?;

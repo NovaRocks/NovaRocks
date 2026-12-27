@@ -21,6 +21,13 @@ use std::fs;
 
 use super::*;
 
+fn prepare_plugins_and_catalogs(
+    directory: &mut RoleDirectory,
+) -> Result<PreparedCatalogDeployment> {
+    crate::deployment_config::prepare_role_plugins(directory)?;
+    prepare_role_catalogs(directory)
+}
+
 fn write(root: &Path, relative: &str, properties: &str) {
     let path = root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -51,13 +58,13 @@ fn prepares_both_roles_from_one_set_of_catalog_definitions() {
         Some("https://rest.example".into())
     })
     .unwrap();
-    let fe = prepare_role_catalogs(&mut coordinator).unwrap();
+    let fe = prepare_plugins_and_catalogs(&mut coordinator).unwrap();
     assert_eq!(calls.get(), 1);
     let mut worker = role_directory(dir, ClusterRole::Worker, "", true, |_| {
         panic!("data-only BE opened a REST or paused Paimon input")
     })
     .unwrap();
-    let be = prepare_role_catalogs(&mut worker).unwrap();
+    let be = prepare_plugins_and_catalogs(&mut worker).unwrap();
     assert_eq!(fe.mode(), CatalogManagementMode::Static);
     let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
     let public = snapshot.catalog_properties().unwrap();
@@ -101,7 +108,7 @@ fn rejects_iceberg_in_the_novarocks_catalog_directory() {
         panic!("literal configuration must not look up environment")
     })
     .unwrap();
-    let error = prepare_role_catalogs(&mut directory).err().unwrap();
+    let error = prepare_plugins_and_catalogs(&mut directory).err().unwrap();
     let error = format!("{error:#}");
     assert!(error.contains("a.properties"));
     assert!(error.contains("require a Trino-format definition"));
@@ -122,7 +129,7 @@ fn rejects_absent_and_hadoop_catalog_types_in_trino_definitions() {
             panic!("invalid configuration must not look up environment")
         })
         .unwrap();
-        let error = prepare_role_catalogs(&mut directory).err().unwrap();
+        let error = prepare_plugins_and_catalogs(&mut directory).err().unwrap();
         let error = format!("{error:#}");
         assert!(error.contains("iceberg.catalog.type"));
         assert!(error.contains("REST or HIVE_METASTORE"));
@@ -140,7 +147,7 @@ fn public_paimon_files_are_rejected() {
         "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=file:///warehouse\n",
     );
     let mut directory = role_directory(dir, ClusterRole::Coordinator, "", true, missing).unwrap();
-    let failure = prepare_role_catalogs(&mut directory).err().unwrap();
+    let failure = prepare_plugins_and_catalogs(&mut directory).err().unwrap();
     assert!(format!("{failure:#}").contains("Paimon requires a NovaRocks catalog file"));
 }
 
@@ -179,7 +186,7 @@ fn role_directory_distinguishes_default_absence_explicit_paths_and_alias_conflic
     let root = root.path();
     let mut default = role_directory(root, ClusterRole::Coordinator, "", true, missing).unwrap();
     assert!(matches!(
-        prepare_role_catalogs(&mut default).unwrap(),
+        prepare_plugins_and_catalogs(&mut default).unwrap(),
         PreparedCatalogDeployment::Static(entries) if entries.is_empty()
     ));
 
@@ -187,7 +194,7 @@ fn role_directory_distinguishes_default_absence_explicit_paths_and_alias_conflic
         let config = format!("{key}=etc/catalog\n");
         let mut explicit =
             role_directory(root, ClusterRole::Coordinator, &config, true, missing).unwrap();
-        let error = prepare_role_catalogs(&mut explicit).err().unwrap();
+        let error = prepare_plugins_and_catalogs(&mut explicit).err().unwrap();
         let visible = format!("{error:#}");
         assert!(visible.contains(key), "{visible}");
         assert!(visible.contains("NotFound"), "{visible}");
@@ -269,7 +276,7 @@ fn role_directory_resolves_catalog_roots_and_matches_literal_skip_names() {
     )
     .unwrap();
     let PreparedCatalogDeployment::Static(prepared) =
-        prepare_role_catalogs(&mut directory).unwrap()
+        prepare_plugins_and_catalogs(&mut directory).unwrap()
     else {
         panic!("expected static catalogs");
     };
@@ -318,8 +325,11 @@ fn role_directory_resolves_catalog_roots_and_matches_literal_skip_names() {
     )
     .unwrap();
     assert!(
-        format!("{:#}", prepare_role_catalogs(&mut reserved).err().unwrap())
-            .contains("reserved catalog name")
+        format!(
+            "{:#}",
+            prepare_plugins_and_catalogs(&mut reserved).err().unwrap()
+        )
+        .contains("reserved catalog name")
     );
 }
 
@@ -335,7 +345,7 @@ fn role_directory_rejects_invalid_skip_and_redacts_the_entire_private_directory_
         );
         let mut directory =
             role_directory(root, ClusterRole::Coordinator, "", true, missing).unwrap();
-        let error = prepare_role_catalogs(&mut directory).err().unwrap();
+        let error = prepare_plugins_and_catalogs(&mut directory).err().unwrap();
         assert!(error.to_string().contains("JSON string array"), "{error:#}");
     }
 
@@ -355,7 +365,7 @@ fn role_directory_rejects_invalid_skip_and_redacts_the_entire_private_directory_
         },
     )
     .unwrap();
-    let error = prepare_role_catalogs(&mut directory).err().unwrap();
+    let error = prepare_plugins_and_catalogs(&mut directory).err().unwrap();
     let visible = format!("{error:#} {error:?}");
     for fragment in ["catalog.config-dir", "config.properties", "NotADirectory"] {
         assert!(visible.contains(fragment), "{visible}");
@@ -389,7 +399,7 @@ fn role_directory_freezes_declarations_before_using_one_role_reference_cache() {
         panic!("lookup before all definitions are frozen")
     })
     .unwrap();
-    let error = prepare_role_catalogs(&mut invalid).err().unwrap();
+    let error = prepare_plugins_and_catalogs(&mut invalid).err().unwrap();
     assert!(format!("{error:#}").contains("not a supported catalog connector"));
 
     let vended = format!(
@@ -410,7 +420,7 @@ fn role_directory_freezes_declarations_before_using_one_role_reference_cache() {
             Some(value.into())
         })
         .unwrap();
-        let prepared = prepare_role_catalogs(&mut directory).unwrap();
+        let prepared = prepare_plugins_and_catalogs(&mut directory).unwrap();
         assert_eq!(count.get(), 1);
         assert!(!format!("{:?}", directory.report_mut()).contains(value));
         roots.push(prepared.manifest().unwrap().root());
@@ -418,7 +428,9 @@ fn role_directory_freezes_declarations_before_using_one_role_reference_cache() {
     assert_eq!(roots[0], roots[1]);
 
     let mut vended_missing = role_directory(root, ClusterRole::Worker, "", true, missing).unwrap();
-    let error = prepare_role_catalogs(&mut vended_missing).err().unwrap();
+    let error = prepare_plugins_and_catalogs(&mut vended_missing)
+        .err()
+        .unwrap();
     let visible = format!("{error:#}");
     assert!(
         visible.contains("b.properties") && visible.contains("MissingEnvironment"),
@@ -430,7 +442,7 @@ fn role_directory_freezes_declarations_before_using_one_role_reference_cache() {
         panic!("non-vended BE read a REST credential")
     })
     .unwrap();
-    assert!(prepare_role_catalogs(&mut non_vended_missing).is_ok());
+    assert!(prepare_plugins_and_catalogs(&mut non_vended_missing).is_ok());
 }
 
 #[test]
@@ -454,7 +466,7 @@ fn role_directory_opens_memory_store_only_for_dynamic_coordinator_and_resolves_w
         })
         .unwrap();
         assert_eq!(
-            prepare_role_catalogs(&mut role).unwrap().mode(),
+            prepare_plugins_and_catalogs(&mut role).unwrap().mode(),
             CatalogManagementMode::DevMemory
         );
     }
@@ -465,7 +477,7 @@ fn role_directory_opens_memory_store_only_for_dynamic_coordinator_and_resolves_w
         "x=1\nx=${ENV:STORE_CANARY}\n",
     );
     let mut role = role_directory(root, ClusterRole::Coordinator, memory, true, missing).unwrap();
-    let error = prepare_role_catalogs(&mut role).err().unwrap();
+    let error = prepare_plugins_and_catalogs(&mut role).err().unwrap();
     let visible = format!("{error:#}");
     assert!(
         visible.contains("MissingEnvironment") && visible.contains("line 2"),
@@ -476,7 +488,7 @@ fn role_directory_opens_memory_store_only_for_dynamic_coordinator_and_resolves_w
     fs::remove_file(root.join("role/catalog-store.properties")).unwrap();
     fs::create_dir(root.join("role/catalog-store.properties")).unwrap();
     let mut role = role_directory(root, ClusterRole::Coordinator, memory, true, missing).unwrap();
-    let error = prepare_role_catalogs(&mut role).err().unwrap();
+    let error = prepare_plugins_and_catalogs(&mut role).err().unwrap();
     assert!(error.to_string().contains("IsADirectory"), "{error:#}");
     for (role, config, expected) in [
         (ClusterRole::Coordinator, "", CatalogManagementMode::Static),
@@ -488,7 +500,10 @@ fn role_directory_opens_memory_store_only_for_dynamic_coordinator_and_resolves_w
         ),
     ] {
         let mut role = role_directory(root, role, config, true, missing).unwrap();
-        assert_eq!(prepare_role_catalogs(&mut role).unwrap().mode(), expected);
+        assert_eq!(
+            prepare_plugins_and_catalogs(&mut role).unwrap().mode(),
+            expected
+        );
     }
 
     let file = "catalog.management=dynamic\ncatalog.store=file\n";
@@ -524,7 +539,7 @@ fn role_directory_observes_default_and_explicit_plugin_selection_without_passwor
     let root = root.path();
     fs::create_dir_all(root.join("role/password-authenticator.properties")).unwrap();
     let mut unselected = role_directory(root, ClusterRole::Coordinator, "", true, missing).unwrap();
-    assert!(prepare_role_catalogs(&mut unselected).is_ok());
+    assert!(prepare_plugins_and_catalogs(&mut unselected).is_ok());
 
     write(
         root,
@@ -672,8 +687,8 @@ fn file_catalog_is_frozen_before_role_local_authorization_lookup() {
         panic!("worker must not fetch rule inputs")
     })
     .unwrap();
-    let fe = prepare_role_catalogs(&mut coordinator).unwrap();
-    let be = prepare_role_catalogs(&mut worker).unwrap();
+    let fe = prepare_plugins_and_catalogs(&mut coordinator).unwrap();
+    let be = prepare_plugins_and_catalogs(&mut worker).unwrap();
     assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
     let (PreparedCatalogDeployment::Static(fe), PreparedCatalogDeployment::Static(be)) = (fe, be)
     else {
@@ -715,7 +730,7 @@ fn unsupported_or_misbound_iceberg_security_settings_fail_preflight() {
         );
         let mut input =
             role_directory(root.path(), ClusterRole::Coordinator, "", true, missing).unwrap();
-        let error = prepare_role_catalogs(&mut input).err().unwrap();
+        let error = prepare_plugins_and_catalogs(&mut input).err().unwrap();
         assert!(!format!("{error:#}").contains("secret"));
     }
 }

@@ -30,7 +30,7 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{
     BindingRequirement, DataStreamPartitionType, LimitScope, LocalProgram,
-    ProgramChannelLayoutRole, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
+    ProgramChannelLayoutRole, ProgramNodeId, ProgramNodeKind, StaticSinkProgram, StreamBatching,
 };
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
@@ -65,6 +65,8 @@ impl PureCompileControl for FixtureControl {
 enum Shape {
     /// Stream edge, Singleton to Singleton, consumer publishes the result.
     Gather,
+    Broadcast,
+    SingletonMulticast,
     /// A checked Partial LIMIT sends a prefix of its sorted input to Final.
     Limit,
     /// Reversed Boolean/Int64 source with only the Boolean import widened.
@@ -225,7 +227,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
     } else {
         VALUES
     };
-    let multicast = shape == Shape::Multicast;
+    let multicast = matches!(shape, Shape::Multicast | Shape::SingletonMulticast);
     let sink = if multicast {
         FragmentSink::Multicast {
             edges: Box::from([EDGE]),
@@ -282,9 +284,10 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
         Box::from([b, a])
     };
     let (source, destination) = match shape {
-        Shape::Gather | Shape::WidenedGather | Shape::Limit => {
+        Shape::Gather | Shape::WidenedGather | Shape::Limit | Shape::SingletonMulticast => {
             (Distribution::Singleton, Distribution::Singleton)
         }
+        Shape::Broadcast => (Distribution::Broadcast, Distribution::Broadcast),
         Shape::Hash => (hash([b, a]), hash([ib, ia])),
         Shape::HashV2 => {
             let mut source = hash([b, a]);
@@ -330,6 +333,11 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             (Distribution::Unconstrained, Distribution::Unconstrained)
         }
     };
+    let destination_multiplicity = if shape == Shape::Broadcast {
+        RowMultiplicity::Replicated
+    } else {
+        RowMultiplicity::SingleCopy
+    };
     consumer
         .add_exchange_source(
             RECEIVER,
@@ -337,7 +345,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             mapping.clone(),
             received.clone(),
             destination.clone(),
-            RowMultiplicity::SingleCopy,
+            destination_multiplicity,
         )
         .unwrap();
     let consumer_root = if shape == Shape::Limit {
@@ -404,7 +412,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             source,
             source_multiplicity: RowMultiplicity::SingleCopy,
             destination,
-            destination_multiplicity: RowMultiplicity::SingleCopy,
+            destination_multiplicity,
             routing_only: Box::default(),
         },
     })
@@ -592,6 +600,7 @@ fn gather_producer_streams_and_consumer_receives_one_addressed_edge() {
         panic!("stream sink");
     };
     assert_eq!(branch.dest_node_id(), RECEIVER.get() as i32);
+    assert_eq!(branch.batching(), StreamBatching::PromptGather);
     assert_eq!(
         branch.partition_type(),
         DataStreamPartitionType::Unpartitioned
@@ -671,6 +680,25 @@ fn gather_producer_streams_and_consumer_receives_one_addressed_edge() {
         consumer.graph().sink(),
         Some(StaticSinkProgram::Result)
     ));
+}
+
+#[test]
+fn broadcast_and_singleton_multicast_keep_coalescing_on_one_unpartitioned_branch() {
+    for shape in [Shape::Broadcast, Shape::SingletonMulticast] {
+        let producer = compile(packages(shape).remove(&PRODUCER).unwrap(), None).unwrap();
+        let mut branches = producer.graph().stream_branches();
+        let branch = branches.next().unwrap();
+        assert!(branches.next().is_none());
+        assert_eq!(
+            branch.partition_type(),
+            DataStreamPartitionType::Unpartitioned
+        );
+        assert_eq!(
+            branch.multicast().is_some(),
+            shape == Shape::SingletonMulticast
+        );
+        assert_eq!(branch.batching(), StreamBatching::Coalesce);
+    }
 }
 
 #[test]
@@ -806,6 +834,7 @@ fn repeated_hash_imports_keep_each_channel_and_the_ordered_key_representative() 
     let Some(StaticSinkProgram::DataStream { branch, .. }) = producer.graph().sink() else {
         panic!("stream sink");
     };
+    assert_eq!(branch.batching(), StreamBatching::Coalesce);
     assert_eq!(source_slots.len(), 3);
     assert_ne!(source_slots[0], source_slots[2]);
     assert_eq!(branch.output_columns(), source_slots);
@@ -854,6 +883,7 @@ fn hierarchical_conditional_and_round_robin_keep_their_exact_sender_and_receiver
         let Some(StaticSinkProgram::DataStream { branch }) = producer.graph().sink() else {
             panic!("stream")
         };
+        assert_eq!(branch.batching(), StreamBatching::Coalesce);
         let consumer = compile(packages.remove(&CONSUMER).unwrap(), Some(1))
             .expect("the exact receiver contract compiles");
         let facts = &consumer.exchange_inputs()[&ProgramNodeId::new(0)];

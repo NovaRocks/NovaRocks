@@ -354,7 +354,7 @@ fn feature_listing_keeps_explicit_and_paused_members_with_match_reasons() {
 }
 
 #[test]
-fn registry_limit_selection_excludes_neighbors() {
+fn registry_limit_and_gather_selection_excludes_neighbors() {
     let scenarios = crate::scenarios::all();
     let selected =
         expand_members(&scenarios, &["limit".into(), "exchange.gather".into()], &[]).unwrap();
@@ -366,6 +366,7 @@ fn registry_limit_selection_excludes_neighbors() {
     assert_eq!(
         names,
         [
+            "connector/iceberg-cold-projection",
             "limit/distributed-stages",
             "limit/zero-before-sender-create"
         ]

@@ -21,7 +21,7 @@ under the License.
 
 [管理与排障](README.md) · [查询限额](resources.md#默认资源组与语句排队) · [协议页](../clients/pages.md)
 
-只在**没有其他用户的回环测试集群**操作。沿用[三台 BE](../deployment/README.md#扩至三个-be)，不需要数据湖。记下 FE 原配置。在 FE 的 `config.properties` 设置下列两项并重启 FE，等原来的三个节点重新合格。这里只为观察等待和拒绝而缩小并发数。
+只在**没有其他用户的回环测试集群**操作。沿用[三台 BE](../deployment/README.md#扩至三个-be)，不需要数据湖。确认 FE 使用默认组，未启用[文件资源组](resources.md#启用文件资源组)。记下 FE 原配置。在 FE 的 `config.properties` 设置下列两项并重启 FE，等原来的三个节点重新合格。这里只为观察等待和拒绝而缩小并发数。
 
 ```properties
 query.max-concurrent-queries=1

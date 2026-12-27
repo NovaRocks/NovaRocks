@@ -56,27 +56,27 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=5, offset=0) [r.payload DESC NULLS LAST]
+0:PROJECT [id, score, r.payload]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:GATHER
+  1:TOP-N (limit=5, offset=0) [r.payload DESC NULLS LAST]
+      Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    2:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3])
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=5, offset=0) [r.payload DESC NULLS LAST]
+3:LOCAL TOP-N (limit=5, offset=0) [r.payload DESC NULLS LAST]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  3:PROJECT [id, score, r.payload]
+  4:HASH JOIN (PARTITIONED, RIGHT OUTER, eq: [l.id = r.id])
       Estimates: {rows: 1004 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    4:HASH JOIN (PARTITIONED, RIGHT OUTER, eq: [l.id = r.id])
-        Estimates: {rows: 1004 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      5:HASH EXCHANGE
-          Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      6:HASH EXCHANGE
-          Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:HASH EXCHANGE
+        Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    6:HASH EXCHANGE
+        Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -214,33 +214,33 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
+0:PROJECT [l.id, l.score, r.payload]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:GATHER
+  1:TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
+      Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    2:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
+3:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS LAST]
     Estimates: {rows: 5 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  3:PROJECT [l.id, l.score, r.payload]
+  4:HASH JOIN (BROADCAST, INNER, eq: [l.id = r.id])
       Estimates: {rows: 1004 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    4:HASH JOIN (BROADCAST, INNER, eq: [l.id = r.id])
-        Estimates: {rows: 1004 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      5:SCAN ${case_db}.topn_outer_left (alias=l)
-          Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-           TABLE: ${case_db}.topn_outer_left
-           connector-filter scan=cr0 disposition=pruning-only
-             connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-           columns: id, score
-           min-max stats
-           predicates: l.id IS NOT NULL
-      6:BROADCAST EXCHANGE
-          Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:SCAN ${case_db}.topn_outer_left (alias=l)
+        Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+         TABLE: ${case_db}.topn_outer_left
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+         columns: id, score
+         min-max stats
+         predicates: l.id IS NOT NULL
+    6:BROADCAST EXCHANGE
+        Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work

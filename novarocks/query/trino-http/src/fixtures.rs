@@ -616,7 +616,7 @@ impl QuerySession for Session {
                 self.state.deadline_ms,
                 None,
                 class,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();

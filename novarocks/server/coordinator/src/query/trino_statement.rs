@@ -128,14 +128,19 @@ impl CoordinatorQuerySession {
             query_text: raw,
             query_type,
         };
-        #[cfg(test)]
-        self.selected_queries
-            .lock()
-            .unwrap()
-            .push((criteria.query_text.to_owned(), criteria.query_type));
-        let group = novarocks_query_admission::select_resource_group(criteria);
+
         let source = statement_source.sql().clone();
         let result = async {
+            let group = self
+                .service
+                .statement_service
+                .admission
+                .select(criteria)
+                .map_err(|error| {
+                    QueryServiceError::from_failure_cause(
+                        novarocks_failure_types::SharedFailureCause::new(error),
+                    )
+                })?;
             match action {
                 TrinoStatementAction::Query(action) => {
                     let kind = match &action {
@@ -2514,7 +2519,7 @@ async fn prepared_insert_and_table_execute_only_transfer_live_preparations() {
                         .open_coordinator_statement_session(request(&service.query_control, "root"))
                         .unwrap();
                     let (mut statement, state, _) = session
-                        .admit_command(&Arc::from(sql), &plan, ResourceGroup::Global)
+                        .admit_command(&Arc::from(sql), &plan, ResourceGroup::Default)
                         .await
                         .unwrap();
                     let decision = statement.decision().clone();

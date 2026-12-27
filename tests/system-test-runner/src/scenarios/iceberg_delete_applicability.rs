@@ -163,6 +163,8 @@ pub(super) fn delete_launch_config(
     cache: bool,
     s3_endpoint: &str,
 ) -> Result<ScenarioLaunchConfig> {
+    let mut config_overlay = CrossProcessConfigOverlay::default();
+    set_page_cache(&mut config_overlay, cache);
     let identity = rest.static_s3_identity();
     let mut child = connector_reader_environment();
     for role in [&mut child.fe, &mut child.be] {
@@ -171,7 +173,7 @@ pub(super) fn delete_launch_config(
     }
     let mut launch = ScenarioLaunchConfig {
         child_environment: child,
-        config_overlay: cache_overlay(cache),
+        config_overlay,
         ..Default::default()
     };
     let endpoints = rest.endpoints();
@@ -192,15 +194,13 @@ pub(super) fn table_name(raw: &str) -> Result<String> {
     ensure!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')), "fixture table must contain three exact identifiers");
     Ok(format!("{CATALOG}.{}.{}", parts[1], parts[2]))
 }
-fn cache_overlay(enabled: bool) -> CrossProcessConfigOverlay {
-    let mut overlay = CrossProcessConfigOverlay::default();
+pub(super) fn set_page_cache(overlay: &mut CrossProcessConfigOverlay, enabled: bool) {
     overlay.set(
         RoleTarget::AllBe,
         RoleFile::Sidecar,
         "novarocks.runtime.cache.page-cache-capacity",
         if enabled { "67108864" } else { "0" },
     );
-    overlay
 }
 type ExpectedRow = (Option<i64>, Option<i64>, Option<String>);
 

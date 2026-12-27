@@ -161,6 +161,20 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_coordinator_workload_completed_during_drain_total` | `novarocks_coordinator_workload_completed_during_drain_total` | coordinator | counter | `kind` | 计数 | 按原观测来源及标签事件 | Total workloads admitted by the coordinator that completed while draining. |
 | `novarocks_coordinator_workload_drain_deadline_cancelled_total` | `novarocks_coordinator_workload_drain_deadline_cancelled_total` | coordinator | counter | `kind` | 计数 | 按原观测来源及标签事件 | Total workloads admitted by the coordinator cancelled at the drain deadline. |
 
+## 语句准入拒绝
+
+coordinator 的 `novarocks_coordinator_workload_admission_rejected_total{kind="statement"}`
+累计本进程的语句准入拒绝，涵盖默认组和[文件资源组](resources.md#启用文件资源组)。按抓取实例看增量，
+指标没有组名或查询 ID 标签。
+
+- 登记或首次认领因排空被拒时计数。已认领语句在首次结算时按原决定计一次，包含准入关闭
+  （即使尚未发布路径）、父组有本地等待者而不能建子、父子策略冲突、向非叶组直接提交、队满和入队优先级非正。
+- 无匹配、模板展开失败、会话属性或授权错误、取消和到期不计。重放终页不会重复计数。
+
+例如模板展开失败和父子策略冲突都可能返回 65536，只有后者增加计数。
+按[原查询 ID](resources.md#按查询-id-排查拒绝)对照终页原因与授权详情。当前运行和等待数另查
+[`workload.governance`](queries.md#单次执行与重提)。
+
 ## Worker 池指标迁移
 
 用 `novarocks_memory_query_contexts` 查看打开的上下文，用

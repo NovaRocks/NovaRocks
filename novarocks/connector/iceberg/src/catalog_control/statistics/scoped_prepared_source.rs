@@ -135,6 +135,7 @@ pub struct IcebergPreparedSourceRead {
     pub(crate) access: Arc<IcebergAttemptTableAccess>,
     pub(crate) relations: PreparedRelations,
     pub(crate) window_facts: Option<ConnectorChangeWindowFacts>,
+    pub(crate) window: Option<Arc<crate::typed_read::WindowFiles>>,
     pub(crate) to_metadata: Arc<ConnectorTableMetadata>,
 }
 impl std::fmt::Debug for IcebergPreparedSourceRead {
@@ -170,7 +171,9 @@ pub(crate) struct Work {
     loader_foreign: bool,
     loader_exited: bool,
     snapshot: Option<Arc<IcebergMetadataCpuOriginal>>,
-    endpoints: [Option<super::scoped_snapshot::ScopedReadSnapshot>; 2],
+    domains: Option<[Arc<crate::delete_semantics::ReadDomain>; 2]>,
+    endpoint: Option<super::scoped_snapshot::ScopedReadSnapshot>,
+    window: Option<Arc<crate::typed_read::WindowFiles>>,
     result: Option<Result<Arc<IcebergPreparedSourceRead>, ConnectorError>>,
 }
 impl Work {
@@ -187,17 +190,28 @@ impl Work {
             Phase::Finish if self.request.exact_partition_slice().is_some() => self.finish(None),
             Phase::Finish => {
                 let physical = self.physical.as_ref().expect("frozen source physical view");
-                let from = self.endpoints[0]
+                let domains = self
+                    .domains
                     .as_ref()
-                    .expect("original From observation");
-                let window_facts = crate::change_planning::finish_change_window(
+                    .expect("original endpoint interpretations");
+                let mut observation = self.endpoint.take().expect("original window observation");
+                let [from, to] = observation.window.take().expect("original endpoint pair");
+                let partition_types =
+                    crate::typed_boundary::change_window_partition_types(&domains[1])?;
+                let mut files = Vec::new();
+                let window_facts = crate::change_planning::analyze_change_window(
                     physical.table.metadata(),
                     &from.files,
-                    &self.endpoints[1]
-                        .as_ref()
-                        .expect("original To observation")
-                        .files,
+                    &to.files,
+                    |file| &file.read_file,
                     &self.context,
+                    |change| {
+                        files.push(crate::typed_read::WindowFile::project(
+                            change,
+                            &partition_types,
+                        )?);
+                        Ok(())
+                    },
                 )?;
                 // Both complete observations and the immutable-file checks
                 // must succeed before a From-only limitation can select To.
@@ -212,6 +226,22 @@ impl Work {
                             from_snapshot_id: window.from_snapshot_id(),
                         },
                     )));
+                }
+                if !files.is_empty() {
+                    let specs = [
+                        from.specs.as_ref().expect("original From inventory").ids(),
+                        to.specs.as_ref().expect("original To inventory").ids(),
+                    ];
+                    self.window = Some(crate::typed_read::WindowFiles::freeze(
+                        files,
+                        specs,
+                        Some(&self.context),
+                    )?);
+                    #[cfg(test)]
+                    crate::read_snapshot::change_window::record_receipt(
+                        domains,
+                        self.window.as_ref().unwrap(),
+                    );
                 }
                 self.finish(Some(window_facts))
             }
@@ -498,10 +528,12 @@ impl Work {
             self.schema.as_ref().expect("frozen To schema").clone(),
             source_schema,
             window_facts.as_ref(),
+            self.domains.take(),
             &domains,
         )?;
         if let Some(predicate) = self.request.exact_partition_slice() {
-            let snapshot = self.endpoints[1]
+            let snapshot = self
+                .endpoint
                 .as_ref()
                 .expect("original sliced To observation");
             match crate::typed_read::exact_source_slice::IcebergExactSourcePartitionSlice::prove(
@@ -525,6 +557,7 @@ impl Work {
             access: Arc::clone(self.access.as_ref().expect("original source frame")),
             relations,
             window_facts,
+            window: self.window.take(),
             to_metadata: Arc::new(to_metadata),
         })));
         Ok(())
@@ -617,7 +650,9 @@ impl IcebergMetadataCpuOriginal {
                 loader_foreign: false,
                 loader_exited: false,
                 snapshot: None,
-                endpoints: [None, None],
+                domains: None,
+                endpoint: None,
+                window: None,
                 result: None,
             })),
         )
@@ -735,14 +770,7 @@ impl IcebergMetadataCpuOriginal {
         if self.prepared_result_exists() {
             return Ok(());
         }
-        let first_endpoint = {
-            let loan = BodyLoan::take(self);
-            let CpuBody::PreparedSource(body) = &loan.body.as_ref().unwrap().body else {
-                return Err(invalid("foreign prepared source"));
-            };
-            usize::from(body.request.exact_partition_slice().is_some())
-        };
-        for index in first_endpoint..2 {
+        {
             let (snapshot, id, sliced) = {
                 let mut loan = BodyLoan::take(self);
                 let CpuBody::PreparedSource(body) = &mut loan.body.as_mut().unwrap().body else {
@@ -769,11 +797,24 @@ impl IcebergMetadataCpuOriginal {
                     else {
                         return Err(invalid("snapshot source entered window discovery"));
                     };
+                    let domain = |id| {
+                        crate::read_snapshot::mint_read_domain(
+                            physical.table.metadata(),
+                            id,
+                            schema,
+                        )
+                        .map_err(corrupt)
+                    };
+                    let domains = [
+                        domain(window.from_snapshot_id())?,
+                        domain(window.to_snapshot_id())?,
+                    ];
+                    body.domains = Some(domains.clone());
                     (
-                        [window.from_snapshot_id(), window.to_snapshot_id()][index],
+                        window.to_snapshot_id(),
                         super::scoped_snapshot::SnapshotReadKind::ChangeWindow {
-                            schema: schema.clone(),
-                            current_from: index == 0 && body.request.uses_current_schema(),
+                            domains,
+                            current_from: body.request.uses_current_schema(),
                         },
                     )
                 };
@@ -813,7 +854,7 @@ impl IcebergMetadataCpuOriginal {
                     return Err(invalid("foreign prepared source"));
                 };
                 match (taken, received) {
-                    (Ok(()), Some(Ok(endpoint))) => body.endpoints[index] = Some(endpoint),
+                    (Ok(()), Some(Ok(endpoint))) => body.endpoint = Some(endpoint),
                     (Ok(()), Some(Err(error))) => body.result = Some(Err(error)),
                     (Err(error), _) => body.result = Some(Err(error)),
                     _ => {}
@@ -845,22 +886,6 @@ impl IcebergMetadataCpuOriginal {
             return Ok(());
         }
         finished
-    }
-    #[cfg(test)]
-    pub(crate) fn prepared_source_endpoint_facts_for_test(
-        &self,
-    ) -> [Vec<crate::read_model::IcebergReadFile>; 2] {
-        let mut loan = BodyLoan::take(self);
-        let CpuBody::PreparedSource(body) = &mut loan.body.as_mut().unwrap().body else {
-            panic!("same original prepared source");
-        };
-        std::array::from_fn(|index| {
-            body.endpoints[index]
-                .as_ref()
-                .expect("actual endpoint returned")
-                .files
-                .clone()
-        })
     }
     pub(crate) fn take_prepared_source(
         &self,

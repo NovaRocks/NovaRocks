@@ -29,6 +29,10 @@ use crate::optimizer::rule::{NewExpr, Rule, RuleType};
 
 pub(crate) struct SortLimitToTopN;
 
+pub(crate) fn can_form_topn(limit: Option<i64>, partition_limit: Option<usize>) -> bool {
+    limit.is_some() && partition_limit.is_none()
+}
+
 impl Rule for SortLimitToTopN {
     fn name(&self) -> &str {
         "SortLimitToTopN"
@@ -126,15 +130,12 @@ fn rewrite_one_sort(
 ) -> Vec<NewExpr> {
     // A LogicalTopN without a limit is just a Sort -- don't rewrite that case,
     // let the plain Sort path handle it.
-    if limit_op.limit.is_none() {
-        return vec![];
-    }
     // A partition-topn Sort carries per-partition truncation semantics
     // (partition_limit / topn_type set by RankingWindowPredicatePushdown).
     // Converting it to a plain LogicalTopN would silently discard the
     // partition_limit, producing wrong results. Skip such sorts; the
     // partition-topn path handles them independently.
-    if sort_op.partition_limit.is_some() {
+    if !can_form_topn(limit_op.limit, sort_op.partition_limit) {
         return vec![];
     }
     vec![NewExpr {

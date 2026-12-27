@@ -512,20 +512,16 @@ impl RemoteTask {
     }
 
     fn update_disposition(&self) -> Option<UpdateAdmission> {
-        if self.normal_stand_down
-            || matches!(self.state, RemoteTaskState::Terminal)
-            || self.awaiting_terminal_status
-        {
-            // Only this original Task owner can distinguish withdrawn demand
-            // from an observed failure or a terminal outcome still awaiting its
-            // status. Normal input withdrawal never replaces a contrary cause.
+        if self.normal_stand_down || self.is_terminal() {
+            // Normal withdrawal must not replace a contrary termination cause.
             return Some(if self.input_finished_normally() {
                 UpdateAdmission::DiscardedNoLongerNeeded
             } else {
                 UpdateAdmission::DiscardedTerminal
             });
         }
-        None
+        self.awaiting_terminal_status
+            .then_some(UpdateAdmission::AwaitingTerminalStatus)
     }
 
     pub(crate) fn input_finished_normally(&self) -> bool {

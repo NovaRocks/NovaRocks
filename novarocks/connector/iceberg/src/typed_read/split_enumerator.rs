@@ -23,24 +23,28 @@
 //! snapshot was pinned, and re-deriving any of it here would reintroduce the
 //! second resolution path this stack exists to remove.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use novarocks_connector_api::connector::read_stack::{
     ConnectorSplitBatch, ConnectorSplitEnumerator, DynamicFilterSnapshot, SplitSourceProfile,
 };
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::ConnectorError;
 use novarocks_connector_types::TupleDomain;
 
 use sha2::{Digest, Sha256};
 
+use crate::change_planning::{FileChange, compare_window_files};
+use crate::delete_semantics::{LoadView, project_window_deletes};
 use crate::iceberg::spec::Type;
 use crate::read_model::IcebergReadFile;
 #[cfg(test)]
 use crate::read_model::{IcebergReadDeleteFile, IcebergReadDeleteFormat, IcebergReadDeleteKind};
+use std::sync::Arc;
 
 use super::change_window::{
-    ChangeVariant, IcebergAddedRows, IcebergChangeSplit, IcebergChangeWindowHandle,
-    IcebergChangeWindowPlan, IcebergDeletedDataFileRows, IcebergVisibilityDifferenceRows,
+    IcebergAddedRows, IcebergChangeSplit, IcebergChangeWindowHandle, IcebergDeletedDataFileRows,
+    IcebergVisibilityDifferenceRows,
 };
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, unsupported};
 use super::split::{
@@ -558,24 +562,6 @@ impl FileRangeCursor {
     }
 }
 
-fn data_file_byte_ranges(
-    split_offsets: &[i64],
-    file_size: i64,
-    target_split_size: i64,
-    merge_adjacent_split_offsets: bool,
-) -> Vec<(i64, i64)> {
-    let mut cursor = FileRangeCursor::new(split_offsets, file_size);
-    std::iter::from_fn(move || {
-        cursor.next(
-            split_offsets,
-            file_size,
-            target_split_size,
-            merge_adjacent_split_offsets,
-        )
-    })
-    .collect()
-}
-
 /// Encode a data file's frozen partition values against its spec's type.
 fn encode_partition_data_json(
     partition_type: &Type,
@@ -755,46 +741,146 @@ pub struct IcebergChangeWindowEndpoints<'a> {
     pub to_visible: &'a [IcebergPlannedDataFile],
 }
 
-/// Turn two endpoint file sets into one window's proven-disjoint split set.
-///
-/// This is a **set difference of the two endpoints**, never a replay of the
-/// snapshots between them. The distinction is the whole contract: a data file
-/// written and dropped again inside the window is visible at neither endpoint,
-/// so it appears in neither index below and is reached by no branch. A replay
-/// would find its add and its delete in the manifests and emit both, which
-/// looks entirely plausible until a materialized view stops converging.
-///
-/// The same rule at row granularity is what the delete closures carry: a file
-/// added inside the window keeps the *upper* endpoint's closure, so rows that
-/// were written and then deleted inside the window are already invisible in
-/// what the forward side reads.
+/// Keep only the endpoint interpretation and the fields needed to cut a file.
+/// In particular the manifest's per-column statistics are not cursor state.
+#[derive(Debug)]
+pub(crate) struct WindowFile {
+    path: String,
+    size: i64,
+    records: i64,
+    format: IcebergFileFormat,
+    offsets: Vec<i64>,
+    spec: i32,
+    partition: String,
+    sequence: Option<i64>,
+    first_row: Option<i64>,
+    deletes: LoadView,
+    change: WindowChange,
+}
+
+#[derive(Debug)]
+enum WindowChange {
+    Added,
+    Removed,
+    Visibility(LoadView),
+}
+
+impl WindowFile {
+    pub(crate) fn project(
+        change: FileChange<'_, IcebergPlannedDataFile>,
+        partition_types: &BTreeMap<i32, Type>,
+    ) -> Result<Self, ConnectorError> {
+        let (file, change) = match change {
+            FileChange::Added(file) => (file, WindowChange::Added),
+            FileChange::Removed(file) => (file, WindowChange::Removed),
+            FileChange::Visibility { from, to } => {
+                (to, WindowChange::Visibility(from.read_file.deletes.clone()))
+            }
+        };
+        admit_readable_data_file(file)?;
+        let data = &file.read_file;
+        let spec = data.partition_spec_id.ok_or_else(|| {
+            corrupt(format!(
+                "iceberg data file {} is missing its partition spec id",
+                data.path
+            ))
+        })?;
+        let partition_type = partition_types.get(&spec).ok_or_else(|| corrupt(format!(
+            "iceberg data file {} references partition spec id {spec} that the change window does not carry", data.path
+        )))?;
+        let records = data.record_count.filter(|n| *n >= 0).ok_or_else(|| {
+            corrupt(format!(
+                "iceberg data file {} is missing its non-negative record count",
+                data.path
+            ))
+        })?;
+        if data.size < 0 {
+            return Err(corrupt(format!(
+                "iceberg data file {} has a negative size",
+                data.path
+            )));
+        }
+        Ok(Self {
+            path: data.path.clone(),
+            size: data.size,
+            records,
+            format: file.file_format,
+            offsets: file.split_offsets.clone(),
+            spec,
+            partition: encode_partition_data_json(partition_type, data)?,
+            sequence: data.data_sequence_number,
+            first_row: data.first_row_id,
+            deletes: data.deletes.clone(),
+            change,
+        })
+    }
+
+    fn delete_views_mut(&mut self) -> impl Iterator<Item = &mut LoadView> {
+        std::iter::once(&mut self.deletes).chain(match &mut self.change {
+            WindowChange::Visibility(from) => Some(from),
+            WindowChange::Added | WindowChange::Removed => None,
+        })
+    }
+
+    fn split(
+        &self,
+        start: i64,
+        length: i64,
+        affinity: &str,
+        weights: IcebergSplitWeightParameters,
+    ) -> Result<IcebergChangeSplit, ConnectorError> {
+        let deletes = IcebergSplitDeletes::Planned(self.deletes.clone());
+        let split_weight = iceberg_split_weight(length, &deletes, weights)?;
+        let split = IcebergSplit::try_new(IcebergSplitParams {
+            path: self.path.clone(),
+            start,
+            length,
+            file_size: self.size,
+            file_record_count: self.records,
+            file_format: self.format,
+            partition_spec_id: self.spec,
+            partition_data_json: self.partition.clone(),
+            deletes,
+            file_statistics_domain: TupleDomain::all(),
+            data_sequence_number: self.sequence,
+            file_first_row_id: self.first_row,
+            decryption_data: None,
+            split_weight,
+            affinity_key: Some(affinity.to_owned()),
+        })?;
+        Ok(match &self.change {
+            WindowChange::Added => {
+                IcebergChangeSplit::AddedRows(IcebergAddedRows::try_new(split, Vec::new())?)
+            }
+            WindowChange::Removed => {
+                IcebergChangeSplit::DeletedDataFileRows(IcebergDeletedDataFileRows::try_new(split)?)
+            }
+            WindowChange::Visibility(from) => IcebergChangeSplit::VisibilityDifference(
+                IcebergVisibilityDifferenceRows::from_endpoints(
+                    split,
+                    IcebergSplitDeletes::Planned(from.clone()),
+                ),
+            ),
+        })
+    }
+}
+
+/// Pair endpoint files before cutting any ranges. A file written and removed
+/// between the endpoints contributes nothing.
 pub fn plan_change_window_splits(
     handle: &IcebergChangeWindowHandle,
     endpoints: IcebergChangeWindowEndpoints<'_>,
     partition_types: &BTreeMap<i32, Type>,
     options: IcebergSplitEnumeratorOptions,
-) -> Result<IcebergChangeWindowPlan, ConnectorError> {
-    // A change window carries no table properties of its own, so the session is
-    // the only thing that can change the cut. It changes how a file is divided,
-    // never which rows the difference owns.
-    let target_split_size = options
-        .session_max_split_size
-        .unwrap_or(DEFAULT_TARGET_SPLIT_SIZE_BYTES);
-    let context = ChangeWindowContext {
-        partition_types,
-        target_split_size: i64::try_from(target_split_size).unwrap_or(i64::MAX),
-        merge_adjacent_split_offsets: options.merge_adjacent_split_offsets,
-        weight_parameters: IcebergSplitWeightParameters::try_new(
-            target_split_size,
-            options.minimum_assigned_split_weight,
-        )?,
-    };
-
+    context: Option<&ConnectorRequestContext>,
+) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
+    let check = || context.map_or(Ok(()), ConnectorOperationControl::check_active);
     for (files, expected) in [
         (endpoints.from_visible, handle.from_read_domain()),
         (endpoints.to_visible, handle.to_read_domain()),
     ] {
         for file in files {
+            check()?;
             if file.read_file.read_domain() != expected {
                 return Err(invalid(
                     "iceberg endpoint file belongs to another pinned read domain",
@@ -802,241 +888,133 @@ pub fn plan_change_window_splits(
             }
         }
     }
-
-    let from_visible = index_visible_files(endpoints.from_visible)?;
-    let to_visible = index_visible_files(endpoints.to_visible)?;
-
-    let mut splits = Vec::new();
-    for (path, to_file) in &to_visible {
-        match from_visible.get(path) {
-            None => context.push_added_rows(to_file, &mut splits)?,
-            Some(from_file) => context.push_surviving_file(from_file, to_file, &mut splits)?,
-        }
-    }
-    for (path, from_file) in &from_visible {
-        if to_visible.contains_key(path) {
-            continue;
-        }
-        context.push_deleted_data_file_rows(from_file, &mut splits)?;
-    }
-
-    IcebergChangeWindowPlan::try_plan(handle.clone(), splits)
+    let mut files = Vec::new();
+    compare_window_files(
+        endpoints.from_visible,
+        endpoints.to_visible,
+        |f| &f.read_file,
+        check,
+        |change| {
+            files.push(WindowFile::project(change, partition_types)?);
+            Ok(())
+        },
+    )?;
+    // Explicit windows never reopen against another table observation, so
+    // only the cursor and its output splits retain metadata after comparison.
+    let window = WindowFiles::freeze(files, [&[], &[]], context)?;
+    IcebergChangeWindowSplitEnumerator::open(window, options)
 }
 
-/// One endpoint's visible files, keyed by data file path.
-fn index_visible_files(
-    files: &[IcebergPlannedDataFile],
-) -> Result<BTreeMap<&str, &IcebergPlannedDataFile>, ConnectorError> {
-    let mut indexed = BTreeMap::new();
-    for file in files {
-        if indexed.insert(file.read_file.path.as_str(), file).is_some() {
-            // An endpoint lists one data file exactly once. Two entries would
-            // make "visible here" ambiguous and could emit its rows twice.
-            return Err(corrupt(format!(
-                "iceberg snapshot lists data file {} more than once",
-                file.read_file.path
-            )));
-        }
-    }
-    Ok(indexed)
+/// The charge travels with the last cursor or prepared receipt, independently
+/// of the original metadata work and of all subsequent execution attempts.
+pub(crate) struct WindowFiles {
+    files: Vec<WindowFile>,
+    pub(crate) specs: [Box<[i32]>; 2],
+    _backing: Option<Box<dyn novarocks_connector_api::connector::ConnectorMetadataBacking>>,
 }
 
-/// The frozen facts every variant of one data file shares.
-struct ChangeFileFacts {
-    partition_spec_id: i32,
-    partition_data_json: String,
-    file_record_count: i64,
-    /// Byte ranges that tile the file exactly once.
-    ranges: Vec<(i64, i64)>,
-}
-
-/// Everything the endpoint difference needs beyond the two file sets.
-struct ChangeWindowContext<'a> {
-    partition_types: &'a BTreeMap<i32, Type>,
-    target_split_size: i64,
-    merge_adjacent_split_offsets: bool,
-    weight_parameters: IcebergSplitWeightParameters,
-}
-
-impl ChangeWindowContext<'_> {
-    fn push_added_rows(
-        &self,
-        file: &IcebergPlannedDataFile,
-        splits: &mut Vec<IcebergChangeSplit>,
-    ) -> Result<(), ConnectorError> {
-        self.push_file_group(file, ChangeVariant::AddedRows, splits, |split| {
-            IcebergAddedRows::try_new(split, Vec::new()).map(IcebergChangeSplit::AddedRows)
-        })
-    }
-
-    fn push_deleted_data_file_rows(
-        &self,
-        file: &IcebergPlannedDataFile,
-        splits: &mut Vec<IcebergChangeSplit>,
-    ) -> Result<(), ConnectorError> {
-        self.push_file_group(file, ChangeVariant::DeletedDataFileRows, splits, |split| {
-            IcebergDeletedDataFileRows::try_new(split).map(IcebergChangeSplit::DeletedDataFileRows)
-        })
-    }
-
-    fn push_surviving_file(
-        &self,
-        from_file: &IcebergPlannedDataFile,
-        to_file: &IcebergPlannedDataFile,
-        splits: &mut Vec<IcebergChangeSplit>,
-    ) -> Result<(), ConnectorError> {
-        let from = &from_file.read_file;
-        let to = &to_file.read_file;
-        // A path denotes immutable bytes and row identity. Metrics and manifest
-        // provenance are observations, so neither belongs to this comparison.
-        if !crate::change_planning::same_immutable_data_facts(from, to)
-            || from_file.file_format != to_file.file_format
-            || from_file.key_metadata != to_file.key_metadata
-        {
-            return Err(corrupt(format!(
-                "iceberg data file {} describes different immutable facts at the change-window endpoints",
-                to.path
-            )));
-        }
-        if !crate::change_planning::delete_closure_changed(from, to) {
-            return Ok(());
-        }
-        self.push_file_group(
-            to_file,
-            ChangeVariant::VisibilityDifference,
-            splits,
-            |split| {
-                Ok(IcebergChangeSplit::VisibilityDifference(
-                    IcebergVisibilityDifferenceRows::from_endpoints(
-                        split,
-                        IcebergSplitDeletes::Planned(from.deletes.clone()),
-                    ),
-                ))
-            },
-        )
-    }
-
-    fn push_file_group(
-        &self,
-        file: &IcebergPlannedDataFile,
-        variant: ChangeVariant,
-        splits: &mut Vec<IcebergChangeSplit>,
-        mut wrap: impl FnMut(IcebergSplit) -> Result<IcebergChangeSplit, ConnectorError>,
-    ) -> Result<(), ConnectorError> {
-        let facts = self.file_facts(file)?;
-        let start = splits.len();
-        for split in self.data_splits(file, &facts)? {
-            splits.push(wrap(split)?);
-        }
-        let emitted = &splits[start..];
-        let read_file = &file.read_file;
-        // Compare with the original range author, including the true scan
-        // start, which cannot be inferred from the first emitted split.
-        if emitted.len() != facts.ranges.len()
-            || !emitted.iter().zip(&facts.ranges).all(|(split, range)| {
-                split.variant() == variant
-                    && split.data().path() == read_file.path.as_str()
-                    && (split.data().start(), split.data().length()) == *range
-            })
-        {
-            return Err(corrupt(format!(
-                "iceberg change-window splits do not cover the expected range of {}",
-                read_file.path
-            )));
-        }
-        Ok(())
-    }
-
-    fn file_facts(&self, file: &IcebergPlannedDataFile) -> Result<ChangeFileFacts, ConnectorError> {
-        admit_readable_data_file(file)?;
-        let read_file = &file.read_file;
-        let partition_spec_id = read_file.partition_spec_id.ok_or_else(|| {
-            corrupt(format!(
-                "iceberg data file {} is missing its partition spec id",
-                read_file.path
-            ))
-        })?;
-        let file_record_count = read_file.record_count.ok_or_else(|| {
-            corrupt(format!(
-                "iceberg data file {} is missing its record count",
-                read_file.path
-            ))
-        })?;
-        if read_file.size < 0 {
-            return Err(corrupt(format!(
-                "iceberg data file {} has a negative size",
-                read_file.path
-            )));
-        }
-        let partition_type = self.partition_types.get(&partition_spec_id).ok_or_else(|| {
-            corrupt(format!(
-                "iceberg data file {} references partition spec id {partition_spec_id} that the change window does not carry",
-                read_file.path
-            ))
-        })?;
-        Ok(ChangeFileFacts {
-            partition_spec_id,
-            partition_data_json: encode_partition_data_json(partition_type, read_file)?,
-            file_record_count,
-            ranges: data_file_byte_ranges(
-                &file.split_offsets,
-                read_file.size,
-                self.target_split_size,
-                self.merge_adjacent_split_offsets,
-            ),
-        })
-    }
-
-    fn data_splits(
-        &self,
-        file: &IcebergPlannedDataFile,
-        facts: &ChangeFileFacts,
-    ) -> Result<Vec<IcebergSplit>, ConnectorError> {
-        let read_file = &file.read_file;
-        let deletes = IcebergSplitDeletes::Planned(read_file.deletes.clone());
-        let mut splits = Vec::with_capacity(facts.ranges.len());
-        let affinity_key = data_file_affinity_key(&read_file.path);
-        for (start, length) in &facts.ranges {
-            splits.push(IcebergSplit::try_new(IcebergSplitParams {
-                path: read_file.path.clone(),
-                start: *start,
-                length: *length,
-                file_size: read_file.size,
-                file_record_count: facts.file_record_count,
-                file_format: file.file_format,
-                partition_spec_id: facts.partition_spec_id,
-                partition_data_json: facts.partition_data_json.clone(),
-                deletes: deletes.clone(),
-                file_statistics_domain: file.file_statistics_domain.clone(),
-                data_sequence_number: read_file.data_sequence_number,
-                file_first_row_id: read_file.first_row_id,
-                decryption_data: None,
-                split_weight: iceberg_split_weight(*length, &deletes, self.weight_parameters)?,
-                affinity_key: Some(affinity_key.clone()),
-            })?);
-        }
-        Ok(splits)
+impl std::fmt::Debug for WindowFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowFiles")
+            .field("count", &self.files.len())
+            .finish()
     }
 }
 
-/// A bounded enumerator over one change window's proven-disjoint split set.
+impl WindowFiles {
+    pub(crate) fn freeze(
+        mut files: Vec<WindowFile>,
+        specs: [&[i32]; 2],
+        context: Option<&ConnectorRequestContext>,
+    ) -> Result<Arc<Self>, ConnectorError> {
+        // Only now are all surviving suffixes known, including both views
+        // of a visibility difference. Replace the original views as a group.
+        let check = || context.map_or(Ok(()), ConnectorOperationControl::check_active);
+        let delete_bytes = project_window_deletes(
+            files.iter_mut().flat_map(WindowFile::delete_views_mut),
+            check,
+        )?;
+        let reserve = |bytes: usize| match context {
+            Some(context) => context.reserve_metadata_backing(bytes as u64),
+            None => Ok(None),
+        };
+        let retention: Option<
+            Arc<dyn novarocks_connector_api::connector::ConnectorMetadataBacking>,
+        > = if delete_bytes > 0 {
+            reserve(delete_bytes)?.map(Arc::from)
+        } else {
+            None
+        };
+        let mut bytes = size_of::<Self>()
+            + files.capacity() * size_of::<WindowFile>()
+            + specs
+                .iter()
+                .map(|ids| std::mem::size_of_val(*ids))
+                .sum::<usize>();
+        for file in &mut files {
+            check()?;
+            if let Some(retention) = &retention {
+                for view in file.delete_views_mut() {
+                    view.retain_window_storage(retention.clone());
+                }
+            }
+            bytes += file.path.capacity()
+                + file.partition.capacity()
+                + file.offsets.capacity() * size_of::<i64>();
+        }
+        let backing = reserve(bytes)?;
+        Ok(Arc::new(Self {
+            files,
+            specs: specs.map(Box::from),
+            _backing: backing,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paths(&self) -> Vec<&str> {
+        self.files.iter().map(|file| file.path.as_str()).collect()
+    }
+}
+
+#[derive(Debug)]
+struct WindowCursor {
+    window: Arc<WindowFiles>,
+    next: usize,
+    current: Option<(FileRangeCursor, String)>,
+    weights: IcebergSplitWeightParameters,
+    merge_adjacent: bool,
+}
+
+/// Each open owns its progress, even when two consumers share the same files.
 #[derive(Debug)]
 pub struct IcebergChangeWindowSplitEnumerator {
-    pending: VecDeque<IcebergChangeSplit>,
-    closed: bool,
+    cursor: Option<WindowCursor>,
 }
 
 impl IcebergChangeWindowSplitEnumerator {
-    /// Only an admitted plan can build one.
-    ///
-    /// Disjointness is a property of the whole split set rather than of any one
-    /// split, so a loose `Vec` must not be a constructor argument: it would let
-    /// an unproven set be enumerated as if it had been checked.
-    pub fn new(plan: IcebergChangeWindowPlan) -> Self {
-        Self {
-            pending: VecDeque::from(plan.into_splits()),
-            closed: false,
-        }
+    pub(crate) fn empty() -> Self {
+        Self { cursor: None }
+    }
+
+    pub(crate) fn open(
+        files: Arc<WindowFiles>,
+        options: IcebergSplitEnumeratorOptions,
+    ) -> Result<Self, ConnectorError> {
+        let weights = IcebergSplitWeightParameters::try_new(
+            options
+                .session_max_split_size
+                .unwrap_or(DEFAULT_TARGET_SPLIT_SIZE_BYTES),
+            options.minimum_assigned_split_weight,
+        )?;
+        Ok(Self {
+            cursor: (!files.files.is_empty()).then_some(WindowCursor {
+                window: files,
+                next: 0,
+                current: None,
+                weights,
+                merge_adjacent: options.merge_adjacent_split_offsets,
+            }),
+        })
     }
 }
 
@@ -1052,30 +1030,42 @@ impl ConnectorSplitEnumerator for IcebergChangeWindowSplitEnumerator {
         if max_size == 0 {
             return Err(invalid("connector split batch size must be positive"));
         }
-        if self.closed {
+        let Some(cursor) = &mut self.cursor else {
             return Ok(ConnectorSplitBatch::finished());
-        }
-        // A change window owns every split of the frozen difference. The
-        // relationship consuming it may prove a zero contribution separately.
-        let mut produced = Vec::with_capacity(max_size.min(self.pending.len()));
+        };
+        // A runtime predicate cannot remove work from the frozen difference.
+        let mut produced = Vec::new();
+        let target = i64::try_from(cursor.weights.target_split_size).unwrap_or(i64::MAX);
         while produced.len() < max_size {
-            let Some(split) = self.pending.pop_front() else {
-                break;
-            };
-            produced.push(split);
+            let file = &cursor.window.files[cursor.next];
+            let (ranges, affinity) = cursor.current.get_or_insert_with(|| {
+                (
+                    FileRangeCursor::new(&file.offsets, file.size),
+                    data_file_affinity_key(&file.path),
+                )
+            });
+            let (start, length) = ranges
+                .next(&file.offsets, file.size, target, cursor.merge_adjacent)
+                .expect("finished ranges advance the file in the same iteration");
+            produced.push(file.split(start, length, affinity, cursor.weights)?);
+            if ranges.is_finished() {
+                cursor.current = None;
+                cursor.next += 1;
+                if cursor.next == cursor.window.files.len() {
+                    self.cursor = None;
+                    break;
+                }
+            }
         }
-        Ok(ConnectorSplitBatch::new(produced, self.pending.is_empty()))
+        Ok(ConnectorSplitBatch::new(produced, self.cursor.is_none()))
     }
 
     fn is_finished(&self) -> bool {
-        self.closed || self.pending.is_empty()
+        self.cursor.is_none()
     }
 
-    /// Idempotent, exactly like the data enumerator: a batch already returned
-    /// by value cannot be retracted.
     fn close(&mut self) -> Result<(), ConnectorError> {
-        self.closed = true;
-        self.pending.clear();
+        self.cursor = None;
         Ok(())
     }
 }

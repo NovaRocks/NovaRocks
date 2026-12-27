@@ -10,3 +10,59 @@ added_data_files_count	1
 region	c	s
 east	2	17
 west	1	5
+
+-- query 32
+-- types	bigint
+k
+31
+32
+32
+33
+
+-- query 33
+-- types	bigint
+k
+31
+32
+32
+33
+
+-- query 34
+-- types	bigint	bigint	bigint
+p	data_files	physical_rows
+0	1	4096
+1	2	5
+
+-- query 37
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	2
+removed_delete_files_count	2
+added_data_files_count	1
+
+-- query 38
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	2
+removed_delete_files_count	2
+added_data_files_count	1
+
+-- query 39
+-- types	bigint	bigint	bigint	bigint
+part_id	data_files	physical_rows	unchanged_files
+0	1	4096	1
+1	1	3	0
+
+-- query 44
+-- types	bigint
+k
+31
+32
+33
+
+-- query 45
+-- types	bigint
+k
+31
+32
+33
