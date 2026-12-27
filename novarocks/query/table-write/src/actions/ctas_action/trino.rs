@@ -626,3 +626,31 @@ pub trait CtasPlanning: Send + Sync {
         window: novarocks_query_results::ResultWindowAlias,
     ) -> PropertyCpuContext;
 }
+
+impl CtasPlanning for novarocks_query::service::compiler::CoordinatorQueryCompiler {
+    fn new_planning_cpu_source(
+        &self,
+    ) -> Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource> {
+        self.new_planning_cpu_source()
+    }
+    fn property_cpu_context(
+        &self,
+        current_database: String,
+        sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
+        interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
+        control: novarocks_sql::compiler::SqlCompileControl,
+        scope: novarocks_query::cancellation::deadlines::StatementContext,
+        window: novarocks_query_results::ResultWindowAlias,
+    ) -> PropertyCpuContext {
+        self.property_cpu_context(
+            current_database,
+            sql_semantics,
+            interpreter,
+            control,
+            scope,
+            window,
+        )
+    }
+}

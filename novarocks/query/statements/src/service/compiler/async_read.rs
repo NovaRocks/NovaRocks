@@ -18,20 +18,19 @@
 //! Async ordinary Read completion in the original statement source.
 use super::*;
 
-use crate::query_execution::completion_facts::{
-    CompletedReadCpuInput, CoordinatorCompletionPorts, CoordinatorPlanningCpuSource,
-    ReadEncodingInput, ReadEncodingPurpose,
+use crate::planning_cpu::{
+    CompletedReadCpuInput, CoordinatorPlanningCpuSource, ReadEncodingInput, ReadEncodingPurpose,
 };
 use novarocks_sql::compiler::SqlStatementInput;
 
-pub(crate) enum ReadCompilerInput {
+pub enum ReadCompilerInput {
     Query(Box<Query>),
-    Show(Box<crate::query_execution::completion_facts::ShowInput>),
+    Show(Box<crate::completion_custody::ShowInput>),
 }
 
-pub(crate) struct ReadStatementInput {
-    pub(crate) query: ReadCompilerInput,
-    pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
+pub struct ReadStatementInput {
+    pub query: ReadCompilerInput,
+    pub timing: Option<crate::session_control::ClientQueryTiming>,
 }
 
 struct ReadSqlInput {
@@ -41,21 +40,21 @@ struct ReadSqlInput {
     family: Option<novarocks_result_types::ClientPresentationFamily>,
 }
 impl CoordinatorQueryCompiler {
-    pub(crate) fn new_planning_cpu_source(&self) -> Arc<CoordinatorPlanningCpuSource> {
+    pub fn new_planning_cpu_source(&self) -> Arc<CoordinatorPlanningCpuSource> {
         CoordinatorPlanningCpuSource::new(self.owners.dispatch_executor().clone())
     }
 
-    pub(crate) async fn prepare_read_async(
+    pub async fn prepare_read_async(
         &self,
         statement: ReadStatementInput,
         purpose: CoordinatorQueryPurpose,
         context: &RequestContext,
         query_options: Option<QueryOptions>,
-        scope: &novarocks_query::cancellation::deadlines::StatementContext,
+        scope: &crate::cancellation::deadlines::StatementContext,
         ports: CoordinatorCompletionPorts<'_>,
         io: Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>,
         #[cfg(novarocks_dev_controls)] rewrite_statement: Option<
-            crate::mv::test_controls::MvRewriteStatementTarget,
+            super::super::rewrite::MvRewriteStatementTarget,
         >,
     ) -> Result<
         Result<PreparedQueryOperation, CoordinatorQueryCompilerError>,
@@ -95,9 +94,9 @@ impl CoordinatorQueryCompiler {
         connector_planning_context: novarocks_connector_api::connector::ConnectorPlanningContext,
         execution: &QueryExecutionContext,
         ports: CoordinatorCompletionPorts<'_>,
-        scope: &novarocks_query::cancellation::deadlines::StatementContext,
+        scope: &crate::cancellation::deadlines::StatementContext,
         #[cfg(novarocks_dev_controls)] rewrite_statement: Option<
-            crate::mv::test_controls::MvRewriteStatementTarget,
+            super::super::rewrite::MvRewriteStatementTarget,
         >,
     ) -> Result<
         Result<PreparedQueryOperation, CoordinatorQueryCompilerError>,
@@ -122,21 +121,19 @@ impl CoordinatorQueryCompiler {
             ReadCompilerInput::Query(query) => rewrite_statement
                 .zip(self.rewrite_controls.clone())
                 .map(|(target, controls)| {
-                    Arc::new(novarocks_mv::test_controls::RewriteObservation {
-                        controls,
-                        catalog: current_catalog.clone(),
-                        database: current_database.clone(),
-                        query: query.as_ref().clone(),
+                    controls.observe(
+                        current_catalog.clone(),
+                        current_database.clone(),
+                        query.as_ref().clone(),
                         target,
-                        cancellation: execution.cancellation().clone(),
-                    })
-                        as Arc<dyn novarocks_query::planning_cpu::ReadRewriteInput>
+                        execution.cancellation().clone(),
+                    )
                 }),
             ReadCompilerInput::Show(_) => None,
         };
         let install = (|| {
             let connector_context = connector_planning_context.request();
-            let facts = novarocks_query::read_catalog::ReadScope::governed_read_io(
+            let facts = crate::read_catalog::ReadScope::governed_read_io(
                 execution.view_owners(),
                 Arc::clone(&bindings),
                 connector_context.clone(),
@@ -161,10 +158,10 @@ impl CoordinatorQueryCompiler {
             );
             #[cfg(novarocks_dev_controls)]
             let facts = facts.with_rewrite_observation(rewrite.clone());
-            novarocks_query::read_catalog::install_read(
+            crate::read_catalog::install_read(
                 connector_source,
                 facts,
-                novarocks_query::preparation::request::connector_session(connector_context)
+                crate::preparation::request::connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )
@@ -212,7 +209,7 @@ impl CoordinatorQueryCompiler {
             Ok(dop) => dop,
             Err(error) => return Ok(Err(error)),
         };
-        let version = novarocks_query::preparation::physical_encoding::mint_plan_version();
+        let version = crate::preparation::physical_encoding::mint_plan_version();
         let request = novarocks_sql::compiler::SqlFinalPlanCompileRequest::new(
             version,
             statement,

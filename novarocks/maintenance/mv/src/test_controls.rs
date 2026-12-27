@@ -83,31 +83,7 @@ struct AuthorizedAction {
     frozen_nomination: Mutex<Option<StatementWorkNomination>>,
 }
 
-pub struct MvRewriteStatementTarget {
-    actual_statement: novarocks_query::session_control::StatementToken,
-    nominated_statement: novarocks_query::session_control::StatementToken,
-    run_token: String,
-}
-
-impl MvRewriteStatementTarget {
-    pub fn new(
-        actual_statement: novarocks_query::session_control::StatementToken,
-        nominated_statement: novarocks_query::session_control::StatementToken,
-        run_token: String,
-    ) -> Result<Self, String> {
-        if actual_statement != nominated_statement || run_token.is_empty() {
-            return Err(
-                "MV rewrite nomination does not match the actual statement generation".into(),
-            );
-        }
-        Ok(Self {
-            actual_statement,
-            nominated_statement,
-            run_token,
-        })
-    }
-}
-
+pub use novarocks_query::service::rewrite::MvRewriteStatementTarget;
 /// One finite expiry attempt. Its optional barrier location comes only from
 /// the launch grant; SQL arguments cannot nominate a filesystem location.
 pub struct DocumentExpiryClaim {
@@ -580,7 +556,7 @@ impl MvTestControls {
         let Some(statement_target) = statement_target else {
             return Ok(None);
         };
-        if statement_target.actual_statement != statement_target.nominated_statement {
+        if statement_target.actual() != statement_target.nominated() {
             return Err("MV rewrite nomination is stale".into());
         }
         for action in &self.actions {
@@ -598,7 +574,7 @@ impl MvTestControls {
             if catalog != Some(expected_catalog.as_str())
                 || namespace != expected_namespace
                 || query != expected_query.as_ref()
-                || &statement_target.run_token != statement_run_token
+                || statement_target.run_token() != statement_run_token
                 || phase != *expected_phase
             {
                 continue;
@@ -610,8 +586,8 @@ impl MvTestControls {
             let original = frozen
                 .as_ref()
                 .ok_or("MV rewrite has no frozen statement nomination")?;
-            let actual = statement_target.actual_statement;
-            if original.statement_run_token != statement_target.run_token
+            let actual = statement_target.actual();
+            if original.statement_run_token != statement_target.run_token()
                 || original.session_key != actual.session().key().get()
                 || original.statement_generation != actual.generation()
             {
@@ -2068,5 +2044,25 @@ impl novarocks_query::planning_cpu::ReadRewriteInput for RewriteObservation {
             Some(&self.target),
             &self.cancellation,
         )
+    }
+}
+
+impl novarocks_query::service::rewrite::RewriteObserver for MvTestControls {
+    fn observe(
+        self: std::sync::Arc<Self>,
+        catalog: Option<String>,
+        database: String,
+        query: novarocks_sql_parser::ast::Query,
+        target: MvRewriteStatementTarget,
+        cancellation: novarocks_query::cancellation::QueryCancellationView,
+    ) -> std::sync::Arc<dyn novarocks_query::planning_cpu::ReadRewriteInput> {
+        std::sync::Arc::new(RewriteObservation {
+            controls: self,
+            catalog,
+            database,
+            query,
+            target,
+            cancellation,
+        })
     }
 }

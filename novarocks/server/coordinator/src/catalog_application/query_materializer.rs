@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
 pub use novarocks_catalog::query_materializer::*;
 #[cfg(test)]
 pub use novarocks_mv::bindings::CatalogServiceMaterializer;

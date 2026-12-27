@@ -169,3 +169,5 @@ pub mod statement_launcher;
 pub mod metadata_cpu;
 
 pub mod read_catalog;
+
+pub mod service;

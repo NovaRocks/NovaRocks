@@ -141,7 +141,9 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         ports.static_plan_carrier,
         Arc::new(owners),
         #[cfg(novarocks_dev_controls)]
-        ports.mv_rewrite.controls.clone(),
+        ports.mv_rewrite.controls.clone().map(|observer| {
+            observer as Arc<dyn novarocks_query::service::rewrite::RewriteObserver>
+        }),
         ports.constant_policy,
         ports.sealed_functions,
     )

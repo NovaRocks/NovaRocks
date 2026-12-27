@@ -24,14 +24,28 @@ use novarocks_iceberg::catalog_config::{
     validate_parquet_read_block_rows,
 };
 use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::sql::session::registry::SessionPropertyType;
 use novarocks_query::sql::session::registry::{
     CatalogPropertyDeclarationFactory, CatalogPropertyIdentity, CatalogPropertyMetadata,
     PropertyDeclaration, SessionCatalogPropertyAdmission, SessionPropertyError,
     SessionPropertyValue,
 };
 use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query::{
+    preparation::property_cpu_context::PropertyCpuContext,
+    service::QueryFamily,
+    session_error::QueryServiceError,
+    sql::session::{
+        SessionSqlState,
+        registry::{SessionCatalogPropertyPort, SessionPropertyRegistry},
+    },
+};
 use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowAlias;
+use novarocks_sql::compiler::{SqlCompileControl, SqlFunctionCatalog};
+use novarocks_sql_parser::ast;
 use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
 
 struct SystemOnly;
 impl SessionCatalogPropertyPort for SystemOnly {
@@ -342,39 +356,36 @@ pub(crate) fn capture_catalog_read_settings(
             &crate::fixtures::functions::Identity,
         ]);
     let catalog = Arc::new(RwLock::new(Default::default()));
+    let interpreter = Arc::new(interpreter);
     let functions: Arc<dyn SqlFunctionCatalog> = metadata;
     let control = SqlCompileControl::unbounded();
     let scope = fixture.root.statement.clone();
     let prepare_query = |source: &str, live: &SessionSqlState| {
         let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
-        let evaluator = SessionPropertyEvaluation {
-            interpreter: &interpreter,
-            sql_semantics: live.statement_sql_semantics(crate::application::test_statement_time()),
-            control: &control,
-            scope: &scope,
-            window: &fixture.window,
-            catalog: &catalog,
-            functions: &functions,
-            policy: crate::application::test_constant_policy(),
+        QuerySessionPropertyCpuInput {
+            phase: PropertyPhase::All,
+            source: Arc::from(source),
             parameters: None,
-        };
-        registry
-            .prepare_query_session(
-                source,
-                &query.session_properties,
-                live,
-                catalogs.as_ref(),
-                &control,
-                |original, property, value| {
-                    evaluator.evaluate(
-                        original,
-                        value,
-                        &property.qualified_name(),
-                        property.value_type(),
-                    )
-                },
-            )
-            .unwrap()
+            statement: QueryFamily::Read(Box::new(query)),
+            original: live.clone(),
+            registry: registry.clone(),
+            catalogs: catalogs.clone(),
+            context: PropertyCpuContext {
+                current_database: live.current_database().to_owned(),
+                interpreter: interpreter.clone(),
+                sql_semantics: live
+                    .statement_sql_semantics(crate::application::test_statement_time()),
+                control: control.clone(),
+                scope: scope.clone(),
+                window: fixture.window.clone(),
+                catalog: catalog.clone(),
+                functions: functions.clone(),
+                policy: crate::application::test_constant_policy(),
+            },
+        }
+        .run()
+        .unwrap()
+        .state
     };
     let mutate = |source: &str, live: &mut SessionSqlState| {
         let mutation =
@@ -581,98 +592,4 @@ fn property_locations_distinguish_lookup_validation_and_required_evaluation() {
         assert_eq!(user.location().is_some(), location, "{sql}");
     }
     fixture.close();
-}
-
-#[test]
-fn declared_required_ineligibility_is_distinct_from_missing_execution_capability() {
-    let original = SharedFailureCause::new(
-        novarocks_sql::compiler::PackageSemanticsError::UnsupportedCapability(
-            "an uninstalled execution capability".into(),
-        ),
-    );
-    let error = evaluation_error(
-        SqlConstantEvaluationError::Source(original.clone()),
-        "novarocks_pipeline_dop",
-    );
-    assert_eq!(error.failure_cause(), Some(&original));
-    assert!(
-        error
-            .user_error()
-            .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
-    );
-    let eligibility = SharedFailureCause::new(
-        novarocks_query::preparation::required_constant_eval::RequiredConstantEligibilityFailure::new(),
-    );
-    let error = evaluation_error(
-        SqlConstantEvaluationError::Source(eligibility.clone()),
-        "novarocks_pipeline_dop",
-    );
-    assert_eq!(
-        error.user_error().unwrap().code().as_str(),
-        "sql.admit.invalid_session_property"
-    );
-    assert_eq!(error.failure_cause(), Some(&eligibility));
-}
-
-#[derive(Debug)]
-struct OriginalData;
-impl std::fmt::Display for OriginalData {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("selected division failure")
-    }
-}
-impl std::error::Error for OriginalData {}
-impl FailureProjection for OriginalData {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_functions::DataFailureReason::DivisionByZero.failure_fact()
-    }
-}
-#[test]
-fn property_business_boundary_preserves_outer_and_control_source_identity() {
-    let source = SharedFailureCause::new(OriginalData);
-    let source_error = evaluation_error(
-        SqlConstantEvaluationError::Source(source.clone()),
-        "novarocks_pipeline_dop",
-    );
-    assert_eq!(source_error.failure_cause(), Some(&source));
-    assert!(
-        source_error
-            .user_error()
-            .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
-    );
-    let compile =
-        compile_error_for_target(SqlCompileError::CompilationSource(source.clone()), None);
-    assert_eq!(compile.failure_cause(), Some(&source));
-    assert!(
-        compile
-            .user_error()
-            .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
-    );
-    let outer = evaluation_error(
-        SqlConstantEvaluationError::Outer(source.clone()),
-        "novarocks_pipeline_dop",
-    );
-    assert_eq!(outer.failure_cause(), Some(&source));
-    assert!(
-        outer
-            .user_error()
-            .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
-    );
-    let control = evaluation_error(
-        SqlConstantEvaluationError::Control(novarocks_scalar_types::CompileControlError::Source(
-            source.clone(),
-        )),
-        "novarocks_pipeline_dop",
-    );
-    assert!(
-        control
-            .user_error()
-            .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
-    );
-    let Some(novarocks_scalar_types::CompileControlError::Source(original)) =
-        control.compile_control_error()
-    else {
-        panic!("original control source");
-    };
-    assert_eq!(original, source);
 }

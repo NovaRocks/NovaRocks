@@ -22,6 +22,7 @@ use super::session_property_computation::{
 };
 use super::*;
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
+use novarocks_query::service::QueryFamily;
 use novarocks_query::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue,
@@ -31,44 +32,6 @@ use novarocks_query::{
 };
 use novarocks_sql::compiler::SqlPreparedParameters;
 use std::task::{Context, Poll};
-
-pub(super) enum QueryFamily {
-    Read(Box<ast::Query>),
-    Show(novarocks_query::sql::trino_admission::TrinoShowAction),
-    Explain(compiler::ExplainInput),
-}
-
-impl QueryFamily {
-    pub(super) fn query(&self) -> &ast::Query {
-        match self {
-            Self::Read(query) => query,
-            Self::Show(_) => unreachable!("SHOW has no original Query AST"),
-            Self::Explain(input) => &input.query,
-        }
-    }
-
-    fn from_trino(action: novarocks_query::sql::trino_admission::TrinoQueryAction) -> Self {
-        use novarocks_query::sql::trino_admission::TrinoQueryAction;
-        match action {
-            TrinoQueryAction::Read(query) => Self::Read(Box::new(query)),
-            TrinoQueryAction::Show(show) => Self::Show(show),
-            TrinoQueryAction::Explain(query) => {
-                Self::Explain(compiler::ExplainInput::plan(Box::new(query)))
-            }
-            TrinoQueryAction::ExplainAnalyze { query, verbose } => {
-                Self::Explain(compiler::ExplainInput::analyze(Box::new(query), verbose))
-            }
-        }
-    }
-
-    fn window_class(&self) -> ResultWindowClass {
-        match self {
-            Self::Read(_) | Self::Show(_) => ResultWindowClass::Client,
-            Self::Explain(input) if input.is_analyze() => ResultWindowClass::Internal,
-            Self::Explain(_) => ResultWindowClass::Local,
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct QueryActionEnvironment {
@@ -356,7 +319,7 @@ impl CoordinatorQuerySession {
                     statement_time,
                     compiler: self.service.query_compiler.clone(),
                     registry: Arc::clone(&self.service.session_properties),
-                    catalogs: Arc::clone(&self.service.session_catalog_resolver),
+                    catalogs: self.service.session_catalog_resolver.clone(),
                     interpreter: Arc::clone(&self.service.required_constant_interpreter),
                 },
                 Arc::clone(&planning_cpu),

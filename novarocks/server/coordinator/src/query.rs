@@ -28,9 +28,7 @@ use crate::catalog_application::command::CatalogCommandExecutor;
 use crate::catalog_application::iceberg_ref_command::IcebergRefCommandExecutor;
 use crate::dml::DmlService;
 use crate::mv::command::MvCommandExecutor;
-use crate::query::compiler::{
-    CoordinatorQueryCompiler, CoordinatorQueryCompilerError, CoordinatorQueryPurpose,
-};
+use crate::query::compiler::{CoordinatorQueryCompiler, CoordinatorQueryPurpose};
 use crate::query_execution::completion::PreparedQueryOperation;
 use crate::query_execution::dml::add_files::AddFilesEngine;
 use crate::query_execution::dml::ctas::CtasEngine;
@@ -40,6 +38,8 @@ use crate::query_execution::dml::mutation::MutationEngine;
 use crate::query_execution::dml::truncate::TruncateEngine;
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
 
+#[cfg(test)]
+use crate::query::compiler::CoordinatorQueryCompilerError;
 use crate::statistics::command::StatisticsCommandExecutor;
 use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
@@ -91,13 +91,14 @@ use novarocks_query::statement_workers::StatementWorkers;
 use novarocks_query::view::command::ViewCommandExecutor;
 use novarocks_query_admission::{ResourceGroup, StatementScheduling};
 use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
+#[cfg(test)]
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
 
 pub(crate) use novarocks_statistics::analyze_property_computation;
 mod catalog_action;
 pub(crate) mod catalog_property_computation;
-pub(crate) mod compiler;
+pub(crate) use novarocks_query::service::{compiler, routed_compiler_failure};
 pub(crate) use novarocks_table_write::actions::ctas_action;
 
 mod explain_action;
@@ -574,35 +575,6 @@ impl TypedCommandRoute {
             },
         )
         .await
-    }
-}
-
-fn routed_compiler_failure(
-    error: CoordinatorQueryCompilerError,
-    sql: &str,
-) -> RoutedExecutionError {
-    match error {
-        CoordinatorQueryCompilerError::Engine(error) => RoutedExecutionError::Engine(error),
-        CoordinatorQueryCompilerError::Application(error) => {
-            RoutedExecutionError::Application(error)
-        }
-        CoordinatorQueryCompilerError::Control(error) => RoutedExecutionError::Control(error),
-        CoordinatorQueryCompilerError::Source(source) => {
-            RoutedExecutionError::Control(CompileControlError::Source(source))
-        }
-        CoordinatorQueryCompilerError::Analyze(error) => {
-            let user = error.to_user_error(Some(sql));
-            match error.expression_source_arc() {
-                Some(source) => RoutedExecutionError::Application(
-                    QueryServiceError::from_user_error(user).with_trino_statement_source(
-                        novarocks_query::sql::trino_admission::TrinoStatementSource::request(
-                            source.clone(),
-                        ),
-                    ),
-                ),
-                None => RoutedExecutionError::User(user),
-            }
-        }
     }
 }
 

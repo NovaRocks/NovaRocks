@@ -25,18 +25,13 @@ mod system_source;
 use novarocks_query::preparation::SystemTableSourcePolicy;
 
 pub(crate) use planning_cpu::{
-    CompletedReadCpuInput, CoordinatorPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
-    ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,
+    CoordinatorPlanningCpuSource, TableChangesPreparationInput, TableChangesPreparationTarget,
 };
 
 pub(crate) use novarocks_query::completion_custody::{CoordinatorCompletionCustody, ShowInput};
 
-/// Borrow the original Connector and pure CPU sources for one completion.
-pub(crate) struct CoordinatorCompletionPorts<'a> {
-    pub(crate) connector: &'a CoordinatorCompletionCustody,
-    pub(crate) cpu: &'a Arc<CoordinatorPlanningCpuSource>,
-}
-
+pub(crate) use novarocks_query::service::compiler::CoordinatorCompletionPorts;
+#[cfg(test)]
 use std::sync::Arc;
 pub(crate) mod write;
 pub(crate) use novarocks_catalog::completion_facts::{

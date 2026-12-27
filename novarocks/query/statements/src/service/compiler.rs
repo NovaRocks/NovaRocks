@@ -19,19 +19,17 @@
 
 use std::sync::Arc;
 
-use crate::query_execution::completion::PreparedQueryOperation;
+use crate::admitted_query_context::{QueryExecutionContext, RequestContext};
+use crate::api::StatementBackendHealthFailure;
+use crate::completion::PreparedQueryOperation;
+pub use crate::planning_cpu::{CoordinatorQueryCompilerError, CoordinatorQueryPurpose};
+use crate::preparation::package_freeze::CompiledPackageCarrier;
+use crate::preparation::planning::sql_compile_control_from_execution;
+use crate::preparation::request::connector_request_context_for_execution;
+use crate::read_catalog::{OriginalCatalog, ReadCatalog, ReadRequests};
 use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorPlanningContext};
 use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_physical_plan::PipelineDopDomain;
-use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
-use novarocks_query::api::StatementBackendHealthFailure;
-pub(crate) use novarocks_query::planning_cpu::{
-    CoordinatorQueryCompilerError, CoordinatorQueryPurpose,
-};
-use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
-use novarocks_query::preparation::planning::sql_compile_control_from_execution;
-use novarocks_query::preparation::request::connector_request_context_for_execution;
-use novarocks_query::read_catalog::{OriginalCatalog, ReadCatalog, ReadRequests};
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
 };
@@ -40,32 +38,30 @@ use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
 use novarocks_sql_parser::ast::Query;
 
 #[derive(Clone)]
-pub(crate) struct CoordinatorQueryCompiler {
-    pub(super) catalog_requests: ReadRequests,
+pub struct CoordinatorQueryCompiler {
+    pub catalog_requests: ReadRequests,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     carrier: CompiledPackageCarrier,
     owners: Arc<dyn ReadCatalog>,
     #[cfg(novarocks_dev_controls)]
-    rewrite_controls: Option<Arc<crate::mv::test_controls::MvTestControls>>,
+    rewrite_controls: Option<Arc<dyn super::rewrite::RewriteObserver>>,
 }
 
 mod async_explain;
 mod async_read;
-pub(crate) use async_explain::{
-    ExplainPreparationPorts, PreparedAsyncExplain, PreparedAsyncProfile,
-};
-pub(crate) use async_read::{ReadCompilerInput, ReadStatementInput};
+pub use async_explain::{ExplainPreparationPorts, PreparedAsyncExplain, PreparedAsyncProfile};
+pub use async_read::{ReadCompilerInput, ReadStatementInput};
 
 fn observe_plan_timing(
     control: novarocks_sql::compiler::SqlCompileControl,
-    timing: Option<novarocks_query::session_control::ClientQueryTiming>,
+    timing: Option<crate::session_control::ClientQueryTiming>,
 ) -> novarocks_sql::compiler::SqlCompileControl {
     let Some(timing) = timing else {
         return control;
     };
-    use novarocks_query::query_control::{ClientQueryEvent, ClientQueryTime};
+    use crate::query_control::{ClientQueryEvent, ClientQueryTime};
     use novarocks_sql::compiler::SqlFinalPlanEvent;
     control.with_final_plan_observer(Arc::new(move |event| {
         let event = match event {
@@ -82,7 +78,7 @@ fn observe_plan_timing(
 /// client timing closes with the segment, after encoding or rendering. A health
 /// failure keeps its own path and is never replaced by the planning limit.
 async fn plan_within_limit<T>(
-    cancellation: &novarocks_query::cancellation::QueryCancellationView,
+    cancellation: &crate::cancellation::QueryCancellationView,
     control: &novarocks_sql::compiler::SqlCompileControl,
     planning: impl Future<
         Output = Result<Result<T, CoordinatorQueryCompilerError>, StatementBackendHealthFailure>,
@@ -114,9 +110,9 @@ async fn plan_within_limit<T>(
 /// that reads no ordinary table needs one worker, whatever the session requires.
 async fn wait_for_workers(
     execution: &QueryExecutionContext,
-    query: &novarocks_query::preparation::AuthorizedCompletion,
+    query: &crate::preparation::AuthorizedCompletion,
 ) -> Result<novarocks_sql::compiler::OptimizerWorkerCount, CoordinatorQueryCompilerError> {
-    use novarocks_query::statement_workers::WorkerRequirement;
+    use crate::statement_workers::WorkerRequirement;
     let need = if query.reads_ordinary_table() {
         WorkerRequirement::Configured
     } else {
@@ -131,7 +127,7 @@ async fn wait_for_workers(
 }
 
 fn bind_error(
-    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    connector_source: &crate::completion_custody::CoordinatorCompletionCustody,
 ) -> CoordinatorQueryCompilerError {
     let error = connector_source
         .completed_error()
@@ -140,30 +136,28 @@ fn bind_error(
 }
 
 impl CoordinatorQueryCompiler {
-    pub(crate) fn validate_original_read_runtime(
+    pub fn validate_original_read_runtime(
         &self,
-    ) -> Result<(), novarocks_query::statement_error::StatementError> {
+    ) -> Result<(), crate::statement_error::StatementError> {
         self.owners.blocking_io().validate_original_read_runtime()
     }
-    pub(crate) fn connector_runtime(&self) -> &tokio::runtime::Handle {
+    pub fn connector_runtime(&self) -> &tokio::runtime::Handle {
         self.owners.blocking_io().runtime()
     }
 
-    pub(crate) fn table_metadata_cpu(
+    pub fn table_metadata_cpu(
         &self,
-    ) -> Result<
-        crate::query_execution::internal_result_cpu::InternalResultCpu,
-        novarocks_query::statement_error::StatementError,
-    > {
+    ) -> Result<crate::internal_result_cpu::InternalResultCpu, crate::statement_error::StatementError>
+    {
         self.owners.blocking_io().connector_creator_cpu()
     }
 
-    pub(crate) fn new(
+    pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         carrier: CompiledPackageCarrier,
         owners: Arc<dyn ReadCatalog>,
         #[cfg(novarocks_dev_controls)] rewrite_controls: Option<
-            Arc<crate::mv::test_controls::MvTestControls>,
+            Arc<dyn super::rewrite::RewriteObserver>,
         >,
         constant_policy: novarocks_functions::ConstantValidation,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -180,7 +174,7 @@ impl CoordinatorQueryCompiler {
         }
     }
 
-    pub(crate) fn with_runtime_metadata(
+    pub fn with_runtime_metadata(
         mut self,
         runtime_metadata: Option<Arc<crate::system_tables::CoordinatorRuntimeMetadata>>,
     ) -> Self {
@@ -188,26 +182,24 @@ impl CoordinatorQueryCompiler {
         self
     }
 
-    pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
+    pub const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
         self.constant_policy
     }
 
-    pub(crate) fn sealed_functions(&self) -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
+    pub fn sealed_functions(&self) -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
         Arc::clone(&self.sealed_functions)
     }
 
-    pub(crate) fn session_property_input(
+    pub fn session_property_input(
         &self,
         source: Arc<str>,
         mutation: super::session_property_computation::SessionPropertyMutation,
-        staged: novarocks_query::sql::session::SessionSqlState,
+        staged: crate::sql::session::SessionSqlState,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
-        registry: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
-        interpreter: Arc<
-            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
-        >,
+        registry: Arc<crate::sql::session::registry::SessionPropertyRegistry>,
+        interpreter: Arc<crate::preparation::required_constant_eval::RequiredConstantInterpreter>,
         control: novarocks_sql::compiler::SqlCompileControl,
-        scope: novarocks_query::cancellation::deadlines::StatementContext,
+        scope: crate::cancellation::deadlines::StatementContext,
         window: novarocks_query_results::ResultWindowAlias,
     ) -> super::session_property_computation::SessionPropertyCpuInput {
         super::session_property_computation::SessionPropertyCpuInput {
@@ -226,41 +218,13 @@ impl CoordinatorQueryCompiler {
         }
     }
 
-    pub(crate) fn catalog_property_input(
-        &self,
-        source: Arc<str>,
-        statement: novarocks_sql_parser::ast::TrinoCreateCatalog,
-        current_database: String,
-        sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
-        interpreter: Arc<
-            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
-        >,
-        control: novarocks_sql::compiler::SqlCompileControl,
-        scope: novarocks_query::cancellation::deadlines::StatementContext,
-        window: novarocks_query_results::ResultWindowAlias,
-    ) -> super::catalog_property_computation::CatalogPropertyCpuInput {
-        super::catalog_property_computation::CatalogPropertyCpuInput {
-            source,
-            statement,
-            context: self.property_cpu_context(
-                current_database,
-                sql_semantics,
-                interpreter,
-                control,
-                scope,
-                window,
-            ),
-        }
-    }
-    pub(crate) fn property_cpu_context(
+    pub fn property_cpu_context(
         &self,
         current_database: String,
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
-        interpreter: Arc<
-            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
-        >,
+        interpreter: Arc<crate::preparation::required_constant_eval::RequiredConstantInterpreter>,
         control: novarocks_sql::compiler::SqlCompileControl,
-        scope: novarocks_query::cancellation::deadlines::StatementContext,
+        scope: crate::cancellation::deadlines::StatementContext,
         window: novarocks_query_results::ResultWindowAlias,
     ) -> super::property_cpu_context::PropertyCpuContext {
         super::property_cpu_context::PropertyCpuContext {
@@ -287,16 +251,14 @@ impl CoordinatorQueryCompiler {
             .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))
     }
 
-    pub(super) fn description_functions(
-        &self,
-    ) -> Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog> {
+    pub fn description_functions(&self) -> Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog> {
         novarocks_sql::compiler::SqlFunctionCatalog::snapshot_with_execution(
             self.functions.as_ref(),
             Arc::clone(&self.sealed_functions),
         )
     }
 
-    pub(super) fn open_bindings(&self) -> Result<Arc<dyn OriginalCatalog>, String> {
+    pub fn open_bindings(&self) -> Result<Arc<dyn OriginalCatalog>, String> {
         self.owners.open(self.catalog_requests.clone())
     }
     /// Freeze the same per-instance driver width that request construction
@@ -304,7 +266,7 @@ impl CoordinatorQueryCompiler {
     fn pipeline_dop_domain(
         options: Option<&QueryOptions>,
     ) -> Result<PipelineDopDomain, CoordinatorQueryCompilerError> {
-        novarocks_query::preparation::contract::completed_plan_dop_domain(options)
+        crate::preparation::contract::completed_plan_dop_domain(options)
             .map_err(CoordinatorQueryCompilerError::Engine)
     }
 }
@@ -316,9 +278,9 @@ fn query_options_for_explain_analyze(query_options: Option<QueryOptions>) -> Que
     }
 }
 
-pub(crate) use novarocks_query::command_result::explain_detail_mode;
-pub(super) struct ExplainInput {
-    pub(super) query: Box<Query>,
+pub use crate::command_result::explain_detail_mode;
+pub struct ExplainInput {
+    pub query: Box<Query>,
     mode: ExplainInputMode,
 }
 
@@ -328,28 +290,25 @@ enum ExplainInputMode {
 }
 
 impl ExplainInput {
-    pub(super) fn plan(query: Box<Query>) -> Self {
+    pub fn plan(query: Box<Query>) -> Self {
         Self {
             query,
             mode: ExplainInputMode::SessionDetail,
         }
     }
 
-    pub(super) fn analyze(query: Box<Query>, verbose: bool) -> Self {
+    pub fn analyze(query: Box<Query>, verbose: bool) -> Self {
         Self {
             query,
             mode: ExplainInputMode::Analyze { verbose },
         }
     }
 
-    pub(super) fn is_analyze(&self) -> bool {
+    pub fn is_analyze(&self) -> bool {
         matches!(self.mode, ExplainInputMode::Analyze { .. })
     }
 
-    fn display(
-        &self,
-        detail: novarocks_query::sql::session::ExplainDetail,
-    ) -> (ExplainLevel, bool) {
+    fn display(&self, detail: crate::sql::session::ExplainDetail) -> (ExplainLevel, bool) {
         match self.mode {
             ExplainInputMode::SessionDetail => explain_detail_mode(detail),
             ExplainInputMode::Analyze { verbose } => (ExplainLevel::Analyze { verbose }, false),
@@ -366,7 +325,7 @@ mod compile_control_tests {
         use novarocks_sql::compiler::{SqlCompileControl, SqlFinalPlanEvent};
         use std::sync::Mutex;
 
-        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new().view();
+        let cancellation = crate::cancellation::QueryCancellationSource::new().view();
         let events = Arc::new(Mutex::new(Vec::new()));
         let observed = Arc::clone(&events);
         let control =
@@ -397,12 +356,10 @@ mod compile_control_tests {
         assert!(events.lock().unwrap().is_empty());
     }
 
-    use novarocks_query::api::ExecutionFailurePresentation;
+    use crate::api::ExecutionFailurePresentation;
     use novarocks_scalar_types::CompileControlError;
 
-    fn service(
-        error: CoordinatorQueryCompilerError,
-    ) -> novarocks_query::session_error::QueryServiceError {
+    fn service(error: CoordinatorQueryCompilerError) -> crate::session_error::QueryServiceError {
         super::super::routed_execution_service_error(super::super::routed_compiler_failure(
             error,
             "SELECT value",
@@ -411,8 +368,8 @@ mod compile_control_tests {
 
     #[test]
     fn original_connector_failure_keeps_its_domain_without_compile_provenance() {
+        use crate::session_error::QueryServiceError;
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_query::session_error::QueryServiceError;
         let original = SharedFailureCause::new(novarocks_connector_types::ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             "original connector request refused",
@@ -434,8 +391,8 @@ mod compile_control_tests {
 
     #[test]
     fn compilation_source_keeps_original_resource_fact_through_the_real_session_consumer() {
+        use crate::execution_error::ExecutionFailureSite;
         use novarocks_failure_types::FailureProjection;
-        use novarocks_query::execution_error::ExecutionFailureSite;
         let domain = novarocks_functions::ConstantError::arrow_validation(
             arrow::error::ArrowError::MemoryError("connector-local allocation detail".into()),
         );
@@ -459,8 +416,7 @@ mod compile_control_tests {
             panic!("the EXPLAIN consumer must retain its nominal source")
         };
         assert_eq!(control, CompileControlError::Source(original.clone()));
-        let routed_service =
-            novarocks_query::session_error::QueryServiceError::from_compile_control(control);
+        let routed_service = crate::session_error::QueryServiceError::from_compile_control(control);
         assert_eq!(routed_service.execution_failure().unwrap().fact(), expected);
         assert_eq!(
             routed_service
@@ -492,10 +448,10 @@ mod compile_control_tests {
 
     #[test]
     fn actual_constant_limit_keeps_its_source_through_the_completion_session_consumer() {
+        use crate::execution_error::ExecutionFailureSite;
+        use crate::preparation::FinalPlanCompletionError;
         use arrow::datatypes::{DataType, Field};
         use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-        use novarocks_query::execution_error::ExecutionFailureSite;
-        use novarocks_query::preparation::FinalPlanCompletionError;
         let mut policy = novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
         policy.max_rows = 0;
         let cause = novarocks_functions::ConstantValue::from_i64(
@@ -699,19 +655,19 @@ mod compile_control_tests {
             assert_eq!(service.execution_failure().unwrap().fact(), expected);
             assert_ne!(
                 service.kind(),
-                novarocks_query::session_error::QueryServiceErrorKind::Interrupted
+                crate::session_error::QueryServiceErrorKind::Interrupted
             );
             assert_ne!(
                 service.kind(),
-                novarocks_query::session_error::QueryServiceErrorKind::Timeout
+                crate::session_error::QueryServiceErrorKind::Timeout
             );
         }
     }
     #[test]
     fn comparison_source_survives_encoding_and_the_actual_session_consumer() {
+        use crate::execution_error::ExecutionFailureSite;
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         use novarocks_functions::ComparisonPrepareError;
-        use novarocks_query::execution_error::ExecutionFailureSite;
         use novarocks_sql::compiler::PackageSemanticsError;
         for (original, class, public_code) in [
             (
@@ -774,30 +730,8 @@ mod compile_control_tests {
     }
 }
 
-impl novarocks_table_write::actions::ctas_action::trino::CtasPlanning for CoordinatorQueryCompiler {
-    fn new_planning_cpu_source(
-        &self,
-    ) -> Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource> {
-        self.new_planning_cpu_source()
-    }
-    fn property_cpu_context(
-        &self,
-        current_database: String,
-        sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
-        interpreter: Arc<
-            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
-        >,
-        control: novarocks_sql::compiler::SqlCompileControl,
-        scope: novarocks_query::cancellation::deadlines::StatementContext,
-        window: novarocks_query_results::ResultWindowAlias,
-    ) -> super::property_cpu_context::PropertyCpuContext {
-        self.property_cpu_context(
-            current_database,
-            sql_semantics,
-            interpreter,
-            control,
-            scope,
-            window,
-        )
-    }
+/// Borrow the original Connector and pure CPU sources for one completion.
+pub struct CoordinatorCompletionPorts<'a> {
+    pub connector: &'a crate::completion_custody::CoordinatorCompletionCustody,
+    pub cpu: &'a Arc<crate::planning_cpu::CoordinatorPlanningCpuSource>,
 }

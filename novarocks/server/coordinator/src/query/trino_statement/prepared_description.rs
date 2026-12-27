@@ -537,7 +537,7 @@ async fn run_description(
             phase: super::super::session_property_computation::PropertyPhase::All,
             source: source.clone(),
             parameters: Some(job.parameters.clone()),
-            statement: super::super::query_session_action::QueryFamily::Read(Box::new(query)),
+            statement: novarocks_query::service::QueryFamily::Read(Box::new(query)),
             original: job.original,
             registry: job.registry,
             catalogs: job.session_catalogs,
@@ -550,7 +550,7 @@ async fn run_description(
                 *health = Some(failure);
                 internal_error("Description session CPU has no proven exit")
             })??;
-        let super::super::query_session_action::QueryFamily::Read(body) = prepared.statement else {
+        let novarocks_query::service::QueryFamily::Read(body) = prepared.statement else {
             return Err(internal_error(
                 "Description session CPU changed the query family",
             ));

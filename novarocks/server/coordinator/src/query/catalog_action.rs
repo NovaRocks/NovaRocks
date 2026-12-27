@@ -104,16 +104,18 @@ impl GovernedStatementAction for CatalogCreateAction {
             match owner.result_window_alias() {
                 Some(window) => {
                     let context = &self.context.as_ref().expect("same catalog context").0;
-                    let input = self.compiler.catalog_property_input(
-                        self.source.clone(),
-                        self.pending.take().expect("one catalog syntax payload"),
-                        context.session().current_database().to_owned(),
-                        context.execution().sql_semantics().clone(),
-                        self.interpreter.clone(),
-                        self.control.clone(),
-                        owner.scope().clone(),
-                        window,
-                    );
+                    let input = CatalogPropertyCpuInput {
+                        source: self.source.clone(),
+                        statement: self.pending.take().expect("one catalog syntax payload"),
+                        context: self.compiler.property_cpu_context(
+                            context.session().current_database().to_owned(),
+                            context.execution().sql_semantics().clone(),
+                            self.interpreter.clone(),
+                            self.control.clone(),
+                            owner.scope().clone(),
+                            window,
+                        ),
+                    };
                     tail.start(input);
                 }
                 None => {
