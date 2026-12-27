@@ -25,8 +25,8 @@ use novarocks_java_pattern::Captures;
 use novarocks_resource_group_types::{RequestEstimates, SelectionCriteria};
 
 use crate::{
-    FileConfiguration, PatternField, QueryTypeCondition, Range, ResourceEstimates, SegmentPart,
-    Selector, VariableSource,
+    FileConfiguration, PatternField, QueryTypeCondition, Range, ResourceEstimates,
+    SchedulingPolicy, SegmentPart, Selector, SoftMemoryLimit, VariableSource,
 };
 
 /// The first matching rule could not produce a path. Never continue to a later rule.
@@ -36,14 +36,73 @@ pub enum ExpansionError {
     EmptySegment,
 }
 
+/// Values declared at this level, including omissions. Quota periods belong to the file.
+#[derive(Clone, Copy, Debug)]
+pub struct GroupSettings {
+    pub hard_concurrency_limit: u32,
+    pub soft_concurrency_limit: Option<u32>,
+    pub max_queued: Option<u32>,
+    pub scheduling_policy: Option<SchedulingPolicy>,
+    pub scheduling_weight: Option<u32>,
+    pub soft_memory_limit: Option<SoftMemoryLimit>,
+    pub soft_cpu_limit: Option<DurationValue>,
+    pub hard_cpu_limit: Option<DurationValue>,
+    pub hard_physical_data_scan_limit: Option<u64>,
+    pub jmx_export: Option<bool>,
+    pub cpu_quota_period: Option<DurationValue>,
+    pub physical_data_scan_quota_period: Option<DurationValue>,
+}
+
+#[derive(Clone, Copy)]
+struct Context {
+    rule_index: usize,
+    depth: usize,
+}
+
 /// The actual group name is a sequence of segments. Dots in a value are data.
 pub struct FileSelection {
+    configuration: Arc<FileConfiguration>,
     segments: Arc<[String]>,
+    context: Context,
 }
 
 impl FileSelection {
     pub fn path(&self) -> &[String] {
-        &self.segments
+        &self.segments[..self.context.depth]
+    }
+
+    /// Keep the binding of the original selection while shortening the actual path.
+    pub fn parent_context(&self) -> Option<Self> {
+        let Context { rule_index, depth } = self.context;
+        (depth > 1).then(|| Self {
+            configuration: self.configuration.clone(),
+            segments: self.segments.clone(),
+            context: Context {
+                rule_index,
+                depth: depth - 1,
+            },
+        })
+    }
+
+    /// Read the bound template directly. Different templates can yield the same path.
+    pub fn configure(&self) -> GroupSettings {
+        let Context { rule_index, depth } = self.context;
+        let rule = &self.configuration.selectors()[rule_index];
+        let group = self.configuration.group(rule.target[depth - 1].group);
+        GroupSettings {
+            hard_concurrency_limit: group.hard_concurrency_limit,
+            soft_concurrency_limit: group.soft_concurrency_limit,
+            max_queued: group.max_queued,
+            scheduling_policy: group.scheduling_policy,
+            scheduling_weight: group.scheduling_weight,
+            soft_memory_limit: group.soft_memory_limit,
+            soft_cpu_limit: group.soft_cpu_limit,
+            hard_cpu_limit: group.hard_cpu_limit,
+            hard_physical_data_scan_limit: group.hard_physical_data_scan_limit,
+            jmx_export: group.jmx_export,
+            cpu_quota_period: self.configuration.cpu_quota_period(),
+            physical_data_scan_quota_period: self.configuration.physical_data_scan_quota_period(),
+        }
     }
 }
 
@@ -53,10 +112,18 @@ impl FileConfiguration {
         self: &Arc<Self>,
         criteria: SelectionCriteria<'_>,
     ) -> Result<Option<FileSelection>, ExpansionError> {
-        for rule in self.selectors() {
+        for (rule_index, rule) in self.selectors().iter().enumerate() {
             if let Some(captures) = rule.match_conditions(&criteria) {
                 let segments = rule.expand(&criteria, &captures)?;
-                return Ok(Some(FileSelection { segments }));
+                let context = Context {
+                    rule_index,
+                    depth: segments.len(),
+                };
+                return Ok(Some(FileSelection {
+                    configuration: self.clone(),
+                    segments,
+                    context,
+                }));
             }
         }
         Ok(None)

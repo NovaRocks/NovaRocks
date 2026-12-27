@@ -33,7 +33,7 @@ use novarocks_config_value::DurationValue;
 
 pub use groups::{GroupId, GroupTemplate, SchedulingPolicy, Segment, SegmentPart, SoftMemoryLimit};
 pub use novarocks_resource_group_types::QueryType;
-pub use selection::{ExpansionError, FileSelection};
+pub use selection::{ExpansionError, FileSelection, GroupSettings};
 pub use selectors::{
     PatternField, QueryTypeCondition, Range, ResourceEstimates, Selector, Target, VariableSource,
 };

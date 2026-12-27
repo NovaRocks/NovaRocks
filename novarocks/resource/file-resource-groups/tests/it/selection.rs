@@ -249,5 +249,118 @@ fn concurrent_selections_outlive_their_independent_requests() {
     for (i, task) in tasks.into_iter().enumerate() {
         let selected = task.join().unwrap();
         assert_eq!(selected.path(), [format!("user.{i}-tool.{i}")]);
+        assert_eq!(selected.configure().hard_concurrency_limit, 1);
+    }
+}
+
+#[test]
+fn equal_paths_retain_their_respective_template_settings() {
+    let config = Arc::new(accepted(&file(
+        vec![group(
+            "global",
+            json!({
+                "subGroups":[group("${USER}",json!({"softConcurrencyLimit":0,"maxQueued":0,"jmxExport":false})),
+                            group("alice",json!({"hardConcurrencyLimit":2}))]
+            }),
+        )],
+        vec![
+            json!({"source":"dynamic","group":"global.${USER}"}),
+            json!({"source":"static","group":"global.alice"}),
+            json!({"group":"global"}),
+        ],
+    )));
+    let tags = ClientTags::new();
+    let choose = |source| {
+        config
+            .select(SelectionCriteria {
+                source: Some(source),
+                user: "alice",
+                ..request(&tags)
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let dynamic = choose("dynamic");
+    let fixed = choose("static");
+    let parent = choose("parent");
+    assert_eq!(parent.path(), ["global"]);
+    assert_eq!(parent.path(), dynamic.parent_context().unwrap().path());
+    assert_eq!(fixed.path(), ["global", "alice"]);
+    assert_eq!(dynamic.path(), fixed.path());
+    let explicit = dynamic.configure();
+    assert_eq!(explicit.hard_concurrency_limit, 1);
+    assert_eq!(explicit.soft_concurrency_limit, Some(0));
+    assert_eq!(explicit.max_queued, Some(0));
+    assert_eq!(explicit.jmx_export, Some(false));
+    let omitted = fixed.configure();
+    assert_eq!(omitted.hard_concurrency_limit, 2);
+    assert!(omitted.soft_concurrency_limit.is_none() && omitted.max_queued.is_none());
+    assert!(omitted.soft_memory_limit.is_none() && omitted.jmx_export.is_none());
+    assert!(omitted.cpu_quota_period.is_none() && omitted.scheduling_weight.is_none());
+    assert_eq!(dynamic.configure().hard_concurrency_limit, 1);
+}
+
+#[test]
+fn a_dot_in_a_value_does_not_introduce_a_parent() {
+    let config = Arc::new(accepted(&file(
+        vec![group(
+            "global",
+            json!({
+                "subGroups":[group("${SOURCE}",json!({})),
+                            group("a",json!({"subGroups":[group("b",json!({"hardConcurrencyLimit":2}))]}))]
+            }),
+        )],
+        vec![
+            json!({"user":"dynamic","group":"global.${SOURCE}"}),
+            json!({"user":"static","group":"global.a.b"}),
+        ],
+    )));
+    let tags = ClientTags::new();
+    let choose = |user| {
+        config
+            .select(SelectionCriteria {
+                source: Some("a.b"),
+                user,
+                ..request(&tags)
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let dynamic = choose("dynamic");
+    let fixed = choose("static");
+    assert_eq!(dynamic.path(), ["global", "a.b"]);
+    assert_eq!(fixed.path(), ["global", "a", "b"]);
+    assert_eq!(dynamic.parent_context().unwrap().path(), ["global"]);
+    assert_eq!(fixed.parent_context().unwrap().path(), ["global", "a"]);
+    assert_eq!(dynamic.configure().hard_concurrency_limit, 1);
+    assert_eq!(fixed.configure().hard_concurrency_limit, 2);
+}
+
+#[test]
+fn interactive_and_batch_use_their_own_memory_fractions() {
+    use novarocks_file_resource_groups::SoftMemoryLimit;
+    let config = Arc::new(accepted(&json!({
+        "rootGroups":[{"name":"global","hardConcurrencyLimit":8,"maxQueued":4,
+            "softMemoryLimit":"80%","schedulingPolicy":"fair",
+            "subGroups":[
+                {"name":"interactive","hardConcurrencyLimit":4,"maxQueued":2,"softMemoryLimit":"30%"},
+                {"name":"batch","hardConcurrencyLimit":4,"maxQueued":2,"softMemoryLimit":"60%"}
+            ]}],
+        "selectors":[{"source":"jdbc.*","group":"global.interactive"},{"group":"global.batch"}]
+    })));
+    let tags = ClientTags::new();
+    for (source, leaf, fraction) in [("jdbc-ui", "interactive", 0.3), ("daily", "batch", 0.6)] {
+        let selected = config
+            .select(SelectionCriteria {
+                source: Some(source),
+                ..request(&tags)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.path(), ["global", leaf]);
+        assert_eq!(
+            selected.configure().soft_memory_limit,
+            Some(SoftMemoryLimit::Fraction(fraction))
+        );
     }
 }

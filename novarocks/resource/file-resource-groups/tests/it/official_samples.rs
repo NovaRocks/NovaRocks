@@ -309,6 +309,39 @@ fn ordered_example_uses_the_first_complete_match() {
         selection.path(),
         ["global", "adhoc", "bi-bi.v2", "alice.smith"]
     );
+    let tool = selection.parent_context().unwrap();
+    let adhoc = tool.parent_context().unwrap();
+    let root = adhoc.parent_context().unwrap();
+    assert!(root.parent_context().is_none());
+    let path = ["global", "adhoc", "bi-bi.v2", "alice.smith"];
+    for (level, depth, hard, queued, policy) in [
+        (&selection, 4, 3, 10, None),
+        (&tool, 3, 10, 100, Some(SchedulingPolicy::WeightedFair)),
+        (&adhoc, 2, 50, 1, None),
+        (&root, 1, 100, 1000, Some(SchedulingPolicy::Weighted)),
+    ] {
+        assert_eq!(level.path(), &path[..depth]);
+        let settings = level.configure();
+        assert_eq!(settings.hard_concurrency_limit, hard);
+        assert_eq!(settings.max_queued, Some(queued));
+        assert_eq!(settings.scheduling_policy, policy);
+        assert_eq!(settings.cpu_quota_period.unwrap().millis(), 3_600_000.);
+        assert_eq!(
+            settings.physical_data_scan_quota_period.unwrap().millis(),
+            3_600_000.
+        );
+    }
+    let global = root.configure();
+    assert_eq!(
+        global.soft_memory_limit,
+        Some(SoftMemoryLimit::Fraction(0.8))
+    );
+    assert_eq!(global.hard_physical_data_scan_limit, Some(50 << 40));
+    assert_eq!(global.jmx_export, Some(true));
+    let leaf = selection.configure();
+    assert_eq!(leaf.hard_concurrency_limit, 3);
+    assert_eq!(leaf.max_queued, Some(10));
+    assert!(leaf.jmx_export.is_none() && leaf.hard_physical_data_scan_limit.is_none());
     tags.shift_remove("hipri");
     assert_eq!(
         config.select(request(&tags)).unwrap().unwrap().path(),
@@ -395,4 +428,16 @@ fn captures_from_two_fields_keep_their_own_group_numbers() {
     };
     let selection = config.select(input).unwrap().unwrap();
     assert_eq!(selection.path(), ["global", "presto:us_east:12"]);
+    let settings = selection.configure();
+    assert_eq!(settings.hard_concurrency_limit, 3);
+    assert_eq!(settings.max_queued, Some(4));
+    assert_eq!(settings.scheduling_weight, Some(5));
+    assert_eq!(
+        settings.soft_memory_limit,
+        Some(SoftMemoryLimit::Bytes(2 << 20))
+    );
+    let root = selection.parent_context().unwrap().configure();
+    assert_eq!(root.soft_cpu_limit.unwrap().millis(), 3_600_000.);
+    assert_eq!(root.hard_cpu_limit.unwrap().millis(), 86_400_000.);
+    assert!(root.physical_data_scan_quota_period.is_none());
 }
