@@ -163,9 +163,9 @@ code-anchors:
 ### pipeline-execution
 
 - [ADR-0420](ADR-0420-merge-stable-segments-and-gather-ordered-pages.md) — 本地排序怎样分段、增量保留排名候选并按已确认的行地址交付有序页（active，部分替代 ADR-0236 的排名实现）
-- [ADR-0426](ADR-0426-advance-windows-by-row-and-frame-readiness.md) — 按窗口组预投影，按行及帧就绪推进、按列释放和按页交付（active，部分替代 ADR-0274、窗口帧版 ADR-0401、排序版 ADR-0406 和数值直方图版 ADR-0417）
-- [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401，第 6 条的排除更新见 ADR-0426）
-- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active，规则 4 的连续帧更新由 ADR-0406 扩展，第 4 条的排除更新见 ADR-0426）
+- [ADR-0427](ADR-0427-advance-windows-by-row-and-frame-readiness.md) — 按窗口组预投影，按行及帧就绪推进、按列释放和按页交付（active，部分替代 ADR-0274、窗口帧版 ADR-0401、排序版 ADR-0406 和数值直方图版 ADR-0417）
+- [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401，第 6 条的排除更新见 ADR-0427）
+- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active，规则 4 的连续帧更新由 ADR-0406 扩展，第 4 条的排除更新见 ADR-0427）
 - [ADR-0378](ADR-0378-run-worker-node-executions-with-one-writer.md) — Task 如何在同一执行作业里准备、启动、报告停止并退还资源（active，承接 ADR-0211 剩余的 BE 职责）
 - [ADR-0393](ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md) — 查询结果由谁编码，段在哪里切开，读取和确认由谁裁决，节点释放时等谁（active，部分替代 ADR-0340、ADR-0365、ADR-0187 和算子退出 ADR-0387）
 - [ADR-0387](ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md) — 算子怎样退出，停止时等谁，没有启动的 Runner 归谁（active，部分替代 ADR-0311、ADR-0159、ADR-0209、工作凭证 ADR-0218 和 ADR-0340）（Root 输出没有后台工作，由 ADR-0393 更新）（停止通知由 ADR-0397 删除）
@@ -174,7 +174,7 @@ code-anchors:
 - [ADR-0365](ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) — 本地交换、远端输出和 Root 如何按留存字节暂停新输入，确认和池恢复各自唤醒什么工作（active）（Root 编码与续写由 ADR-0393 更新）
 
 - [ADR-0402](ADR-0402-separate-public-hyperloglog-values-from-aggregate-state.md) — 按日保存的 HyperLogLog 怎样跨引擎合并，怎样保留空组和空摘要的区别（active）
-- [ADR-0417](ADR-0417-preserve-numeric-histogram-compaction-across-window-frames.md) — 数值直方图怎样逐帧保留压缩结果（active，第 2 条的快照保管期由 ADR-0426 替代）
+- [ADR-0417](ADR-0417-preserve-numeric-histogram-compaction-across-window-frames.md) — 数值直方图怎样逐帧保留压缩结果（active，第 2 条的快照保管期由 ADR-0427 替代）
 - [ADR-0403](ADR-0403-preserve-qdigest-input-domains-and-snapshot-time-dependent-window-results.md) — QDigest 怎样保留输入域，带衰减的合并窗口怎样保持布局和输出一致（active）
 - [ADR-0418](ADR-0418-preserve-tdigest-merge-inputs-and-batch-interpolation.md) — TDigest 怎样保留外来摘要参数与整行插值行为（active）
 - [ADR-0419](ADR-0419-preserve-setdigest-sampling-and-merge-order.md) — SetDigest 如何保留采样与合并顺序（active）
@@ -195,7 +195,7 @@ code-anchors:
 - [ADR-0307](ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md) — 原 Work 的内存等待如何退出作用域、定向唤醒和保留源头排空（active，部分替代 ADR-0239 的 Execution 标量出资；按步检查和结清页见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）
 - [ADR-0293](ADR-0293-partial-limits-pair-with-exclusive-demand-driven-gathers.md) — 无序 LIMIT 如何证明独占 Gather 的直接配对、在每个发送 Task 限行，并按准确需求交付尾批或撤回（active，保留独占交付、观测和撤回，生成与直接检查见 ADR-0353）
 - [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md) — 实际受检注册怎样与应装声明对账，并让 FE 准入与 BE 准备使用同一封存（active，承接 ADR-0185 的独立安装证据；部署兼容材料按 ADR-0295；新 builtin 的登记由 [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) 细化）
-- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0426）
+- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0427）
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — ContentApply 按实际参与位置核对删除汇总和计划输入覆盖（active，第 6 条的同句重算由 ADR-0329 替代，跨语句重放等由 ADR-0333 替代）
 - [ADR-0286](ADR-0286-retained-cte-output-breaks-structural-waits.md) — 共享 CTE 如何按准确等待边冻结生产侧留存，并让发送和退出独立推进（active，部分替代 ADR-0002，落实 ADR-0209 的选项 6）
 - [ADR-0269](ADR-0269-cte-multicast-freezes-exact-branches.md) — 共享 CTE 为何逐分支绑定既有 stream sink，撤回、End、实际退出与共享 backing 如何分工（active）
@@ -486,8 +486,8 @@ code-anchors:
 
 - [ADR-0420](ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md) — 行过滤和列掩码在哪一层求值，受影响的物化结果何时能复用（active，部分替代 ADR-0398 裁决 6）
 - [ADR-0407](ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md) — 刷新物化视图从谁的权限开始，经过嵌套视图时检查到哪一层（active，部分替代 ADR-0398）
-- [ADR-0426](ADR-0426-advance-windows-by-row-and-frame-readiness.md) — 按窗口组预投影，按行及帧就绪推进、按列释放和按页交付（active，部分替代 ADR-0274、窗口帧版 ADR-0401、排序版 ADR-0406 和数值直方图版 ADR-0417）
-- [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401，第 6 条的排除更新见 ADR-0426）
+- [ADR-0427](ADR-0427-advance-windows-by-row-and-frame-readiness.md) — 按窗口组预投影，按行及帧就绪推进、按列释放和按页交付（active，部分替代 ADR-0274、窗口帧版 ADR-0401、排序版 ADR-0406 和数值直方图版 ADR-0417）
+- [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401，第 6 条的排除更新见 ADR-0427）
 - [ADR-0398](ADR-0398-compute-materialized-views-as-their-owners.md) — 物化视图如何授权创建、读取、转让、私有表和改写（active，部分替代 ADR-0362 和 ADR-0369，裁决 1 的刷新身份与裁决 2 由 ADR-0407 替代，裁决 6 的候选资格由 ADR-0420 替代）
 - [ADR-0390](ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md) — 深表达式为何不设层数和数量上限，怎样防止栈溢出和重复展开，规划时间怎样限制（active，部分替代 ADR-0153 的表达式节点数与深度限制）
 - [ADR-0382](ADR-0382-bind-function-preimages-and-decide-scan-residuals-in-fe.md) — 选中重载如何提供原像，TRY 内何时能改写，FE 如何决定扫描残式（active，部分替代 ADR-0327 的 R1、R3 和读取与变更条款）
@@ -495,7 +495,7 @@ code-anchors:
 - [ADR-0374](ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md) — SQL 补全按请求身份和语义校验，MV 在核验后按身份去重（active，部分替代 ADR-0338 第 4 条）
 - [ADR-0369](ADR-0369-authorize-view-bodies-in-their-execution-context.md) — 嵌套视图如何逐层检查受托权限、求表函数参数并在 Iceberg REST 上转让所有者（active，补充 ADR-0362，刷新入口与物化视图限制由 ADR-0398 替代）
 - [ADR-0402](ADR-0402-separate-public-hyperloglog-values-from-aggregate-state.md) — 按日保存的 HyperLogLog 怎样跨引擎合并，怎样保留空组和空摘要的区别（active）
-- [ADR-0417](ADR-0417-preserve-numeric-histogram-compaction-across-window-frames.md) — 数值直方图怎样逐帧保留压缩结果（active，第 2 条的快照保管期由 ADR-0426 替代）
+- [ADR-0417](ADR-0417-preserve-numeric-histogram-compaction-across-window-frames.md) — 数值直方图怎样逐帧保留压缩结果（active，第 2 条的快照保管期由 ADR-0427 替代）
 - [ADR-0403](ADR-0403-preserve-qdigest-input-domains-and-snapshot-time-dependent-window-results.md) — QDigest 怎样保留输入域，带衰减的合并窗口怎样保持布局和输出一致（active）
 - [ADR-0418](ADR-0418-preserve-tdigest-merge-inputs-and-batch-interpolation.md) — TDigest 怎样保留外来摘要参数与整行插值行为（active）
 - [ADR-0419](ADR-0419-preserve-setdigest-sampling-and-merge-order.md) — SetDigest 如何保留采样与合并顺序（active）
@@ -513,7 +513,7 @@ code-anchors:
 
 - [ADR-0357](ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md) — 调用宽度、标量选行与子查询探测如何分别决定合法性和错误范围（active，部分替代 ADR-0255 和 ADR-0288）
 - [ADR-0348](ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md) — 普通未知调用如何保留首个实参错误和位置，何时延后分析 lambda（active，部分替代 ADR-0322，补充 ADR-0346）
-- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active，规则 4 的连续帧更新由 ADR-0406 扩展，第 4 条的排除更新见 ADR-0426）
+- [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active，规则 4 的连续帧更新由 ADR-0406 扩展，第 4 条的排除更新见 ADR-0427）
 - [ADR-0400](ADR-0400-resolve-window-definitions-before-normalizing-calls.md) — 命名窗口如何保留输入列与分组依赖，哪些调用可以改变帧方向（active）
 - [ADR-0376](ADR-0376-bind-aggregate-callbacks-by-logical-position.md) — 聚合回调如何按原逻辑位置绑定，在分片、合并与窗口中使用各自的值列（active）
 - [ADR-0354](ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md) — 高阶调用如何区分严格与可空输入，按原位置绑定回调并逐步交接状态（active，补充 ADR-0272、0349）
@@ -538,7 +538,7 @@ code-anchors:
 - [ADR-0279](ADR-0279-one-logical-type-depth-and-schema-free-constants.md) — 统一逻辑深度、Arrow 编码语法、单记录常量、Iceberg 位置和 MOR 签发身份（本地已验证）
 - [ADR-0276](ADR-0276-plan-freezing-uses-frontend-planning-memory.md) — FE 静态片段冻结的规划侧内存归属、可失败整段编码分配和最后字节别名观测（active）
 - [ADR-0275](ADR-0275-approximate-distinct-freezes-precision-for-split.md) — 近似去重怎样从原参数取得固定精度，统一 HLL 状态并复核分阶段来源（active，部分替代 ADR-0259 的普通近似去重状态）
-- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0426）
+- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0427）
 
 - [ADR-0272](ADR-0272-collection-lambdas-use-bound-body-requests.md) — 集合 lambda 如何定稿原重载、按需请求准确体，以及如何沿原宿主保管捕获、错误与资源（active，同一父行越过停止前沿的提前批处理由 ADR-0281 部分替代）
 - [ADR-0267](ADR-0267-mv-publishes-bound-source-and-storage-facts.md) — MV 如何沿原语句捕获结构化源事实、用真实存储映射解释发布并在绑定变化时重建（active；新非聚合解释键与分支存储角色由 ADR-0278 部分替代，刷新分析错误见 ADR-0410）

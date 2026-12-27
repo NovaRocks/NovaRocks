@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0426
+  - id: ADR-0427
     scope: "Rule 2 only. Retain each output during row advancement instead of preparing every snapshot during partition layout."
-    link: "ADR-0426-advance-windows-by-row-and-frame-readiness.md"
+    link: "ADR-0427-advance-windows-by-row-and-frame-readiness.md"
 related: [ADR-0403]
 date: 2026-12-26
 provenance:
