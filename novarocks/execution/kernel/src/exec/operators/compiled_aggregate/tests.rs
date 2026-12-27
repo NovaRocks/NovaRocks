@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod numeric_histogram;
+
 use super::aggregate_fixture::{
     CallSpec, add_aggregate, aggregate_catalog, bind, compile, finish, packages, values,
 };

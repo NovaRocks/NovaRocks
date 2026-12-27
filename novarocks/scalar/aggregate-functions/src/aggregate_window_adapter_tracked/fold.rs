@@ -41,6 +41,11 @@ pub(crate) trait FrameFold: PreparedAggregateKernel {
     fn save_frames(&self) -> bool {
         false
     }
+    /// Some folds compact their live state on output. Even an identical
+    /// frame can then have a new result on the next call.
+    fn repeat_output(&self) -> bool {
+        false
+    }
     fn saved_bytes(&self, _: &Self::Frame) -> usize {
         0
     }
@@ -120,7 +125,7 @@ impl<K: FrameFold> Strategy for Arc<K> {
         let mut prefix = None;
         for &frame in &p.frames {
             work.step()?;
-            if !rows.state.can_reuse(frame) {
+            if kernel.repeat_output() || !rows.state.can_reuse(frame) {
                 let aggregate = rows.fold(frame, kernel.as_ref(), &p.host, &mut prefix, work)?;
                 let array = kernel.output(std::iter::once(&aggregate), &p.host, work)?;
                 if save {
@@ -192,7 +197,7 @@ impl<K: FrameFold> Strategy for Arc<K> {
         for i in selection.iter() {
             work.step()?;
             let frame = p.frames[i];
-            if states.is_empty() || !rows.state.can_reuse(frame) {
+            if states.is_empty() || kernel.repeat_output() || !rows.state.can_reuse(frame) {
                 states.push(rows.fold(frame, kernel.as_ref(), &p.host, &mut p.prefix, work)?);
             }
             indices.push(states.len() - 1);

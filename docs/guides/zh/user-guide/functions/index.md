@@ -457,6 +457,10 @@
 | [`nth_value`](window.md#nth_value) | window | `T, bigint` | `T` |
 | [`ntile`](window.md#ntile) | window | `bigint` | `bigint` |
 | [`nullif`](../sql-language/predicates.md#nullif) | scalar | `T, T` | `T` |
+| [`numeric_histogram`](statistics.md#numeric_histogram) | aggregate | `bigint, double` | `map(double, double)` |
+| [`numeric_histogram`](statistics.md#numeric_histogram) | aggregate | `bigint, double, double` | `map(double, double)` |
+| [`numeric_histogram`](statistics.md#numeric_histogram) | aggregate | `bigint, real` | `map(real, real)` |
+| [`numeric_histogram`](statistics.md#numeric_histogram) | aggregate | `bigint, real, double` | `map(real, real)` |
 
 ## P
 

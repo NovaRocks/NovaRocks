@@ -2362,6 +2362,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 | "approx_most_frequent"
                 | "approx_set"
                 | "qdigest_agg"
+                | "numeric_histogram"
                 | "tdigest_agg"
         ) {
             args_typed = args_typed
@@ -4450,12 +4451,13 @@ fn approximate_aggregate_target(
     if input.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return None;
     }
-    if matches!(name, "approx_set" | "qdigest_agg" | "tdigest_agg")
-        && !matches!(
-            input.value_type().kind(),
-            novarocks_scalar_types::ValueKind::Scalar(_)
-        )
-    {
+    if matches!(
+        name,
+        "approx_set" | "numeric_histogram" | "qdigest_agg" | "tdigest_agg"
+    ) && !matches!(
+        input.value_type().kind(),
+        novarocks_scalar_types::ValueKind::Scalar(_)
+    ) {
         return None;
     }
     let data_type = input.data_type();
@@ -4489,7 +4491,17 @@ fn approximate_aggregate_target(
         {
             Some(DataType::Float32)
         }
-        ("qdigest_agg", 2, 3) | ("tdigest_agg", 0..=1, 1..=2)
+        ("numeric_histogram", 0, 2..=3) if small_integer || data_type == &DataType::Null => {
+            Some(DataType::Int64)
+        }
+        ("numeric_histogram", 1, 2..=3)
+            if data_type != &DataType::Float32
+                && (numeric_or_unknown(data_type)
+                    || matches!(data_type, DataType::Decimal256(..))) =>
+        {
+            Some(DataType::Float32)
+        }
+        ("numeric_histogram", 2, 3) | ("qdigest_agg", 2, 3) | ("tdigest_agg", 0..=1, 1..=2)
             if numeric_or_unknown(data_type) || matches!(data_type, DataType::Decimal256(..)) =>
         {
             Some(DataType::Float64)

@@ -56,6 +56,7 @@ enum AggregateVariant {
     VariantKeys,
     /// Every logical argument must have this exact physical scalar type.
     Uniform(&'static DataType, ValueLogicalType),
+    Physical(&'static [DataType]),
     QDigestBuild(&'static DataType, ValueLogicalType),
     QDigestMerge,
 }
@@ -169,6 +170,10 @@ impl Aggregate {
         self.state_nullable = false;
         self
     }
+    pub(super) fn physical(mut self, inputs: &'static [DataType]) -> Self {
+        self.variant = AggregateVariant::Physical(inputs);
+        self
+    }
     pub(super) fn qdigest_build(
         mut self,
         input: &'static DataType,
@@ -225,7 +230,9 @@ impl Aggregate {
         abi: PureKernelAbi,
     ) -> Result<ProtocolOverload<Self>, FunctionCatalogError> {
         let version = match self.variant {
-            AggregateVariant::Primary | AggregateVariant::Uniform(..) => "selected-v1",
+            AggregateVariant::Primary
+            | AggregateVariant::Physical(_)
+            | AggregateVariant::Uniform(..) => "selected-v1",
             AggregateVariant::QDigestBuild(..) | AggregateVariant::QDigestMerge => {
                 "qdigest-selected-v1"
             }
@@ -415,6 +422,7 @@ impl AggregateResolver {
         if !matches!(
             primary.variant,
             AggregateVariant::Uniform(..)
+                | AggregateVariant::Physical(_)
                 | AggregateVariant::QDigestBuild(..)
                 | AggregateVariant::QDigestMerge
         ) {
@@ -428,6 +436,10 @@ impl AggregateResolver {
                 return false;
             }
             match profile.variant {
+                AggregateVariant::Physical(types) => types.len() == arity && types.iter().enumerate().all(|(i, expected)| {
+                    arguments.data_type(i) == Some(expected)
+                        && arguments.value_type(i).is_none_or(|v| matches!(v.value_type().kind(), novarocks_scalar_types::ValueKind::Scalar(actual) if actual == expected))
+                }),
                 AggregateVariant::Uniform(expected, domain) => (0..arity).all(|index| {
                     arguments
                         .data_type(index)
@@ -528,6 +540,7 @@ impl AggregateSignatureResolver for AggregateResolver {
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         let declaration = self.declaration_for_overload(selected_overload)?;
         let valid = match declaration.variant {
+            AggregateVariant::Physical(types) => types == update_argument_types,
             AggregateVariant::Uniform(expected, _) => update_argument_types
                 .iter()
                 .all(|ty| matches_carrier(expected, ty)),

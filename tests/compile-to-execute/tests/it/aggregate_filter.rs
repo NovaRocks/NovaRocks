@@ -425,6 +425,19 @@ fn bitwise_and_checksum_preserve_the_installed_overload_across_filtered_stages()
 }
 
 #[test]
+fn numeric_histogram_keeps_all_four_installed_overloads_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT numeric_histogram(2, CAST(k AS REAL)) FILTER (WHERE k > 0),
+                numeric_histogram(2, CAST(k AS REAL), 0.5e0) FILTER (WHERE k > 0),
+                numeric_histogram(2, CAST(k AS DOUBLE)) FILTER (WHERE k > 0),
+                numeric_histogram(2, CAST(k AS DOUBLE), 0.5e0 ORDER BY k DESC) FILTER (WHERE k > 0)
+         FROM fixture.source",
+        4,
+        "builtin.aggregate/numeric_histogram/v1",
+    );
+}
+
+#[test]
 fn statistical_aggregates_preserve_eleven_keys_across_filtered_stages() {
     check_filtered_stages(
         "SELECT geometric_mean(k ORDER BY k DESC), geometric_mean(r), geometric_mean(d),
