@@ -22,7 +22,7 @@ use novarocks_execution_types::TaskIdentity;
 /// Incremental observation of the frozen statistics Task set. The existing
 /// success-compatible rule below remains the sole publication predicate.
 #[derive(Debug)]
-pub(crate) struct StatisticsProtocolTracker {
+pub struct StatisticsProtocolTracker {
     provenance: novarocks_coordination::protocol_facts::AttemptProtocolProvenance,
     revision: u64,
     facts: Box<[StatisticsTaskCompletionFact]>,
@@ -31,7 +31,7 @@ pub(crate) struct StatisticsProtocolTracker {
     selected_failure: Option<novarocks_coordination_types::SelectedTaskTermination>,
 }
 impl StatisticsProtocolTracker {
-    pub(crate) fn from_initial(
+    pub fn from_initial(
         changes: &novarocks_coordination::protocol_facts::AcceptedAttemptProtocolChanges,
     ) -> Result<Self, novarocks_coordination::error::TaskExecutionError> {
         let provenance =
@@ -58,7 +58,7 @@ impl StatisticsProtocolTracker {
         tracker.observe(changes)?;
         Ok(tracker)
     }
-    pub(crate) fn observe(
+    pub fn observe(
         &mut self,
         changes: &novarocks_coordination::protocol_facts::AcceptedAttemptProtocolChanges,
     ) -> Result<(), novarocks_coordination::error::TaskExecutionError> {
@@ -97,13 +97,13 @@ impl StatisticsProtocolTracker {
         self.revision = changes.revision();
         Ok(())
     }
-    pub(crate) const fn all_terminal(&self) -> bool {
+    pub const fn all_terminal(&self) -> bool {
         self.nonterminal == 0
     }
-    pub(crate) fn all_success_compatible(&self) -> bool {
+    pub fn all_success_compatible(&self) -> bool {
         self.incompatible == 0 && self.selected_failure.is_none()
     }
-    pub(crate) fn selected_failure(
+    pub fn selected_failure(
         &self,
     ) -> Option<&novarocks_coordination_types::SelectedTaskTermination> {
         self.selected_failure.as_ref()

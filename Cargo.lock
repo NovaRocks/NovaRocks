@@ -3615,6 +3615,7 @@ dependencies = [
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-parser",
+ "novarocks-statistics",
  "novarocks-string-functions",
  "novarocks-table-maintenance",
  "novarocks-trino-http",
@@ -4827,6 +4828,46 @@ dependencies = [
  "novarocks-query-results",
  "novarocks-resource-api",
  "tokio",
+]
+
+[[package]]
+name = "novarocks-statistics"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "async-trait",
+ "bytes",
+ "futures",
+ "novarocks-access-control",
+ "novarocks-access-control-testkit",
+ "novarocks-catalog",
+ "novarocks-catalog-types",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-coordination",
+ "novarocks-coordination-types",
+ "novarocks-execution-types",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-physical-plan",
+ "novarocks-plan-codec",
+ "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "novarocks-result-render",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-scalar-types",
+ "novarocks-sql",
+ "novarocks-sql-parser",
+ "novarocks-user-error",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

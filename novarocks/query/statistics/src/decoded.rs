@@ -35,23 +35,25 @@ use novarocks_query::{
 use novarocks_result_types::{InternalResultDomain, RootOutputKind};
 use std::sync::{Arc, Mutex};
 
-use super::{
-    attempt_handoff::{AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox},
-    domain_cpu::{DomainCpuCustody, DomainOutput, domain_error},
-    domain_state::{CheckedRecords, InternalDomainFailure, RecordDecoder},
+use crate::collection::{
+    StatisticsArtifactList, StatisticsCollectionProgram, completion::StatisticsProtocolTracker,
 };
-use crate::query_execution::{
-    internal_result_cpu::InternalResultValue,
-    statistics::{
-        StatisticsArtifactList, StatisticsCollectionProgram, completion::StatisticsProtocolTracker,
+pub use novarocks_query::statement_computation::DecodedConsumerRuntime;
+use novarocks_query::{
+    attempt_handoff::resources::{
+        AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox,
     },
+    internal_consumer::{
+        domain_cpu::{DomainCpuCustody, DomainOutput, domain_error},
+        domain_state::{CheckedRecords, InternalDomainFailure, RecordDecoder},
+    },
+    internal_result_cpu::InternalResultValue,
 };
-pub(crate) use novarocks_query::statement_computation::DecodedConsumerRuntime;
 
-use crate::query_execution::statistics::StatisticsRootResultDecoder;
-impl From<crate::query_execution::statistics::StatisticsDecodeFailure> for InternalDomainFailure {
-    fn from(error: crate::query_execution::statistics::StatisticsDecodeFailure) -> Self {
-        use crate::query_execution::statistics::StatisticsDecodeFailure;
+use crate::collection::StatisticsRootResultDecoder;
+impl From<crate::collection::StatisticsDecodeFailure> for InternalDomainFailure {
+    fn from(error: crate::collection::StatisticsDecodeFailure) -> Self {
+        use crate::collection::StatisticsDecodeFailure;
         use novarocks_failure_types::SharedFailureCause;
         use novarocks_rpc_codec::root_record_assembly::RootRecordFramingError;
         match error {
@@ -120,9 +122,9 @@ enum Receiving {
     Taken(ComputationReadyToken),
 }
 struct Holder {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     decoded_end: std::sync::OnceLock<RootResultEnd>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     stream_failure: std::sync::OnceLock<QueryExecutionError>,
     receiving: Mutex<Receiving>,
     cpu: DomainOutput<StatisticsArtifactList>,
@@ -169,33 +171,33 @@ impl Holder {
     }
 }
 
-pub(crate) struct StatisticsComputationOutput {
+pub struct StatisticsComputationOutput {
     holder: Arc<Holder>,
     binding: QueryResultCapacityBinding,
 }
 
-pub(crate) struct ReadyStatisticsComputation {
-    pub(crate) _binding: QueryResultCapacityBinding,
-    pub(crate) artifacts: Vec<StatisticsArtifactDraft>,
+pub struct ReadyStatisticsComputation {
+    pub _binding: QueryResultCapacityBinding,
+    pub artifacts: Vec<StatisticsArtifactDraft>,
     // The original publication owner keeps this credit while the Connector
     // borrows or moves the admitted directory into its publication session.
     _artifact_index: Option<ConnectorPayloadRetentionGuard>,
-    pub(crate) _credentials: Option<Arc<AttemptCredentialStorage>>,
+    pub _credentials: Option<Arc<AttemptCredentialStorage>>,
 }
 
 impl StatisticsComputationOutput {
     /// Passive observation only: the actual CPU EOF and checked End receipt
     /// have both completed. Reading this never polls or advances any Work.
-    #[cfg(test)]
-    pub(crate) fn decoded_end_for_fixture(&self) -> Option<RootResultEnd> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn decoded_end_for_fixture(&self) -> Option<RootResultEnd> {
         self.holder.decoded_end.get().copied()
     }
-    #[cfg(test)]
-    pub(crate) fn stream_failure_for_fixture(&self) -> Option<QueryExecutionError> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stream_failure_for_fixture(&self) -> Option<QueryExecutionError> {
         self.holder.stream_failure.get().cloned()
     }
 
-    pub(crate) fn take_ready(
+    pub fn take_ready(
         &mut self,
         token: ComputationReadyToken,
     ) -> Result<ReadyStatisticsComputation, QueryExecutionError> {
@@ -228,7 +230,7 @@ impl StatisticsComputationOutput {
             _credentials: staged._credentials,
         })
     }
-    pub(crate) fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
+    pub fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
         Arc::clone(&self.holder.cpu)
     }
 }
@@ -283,9 +285,9 @@ fn construct(
         runtime.cancellation.clone(),
     )?;
     let holder = Arc::new(Holder {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         decoded_end: std::sync::OnceLock::new(),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         stream_failure: std::sync::OnceLock::new(),
         receiving: Mutex::new(Receiving::Vacant),
         cpu,
@@ -300,7 +302,7 @@ fn construct(
     Ok((consumer, offers, holder))
 }
 
-pub(crate) fn statistics_computation_consumer(
+pub fn statistics_computation_consumer(
     description: &FrozenExecutionDescription,
     plan: PlanSeal,
     program: &StatisticsCollectionProgram,
@@ -331,7 +333,7 @@ pub(crate) fn statistics_computation_consumer(
     ))
 }
 
-pub(crate) fn prepare_statistics_computation(
+pub fn prepare_statistics_computation(
     description: FrozenExecutionDescription,
     template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
     options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
@@ -339,7 +341,7 @@ pub(crate) fn prepare_statistics_computation(
     runtime: DecodedConsumerRuntime,
 ) -> Result<
     (
-        crate::query_execution::logical_execution::PreparedLogicalComputation,
+        novarocks_query::logical_execution::PreparedLogicalComputation,
         StatisticsComputationOutput,
     ),
     QueryExecutionError,
@@ -353,13 +355,13 @@ pub(crate) fn prepare_statistics_computation(
         program,
         runtime,
     )?;
-    let prepared = crate::query_execution::logical_execution::PreparedLogicalComputation::new(
+    let prepared = novarocks_query::logical_execution::PreparedLogicalComputation::new(
         description,
         template,
         options,
         consumer,
         offers,
-        crate::query_execution::logical_execution::ComputationDiagnostics::None,
+        novarocks_query::logical_execution::ComputationDiagnostics::None,
     )
     .map_err(|_| domain_error("statistics preparation differs from its Template"))?;
     Ok((prepared, output))
@@ -479,7 +481,7 @@ async fn wait_read_only_completion(
     binding: Binding,
     cancellation: &QueryCancellationView,
     stream: &mut InternalResultStream,
-    #[cfg(test)] observed: &Holder,
+    #[cfg(any(test, feature = "test-support"))] observed: &Holder,
 ) -> Result<(), QueryExecutionError> {
     loop {
         if let Some(changes) = protocol
@@ -491,7 +493,7 @@ async fn wait_read_only_completion(
             })?;
         }
         if let Some(error) = stream.current_failure() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let _ = observed.stream_failure.set(error.clone());
             return Err(error);
         }
@@ -521,7 +523,7 @@ async fn wait_read_only_completion(
         let changes = tokio::select! {
             biased;
             error = stream.failure() => {
-                #[cfg(test)]
+                #[cfg(any(test,feature="test-support"))]
                 let _ = observed.stream_failure.set(error.clone());
                 return Err(error);
             },
@@ -557,7 +559,7 @@ impl novarocks_query::internal_consumer::Completion<StatisticsArtifactList> for 
             self.binding,
             cancellation,
             stream,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             self.holder,
         )
         .await
@@ -574,7 +576,7 @@ impl novarocks_query::internal_consumer::Completion<StatisticsArtifactList> for 
             _credentials: self.credentials,
         })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn end_consumed(&self, end: RootResultEnd) {
         self.holder
             .decoded_end

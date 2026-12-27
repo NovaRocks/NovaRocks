@@ -24,8 +24,8 @@
 //!
 //! Design: ADR-0372 (docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)
 
-pub(crate) mod completion;
-pub(crate) mod preparation;
+pub mod completion;
+pub mod preparation;
 
 use novarocks_rpc_codec::root_record_assembly::{
     RootRecordAssembly, RootRecordAssemblyError, RootRecordFramingError,
@@ -177,12 +177,12 @@ impl StatisticsCollectionProgram {
         columns
     }
 
-    pub(crate) fn result_decoder_with_capacity(
+    pub fn result_decoder_with_capacity(
         &self,
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Result<StatisticsRootResultDecoder, StatisticsDecodeFailure> {
         let retention =
-            crate::query_execution::internal_result_cpu::InternalResultRetention::try_new(binding)?;
+            novarocks_query::internal_result_cpu::InternalResultRetention::try_new(binding)?;
         let count = self.required.len();
         let expected_bytes = self.required.iter().try_fold(
             count
@@ -246,7 +246,7 @@ impl StatisticsRelationIdentity {
 /// A collection has no session to lower this, so it states the contract's own
 /// maximum, which means "unconstrained" rather than a number someone chose.
 fn admit_statistics_scan_binding(
-    bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+    bindings: &crate::StatisticsBindings,
     identity: &StatisticsRelationIdentity,
     program: &StatisticsCollectionProgram,
     planning_pin: ConnectorControlPlanningPin,
@@ -330,7 +330,7 @@ pub struct StatisticsRootResultDecoder {
     execution_succeeded: bool,
     #[cfg(test)]
     local_assembly: bool,
-    retention: Option<crate::query_execution::internal_result_cpu::InternalResultRetention>,
+    retention: Option<novarocks_query::internal_result_cpu::InternalResultRetention>,
 }
 
 #[derive(Debug, Default)]
@@ -340,7 +340,7 @@ pub struct StatisticsArtifactList {
 }
 
 impl StatisticsArtifactList {
-    pub(crate) fn into_parts(
+    pub fn into_parts(
         self,
     ) -> (
         Vec<StatisticsArtifactDraft>,
@@ -358,7 +358,7 @@ impl std::ops::Deref for StatisticsArtifactList {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<Vec<StatisticsArtifactDraft>> for StatisticsArtifactList {
     fn from(artifacts: Vec<StatisticsArtifactDraft>) -> Self {
         Self {
@@ -376,13 +376,13 @@ fn statistics_size_overflow() -> ConnectorError {
 }
 
 impl StatisticsRootResultDecoder {
-    #[cfg(test)]
-    pub(crate) fn for_test_with_capacity(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test_with_capacity(
         expected: impl IntoIterator<Item = StatisticsArtifactIdentity>,
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Self {
         let retention =
-            crate::query_execution::internal_result_cpu::InternalResultRetention::try_new(binding)
+            novarocks_query::internal_result_cpu::InternalResultRetention::try_new(binding)
                 .unwrap();
         let mut decoder = Self::new(expected);
         decoder.prepare_output(&retention.spi_guard()).unwrap();
@@ -434,7 +434,7 @@ impl StatisticsRootResultDecoder {
     }
 
     /// Verify the number of complete records reported at End.
-    pub(crate) fn check_relay_end(&self, output_rows: u64) -> Result<(), StatisticsDecodeFailure> {
+    pub fn check_relay_end(&self, output_rows: u64) -> Result<(), StatisticsDecodeFailure> {
         self.relay_assembly.finish()?;
         if output_rows != self.relayed_record_count {
             return Err("internal root End differs from decoded record count".into());
@@ -444,7 +444,7 @@ impl StatisticsRootResultDecoder {
 
     /// Reserve partial record backing against the original result byte budget.
     /// A complete borrowed record needs no assembly copy.
-    pub(crate) fn apply_relay_body(&mut self, body: &[u8]) -> Result<(), StatisticsDecodeFailure> {
+    pub fn apply_relay_body(&mut self, body: &[u8]) -> Result<(), StatisticsDecodeFailure> {
         if self.root_eof {
             return Err("statistics Root emitted a trailing body after EOF".into());
         }
@@ -453,9 +453,7 @@ impl StatisticsRootResultDecoder {
         let author = self
             .retention
             .as_ref()
-            .map(
-                crate::query_execution::internal_result_cpu::InternalResultRetention::try_spi_guard,
-            )
+            .map(novarocks_query::internal_result_cpu::InternalResultRetention::try_spi_guard)
             .transpose()
             .map_err(|error| {
                 StatisticsDecodeFailure::Connector(
@@ -586,8 +584,8 @@ fn contract_violation(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
 }
 
-#[cfg(test)]
-pub(crate) fn statistics_record(ordinal: usize, body: &[u8]) -> Vec<u8> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn statistics_record(ordinal: usize, body: &[u8]) -> Vec<u8> {
     use novarocks_rpc_codec::root_statistics_codec::StatisticsArtifactHeader;
     let mut bytes = StatisticsArtifactHeader::try_new(ordinal, body.len())
         .unwrap()
@@ -759,7 +757,7 @@ mod tests {
     #[test]
     fn last_artifact_body_clone_retains_window_after_decoder_and_artifacts_exit() {
         let (_control, root, binding, capacity) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            novarocks_query::internal_result_cpu::admitted_internal_fixture();
         let mut decoder = StatisticsRootResultDecoder::for_test_with_capacity(
             [identity(1, "theta-v1")],
             &binding,
@@ -887,7 +885,7 @@ mod tests {
     fn original_statistics_source(
         error: super::StatisticsDecodeFailure,
     ) -> novarocks_failure_types::SharedFailureCause {
-        use crate::query_execution::internal_consumer::domain_state::InternalDomainFailure;
+        use novarocks_query::internal_consumer::domain_state::InternalDomainFailure;
         match InternalDomainFailure::from(error) {
             InternalDomainFailure::Source(source) => source,
             InternalDomainFailure::Diagnostic(_) => panic!("an original typed source was erased"),
@@ -924,7 +922,7 @@ mod tests {
         let body: Vec<u8> = (0..BODY_BYTES).map(|i| (i % 251) as u8).collect();
         let record = statistics_record(0, &body);
         let (_control, root, binding, _) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            novarocks_query::internal_result_cpu::admitted_internal_fixture();
         let mut decoder = StatisticsRootResultDecoder::for_test_with_capacity(
             [identity(1, "theta-v1")],
             &binding,
@@ -964,7 +962,7 @@ mod tests {
         use novarocks_failure_types::{FailureClass, FailureProjection};
 
         let (_control, root, binding, _) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+            novarocks_query::internal_result_cpu::admitted_internal_fixture();
         let window = binding.window_alias();
         let mut decoder =
             StatisticsRootResultDecoder::for_test_with_capacity([identity(1, "x")], &binding);

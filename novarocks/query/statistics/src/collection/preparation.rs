@@ -21,18 +21,21 @@ use super::{
     StatisticsCollectionProgram, StatisticsRelationIdentity, admit_statistics_scan_binding,
     contract_violation,
 };
-use crate::query_execution::{
-    completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
-    internal_consumer::decoded::{DecodedConsumerRuntime, StatisticsComputationOutput},
-    logical_execution::{InitialComputationReservation, PreparedLogicalComputation},
-};
-use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use crate::decoded::{DecodedConsumerRuntime, StatisticsComputationOutput};
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::connector_read_facts::CoordinatorConnectorReadFacts;
+use novarocks_query::logical_execution::{
+    InitialComputationReservation, PreparedLogicalComputation,
+};
 use novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate;
 use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
 use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
+use novarocks_query::preparation::{
+    CompilationAccess, ConnectorCreatorMode, ConnectorReadFactPort,
+};
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
@@ -46,21 +49,23 @@ use std::sync::Arc;
 
 /// Process handles only. The original action owns both stable receiving slots
 /// and its CompletionCustody; this value creates no second statement owner.
-pub(crate) struct StatisticsComputationPlanningServices<'a> {
-    pub(crate) completion: CompletionFactOwners,
-    pub(crate) blocking: &'a ConnectorBlockingIoSupervisor,
-    pub(crate) functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-    pub(crate) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    pub(crate) constant_policy: novarocks_functions::ConstantValidation,
-    pub(crate) static_plan_carrier: CompiledPackageCarrier,
-    pub(crate) wake: Arc<dyn crate::wake::StatusIntakeWake>,
+pub struct StatisticsComputationPlanningServices<'a> {
+    pub apply_operations_bytes: usize,
+    pub connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    pub blocking: &'a ConnectorBlockingIoSupervisor,
+    pub functions: Arc<novarocks_functions::EngineFunctionCatalog>,
+    pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    pub constant_policy: novarocks_functions::ConstantValidation,
+    pub static_plan_carrier: CompiledPackageCarrier,
+    pub wake: Arc<dyn novarocks_query::wake::StatusIntakeWake>,
 }
 
 /// Inline in the original Action PlanSlot, before any borrowed resolution.
 /// No capability belongs to the disposable planning Future. After actual
 /// Connector close the same unpaired capabilities remain here for its owner.
 #[derive(Default)]
-pub(crate) struct StatisticsPreparationCustody {
+pub struct StatisticsPreparationCustody {
+    reader: Option<CoordinatorConnectorReadFacts>,
     sink: Option<ReadAccessSink<FrozenConnectorReadAccess>>,
     access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     returned:
@@ -69,7 +74,7 @@ pub(crate) struct StatisticsPreparationCustody {
     closed: bool,
 }
 impl StatisticsPreparationCustody {
-    pub(crate) fn receive_access_in(
+    pub fn receive_access_in(
         &mut self,
         source: &mut Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     ) {
@@ -78,11 +83,18 @@ impl StatisticsPreparationCustody {
             self.access = source.take();
         }
     }
-    pub(crate) async fn close(
+    pub async fn close(
         &mut self,
-        connector: &CoordinatorCompletionCustody,
     ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
-        connector.close().await?;
+        if let Some(reader) = &self.reader {
+            reader.join_local_closed().await.map_err(|cause| {
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "completion Connector creator actual exit is unproven",
+                    cause,
+                )
+            })?;
+        }
+        drop(self.reader.take());
         // The Connector has truly joined: a late freeze can no longer deposit.
         // Take into the SAME original receiving slot, never clear/drop entries
         // in a temporary Future or a ReadAccessSink destructor under its lock.
@@ -99,28 +111,28 @@ impl StatisticsPreparationCustody {
     }
 }
 
-pub(crate) type StatisticsPreparationJob =
-    crate::query_execution::internal_result_cpu::PlanCpuJob<StatisticsPlanCpuInput>;
-pub(crate) type StatisticsPreparationOutcome =
+pub type StatisticsPreparationJob =
+    novarocks_query::internal_result_cpu::PlanCpuJob<StatisticsPlanCpuInput>;
+pub type StatisticsPreparationOutcome =
     Result<PreparedStatisticsComputationAssembly, StatisticsPreparationFailure>;
 
 /// Domain refusal and the original CPU admission/control fact stay distinct.
 /// Raw worker/forwarder/Drop failures remain in the same job's health packet.
-pub(crate) enum StatisticsPreparationFailure {
+pub enum StatisticsPreparationFailure {
     Domain(DistributedQueryError),
     Cpu(Box<novarocks_query::execution_error::ExecutionFailureInput>),
 }
 
 /// A signed plan and its exact Connector program. This is not a computation
 /// result: the original decoded consumer must still prove both receipts.
-pub(crate) struct PreparedStatisticsComputationAssembly {
+pub struct PreparedStatisticsComputationAssembly {
     description: FrozenExecutionDescription,
     template: PreparedDistributedAttemptTemplate,
     options: novarocks_execution_types::query_options::QueryOptions,
     program: StatisticsCollectionProgram,
 }
 impl PreparedStatisticsComputationAssembly {
-    pub(crate) fn prepare_computation(
+    pub fn prepare_computation(
         self,
         initial: InitialComputationReservation,
         runtime: DecodedConsumerRuntime,
@@ -132,18 +144,17 @@ impl PreparedStatisticsComputationAssembly {
         ),
         QueryExecutionError,
     > {
-        let (prepared, output) =
-            crate::query_execution::internal_consumer::decoded::prepare_statistics_computation(
-                self.description,
-                self.template,
-                Arc::new(
-                    novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(
-                        Some(self.options),
-                    ),
-                ),
-                &self.program,
-                runtime,
-            )?;
+        let (prepared, output) = crate::decoded::prepare_statistics_computation(
+            self.description,
+            self.template,
+            Arc::new(
+                novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(Some(
+                    self.options,
+                )),
+            ),
+            &self.program,
+            runtime,
+        )?;
         let (prepared, reserved) = prepared
             .with_initial_reservation(initial)
             .map_err(|error| {
@@ -154,10 +165,10 @@ impl PreparedStatisticsComputationAssembly {
 }
 
 /// Mutable borrows of the original Action PlanSlot's stable receiving cells.
-pub(crate) struct StatisticsPreparationCells<'a> {
-    pub(crate) custody: &'a mut StatisticsPreparationCustody,
-    pub(crate) job: &'a mut Option<StatisticsPreparationJob>,
-    pub(crate) outcome: &'a mut Option<StatisticsPreparationOutcome>,
+pub struct StatisticsPreparationCells<'a> {
+    pub custody: &'a mut StatisticsPreparationCustody,
+    pub job: &'a mut Option<StatisticsPreparationJob>,
+    pub outcome: &'a mut Option<StatisticsPreparationOutcome>,
 }
 
 /// The borrowed future owns neither the Connector join nor the CPU job. Its
@@ -165,7 +176,7 @@ pub(crate) struct StatisticsPreparationCells<'a> {
 /// joins their actual exits even when this preparation future is cancelled.
 /// The outer error is pre-CPU preparation; the original typed CPU failure stays
 /// in `outcome`, and is never reclassified from diagnostic text.
-pub(crate) async fn prepare_statistics_computation_in(
+pub async fn prepare_statistics_computation_in(
     services: StatisticsComputationPlanningServices<'_>,
     execution: &QueryExecutionContext,
     context: ConnectorRequestContext,
@@ -173,7 +184,7 @@ pub(crate) async fn prepare_statistics_computation_in(
     program: StatisticsCollectionProgram,
     planning_pin: ConnectorControlPlanningPin,
     stage: &StatementContext,
-    connector: &CoordinatorCompletionCustody,
+
     cells: StatisticsPreparationCells<'_>,
 ) -> Result<(), DistributedQueryError> {
     let StatisticsPreparationCells {
@@ -190,7 +201,8 @@ pub(crate) async fn prepare_statistics_computation_in(
     let (bindings, scan) = prepare_statistics_scan(identity, &program, planning_pin)?;
     let need = novarocks_sql::planning::dml::statistics_connector_read_need(&scan)
         .map_err(contract_violation)?;
-    let scope = StatementFactScope::governed_read_io(
+    let scope = CompilationAccess::new(
+        ConnectorCreatorMode::GovernedReadIo,
         execution.view_owners(),
         bindings,
         context.clone(),
@@ -199,18 +211,23 @@ pub(crate) async fn prepare_statistics_computation_in(
         capacity.try_clone().map_err(work_failure)?,
     )
     .map_err(work_failure)?;
-    crate::query_execution::completion_facts::install_coordinator_fact_source(
-        connector,
-        services.completion,
-        scope,
-        novarocks_query::preparation::request::connector_session(&context)
-            .map_err(contract_violation)?,
-        Arc::clone(execution.session_property_inputs()),
-    )
-    .map_err(contract_violation)?;
+    let reader = custody.reader.insert(
+        CoordinatorConnectorReadFacts::binding_only(
+            services.apply_operations_bytes,
+            services.connector_control,
+            Arc::clone(scope.bindings()),
+            novarocks_query::preparation::request::connector_session(&context)
+                .map_err(contract_violation)?,
+            Arc::clone(execution.session_property_inputs()),
+            scope.connector_context().clone(),
+            services.blocking.clone(),
+            scope.capacity().clone(),
+        )
+        .with_creator_mode(scope.creator_mode()),
+    );
     custody.sink = Some(ReadAccessSink::new());
     custody.started = true;
-    let mut facts = connector
+    let mut facts = reader
         .resolve_connector_reads(
             &[need],
             custody.sink.as_ref().expect("stable original Stats sink"),
@@ -303,7 +320,7 @@ fn work_failure(error: StatementError) -> DistributedQueryError {
     )
 }
 
-pub(crate) struct StatisticsPlanCpuInput {
+pub struct StatisticsPlanCpuInput {
     execution: QueryExecutionContext,
     scan: novarocks_sql::planning::dml::StatisticsConnectorScan,
     fact: novarocks_sql::compiler::ConnectorReadFact,
@@ -317,8 +334,10 @@ pub(crate) struct StatisticsPlanCpuInput {
     started: bool,
 }
 impl StatisticsPlanCpuInput {
-    #[cfg(test)]
-    pub(crate) fn fixture_with_access(
+    #[cfg(feature = "test-support")]
+    pub fn fixture_with_access(
+        sealed: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        constant_policy: novarocks_functions::ConstantValidation,
         binding: novarocks_sql::binding::SqlTableBindingId,
         fact: novarocks_sql::compiler::ConnectorReadFact,
         access: FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
@@ -356,8 +375,7 @@ impl StatisticsPlanCpuInput {
         )
         .unwrap();
         let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
-        use crate::fixtures::functions::{Aggregate, installed};
-        let sealed = installed(&[&Aggregate]);
+
         Self {
             execution: QueryExecutionContext::new(
                 novarocks_cluster_types::ClusterRole::Coordinator,
@@ -380,7 +398,7 @@ impl StatisticsPlanCpuInput {
             program: Some(program),
             functions: Arc::new(sealed.metadata().clone()),
             sealed_functions: sealed,
-            constant_policy: crate::application::test_constant_policy(),
+            constant_policy,
             static_plan_carrier: CompiledPackageCarrier::for_test(),
             staged: None,
             started: false,
@@ -388,7 +406,7 @@ impl StatisticsPlanCpuInput {
     }
     /// Every original capability/context remains in this stable Source. The
     /// closed worker only borrows it; panic cannot destroy its unique access.
-    pub(crate) fn run_once(&mut self) {
+    pub fn run_once(&mut self) {
         assert!(!self.started, "one original statistics planner invocation");
         self.started = true;
         self.staged = Some(build_statistics_plan_parts(
@@ -404,11 +422,11 @@ impl StatisticsPlanCpuInput {
         ));
     }
     /// Return unused linear capabilities before any original input retirement.
-    pub(crate) fn return_access_in(&mut self, custody: &mut StatisticsPreparationCustody) {
+    pub fn return_access_in(&mut self, custody: &mut StatisticsPreparationCustody) {
         custody.receive_access_in(&mut self.access);
     }
     /// Called only after the same actual physical receipt and forwarder join.
-    pub(crate) fn take_result_in(
+    pub fn take_result_in(
         &mut self,
         destination: &mut Option<StatisticsPreparationOutcome>,
     ) -> Result<(), &'static str> {
@@ -440,7 +458,7 @@ pub(super) fn prepare_statistics_scan(
     planning_pin: ConnectorControlPlanningPin,
 ) -> Result<
     (
-        Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+        Arc<crate::StatisticsBindings>,
         novarocks_sql::planning::dml::StatisticsConnectorScan,
     ),
     DistributedQueryError,
@@ -468,10 +486,7 @@ pub(super) fn prepare_statistics_scan(
             planning_pin.binding().descriptor().catalog_name.as_str()
         )));
     }
-    let bindings = Arc::new(
-        crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
-            .map_err(contract_violation)?,
-    );
+    let bindings = Arc::new(crate::StatisticsBindings::try_new().map_err(contract_violation)?);
     let binding =
         admit_statistics_scan_binding(bindings.as_ref(), identity, program, planning_pin)?;
     let scan = novarocks_sql::planning::dml::StatisticsConnectorScan {
@@ -712,7 +727,7 @@ mod tests {
 
     #[test]
     fn statistics_computation_requires_an_internal_window_beyond_preparation() {
-        use crate::task_execution::blocking_io::tests::admitted;
+        use novarocks_query::blocking_io::tests::admitted;
         use novarocks_query::cancellation::QueryCancellationSource;
         let (control, root, window) = admitted();
         let stage = root.statement.clone();

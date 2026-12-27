@@ -20,13 +20,13 @@ use super::{
     application, attempt_executor::StatisticsStatementExecutor, read::StatisticsReadService,
 };
 use std::sync::Arc;
-pub(crate) struct CoordinatorStatisticsApplicationPort {
+pub struct CoordinatorStatisticsApplicationPort {
     statement_executor: Arc<dyn StatisticsStatementExecutor>,
     target_resolver: Arc<dyn application::StatisticsTargetResolver>,
     read: StatisticsReadService,
 }
 impl CoordinatorStatisticsApplicationPort {
-    pub(crate) fn new(
+    pub fn new(
         target_resolver: Arc<dyn application::StatisticsTargetResolver>,
         statement_executor: Arc<dyn StatisticsStatementExecutor>,
         read: StatisticsReadService,
@@ -130,11 +130,12 @@ mod tests {
         let runtime = tokio::runtime::Handle::current();
         let read = StatisticsReadService::new(
             unused.clone(),
-            crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor::new(runtime.clone()),
+            novarocks_query::blocking_io::ConnectorBlockingIoSupervisor::new(runtime.clone()),
             runtime,
             Arc::new(novarocks_query::view::QueryViewService::new()),
+            |_| unreachable!("system targets never reach document observation"),
         );
-        let executor = crate::statistics::command::StatisticsCommandExecutor::new(Arc::new(
+        let executor = crate::command::StatisticsCommandExecutor::new(Arc::new(
             CoordinatorStatisticsApplicationPort::new(unused.clone(), unused.clone(), read),
         ));
         // No capacity, CPU or I/O source exists. The system predicate must
@@ -147,7 +148,7 @@ mod tests {
             Default::default(),
             Default::default(),
         );
-        let context = crate::connector::test_request_context();
+        let context = novarocks_catalog::test_support::test_request_context();
         let family =
             novarocks_result_types::ClientPresentationFamily::TrinoJson(Default::default());
         for (sql, catalog, namespace) in [
@@ -179,7 +180,7 @@ mod tests {
                 novarocks_connector_types::ConnectorErrorKind::Unsupported
             );
             assert_eq!(cause.failure_fact(), original.failure_fact());
-            let service = crate::query::product_command_service_error(error);
+            let service = novarocks_query::command_result::product_command_service_error(error);
             assert_eq!(
                 service
                     .execution_failure()
@@ -207,11 +208,12 @@ mod tests {
             unused.clone(),
             StatisticsReadService::new(
                 unused.clone(),
-                crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor::new(
+                novarocks_query::blocking_io::ConnectorBlockingIoSupervisor::new(
                     tokio::runtime::Handle::current(),
                 ),
                 tokio::runtime::Handle::current(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
+                |_| unreachable!("system targets never reach document observation"),
             ),
         );
         use super::application::StatisticsApplicationPort;

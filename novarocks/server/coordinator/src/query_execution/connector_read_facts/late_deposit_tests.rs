@@ -945,8 +945,13 @@ fn original_connector_completion_fixture(
             .try_into_access()
             .unwrap_or_else(|(error, _)| panic!("actual exact read access: {error}"));
         assert_eq!(access.len(), 1);
-        let input =
-            StatisticsPlanCpuInput::fixture_with_access(binding, facts.pop().unwrap(), access);
+        let input = StatisticsPlanCpuInput::fixture_with_access(
+            crate::fixtures::functions::installed(&[&crate::fixtures::functions::Aggregate]),
+            crate::application::test_constant_policy(),
+            binding,
+            facts.pop().unwrap(),
+            access,
+        );
         let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         let wake = Arc::new(ConnectorCreatorWake(AtomicWaker::new()));
         let mut plan = connector_cpu.runtime().submit_plan_fixture(
@@ -986,8 +991,11 @@ fn original_connector_completion_fixture(
             "CPU retirement dropped Connector access"
         );
         runtime
-            .block_on(custody.close(&completion_source))
+            .block_on(completion_source.close())
             .expect("actual Connector close");
+        runtime
+            .block_on(custody.close())
+            .expect("actual statistics custody close");
         assert!(
             drop_entered.try_recv().is_err(),
             "Connector close dropped returned access"

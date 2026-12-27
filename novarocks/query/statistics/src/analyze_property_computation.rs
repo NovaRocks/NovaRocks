@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::property_cpu_context::PropertyCpuContext;
-use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
-use crate::statistics::application::StatisticsColumnIntent;
+use novarocks_query::preparation::property_cpu_context::PropertyCpuContext;
+
+use crate::application::StatisticsColumnIntent;
 use novarocks_connector_api::connector::ConnectorStatisticsSession;
 use novarocks_query::{
     session_error::QueryServiceError, sql::trino_table_command::prepare_trino_analyze,
@@ -11,22 +11,22 @@ use novarocks_sql::semantic::StatisticsSqlCommand;
 use novarocks_sql_parser::ast::TrinoAnalyze;
 use std::sync::Arc;
 
-pub(crate) struct AnalyzeProperties {
-    pub(crate) source: Arc<str>,
-    pub(crate) syntax: TrinoAnalyze,
-    pub(crate) context: PropertyCpuContext,
-    pub(crate) cpu: Arc<CoordinatorPlanningCpuSource>,
+pub struct AnalyzeProperties {
+    pub source: Arc<str>,
+    pub syntax: TrinoAnalyze,
+    pub context: PropertyCpuContext,
+    pub cpu: Arc<dyn AnalyzePlanningCpu>,
 }
 
-pub(crate) struct AnalyzePropertyCpuInput {
-    pub(crate) source: Arc<str>,
-    pub(crate) syntax: TrinoAnalyze,
-    pub(crate) context: PropertyCpuContext,
-    pub(crate) statistics: ConnectorStatisticsSession,
+pub struct AnalyzePropertyCpuInput {
+    pub source: Arc<str>,
+    pub syntax: TrinoAnalyze,
+    pub context: PropertyCpuContext,
+    pub statistics: ConnectorStatisticsSession,
 }
 
 impl AnalyzePropertyCpuInput {
-    pub(crate) fn run(self) -> Result<StatisticsColumnIntent, QueryServiceError> {
+    pub fn run(self) -> Result<StatisticsColumnIntent, QueryServiceError> {
         let declarations = self
             .statistics
             .analyze_property_declarations()
@@ -51,4 +51,18 @@ impl AnalyzePropertyCpuInput {
             Some(columns) => StatisticsColumnIntent::Explicit(columns),
         })
     }
+}
+
+use novarocks_query::api::StatementBackendHealthFailure;
+#[async_trait::async_trait]
+pub trait AnalyzePlanningCpu: Send + Sync {
+    async fn analyze_properties(
+        &self,
+        input: AnalyzePropertyCpuInput,
+    ) -> Result<Result<StatisticsColumnIntent, QueryServiceError>, StatementBackendHealthFailure>;
+    fn poll_closed(
+        &self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), StatementBackendHealthFailure>>;
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure>;
 }

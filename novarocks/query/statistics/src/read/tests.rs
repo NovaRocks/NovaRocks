@@ -97,10 +97,7 @@ fn io_profile() -> novarocks_connector_api::connector::ConnectorMetadataMaintena
     use std::num::{NonZeroU64, NonZeroUsize};
     novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::try_new(
         NonZeroUsize::new(2).unwrap(),
-        NonZeroU64::new(
-            crate::query_execution::maintenance::io_admission::fixtures::body_metadata_bytes(),
-        )
-        .unwrap(),
+        NonZeroU64::new(novarocks_query::io_admission::fixtures::body_metadata_bytes()).unwrap(),
         NonZeroU64::new(128).unwrap(),
         vec![novarocks_resource_api::SharedDependency::LocalHost],
     )
@@ -109,7 +106,7 @@ fn io_profile() -> novarocks_connector_api::connector::ConnectorMetadataMaintena
 
 #[test]
 fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
-    use crate::query_execution::maintenance::io_admission::fixtures::original_governor;
+    use novarocks_query::io_admission::fixtures::original_governor;
     let (control, root) = original_governor();
     let io = MetadataIoAdmission::new(
         root.statement.clone(),
@@ -138,8 +135,8 @@ fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
 
 #[test]
 fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
-    use crate::query_execution::maintenance::io_admission::fixtures::original_governor;
     use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
+    use novarocks_query::io_admission::fixtures::original_governor;
     use novarocks_resource_api::SharedDependency;
     let (control, root) = original_governor();
     let io = MetadataIoAdmission::new(

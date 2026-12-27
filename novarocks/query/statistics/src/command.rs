@@ -17,7 +17,7 @@
 
 //! Coordinator-owned typed executor for durable statistics commands.
 
-use crate::statistics::application::{
+use crate::application::{
     StatisticsApplicationCommand, StatisticsApplicationPort, StatisticsColumnIntent,
     StatisticsTableTarget,
 };
@@ -56,9 +56,9 @@ impl StatisticsCommandExecutor {
     pub fn new(application: Arc<dyn StatisticsApplicationPort>) -> Self {
         Self { application }
     }
-    pub(crate) fn prepare_trino_analyze(
+    pub fn prepare_trino_analyze(
         &self,
-        properties: crate::query::analyze_property_computation::AnalyzeProperties,
+        properties: crate::analyze_property_computation::AnalyzeProperties,
         admission: &novarocks_query::admitted_query_context::RequestContext,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
@@ -78,10 +78,10 @@ impl StatisticsCommandExecutor {
                 admission.execution(),
                 context,
             )
-            .map_err(crate::statistics::application::StatisticsApplicationError::into_command_error)
+            .map_err(crate::application::StatisticsApplicationError::into_command_error)
     }
 
-    pub(crate) fn prepare_statement_action(
+    pub fn prepare_statement_action(
         &self,
         command: &StatisticsSqlCommand,
         current_catalog: Option<&str>,
@@ -100,7 +100,7 @@ impl StatisticsCommandExecutor {
                 context,
                 family,
             )
-            .map_err(crate::statistics::application::StatisticsApplicationError::into_command_error)
+            .map_err(crate::application::StatisticsApplicationError::into_command_error)
     }
 }
 fn lower_application_command(

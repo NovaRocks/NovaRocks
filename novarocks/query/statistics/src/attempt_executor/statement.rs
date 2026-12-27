@@ -27,10 +27,10 @@ use novarocks_query::session_control::{
 };
 use novarocks_query_results::ResultWindowClass;
 
-use crate::query::analyze_property_computation::{AnalyzeProperties, AnalyzePropertyCpuInput};
-use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
+use crate::analyze_property_computation::AnalyzePlanningCpu;
+use crate::analyze_property_computation::{AnalyzeProperties, AnalyzePropertyCpuInput};
 
-pub(crate) enum AnalyzeColumns {
+pub enum AnalyzeColumns {
     Ready(StatisticsColumnIntent),
     Declared(Box<AnalyzeProperties>),
 }
@@ -47,7 +47,7 @@ type PropertyFuture = Pin<
 >;
 
 struct ColumnProperties {
-    source: Arc<CoordinatorPlanningCpuSource>,
+    source: Arc<dyn AnalyzePlanningCpu>,
     pending: Option<Box<AnalyzeProperties>>,
     future: Option<PropertyFuture>,
     result: Option<Result<StatisticsColumnIntent, QueryServiceError>>,
@@ -122,7 +122,7 @@ type CaptureFuture =
 
 /// Role-local execution capability. It creates one original per-statement
 /// Source; it has no job repository, queue or query permit transfer.
-pub(crate) trait StatisticsStatementExecutor: Send + Sync {
+pub trait StatisticsStatementExecutor: Send + Sync {
     fn prepare_statement(
         &self,
         resolver: Arc<dyn StatisticsTargetResolver>,
@@ -274,7 +274,6 @@ impl StatementStatisticsAction {
             let runtime = input
                 .ports
                 .execution_runtime
-                .0
                 .connector_creator_cpu()
                 .map_err(scope_failure)?;
             self.cpu = Some(
@@ -366,7 +365,7 @@ impl StatementStatisticsAction {
             .for_statement_retention(capacity)
             .map_err(scope_failure)?;
         let captured = self.captured.take().unwrap()?;
-        let relation = crate::query_execution::statistics::StatisticsRelationIdentity::try_new(
+        let relation = crate::collection::StatisticsRelationIdentity::try_new(
             &input.target.catalog,
             &input.target.namespace,
             &input.target.table,
@@ -405,7 +404,7 @@ impl StatementStatisticsAction {
             wake: self.wake.clone(),
             session: Arc::new(tokio::sync::Mutex::new(SessionSlot::default())),
             plan: Arc::new(tokio::sync::Mutex::new(PlanSlot::default())),
-            connector: CoordinatorCompletionCustody::new(),
+
             phase: ActionPhase::Begin,
             pending: None,
             close: None,

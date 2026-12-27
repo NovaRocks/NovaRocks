@@ -67,7 +67,8 @@ pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;
 #[cfg(test)]
 pub(crate) mod static_fragment;
-pub mod statistics;
+#[cfg(test)]
+pub use novarocks_statistics::collection as statistics;
 pub(crate) mod table_exists_source;
 pub(crate) mod write_result;
 pub(crate) mod write_session;

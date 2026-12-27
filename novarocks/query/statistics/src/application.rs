@@ -379,7 +379,7 @@ impl StatisticsApplicationError {
         }
     }
 
-    pub(crate) fn from_connector_error(error: ConnectorError) -> Self {
+    pub fn from_connector_error(error: ConnectorError) -> Self {
         let target_binding_failure = error.table_object_binding_failure();
         Self {
             message: error.to_string(),
@@ -412,7 +412,7 @@ impl StatisticsApplicationError {
     }
 
     /// Preserve the original connector fact at synchronous command admission.
-    pub(crate) fn into_command_error(self) -> novarocks_query::api::CommandError {
+    pub fn into_command_error(self) -> novarocks_query::api::CommandError {
         use novarocks_query::api::{CommandError, CommandErrorKind};
         if let Some(user) = self.user_error {
             return CommandError::from_user_error(user);
@@ -425,7 +425,7 @@ impl StatisticsApplicationError {
         }
     }
 
-    pub(crate) fn from_statistics_attempt(
+    pub fn from_statistics_attempt(
         publication_id: LakePublicationId,
         target: &StatisticsTableTarget,
         result: &Result<
@@ -505,9 +505,7 @@ impl StatisticsApplicationError {
         }
     }
 
-    pub(crate) fn to_query_service_error(
-        &self,
-    ) -> novarocks_query::session_error::QueryServiceError {
+    pub fn to_query_service_error(&self) -> novarocks_query::session_error::QueryServiceError {
         use novarocks_query::{
             execution_error::{ExecutionFailureInput, ExecutionFailureSite},
             session_error::{QueryServiceError, QueryServiceErrorKind},

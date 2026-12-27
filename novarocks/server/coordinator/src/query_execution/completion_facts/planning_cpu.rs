@@ -866,6 +866,30 @@ fn run_planning_original(original: &mut Arc<PlanningCpuOriginal>) -> Option<()> 
     original.run_once();
     Some(())
 }
+
+#[async_trait::async_trait]
+impl novarocks_statistics::analyze_property_computation::AnalyzePlanningCpu
+    for CoordinatorPlanningCpuSource
+{
+    async fn analyze_properties(
+        &self,
+        input: crate::query::analyze_property_computation::AnalyzePropertyCpuInput,
+    ) -> Result<
+        Result<
+            crate::statistics::application::StatisticsColumnIntent,
+            novarocks_query::session_error::QueryServiceError,
+        >,
+        StatementBackendHealthFailure,
+    > {
+        self.analyze_properties(input).await
+    }
+    fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        self.poll_closed(cx)
+    }
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
+        self.local_health_failure()
+    }
+}
 impl CoordinatorPlanningCpuSource {
     pub(crate) fn new(executor: novarocks_query::cpu::DispatchExecutor) -> Arc<Self> {
         Arc::new(Self {

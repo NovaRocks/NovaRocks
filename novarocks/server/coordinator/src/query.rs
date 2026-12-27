@@ -94,7 +94,7 @@ use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
 
-pub(crate) mod analyze_property_computation;
+pub(crate) use novarocks_statistics::analyze_property_computation;
 mod catalog_action;
 pub(crate) mod catalog_property_computation;
 pub(crate) mod compiler;

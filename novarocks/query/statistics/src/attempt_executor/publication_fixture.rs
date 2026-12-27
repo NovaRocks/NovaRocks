@@ -19,19 +19,19 @@
 //! This adapter owns the actual decoder retention in the same SessionSlot.
 
 #[path = "publication_fixture/session_close.rs"]
-pub(crate) mod session_close;
+pub mod session_close;
 
 use super::*;
 
-pub(crate) type PublicationFuture =
+pub type PublicationFuture =
     Pin<Box<dyn Future<Output = Result<(), CoreStatisticsAttemptError>> + Send>>;
 
-pub(crate) struct OriginalStatisticsPublication {
+pub struct OriginalStatisticsPublication {
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
 }
 
 impl OriginalStatisticsPublication {
-    pub(crate) fn new(
+    pub fn new(
         session: Box<dyn AsyncStatisticsCollectionSession>,
         mut ready: ReadyStatisticsComputation,
     ) -> Self {
@@ -46,17 +46,17 @@ impl OriginalStatisticsPublication {
         }
     }
 
-    pub(crate) fn start(&self, context: ConnectorRequestContext) -> PublicationFuture {
+    pub fn start(&self, context: ConnectorRequestContext) -> PublicationFuture {
         // Keep the actual borrowed future in the caller's stable owner slot.
         // There is no parallel publication implementation in this adapter.
         Box::pin(publish_session(self.slot.clone(), context, None))
     }
 
-    pub(crate) async fn publication(&self) -> Option<StatisticsPublicationReady> {
+    pub async fn publication(&self) -> Option<StatisticsPublicationReady> {
         self.slot.lock().await.publication.clone()
     }
 
-    pub(crate) async fn outcome(&self) -> Option<StatisticsPublicationOutcome> {
+    pub async fn outcome(&self) -> Option<StatisticsPublicationOutcome> {
         self.slot
             .lock()
             .await
@@ -65,7 +65,7 @@ impl OriginalStatisticsPublication {
             .map(CoordinatorStatisticsAttemptExecutor::publication_ready_outcome)
     }
 
-    pub(crate) async fn take_ready(&self) -> ReadyStatisticsComputation {
+    pub async fn take_ready(&self) -> ReadyStatisticsComputation {
         self.slot
             .lock()
             .await

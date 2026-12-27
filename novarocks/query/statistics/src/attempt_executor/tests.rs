@@ -16,12 +16,14 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
 use bytes::Bytes;
 use novarocks_connector_api::connector::StatisticsArtifactIdentity;
 use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsSessionFuture};
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorName, LocalConnectorBindingEpoch,
 };
+#[cfg(test)]
 use novarocks_failure_types::FailureProjection;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -213,6 +215,7 @@ impl AsyncStatisticsCollectionSession for EmptyCollectionSession {
         })
     }
 }
+#[cfg(test)]
 fn empty_session(
     settled: bool,
     close_gate: Option<PublicationCloseGate>,
@@ -260,7 +263,7 @@ fn empty_session_with_phases(
 }
 /// Connector component futures only. The caller supplies the read-only
 /// observation of its actual original Source, never a fabricated failure.
-pub(crate) struct StatisticsLateSupervisionProbes(Vec<LateSupervisionProbe>);
+pub struct StatisticsLateSupervisionProbes(Vec<LateSupervisionProbe>);
 struct LateSupervisionProbe {
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
     lock: Option<tokio::sync::OwnedMutexGuard<SessionSlot>>,
@@ -273,9 +276,7 @@ struct LateSupervisionProbe {
     closes: Arc<AtomicUsize>,
 }
 impl StatisticsLateSupervisionProbes {
-    pub(crate) async fn arm(
-        original: novarocks_query::api::LogicalOwnerFailureObservation,
-    ) -> Self {
+    pub async fn arm(original: novarocks_query::api::LogicalOwnerFailureObservation) -> Self {
         use futures::FutureExt;
         assert_eq!(original.failure().unwrap(), None);
         let mut probes = Vec::new();
@@ -310,7 +311,7 @@ impl StatisticsLateSupervisionProbes {
                 >,
             > = Box::pin(publish_session(
                 slot.clone(),
-                crate::connector::test_request_context(),
+                novarocks_catalog::test_support::test_request_context(),
                 Some(original.clone()),
             ));
             assert!(
@@ -331,10 +332,7 @@ impl StatisticsLateSupervisionProbes {
         }
         Self(probes)
     }
-    pub(crate) async fn release_and_check(
-        self,
-        original: &novarocks_query::api::QueryExecutionError,
-    ) {
+    pub async fn release_and_check(self, original: &novarocks_query::api::QueryExecutionError) {
         assert!(original.execution_failure().is_some());
         for (phase, mut probe) in self.0.into_iter().enumerate() {
             drop(probe.lock.take());
@@ -370,8 +368,7 @@ impl StatisticsLateSupervisionProbes {
             close_session(
                 probe.slot.clone(),
                 Arc::new(tokio::sync::Mutex::new(PlanSlot::default())),
-                CoordinatorCompletionCustody::new(),
-                crate::connector::test_request_context(),
+                novarocks_catalog::test_support::test_request_context(),
                 cpu.clone(),
             )
             .await
@@ -399,9 +396,13 @@ async fn empty_collection_is_retained_until_needed_publication_without_a_query_r
     let (slot, finishes, closes) = empty_session(false, None);
     assert!(slot.lock().await.program.is_none());
     assert_eq!(finishes.load(Ordering::SeqCst), 0);
-    publish_session(slot.clone(), crate::connector::test_request_context(), None)
-        .await
-        .unwrap();
+    publish_session(
+        slot.clone(),
+        novarocks_catalog::test_support::test_request_context(),
+        None,
+    )
+    .await
+    .unwrap();
     let original = slot.lock().await;
     assert!(
         original.session.is_some(),
@@ -422,9 +423,13 @@ async fn empty_collection_is_retained_until_needed_publication_without_a_query_r
 async fn both_no_op_publication_shapes_keep_original_session_until_close() {
     for settled in [false, true] {
         let (slot, finishes, closes) = empty_session(settled, None);
-        publish_session(slot.clone(), crate::connector::test_request_context(), None)
-            .await
-            .unwrap();
+        publish_session(
+            slot.clone(),
+            novarocks_catalog::test_support::test_request_context(),
+            None,
+        )
+        .await
+        .unwrap();
         let original = slot.lock().await;
         let outcome = CoordinatorStatisticsAttemptExecutor::publication_ready_outcome(
             original.publication.as_ref().unwrap(),
@@ -469,6 +474,7 @@ impl StatisticsCpuPort for CloseOnlyCpu {
     }
 }
 
+#[cfg(test)]
 async fn publish_and_close(
     connector_result: Result<(), ConnectorError>,
 ) -> Arc<tokio::sync::Mutex<SessionSlot>> {
@@ -485,7 +491,7 @@ async fn publish_and_close(
         result: connector_result,
     };
     let (slot, finishes, closes) = empty_session(false, Some(gate));
-    let context = crate::connector::test_request_context();
+    let context = novarocks_catalog::test_support::test_request_context();
     publish_session(slot.clone(), context.clone(), None)
         .await
         .unwrap();
@@ -503,7 +509,6 @@ async fn publish_and_close(
     let mut closing = Box::pin(close_session(
         slot.clone(),
         Arc::new(tokio::sync::Mutex::new(PlanSlot::default())),
-        CoordinatorCompletionCustody::new(),
         context,
         cpu.clone(),
     ));
@@ -644,7 +649,8 @@ async fn cancellation_before_finish_never_dispatches_publication() {
     for during_prepare in [false, true] {
         let finishes = Arc::new(AtomicUsize::new(0));
         let stop = novarocks_resource_api::stop::StopSource::new();
-        let context = crate::connector::connector_request_context(stop.view()).unwrap();
+        let context =
+            novarocks_catalog::test_support::connector_request_context(stop.view()).unwrap();
         let slot = Arc::new(tokio::sync::Mutex::new(SessionSlot {
             session: Some(Box::new(EmptyCollectionSession {
                 descriptor: CatalogConnectorBinding {

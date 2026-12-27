@@ -22,7 +22,7 @@ use novarocks_execution_types::{
 };
 #[test]
 fn statistics_observer_keeps_complete_frontier_and_original_success_rules() {
-    use crate::query_execution::statistics::completion::StatisticsProtocolTracker;
+    use crate::collection::completion::StatisticsProtocolTracker;
     use novarocks_execution_types::CancelReason;
     let (mut publisher, mut receiver) = pair(&[]);
     publisher.bind_for_test(activation(1)).unwrap();
@@ -91,7 +91,7 @@ fn statistics_observer_keeps_complete_frontier_and_original_success_rules() {
 
 #[test]
 fn statistics_incompatible_terminal_tasks_refuse_without_a_selected_failure() {
-    use crate::query_execution::statistics::completion::StatisticsProtocolTracker;
+    use crate::collection::completion::StatisticsProtocolTracker;
     use novarocks_execution_types::{SafeDetail, TaskFailure};
 
     for termination in [

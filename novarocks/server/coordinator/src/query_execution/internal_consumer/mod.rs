@@ -18,8 +18,8 @@
 //! Fixed application-owned internal computation consumers.
 
 pub(crate) mod attempt_handoff;
-pub(crate) mod decoded;
 pub(crate) use novarocks_query::internal_consumer::domain_cpu;
+pub(crate) use novarocks_statistics::decoded;
 pub(crate) mod domain_state;
 pub(crate) use novarocks_query::preparation::profile;
 pub(crate) mod write;

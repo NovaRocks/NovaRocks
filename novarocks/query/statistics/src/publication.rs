@@ -165,7 +165,7 @@ pub enum StatisticsAttemptError {
 }
 
 impl StatisticsAttemptError {
-    pub(crate) fn failure(&self) -> StatisticsFailure {
+    pub fn failure(&self) -> StatisticsFailure {
         match self {
             Self::Failed(e) | Self::Stale(e) | Self::Cancelled(e) => e.clone(),
         }

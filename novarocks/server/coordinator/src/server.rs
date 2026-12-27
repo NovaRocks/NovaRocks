@@ -378,24 +378,9 @@ async fn build_coordinator_role_products(
     let statistics_statement_executor = core_capabilities::statistics_attempt_executor(
         core_capabilities::StatisticsAttemptExecutorPorts::new(
             logical_execution_launcher.clone(),
-            crate::query_execution::completion_facts::CompletionFactOwners::new(
-                apply_operations_bytes,
-                catalog_service.clone(),
-                Some(catalog_application.clone()),
-                connector_control_host.clone(),
-                unified_statistics.clone(),
-                mv_rewrite_index.clone(),
-                mv_storage_observation.clone(),
-                host.dispatch_executor(),
-                host.connector_blocking_io_supervisor(),
-                view_service.clone(),
-                system_relations.clone(),
-                host.required_constant_interpreter(),
-            ),
-            (
-                host.connector_blocking_io_supervisor(),
-                host.write_data_runtime(),
-            ),
+            apply_operations_bytes,
+            connector_control_host.clone(),
+            host.connector_blocking_io_supervisor(),
             Arc::clone(&function_catalog),
             Handle::current(),
             host.constant_policy(),
@@ -414,6 +399,7 @@ async fn build_coordinator_role_products(
         host.connector_blocking_io_supervisor(),
         Handle::current(),
         view_service.clone(),
+        crate::mv::domain::iceberg_guard::is_materialized_view_documents,
     );
     let statistics_application = Arc::new(
         crate::statistics::service::CoordinatorStatisticsApplicationPort::new(

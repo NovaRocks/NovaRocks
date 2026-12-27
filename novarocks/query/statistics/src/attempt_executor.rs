@@ -31,7 +31,7 @@ use super::publication::{
     StatisticsPublicationFact, StatisticsPublicationOutcome,
 };
 
-use crate::statistics::application::{
+use crate::application::{
     StatisticsApplicationError, StatisticsAttemptRequest, StatisticsColumnIntent,
 };
 use novarocks_connector_api::connector::{
@@ -48,24 +48,20 @@ pub struct StatisticsAttemptExecutorPorts {
     constant_policy: novarocks_functions::ConstantValidation,
     static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
     launcher: Arc<dyn LogicalExecutionLauncher>,
-    completion: CompletionFactOwners,
-    execution_runtime: (
-        crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        crate::rpc::data_runtime::CoordinatorDataRuntime,
-    ),
+    apply_operations_bytes: usize,
+    connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    execution_runtime: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     runtime: tokio::runtime::Handle,
 }
 
 impl StatisticsAttemptExecutorPorts {
-    pub(crate) fn new(
+    pub fn new(
         launcher: Arc<dyn LogicalExecutionLauncher>,
-        completion: CompletionFactOwners,
-        execution_runtime: (
-            crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-            crate::rpc::data_runtime::CoordinatorDataRuntime,
-        ),
+        apply_operations_bytes: usize,
+        connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        execution_runtime: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         runtime: tokio::runtime::Handle,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -76,7 +72,8 @@ impl StatisticsAttemptExecutorPorts {
             constant_policy,
             static_plan_carrier,
             launcher,
-            completion,
+            apply_operations_bytes,
+            connector_control,
             execution_runtime,
             function_catalog,
             sealed_functions,
@@ -138,19 +135,13 @@ fn operation_id(request: &StatisticsAttemptRequest) -> ConnectorMutationOperatio
     ConnectorMutationOperationId::from_bytes(request.operation_id.to_bytes())
 }
 
-use crate::query::statement_computation::{StatementComputation, StatementTail};
-use crate::query_execution::{
-    completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody},
-    internal_consumer::decoded::ReadyStatisticsComputation,
-    logical_execution::{
-        InitialComputationCredentials, InitialComputationReservation, LogicalExecutionLauncher,
-    },
-    maintenance::io_admission::MetadataIoAdmission,
-    statistics::preparation::{
+use crate::{
+    collection::preparation::{
         PreparedStatisticsComputationAssembly, StatisticsComputationPlanningServices,
         StatisticsPreparationCells, StatisticsPreparationFailure, StatisticsPreparationJob,
         StatisticsPreparationOutcome, prepare_statistics_computation_in,
     },
+    decoded::ReadyStatisticsComputation,
 };
 use novarocks_connector_api::connector::{
     AsyncStatisticsCollectionSession, ConnectorControlPlanningPin, ConnectorStatisticsSession,
@@ -159,6 +150,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_computation::{StatementComputation, StatementTail};
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
@@ -166,6 +158,12 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
+};
+use novarocks_query::{
+    io_admission::MetadataIoAdmission,
+    logical_execution::{
+        InitialComputationCredentials, InitialComputationReservation, LogicalExecutionLauncher,
+    },
 };
 use std::{
     future::Future,
@@ -177,7 +175,7 @@ type PhaseFuture = Pin<Box<dyn Future<Output = Result<(), CoreStatisticsAttemptE
 type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 #[derive(Debug, Default)]
 struct StatisticsWake(futures::task::AtomicWaker);
-impl crate::wake::StatusIntakeWake for StatisticsWake {
+impl novarocks_query::wake::StatusIntakeWake for StatisticsWake {
     fn wake(&self) {
         self.0.wake();
     }
@@ -185,7 +183,7 @@ impl crate::wake::StatusIntakeWake for StatisticsWake {
 #[derive(Default)]
 struct SessionSlot {
     session: Option<Box<dyn AsyncStatisticsCollectionSession>>,
-    program: Option<crate::query_execution::statistics::StatisticsCollectionProgram>,
+    program: Option<crate::collection::StatisticsCollectionProgram>,
     artifacts: Option<Vec<StatisticsArtifactDraft>>,
     // This is the actual decoder's statement retention, not a P1 alias.
     ready: Option<ReadyStatisticsComputation>,
@@ -197,17 +195,17 @@ struct SessionSlot {
 }
 #[derive(Default)]
 struct PlanSlot {
-    custody: crate::query_execution::statistics::preparation::StatisticsPreparationCustody,
+    custody: crate::collection::preparation::StatisticsPreparationCustody,
     job: Option<StatisticsPreparationJob>,
     outcome: Option<StatisticsPreparationOutcome>,
     failure: Option<StatisticsPreparationFailure>,
 }
 
-pub(crate) struct CoordinatorStatisticsAttemptExecutor {
+pub struct CoordinatorStatisticsAttemptExecutor {
     ports: StatisticsAttemptExecutorPorts,
 }
 impl CoordinatorStatisticsAttemptExecutor {
-    pub(crate) fn new(ports: StatisticsAttemptExecutorPorts) -> Self {
+    pub fn new(ports: StatisticsAttemptExecutorPorts) -> Self {
         Self { ports }
     }
 }
@@ -234,7 +232,7 @@ struct StatisticsState {
     >,
     captured_binding: Option<super::application::StatisticsAttemptBinding>,
     cleanup_failure: Option<super::publication::StatisticsPublicationFailure>,
-    relation: crate::query_execution::statistics::StatisticsRelationIdentity,
+    relation: crate::collection::StatisticsRelationIdentity,
     request: Option<StatisticsAttemptRequest>,
     planning_pin: Option<ConnectorControlPlanningPin>,
     statistics_session: Option<ConnectorStatisticsSession>,
@@ -243,7 +241,7 @@ struct StatisticsState {
     wake: Arc<StatisticsWake>,
     session: Arc<tokio::sync::Mutex<SessionSlot>>,
     plan: Arc<tokio::sync::Mutex<PlanSlot>>,
-    connector: Arc<CoordinatorCompletionCustody>,
+
     phase: ActionPhase,
     pending: Option<PhaseFuture>,
     close: Option<CloseFuture>,
@@ -425,7 +423,6 @@ impl StatisticsState {
                         .map_err(service_error)?;
                     self.pending = Some(Box::pin(prepare_plan(
                         self.plan.clone(),
-                        self.connector.clone(),
                         self.ports.clone(),
                         self.execution.cancellation().clone(),
                         execution,
@@ -453,7 +450,7 @@ impl StatisticsState {
                     self.computation.install_assembly(assembly)?;
                 }
                 std::task::ready!(self.computation.poll_ready(
-                    &self.ports.execution_runtime.0,
+                    &self.ports.execution_runtime,
                     &self.io,
                     owner,
                     cx
@@ -556,7 +553,6 @@ impl StatisticsState {
             self.close = Some(Box::pin(close_session(
                 self.session.clone(),
                 self.plan.clone(),
-                self.connector.clone(),
                 self.context.clone(),
                 self.cpu.clone(),
             )));
@@ -832,10 +828,8 @@ async fn begin_session(
         original.artifacts = Some(Vec::new());
     } else {
         original.program = Some(
-            crate::query_execution::statistics::StatisticsCollectionProgram::try_new(
-                table, ordinal, required,
-            )
-            .map_err(failure)?,
+            crate::collection::StatisticsCollectionProgram::try_new(table, ordinal, required)
+                .map_err(failure)?,
         );
     }
     Ok(())
@@ -846,13 +840,13 @@ async fn begin_session(
 )]
 async fn prepare_plan(
     slot: Arc<tokio::sync::Mutex<PlanSlot>>,
-    connector: Arc<CoordinatorCompletionCustody>,
+
     ports: StatisticsAttemptExecutorPorts,
     statement: QueryCancellationView,
     execution: QueryExecutionContext,
     context: ConnectorRequestContext,
-    identity: crate::query_execution::statistics::StatisticsRelationIdentity,
-    program: crate::query_execution::statistics::StatisticsCollectionProgram,
+    identity: crate::collection::StatisticsRelationIdentity,
+    program: crate::collection::StatisticsCollectionProgram,
     planning: ConnectorControlPlanningPin,
     stage: StatementContext,
     wake: Arc<StatisticsWake>,
@@ -868,8 +862,9 @@ async fn prepare_plan(
         .within_planning_limit(
             prepare_statistics_computation_in(
                 StatisticsComputationPlanningServices {
-                    completion: ports.completion,
-                    blocking: &ports.execution_runtime.0,
+                    apply_operations_bytes: ports.apply_operations_bytes,
+                    connector_control: ports.connector_control,
+                    blocking: &ports.execution_runtime,
                     functions: ports.function_catalog,
                     sealed_functions: ports.sealed_functions,
                     constant_policy: ports.constant_policy,
@@ -882,7 +877,6 @@ async fn prepare_plan(
                 program,
                 planning,
                 &stage,
-                &connector,
                 StatisticsPreparationCells {
                     custody,
                     job,
@@ -963,7 +957,7 @@ fn check_original_supervision(
 async fn close_session(
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
     plan: Arc<tokio::sync::Mutex<PlanSlot>>,
-    connector: Arc<CoordinatorCompletionCustody>,
+
     context: ConnectorRequestContext,
     cpu: Arc<dyn StatisticsCpuPort>,
 ) -> Result<(), StatementBackendHealthFailure> {
@@ -989,21 +983,20 @@ async fn close_session(
                 .await
                 .map_err(|e| health("statistics plan CPU close failed", e))?;
         }
-        custody.close(&connector).await?;
+        custody.close().await?;
     }
-    connector.close().await?;
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "attempt_executor/publication_fixture.rs"]
-pub(crate) mod publication_fixture;
+pub mod publication_fixture;
 
-#[cfg(test)]
-pub(crate) use tests::StatisticsLateSupervisionProbes;
+#[cfg(any(test, feature = "test-support"))]
+pub use tests::StatisticsLateSupervisionProbes;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod tests;
 
 mod statement;
-pub(crate) use statement::{AnalyzeColumns, StatisticsStatementExecutor};
+pub use statement::{AnalyzeColumns, StatisticsStatementExecutor};

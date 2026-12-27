@@ -63,6 +63,7 @@ novarocks-rpc-codec.workspace = true
 novarocks-proto.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-query.workspace = true
+novarocks-statistics.workspace = true
 novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
@@ -87,6 +88,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+novarocks-statistics = { workspace = true, features = ["test-support"] }
 novarocks-coordinator-rpc = {workspace = true, features = ["test-support"]}
 loom.workspace = true
 novarocks-coordination = { workspace = true, features = ["test-support"] }

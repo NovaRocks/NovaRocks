@@ -60,7 +60,7 @@ pub use server::{
     shutdown_coordinator_application_to_convergence, start_coordinator_management_server,
 };
 
-pub(crate) mod statistics;
+pub(crate) use novarocks_statistics as statistics;
 pub(crate) mod system_tables;
 pub(crate) mod table_maintenance;
 pub(crate) mod task_execution;

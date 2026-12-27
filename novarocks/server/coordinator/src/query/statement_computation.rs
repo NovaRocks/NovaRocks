@@ -18,12 +18,7 @@
 use super::*;
 use crate::query_execution::{
     compiler::PreparedDmlWriteAssembly,
-    internal_consumer::{
-        decoded::{
-            DecodedConsumerRuntime, ReadyStatisticsComputation, StatisticsComputationOutput,
-        },
-        write::{ReadyWriteComputation, WriteComputationOutput},
-    },
+    internal_consumer::write::{ReadyWriteComputation, WriteComputationOutput},
     logical_execution::{InitialComputationReservation, PreparedLogicalComputation},
 };
 pub(crate) use novarocks_query::statement_computation::*;
@@ -44,41 +39,8 @@ impl StatementComputationOutput for WriteComputationOutput {
     }
 }
 
-impl StatementComputationOutput for StatisticsComputationOutput {
-    type Ready = ReadyStatisticsComputation;
-    fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
-        StatisticsComputationOutput::cpu_custody(self)
-    }
-    fn take_ready(
-        &mut self,
-        token: ComputationReadyToken,
-    ) -> Result<Self::Ready, QueryExecutionError> {
-        StatisticsComputationOutput::take_ready(self, token)
-    }
-}
-
 impl StatementComputationAssembly for PreparedDmlWriteAssembly {
     type Output = WriteComputationOutput;
-    fn prepare(
-        self,
-        initial: InitialComputationReservation,
-        runtime: DecodedConsumerRuntime,
-    ) -> Result<
-        (
-            PreparedLogicalComputation,
-            ReservedExecutionIdentity,
-            Self::Output,
-        ),
-        QueryExecutionError,
-    > {
-        self.prepare_computation(initial, runtime)
-    }
-}
-
-impl StatementComputationAssembly
-    for crate::query_execution::statistics::preparation::PreparedStatisticsComputationAssembly
-{
-    type Output = StatisticsComputationOutput;
     fn prepare(
         self,
         initial: InitialComputationReservation,

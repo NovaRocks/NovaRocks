@@ -16,7 +16,7 @@
 // under the License.
 
 //! SHOW STATS runs in the original SQL Source, with its exact metadata binding.
-use crate::statistics::application;
+use crate::application;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::session_control::ResidualDisposition;
 use std::{
@@ -26,35 +26,38 @@ use std::{
 
 #[derive(Debug, Default)]
 struct StatisticsReadWake(futures::task::AtomicWaker);
-impl crate::wake::StatusIntakeWake for StatisticsReadWake {
+impl novarocks_query::wake::StatusIntakeWake for StatisticsReadWake {
     fn wake(&self) {
         self.0.wake();
     }
 }
 
-pub(crate) struct StatisticsReadService {
+pub struct StatisticsReadService {
+    is_mv: IsMv,
     target_resolver: Arc<dyn application::StatisticsTargetResolver>,
-    blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+    blocking: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
     runtime: tokio::runtime::Handle,
     views: Arc<dyn novarocks_query::view::ViewService>,
 }
+type IsMv = fn(&novarocks_connector_api::connector::KeyedDocumentView) -> bool;
 impl StatisticsReadService {
-    pub(crate) fn new(
+    pub fn new(
         target_resolver: Arc<dyn application::StatisticsTargetResolver>,
-        blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+        blocking: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
         runtime: tokio::runtime::Handle,
         views: Arc<dyn novarocks_query::view::ViewService>,
+        is_mv: IsMv,
     ) -> Self {
         Self {
             target_resolver,
             blocking,
             runtime,
             views,
+            is_mv,
         }
     }
 }
 
-use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope,
     ConnectorOriginalResultScopeCheck, ConnectorRequestContext, ConnectorStatisticsSession,
@@ -64,6 +67,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::TableStatisticsSummary;
 use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
 use novarocks_failure_types::FailureProjection;
+use novarocks_query::io_admission::MetadataIoAdmission;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
@@ -96,6 +100,7 @@ impl ConnectorOriginalResultScopeCheck for ReadOriginalCheck {
     }
 }
 struct StatisticsReadAction {
+    is_mv: IsMv,
     access: novarocks_access_control::StatementAccess,
     family: novarocks_result_types::ClientPresentationFamily,
     io: Arc<MetadataIoAdmission>,
@@ -106,7 +111,7 @@ struct StatisticsReadAction {
     statistics_session: Option<ConnectorStatisticsSession>,
     target: application::StatisticsTableTarget,
     context: Option<ConnectorRequestContext>,
-    blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+    blocking: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
     runtime: tokio::runtime::Handle,
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     wake: Arc<StatisticsReadWake>,
@@ -164,7 +169,7 @@ fn connector_error(error: novarocks_connector_types::ConnectorError) -> QuerySer
     )
 }
 impl StatisticsReadService {
-    pub(crate) fn prepare_action(
+    pub fn prepare_action(
         &self,
         target: application::StatisticsTableTarget,
         execution: &QueryExecutionContext,
@@ -229,6 +234,7 @@ impl StatisticsReadService {
             MetadataIoAdmission::new(capacity.scope().clone(), profile, metadata).map_err(fail)?;
         let context = context.clone().with_io_admission(io.clone());
         Ok(Box::new(StatisticsReadAction {
+            is_mv: self.is_mv,
             access,
             family,
             io,
@@ -303,6 +309,7 @@ impl StatisticsReadAction {
         let target = self.target.clone();
         let context = self.context.as_ref().unwrap().clone();
         let receiver = self.receiver.clone();
+        let is_mv = self.is_mv;
         let access = self.access.clone();
         let cancellation = self.cancellation.clone();
         self.future = Some(Box::pin(async move {
@@ -320,7 +327,7 @@ impl StatisticsReadAction {
                     source.clone().read(cpu.clone(), metadata).await
                         .map_err(|error| target_error(error, &target))?;
                 }
-                read_summary(source, cpu, planning, target.clone(), context).await
+                read_summary(is_mv,source, cpu, planning, target.clone(), context).await
                     .map_err(|error| target_error(error, &target))
             }.await;
             let mut slot = receiver.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -444,6 +451,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         // Same stable action state, no worker/task or second original owner.
         *target = Some(Box::new(StatisticsReadResidual {
             original: StatisticsReadAction {
+                is_mv: self.is_mv,
                 access: self.access.clone(),
                 family: self.family,
                 io: self.io.clone(),
@@ -620,6 +628,7 @@ fn target_error(
     }
 }
 async fn read_summary(
+    is_mv: IsMv,
     source: Arc<dyn StatisticsSummaryReadOriginal>,
     cpu: Arc<dyn StatisticsCpuPort>,
     planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
@@ -661,12 +670,13 @@ async fn read_summary(
         Err(error) => return Err(error),
     };
     let documents = planning.derive_document_storage_lease()?;
-    let request = crate::mv::domain::staged_create::keyed_request(
-        &documents,
-        result.binding.metadata.identity.clone(),
-        result.binding.object_id,
+    let request = novarocks_connector_api::connector::KeyedDocumentObservationRequest {
+        owner: documents.owner().clone(),
+        catalog_handle: documents.catalog_handle().clone(),
+        target: result.binding.metadata.identity.clone(),
+        object_id: result.binding.object_id,
         context,
-    );
+    };
     let view = documents
         .observe_keyed_documents_async(request)
         .await
@@ -678,7 +688,7 @@ async fn read_summary(
                 ..
             } => unsupported_relation("legacy application documents"),
         })?;
-    if crate::mv::domain::iceberg_guard::is_materialized_view_documents(&view) {
+    if is_mv(&view) {
         return Err(unsupported_relation("materialized views"));
     }
     Ok(result.summary)

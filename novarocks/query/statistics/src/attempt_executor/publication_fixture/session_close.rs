@@ -21,11 +21,11 @@
 use super::*;
 use novarocks_connector_types::ConnectorError;
 
-pub(crate) type SessionPublicationCloseFuture =
+pub type SessionPublicationCloseFuture =
     Pin<Box<dyn Future<Output = Result<StatisticsPublicationClose, ConnectorError>> + Send>>;
 
 impl OriginalStatisticsPublication {
-    pub(crate) fn start_session_publication_close(
+    pub fn start_session_publication_close(
         &self,
         context: ConnectorRequestContext,
     ) -> SessionPublicationCloseFuture {
