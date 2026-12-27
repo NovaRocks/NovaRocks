@@ -38,3 +38,10 @@ INSERT INTO ${case_db}.t_sort_multi_key VALUES
 SELECT grp, v, id
 FROM ${case_db}.t_sort_multi_key
 ORDER BY grp ASC, v ASC, id DESC;
+
+-- No LIMIT. The tail straddles the first page of a full sort.
+-- There are 4097 even keys, followed by 4098 odd keys in descending order.
+SELECT CAST(i AS INTEGER) AS id
+FROM TABLE(sequence(1, 8195)) AS source(i)
+ORDER BY i % 2, i DESC
+OFFSET 8190 ROWS;
