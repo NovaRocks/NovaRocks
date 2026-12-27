@@ -557,6 +557,7 @@ struct ContractLoweringVisitor<'a> {
     call_sources: SqlLogicalSourceJournal,
     connector_partition_definitions: BTreeMap<PartitionSpaceId, ConnectorPartitionDefinition>,
     dop_domain: PipelineDopDomain,
+    window_widths: BTreeMap<FragmentId, novarocks_physical_plan::PipelineWidth>,
     connector_reads: Option<FinalizedConnectorReadSet>,
     cte_producers: BTreeMap<CteId, CteProducer>,
     cte_estimates: BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
@@ -1223,6 +1224,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             connector_partition_definitions: BTreeMap::new(),
             dop_domain,
             connector_reads,
+            window_widths: BTreeMap::new(),
             cte_producers: BTreeMap::new(),
             cte_estimates: BTreeMap::new(),
             annotated_nodes: BTreeSet::new(),
@@ -1792,6 +1794,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                     }
                 } else {
                     self.dop_domain
+                };
+                let dop_domain = match self.window_widths.get(&fragment_id) {
+                    Some(novarocks_physical_plan::PipelineWidth::One) => PipelineDopDomain {
+                        max: 1,
+                        ..dop_domain
+                    },
+                    Some(novarocks_physical_plan::PipelineWidth::Many) => PipelineDopDomain {
+                        min: dop_domain.min.max(2),
+                        ..dop_domain
+                    },
+                    None => dop_domain,
                 };
                 let (has_gather, placement_sources) =
                     placement_inputs.remove(&fragment_id).unwrap_or_default();
@@ -7952,6 +7965,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .map(|value| non_negative_row_count("Limit offset", value))
             .transpose()?
             .unwrap_or(0);
+        let requires_order = limit.requires_order;
         let limit = limit
             .limit
             .map(|value| non_negative_row_count("Limit limit", value))
@@ -7978,7 +7992,13 @@ impl<'a> ContractLoweringVisitor<'a> {
             } else {
                 let source = self.lower_exchange_source(input, "Redistribute")?;
                 self.redistribute_layout(redistribute, None)?;
-                self.append_limit_gather(source, &child_plan.output_columns, limit, offset)?
+                self.append_limit_gather(
+                    source,
+                    &child_plan.output_columns,
+                    limit,
+                    offset,
+                    requires_order,
+                )?
             };
             self.finish_lower_node(child_plan, &child)?;
             return self.append_limit(child, limit, offset, phase);
@@ -7990,7 +8010,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             (child, LimitPhase::Single)
         } else {
             self.current_fragment = self.allocate_fragment()?;
-            self.append_limit_gather(child, &plan.output_columns, limit, offset)?
+            self.append_limit_gather(child, &plan.output_columns, limit, offset, requires_order)?
         };
         self.append_limit(child, limit, offset, phase)
     }
@@ -8001,13 +8021,14 @@ impl<'a> ContractLoweringVisitor<'a> {
         output_columns: &[OutputColumn],
         limit: Option<u64>,
         offset: u64,
+        requires_order: bool,
     ) -> Result<(LoweredNode, LimitPhase), ContractLoweringError> {
         let bound = limit
             .filter(|limit| *limit > 0)
             .and_then(|limit| limit.checked_add(offset));
         let phase = if let Some(bound) = bound
             && source.properties.row_multiplicity == RowMultiplicity::SingleCopy
-            && source.properties.ordering.is_empty()
+            && !requires_order
             && self.relational_delivery()
                 == novarocks_physical_plan::DeliveryRequirement::DemandDriven
             && !self.completions.contains_key(&source.fragment)
@@ -8092,85 +8113,37 @@ impl<'a> ContractLoweringVisitor<'a> {
         } else {
             self.ensure_singleton(child, &plan.output_columns)?
         };
-        // A sort placed before a window sorts by its partition keys and then
-        // by the window's own order, and states the partition keys again
-        // beside them. The plan says the two parts once each, so the leading
-        // items are checked against the partition keys and then dropped rather
-        // than repeated -- a sort whose items do not begin with them is not
-        // the shape this node is documented to be.
-        let within_partition =
-            &sort.items[sort.analytic_partition_by.len().min(sort.items.len())..];
+        self.append_sort(child, sort, 0, offset)
+    }
+
+    fn append_sort(
+        &mut self,
+        child: LoweredNode,
+        sort: &crate::planner::payload::PlanSortNode,
+        known_prefix: u32,
+        offset: u64,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        // The first |P| items are Q in physical order, including direction and
+        // null placement. The consuming window separately retains P and O.
+        let count = sort.analytic_partition_by.len();
+        let (leading, within_partition) = sort.items.split_at_checked(count).ok_or(
+            ContractLoweringError::UnsupportedSortMode {
+                detail: "analytic sort has fewer physical keys than partition keys",
+            },
+        )?;
         let node = self.fragment_mut().reserve_node_id()?;
-        if partitioned {
-            let leading = &sort.items[..sort.analytic_partition_by.len().min(sort.items.len())];
-            let invalid_prefix = || ContractLoweringError::UnsupportedSortMode {
-                detail: "an analytic sort's leading keys are not its partition keys",
-            };
-            if leading.len() != sort.analytic_partition_by.len() {
-                return Err(invalid_prefix());
-            }
-            for (item, key) in leading.iter().zip(&sort.analytic_partition_by) {
-                if !item.asc || !item.nulls_first {
-                    return Err(invalid_prefix());
-                }
-                let same = match (identity_column_ref(&item.expr), identity_column_ref(key)) {
-                    (Some(left), Some(right)) => left == right,
-                    // Computed partition keys are gathered by the optimizer.
-                    // They still appear in both the ordering prefix and the
-                    // partition declaration, just without a column identity.
-                    _ => crate::analysis::expr_identity::typed_expr_semantically_eq(
-                        &item.expr,
-                        key,
-                        self.control,
-                    )
-                    .map_err(|error| match error {
-                        crate::compiler::SqlCompileError::Cancelled => {
-                            ContractLoweringError::Control(CompileControlError::Cancelled)
-                        }
-                        crate::compiler::SqlCompileError::DeadlineExceeded => {
-                            ContractLoweringError::Control(CompileControlError::DeadlineExceeded)
-                        }
-                        crate::compiler::SqlCompileError::ResourceExhausted => {
-                            ContractLoweringError::Control(CompileControlError::ResourceExhausted)
-                        }
-                        _ => invalid_prefix(),
-                    })?,
-                };
-                if !same {
-                    return Err(invalid_prefix());
-                }
-            }
-        }
-        let LoweredOrdering {
-            expressions: order_by,
-            ..
-        } = self.lower_ordering(node, within_partition, &child.columns)?;
-        // A partition key states no direction in the statement and none on the
-        // wire; the executor groups partitions ascending with nulls first, so
-        // that is what the plan says the rows come out in.
-        let partition_by = sort
-            .analytic_partition_by
-            .iter()
-            .map(|expression| {
-                let definition = self.lower_expression(node, expression, &child.columns)?;
-                Ok(SortExpr {
-                    expr: self.root_definition(
-                        node,
-                        definition,
-                        EvaluationDemand::Value,
-                        RootScope::Port(0),
-                    )?,
-                    direction: SortDirection::Ascending,
-                    null_ordering: NullOrdering::First,
-                })
-            })
-            .collect::<Result<Vec<_>, ContractLoweringError>>()?
-            .into_boxed_slice();
+        let order_by = self
+            .lower_ordering(node, within_partition, &child.columns)?
+            .expressions;
+        let partition_by = self
+            .lower_ordering(node, leading, &child.columns)?
+            .expressions;
+        let partitioned = count != 0 || known_prefix != 0;
         let mode = match (partitioned, sort.partition_limit) {
             (false, _) => SortMode::Global,
             (true, None) => SortMode::Analytic {
                 partition_by,
-                known_prefix: 0,
+                known_prefix,
             },
             (true, Some(limit)) => SortMode::PartitionTopN {
                 partition_by,
@@ -9147,7 +9120,20 @@ impl<'a> ContractLoweringVisitor<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let child = self.lower_node(&plan.children[0])?;
-        let mut current = self.lower_window_group(child, &window.window_exprs, &window_columns)?;
+        let local =
+            window
+                .local
+                .as_deref()
+                .ok_or_else(|| ContractLoweringError::InvalidWindow {
+                    detail: "missing local window plan".into(),
+                })?;
+        let child = self.lower_window_input(child, local, &plan.children[0].stats)?;
+        let mut current = self.lower_window_group(
+            child,
+            &window.window_exprs,
+            &window_columns,
+            local.row_number,
+        )?;
         // What stands above reads the columns the statement published, in the
         // order it published them.
         let visible = plan
@@ -9169,11 +9155,72 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok(current)
     }
 
+    fn lower_window_input(
+        &mut self,
+        mut child: LoweredNode,
+        local: &crate::planner::physical::LocalWindowPlan,
+        stats: &crate::planner::physical::PhysicalPlanStats,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        use crate::planner::physical::LocalExchange;
+        use novarocks_physical_plan::LocalExchange as Action;
+        self.window_widths.insert(child.fragment, local.width);
+        if let Some(exchange) = &local.exchange {
+            let action = match exchange {
+                LocalExchange::Gather => Action::Gather,
+                LocalExchange::HashToLanes(keys) => Action::HashToLanes(
+                    keys.iter()
+                        .map(|key| {
+                            child
+                                .columns
+                                .get(key)
+                                .copied()
+                                .ok_or(ContractLoweringError::UnknownColumnReference(*key))
+                        })
+                        .collect::<Result<_, _>>()?,
+                ),
+            };
+            let node = self.fragment_mut().reserve_node_id()?;
+            self.fragment_mut()
+                .add_local_exchange(node, child.node, action)?;
+            child.node = node;
+            child.properties = self
+                .fragment_mut()
+                .node_output_properties(node)
+                .expect("inserted local exchange")
+                .clone();
+            self.annotate_window_input(&child, stats, local.exchange_cost.as_ref());
+        }
+        if let Some(sort) = &local.sort {
+            child = self.append_sort(child, &sort.sort, sort.known_prefix, 0)?;
+            self.annotate_window_input(&child, stats, Some(&sort.cost));
+        }
+        Ok(child)
+    }
+
+    fn annotate_window_input(
+        &mut self,
+        child: &LoweredNode,
+        stats: &crate::planner::physical::PhysicalPlanStats,
+        cost: Option<&crate::planner::physical::PlannerCostEstimate>,
+    ) {
+        if let Some(estimates) = estimates::node_estimates(stats, cost) {
+            self.plan_builder.add_annotation(PlanAnnotation {
+                subject: novarocks_physical_plan::AnnotationSubject::Node(
+                    child.fragment,
+                    child.node,
+                ),
+                key: estimates::ESTIMATES_KEY.into(),
+                value: estimates.into_boxed_str(),
+            });
+        }
+    }
+
     fn lower_window_group(
         &mut self,
         child: LoweredNode,
         expressions: &[crate::planner::payload::WindowExpr],
         output_columns: &[OutputColumn],
+        row_number: Option<crate::planner::physical::RowNumberPlan>,
     ) -> Result<LoweredNode, ContractLoweringError> {
         let first = expressions
             .first()
@@ -9271,15 +9318,23 @@ impl<'a> ContractLoweringVisitor<'a> {
             output.push(value);
         }
         let properties = child.properties.clone();
+        let window = WindowSpec {
+            partition_by,
+            order_by,
+            calls: window_calls.into_boxed_slice(),
+        };
+        let kind = match row_number {
+            Some(number) => NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec {
+                window,
+                limit: number.limit,
+            }),
+            None => NodeKind::Window(window),
+        };
         self.fragment_mut().add_row_widening(
             node,
             child.node,
             output.clone().into_boxed_slice(),
-            NodeKind::Window(WindowSpec {
-                partition_by,
-                order_by,
-                calls: window_calls.into_boxed_slice(),
-            }),
+            kind,
         )?;
         let mut display_names = child.display_names.to_vec();
         display_names.extend(output_columns.iter().map(|column| column.name.clone()));

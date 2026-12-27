@@ -39,10 +39,9 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         SqlStatementInput,
     };
     use novarocks_sql::planning::dml::{
-        ConnectorWriteInputBinding, DmlChangeStreamStatisticsTarget, DmlFinalPlanContext,
-        DmlFinalWritePlanContext, DmlFinalizedConnectorReadSet, DmlFinalizedWriteTarget,
-        DmlFinalizedWriteTargetSet, DmlStatisticsSnapshot, DmlWritePlanInput, DmlWritePlanShape,
-        DmlWriteTarget, DmlWriteTargetField,
+        ConnectorWriteInputBinding, DmlChangeStreamStatisticsTarget, DmlFinalizedConnectorReadSet,
+        DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet, DmlStatisticsSnapshot,
+        DmlWritePlanInput, DmlWritePlanShape, DmlWriteTarget, DmlWriteTargetField,
     };
 
     let columns = vec![col("id"), col("v")];
@@ -224,6 +223,14 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             shape: DmlWritePlanShape::Dataflow,
         },
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: novarocks_physical_plan::PipelineDopDomain {
+                min: 1,
+                max: 2,
+                requires_power_of_two: true,
+            },
+        },
     )
     .expect("real optimizer and MERGE change-stream preparation");
     assert!(
@@ -232,24 +239,13 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     );
     let finalized = completion
         .finish(
-            DmlFinalWritePlanContext::new(
-                DmlFinalPlanContext::new(
-                    novarocks_physical_plan::PlanVersionId::try_new([61; 16]).unwrap(),
-                    novarocks_physical_plan::PipelineDopDomain {
-                        min: 1,
-                        max: 2,
-                        requires_power_of_two: true,
-                    },
-                    DmlFinalizedConnectorReadSet::try_new([]).unwrap(),
-                ),
-                DmlFinalizedWriteTargetSet::try_new((0..2).map(|ordinal| {
-                    DmlFinalizedWriteTarget {
-                        ordinal: WriteTargetOrdinal::try_new(ordinal).unwrap(),
-                        handle: sealed_recipes.payload(ordinal),
-                    }
-                }))
-                .unwrap(),
-            ),
+            novarocks_physical_plan::PlanVersionId::try_new([61; 16]).unwrap(),
+            DmlFinalizedConnectorReadSet::try_new([]).unwrap(),
+            DmlFinalizedWriteTargetSet::try_new((0..2).map(|ordinal| DmlFinalizedWriteTarget {
+                ordinal: WriteTargetOrdinal::try_new(ordinal).unwrap(),
+                handle: sealed_recipes.payload(ordinal),
+            }))
+            .unwrap(),
             &control,
         )
         .expect("actual production DML completion must precede encoding");

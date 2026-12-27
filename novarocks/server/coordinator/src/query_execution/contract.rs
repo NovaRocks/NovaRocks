@@ -77,7 +77,7 @@ pub(crate) fn synthetic_query_options() -> QueryOptions {
 /// placement, not the number of drivers inside one placed fragment instance.
 pub(crate) fn completed_plan_dop_domain(
     options: Option<&QueryOptions>,
-) -> Result<novarocks_physical_plan::PipelineDopDomain, String> {
+) -> Result<novarocks_physical_plan::PipelineDopRequest, String> {
     let resolved = ResolvedQueryOptions::from_upstream(options.cloned())
         .submission_options()
         .pipeline_dop();
@@ -85,10 +85,13 @@ pub(crate) fn completed_plan_dop_domain(
         .ok()
         .filter(|dop| (1..=novarocks_physical_plan::MAX_PIPELINE_DOP).contains(dop))
         .ok_or_else(|| format!("resolved query pipeline DOP {resolved} exceeds the plan limit"))?;
-    Ok(novarocks_physical_plan::PipelineDopDomain {
-        min: 1,
-        max,
-        requires_power_of_two: false,
+    Ok(novarocks_physical_plan::PipelineDopRequest {
+        requested: max,
+        domain: novarocks_physical_plan::PipelineDopDomain {
+            min: 1,
+            max,
+            requires_power_of_two: false,
+        },
     })
 }
 

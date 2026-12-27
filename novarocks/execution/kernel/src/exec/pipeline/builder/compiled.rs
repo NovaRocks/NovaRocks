@@ -63,8 +63,9 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::ExecutionResult;
 use crate::runtime_filter::OrderedTopNAllocationHost;
 use novarocks_local_program::{
-    AssertRowsMode, FilterConsumerActivation, FilterConsumerAtExpr, LimitScope, LocalProgram,
-    ProgramNodeId, ProgramNodeKind, RowAssertion, StaticFilterContract,
+    AssertRowsMode, FilterConsumerActivation, FilterConsumerAtExpr, LimitScope,
+    LocalExchangeAction, LocalProgram, LocalSortMode, ProgramNodeId, ProgramNodeKind, RowAssertion,
+    StaticFilterContract,
 };
 
 #[derive(Clone)]
@@ -556,6 +557,62 @@ enum LinearPipelineStep<'a> {
 
 // Design: ADR-0361 (docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)
 #[recursive::recursive]
+fn publish_stream(
+    build: &mut PipelineBuildResult,
+    node: &novarocks_local_program::ProgramNode,
+    task_dop: i32,
+) -> ExecutionResult<()> {
+    let port = node.stream();
+    let dop = build.pipeline.dop;
+    let parallel = !port.hash_slots.is_empty();
+    if (port.single && dop != 1) || (parallel && (dop != task_dop || dop <= 1)) {
+        return Err(program_failure(
+            FragmentBindingErrorKind::InvalidAssignment,
+            "compiled stream has a different number of producers than the bound layout",
+        ));
+    }
+    build.stream = StreamDesc {
+        dop,
+        distribution: if parallel {
+            Distribution::HashInputSlots {
+                slots: port.hash_slots.clone(),
+                partitions: positive_dop(dop)?,
+                hash_version: 1,
+            }
+        } else if dop == 1 {
+            Distribution::Single
+        } else {
+            Distribution::Any
+        },
+        ordering: port.ordering.clone(),
+    };
+    Ok(())
+}
+
+fn check_window_stream(
+    build: &PipelineBuildResult,
+    node: &novarocks_local_program::ProgramNode,
+    required_prefix: usize,
+) -> ExecutionResult<()> {
+    let stream = &build.stream;
+    let port = node.stream();
+    let colocated = match &stream.distribution {
+        Distribution::HashInputSlots {
+            slots,
+            partitions,
+            hash_version: 1,
+        } => *partitions == positive_dop(build.pipeline.dop)? && slots == &port.hash_slots,
+        _ => build.pipeline.dop == 1 && port.hash_slots.is_empty(),
+    };
+    if !colocated || stream.ordering.len() < required_prefix || stream.ordering != port.ordering {
+        return Err(program_failure(
+            FragmentBindingErrorKind::InvalidAssignment,
+            "window input lacks its bound routing or order",
+        ));
+    }
+    Ok(())
+}
+
 fn build_node(
     program: &Arc<LocalProgram>,
     mut id: ProgramNodeId,
@@ -592,7 +649,9 @@ fn build_node(
             }
         }
         let Some(input) = node.kind().linear_pipeline_input() else {
-            break build_recursive_node(program, id, node, ctx, error, ordered, prompt)?;
+            let mut built = build_recursive_node(program, id, node, ctx, error, ordered, prompt)?;
+            publish_stream(&mut built, node, ctx.pipeline_dop)?;
+            break built;
         };
         pending
             .try_reserve(1)
@@ -628,9 +687,15 @@ fn build_node(
                     .pipeline
                     .factories
                     .push(with_compiled_profile(Box::new(factory), node));
+                publish_stream(&mut build, node, ctx.pipeline_dop)?;
             }
             LinearPipelineStep::Aggregate(id, ordered, factory) => {
                 build = finish_linear_aggregate(program, id, ctx, ordered, factory, build)?;
+                publish_stream(
+                    &mut build,
+                    &program.graph().nodes()[id.index()],
+                    ctx.pipeline_dop,
+                )?;
             }
         }
     }
@@ -976,23 +1041,54 @@ fn build_recursive_node(
             );
             Ok(build)
         }
-        ProgramNodeKind::Sort { input, .. } => {
-            // Full/partitioned Sort and every row-count/partition-rank TopN
-            // order the whole instance input on one driver. Partitioned Sort
-            // and partition TopN read an input co-located by partition keys,
-            // so one driver holds each partition whole. Single and Final read a Singleton
-            // input, so the instance input is the relation. A row-count Partial keeps
-            // its input distribution and declares its order keys as its
-            // output ordering. One gathered driver makes the instance's
-            // output one stream in that order. A per-driver partial would
-            // still merge correctly at the Final, but it would emit DOP
-            // interleaved runs the declared ordering does not describe, and
-            // re-pruning them locally would evaluate a key twice.
-            let factory = SortOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?;
-            let build = build_node(program, *input, ctx, error, ordered, false)?;
-            let mut build = gather_to_one(build, ctx, owner)?;
+        ProgramNodeKind::LocalExchange { input, action } => {
+            let build = build_node(program, *input, ctx, error, ordered, prompt)?;
+            match action {
+                LocalExchangeAction::Gather => gather_to_one(build, ctx, owner),
+                LocalExchangeAction::HashToLanes(slots) => {
+                    let keys = frozen_routing_keys(
+                        program.graph().nodes()[input.index()].output_layout(),
+                        slots,
+                    )?;
+                    let partitions = positive_dop(ctx.pipeline_dop)?;
+                    shuffle_compiled_typed_keys(build, ctx, owner, keys, None, partitions)
+                }
+            }
+        }
+        ProgramNodeKind::RowNumber { input, spec } => {
+            let factory = crate::exec::operators::row_number::RowNumberOperatorFactory::try_new(
+                program,
+                id,
+                *input,
+                spec,
+                Arc::clone(error),
+            )?;
+            let mut build = build_node(program, *input, ctx, error, ordered, prompt)?;
+            check_window_stream(&build, &program.graph().nodes()[input.index()], 0)?;
             owner.push(&mut build.pipeline, Box::new(factory));
-            build.stream = StreamDesc::single();
+            Ok(build)
+        }
+        ProgramNodeKind::Sort { input, mode, .. } => {
+            let factory = SortOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?
+                .with_prompt(prompt);
+            let incremental =
+                matches!(mode, LocalSortMode::Partitioned {known_prefix,..} if *known_prefix > 0);
+            let mut build =
+                build_node(program, *input, ctx, error, ordered, prompt && incremental)?;
+            match mode {
+                LocalSortMode::Full | LocalSortMode::RowsTopN { .. } => {
+                    build = gather_to_one(build, ctx, owner)?
+                }
+                LocalSortMode::Partitioned { known_prefix, .. } => check_window_stream(
+                    &build,
+                    &program.graph().nodes()[input.index()],
+                    *known_prefix,
+                )?,
+                LocalSortMode::PartitionTopN { .. } => {
+                    check_window_stream(&build, &program.graph().nodes()[input.index()], 0)?
+                }
+            }
+            owner.push(&mut build.pipeline, Box::new(factory));
             Ok(build)
         }
         ProgramNodeKind::UnionAll { inputs } => {
@@ -1011,18 +1107,15 @@ fn build_recursive_node(
             Ok(build)
         }
         ProgramNodeKind::Analytic { input, .. } => {
-            // M1 evaluates every partition on one driver: the instance input
-            // is gathered, in the order its sorted source emits it.
             let factory = WindowOperatorFactory::try_new_with_output_batch_rows(
                 Arc::clone(program),
                 id,
                 Arc::clone(error),
                 ctx.work_pages.output_rows(),
             )?;
-            let build = build_node(program, *input, ctx, error, ordered, false)?;
-            let mut build = gather_to_one(build, ctx, owner)?;
+            let mut build = build_node(program, *input, ctx, error, ordered, prompt)?;
+            check_window_stream(&build, &program.graph().nodes()[input.index()], 0)?;
             owner.push(&mut build.pipeline, Box::new(factory));
-            build.stream = StreamDesc::single();
             Ok(build)
         }
         ProgramNodeKind::AssertNumRows { input, mode } => {

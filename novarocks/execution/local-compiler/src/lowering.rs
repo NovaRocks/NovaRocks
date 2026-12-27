@@ -603,6 +603,7 @@ fn lower_with_creation<
             | NodeKind::ExchangeSource { .. }
             | NodeKind::Scan { .. } => node.inputs.is_empty(),
             NodeKind::Project { .. }
+            | NodeKind::LocalExchange(_)
             | NodeKind::Limit { .. }
             | NodeKind::AssertOneRow(_)
             | NodeKind::Repeat { .. }
@@ -631,7 +632,7 @@ fn lower_with_creation<
             }
             // A window, under its own admission: one input and an installed
             // pure window kernel for each call shape.
-            NodeKind::Window(_) => {
+            NodeKind::Window(_) | NodeKind::RowNumber(_) => {
                 crate::window::admit_window(package, node, functions, work)?;
                 true
             }
@@ -719,7 +720,7 @@ fn lower_with_creation<
     // splits, a single-copy routed receiver and a singleton stage each prove
     // placement without needing an output partition key. A partial TopN or
     // partial aggregation works only with the rows the instance already has.
-    let mut properties = BTreeMap::<NodeId, (bool, bool, bool)>::new();
+    let mut properties = BTreeMap::<NodeId, (bool, bool)>::new();
     for &id in order.iter().rev() {
         let node = &physical.nodes()[&id];
         let mut expanded = false;
@@ -727,7 +728,6 @@ fn lower_with_creation<
             expanded |= properties.get(child).is_some_and(|p| p.0);
             work.step()?;
         }
-        let sorted = node.inputs.len() == 1 && properties.get(&node.inputs[0]).is_some_and(|p| p.1);
         let changes = matches!(node.kind, NodeKind::ChangeEventExpand { .. });
         // A table function and a write layout key keep each outer row on its
         // driver and preserve the ordering of the pass-through occurrences.
@@ -736,20 +736,13 @@ fn lower_with_creation<
             NodeKind::Project { .. }
                 | NodeKind::Filter { .. }
                 | NodeKind::Limit { .. }
+                | NodeKind::LocalExchange(_)
+                | NodeKind::RowNumber(_)
+                | NodeKind::Window(_)
                 | NodeKind::TableFunction { .. }
                 | NodeKind::WriteLayoutKey { .. }
                 | NodeKind::PersistentGroupingHash { .. }
         );
-        // A partial LIMIT retains instance placement across its drivers but
-        // cannot certify a single ordered output stream.
-        let preserves_order = preserves_placement
-            && !matches!(
-                node.kind,
-                NodeKind::Limit {
-                    phase: LimitPhase::Partial { .. },
-                    ..
-                }
-            );
         let partial_rows = matches!(
             node.kind,
             NodeKind::TopN {
@@ -816,7 +809,7 @@ fn lower_with_creation<
             physical.nodes().get(input).is_some_and(|node| {
                 node.output_properties.row_multiplicity
                     == novarocks_physical_plan::RowMultiplicity::SingleCopy
-                    && (properties.get(input).is_some_and(|p| p.2)
+                    && (properties.get(input).is_some_and(|p| p.1)
                         || matches!(
                             node.output_properties.distribution,
                             Distribution::Singleton
@@ -836,7 +829,7 @@ fn lower_with_creation<
                 ..
             }
         ) && node.inputs.iter().all(|input| {
-            properties.get(input).is_some_and(|p| p.2)
+            properties.get(input).is_some_and(|p| p.1)
                 || physical
                     .nodes()
                     .get(input)
@@ -877,8 +870,8 @@ fn lower_with_creation<
             || union_placed
             || ((preserves_placement || partial_rows)
                 && node.inputs.len() == 1
-                && properties.get(&node.inputs[0]).is_some_and(|p| p.2))
-            || probe_input.is_some_and(|probe| properties.get(&probe).is_some_and(|p| p.2));
+                && properties.get(&node.inputs[0]).is_some_and(|p| p.1))
+            || probe_input.is_some_and(|probe| properties.get(&probe).is_some_and(|p| p.1));
         let unknown = node.output_properties.distribution == Distribution::Unconstrained;
         // A writer's relation is per-driver summaries of what it wrote, and
         // the writer is its fragment's root: its rows have no placement a
@@ -892,47 +885,9 @@ fn lower_with_creation<
             })
             .into());
         }
-        // Every row-count TopN phase emits its instance's window as one
-        // ordered stream on one driver, so its declared ordering holds for
-        // the whole instance output, as the property law states it. An
-        // analytic Sort and partition TopN do the same over partition keys
-        // followed by order keys; pruning preserves that ordering.
-        let global = matches!(
-            node.kind,
-            NodeKind::Sort {
-                mode: novarocks_physical_plan::SortMode::Global
-                    | novarocks_physical_plan::SortMode::Analytic { .. }
-                    | novarocks_physical_plan::SortMode::PartitionTopN { .. },
-                ..
-            } | NodeKind::TopN { .. }
-        );
-        // A window emits its gathered input on one driver in arrival order,
-        // so it preserves exactly the ordering it reads. One that partitions
-        // or orders reads that ordering from an actual sorted source.
-        let window = matches!(node.kind, NodeKind::Window(_));
-        if let NodeKind::Window(spec) = &node.kind
-            && !(spec.partition_by.is_empty() && spec.order_by.is_empty())
-            && !sorted
-        {
-            return Err((FragmentCompileError::Unsupported {
-                node: Some(id),
-                feature: "window input ordering lacks a supported sort source",
-            })
-            .into());
-        }
-        let global_assertion = matches!(
-            node.kind,
-            NodeKind::AssertOneRow(novarocks_physical_plan::RowCountAssertionSpec::Global { .. })
-        );
-        let ordered = global || (sorted && (preserves_order || window || global_assertion));
-        if !(node.output_properties.ordering.is_empty() || ordered) {
-            return Err((FragmentCompileError::Unsupported {
-                node: Some(id),
-                feature: "ordering lacks supported global-sort source",
-            })
-            .into());
-        }
-        properties.insert(id, (expanded || changes, ordered, placed));
+        // Ordering and its scope were validated on the physical graph.
+        // Placement alone cannot certify ordered input on a parallel Task.
+        properties.insert(id, (expanded || changes, placed));
     }
     work.flush()?;
     let mut channels_plan = resolve_tree_channels_with_creation(
@@ -1434,6 +1389,46 @@ fn lower_with_creation<
                 scan_layouts.insert(id);
                 (lowered.kind, lowered.layout)
             }
+            NodeKind::LocalExchange(action) => {
+                let input =
+                    *local_ids
+                        .get(&node.inputs[0])
+                        .ok_or(FragmentCompileError::Invalid(
+                            "missing local exchange child",
+                        ))?;
+                let action = match action {
+                    novarocks_physical_plan::LocalExchange::Gather => LocalExchangeAction::Gather,
+                    novarocks_physical_plan::LocalExchange::HashToLanes(keys) => {
+                        let mut slots = Vec::new();
+                        crate::creation::reserve_vec(
+                            &mut slots,
+                            keys.len(),
+                            crate::creation::borrow_scope(&mut temporary),
+                            work,
+                        )?;
+                        for key in keys {
+                            let mut ordinal = None;
+                            for (index, column) in node.output.columns.iter().enumerate() {
+                                work.step()?;
+                                if key == column {
+                                    ordinal = Some(index);
+                                    break;
+                                }
+                            }
+                            slots.push(
+                                planned.slots[ordinal.ok_or(FragmentCompileError::Invalid(
+                                    "unbound local hash key",
+                                ))?],
+                            );
+                        }
+                        LocalExchangeAction::HashToLanes(slots)
+                    }
+                };
+                (
+                    ProgramNodeKind::LocalExchange { input, action },
+                    nodes[input.index()].output_layout().clone(),
+                )
+            }
             NodeKind::Sort { .. } => {
                 let child = *local_ids
                     .get(&node.inputs[0])
@@ -1447,7 +1442,7 @@ fn lower_with_creation<
                     work.control(),
                 )?
             }
-            NodeKind::Window(_) => {
+            NodeKind::Window(_) | NodeKind::RowNumber(_) => {
                 let child =
                     *local_ids
                         .get(&node.inputs[0])
@@ -1994,7 +1989,55 @@ fn lower_with_creation<
                 peak_retained_bytes: MetricAggregation::Maximum,
             },
         });
-        nodes.push(ProgramNode::new_local(id, vec![source_id], kind, layout));
+        let properties = &node.output_properties;
+        let mut stream = ProgramStream {
+            single: matches!(
+                properties.local,
+                novarocks_physical_plan::LocalLayout::Single
+            ),
+            ..Default::default()
+        };
+        if !properties.ordering.is_empty()
+            || matches!(
+                properties.local,
+                novarocks_physical_plan::LocalLayout::Hash(_)
+            )
+        {
+            let slot = |value| {
+                data_output
+                    .iter()
+                    .position(|v| *v == value)
+                    .map(|i| planned.slots[i])
+                    .ok_or(FragmentCompileError::Invalid("unbound stream property"))
+            };
+            if let novarocks_physical_plan::LocalLayout::Hash(keys) = &properties.local {
+                crate::creation::reserve_vec(
+                    &mut stream.hash_slots,
+                    keys.len(),
+                    crate::creation::borrow_scope(&mut temporary),
+                    work,
+                )?;
+                for key in keys {
+                    work.step()?;
+                    stream.hash_slots.push(slot(*key)?);
+                }
+            }
+            crate::creation::reserve_vec(
+                &mut stream.ordering,
+                properties.ordering.len(),
+                crate::creation::borrow_scope(&mut temporary),
+                work,
+            )?;
+            for key in &properties.ordering {
+                work.step()?;
+                stream.ordering.push(StreamOrderingKey {
+                    slot: slot(key.value)?,
+                    ascending: key.direction == novarocks_physical_plan::SortDirection::Ascending,
+                    nulls_first: key.null_ordering == novarocks_physical_plan::NullOrdering::First,
+                });
+            }
+        }
+        nodes.push(ProgramNode::new_local(id, vec![source_id], kind, layout).with_stream(stream));
     }
     // Each inbound cut is consumed by exactly one lowered receiver, and each
     // connector recipe by exactly one lowered scan.

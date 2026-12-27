@@ -74,10 +74,13 @@ fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration
             installation.clone(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
+            novarocks_physical_plan::PipelineDopRequest {
+                requested: 1,
+                domain: PipelineDopDomain {
+                    min: 1,
+                    max: 8,
+                    requires_power_of_two: true,
+                },
             },
             DEFAULT_COMPLETION_LIMITS,
         );
@@ -148,10 +151,13 @@ fn public_sql_empty_map_lookup_keeps_uninhabited_key_and_actual_probe() {
             installation.clone(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
+            novarocks_physical_plan::PipelineDopRequest {
+                requested: 1,
+                domain: PipelineDopDomain {
+                    min: 1,
+                    max: 8,
+                    requires_power_of_two: true,
+                },
             },
             DEFAULT_COMPLETION_LIMITS,
         );

@@ -265,6 +265,8 @@ pub(super) fn prepare_node_encode_in<'node, 'namespace, 'loan, 'source, 'control
         p::NodeKind::HashJoin { .. }
         | p::NodeKind::NestLoopJoin { .. }
         | p::NodeKind::Sort { .. }
+        | p::NodeKind::RowNumber(_)
+        | p::NodeKind::LocalExchange(_)
         | p::NodeKind::Window(_)
         | p::NodeKind::SetOp { .. }
         | p::NodeKind::ExchangeSource { .. } => {
@@ -426,6 +428,7 @@ pub(super) fn prepare_node_decode_in<'node, 'namespace, 'loan, 'wire, 'control>(
         Some(wire::physical_node::Kind::HashJoin(_))
         | Some(wire::physical_node::Kind::NestLoopJoin(_))
         | Some(wire::physical_node::Kind::Sort(_))
+        | Some(wire::physical_node::Kind::LocalExchange(_))
         | Some(wire::physical_node::Kind::Window(_))
         | Some(wire::physical_node::Kind::SetOperation(_))
         | Some(wire::physical_node::Kind::ExchangeSource(_)) => {

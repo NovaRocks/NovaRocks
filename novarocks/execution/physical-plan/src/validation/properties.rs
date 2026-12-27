@@ -1526,6 +1526,7 @@ fn derive_node_output_properties_from(
                     }) && input.distribution == actual.distribution
                         && partition_values.is_some_and(|keys| {
                             distribution_colocates_by(&input.distribution, &keys)
+                                && locally_colocated(fragment, input, &keys)
                         })
                 }
             };
@@ -1632,6 +1633,48 @@ fn derive_node_output_properties_from(
             }
             return Ok(Some(expected));
         }
+        NodeKind::LocalExchange(exchange) => {
+            let Some(input) = node
+                .inputs
+                .first()
+                .and_then(|id| children.get(fragment, id))
+            else {
+                return Ok(None);
+            };
+            let expected = exchange.output_properties(input);
+            if target.actual(node, &expected) != &expected
+                || input.row_multiplicity != RowMultiplicity::SingleCopy
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "local exchange requires one copy and its declared routing",
+                ));
+            }
+            return Ok(Some(expected));
+        }
+        NodeKind::RowNumber(number) => {
+            let Some(input) = node
+                .inputs
+                .first()
+                .and_then(|id| children.get(fragment, id))
+            else {
+                return Ok(None);
+            };
+            let keys = direct_order_values(fragment, node.id, &number.window.partition_by);
+            if input.row_multiplicity != RowMultiplicity::SingleCopy
+                || !keys.is_some_and(|keys| {
+                    distribution_colocates_by(&input.distribution, &keys)
+                        && locally_colocated(fragment, input, &keys)
+                })
+                || target.actual(node, input) != input
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "RowNumber must preserve its colocated input",
+                ));
+            }
+            return Ok(Some(input.clone()));
+        }
         NodeKind::Window(spec) => {
             return Ok(validate_window_properties_from(
                 fragment, node, children, target, spec, path, errors,
@@ -1664,7 +1707,7 @@ fn derive_node_output_properties_from(
         }
         NodeKind::SystemRelation { .. } => {
             let expected = crate::PhysicalProperties {
-                local: crate::LocalLayout::Unknown,
+                local: crate::LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 ordering: Box::default(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
@@ -1683,7 +1726,8 @@ fn derive_node_output_properties_from(
             };
             let expected = node.output_properties.clone();
             let actual = target.actual(node, &expected);
-            let valid = actual.ordering.is_empty()
+            let valid = !matches!(actual.local, crate::LocalLayout::Hash(_))
+                && actual.ordering.is_empty()
                 && match (&actual.distribution, rows.is_empty()) {
                     (Distribution::Unconstrained, true) | (Distribution::Singleton, _) => {
                         actual.row_multiplicity == RowMultiplicity::SingleCopy
@@ -1905,7 +1949,11 @@ fn derive_node_output_properties_from(
                 return Ok(None);
             };
             let expected = crate::PhysicalProperties {
-                local: crate::LocalLayout::Unknown,
+                local: if *kind == crate::SetOperationKind::UnionAll {
+                    crate::LocalLayout::Single
+                } else {
+                    crate::LocalLayout::Unknown
+                },
                 distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -2055,7 +2103,7 @@ fn derive_node_output_properties_from(
         }
         NodeKind::GenerateSeries { .. } => {
             let expected = crate::PhysicalProperties {
-                local: crate::LocalLayout::Unknown,
+                local: crate::LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -2234,6 +2282,22 @@ pub(crate) fn distribution_colocates_by(distribution: &Distribution, keys: &[Val
     }
 }
 
+fn locally_colocated(
+    fragment: &Fragment,
+    input: &crate::PhysicalProperties,
+    partition: &[ValueId],
+) -> bool {
+    match &input.local {
+        crate::LocalLayout::Single => true,
+        crate::LocalLayout::Hash(keys) => {
+            fragment.dop_domain().min > 1
+                && !keys.is_empty()
+                && keys.iter().all(|key| partition.contains(key))
+        }
+        crate::LocalLayout::Unknown => fragment.dop_domain().max == 1,
+    }
+}
+
 fn validate_window_properties_from(
     fragment: &Fragment,
     node: &PhysicalNode,
@@ -2253,14 +2317,17 @@ fn validate_window_properties_from(
     let expected = input.clone();
     let actual = target.actual(node, &expected);
     let distribution_valid = if spec.partition_by.is_empty() {
-        required.distribution == Distribution::Singleton
+        locally_colocated(fragment, input, &[])
+            && required.distribution == Distribution::Singleton
             && input.distribution == Distribution::Singleton
             && actual.distribution == Distribution::Singleton
     } else {
         properties_satisfy(input, required)
             && input.distribution == actual.distribution
-            && partition_values
-                .is_some_and(|keys| distribution_colocates_by(&input.distribution, &keys))
+            && partition_values.is_some_and(|keys| {
+                distribution_colocates_by(&input.distribution, &keys)
+                    && locally_colocated(fragment, input, &keys)
+            })
     };
     let single_copy = required.row_multiplicity == RowMultiplicity::SingleCopy
         && input.row_multiplicity == RowMultiplicity::SingleCopy

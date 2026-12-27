@@ -152,6 +152,10 @@ pub(crate) fn input_consumption(kind: &NodeKind, ordinal: usize) -> InputConsump
         }
         NodeKind::NestLoopJoin { .. } if ordinal == 1 => InputConsumption::DrainedBeforeOutput,
         NodeKind::ContentApply(_) if ordinal == 0 => InputConsumption::DrainedBeforeOutput,
+        NodeKind::Sort {
+            mode: crate::SortMode::Analytic { known_prefix, .. },
+            ..
+        } if *known_prefix > 0 => InputConsumption::Pipelined,
         // The installed aggregate route has no streaming preaggregation
         // (local-compiler/src/aggregate.rs), including partial grouping.
         NodeKind::Aggregate { .. }

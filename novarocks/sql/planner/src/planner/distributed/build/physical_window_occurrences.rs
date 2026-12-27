@@ -107,11 +107,11 @@ pub(crate) fn prepare_physical_window_occurrence_observed(
     let node = input.occurrences.fragment().nodes().get(&input.node.id);
     work.step()?;
     let actual = match (&input.node.kind, input.site) {
-        (NodeKind::Window(spec), PhysicalCallSite::Window { node: owner, call })
-            if owner == input.node.id =>
-        {
-            spec.calls.get(call as usize)
-        }
+        (
+            NodeKind::Window(spec)
+            | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. }),
+            PhysicalCallSite::Window { node: owner, call },
+        ) if owner == input.node.id => spec.calls.get(call as usize),
         _ => None,
     };
     let matching = node.is_some_and(|node| std::ptr::eq(node, input.node))

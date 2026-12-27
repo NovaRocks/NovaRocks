@@ -270,7 +270,7 @@ fn limit_gather_preserves_replica_rejection_and_skips_split_on_overflow() {
     let source_node = child.node;
     visitor.current_fragment = visitor.allocate_fragment().unwrap();
     let (_, phase) = visitor
-        .append_limit_gather(child, &input.output_columns, Some(u64::MAX), 1)
+        .append_limit_gather(child, &input.output_columns, Some(u64::MAX), 1, false)
         .unwrap();
     assert_eq!(phase, LimitPhase::Single);
     assert_eq!(visitor.completions[&source_fragment].0, source_node);

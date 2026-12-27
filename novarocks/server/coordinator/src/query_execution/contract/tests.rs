@@ -148,9 +148,15 @@ fn completed_plan_dop_domain_uses_resolved_driver_width_not_backend_count() {
         pipeline_dop: 5,
         ..Default::default()
     });
-    assert_eq!(completed_plan_dop_domain(Some(&explicit)).unwrap().max, 5);
     assert_eq!(
-        completed_plan_dop_domain(None).unwrap().max as i32,
+        completed_plan_dop_domain(Some(&explicit))
+            .unwrap()
+            .domain
+            .max,
+        5
+    );
+    assert_eq!(
+        completed_plan_dop_domain(None).unwrap().domain.max as i32,
         novarocks_execution::runtime::exec_env::calc_pipeline_dop(0)
     );
 }

@@ -771,6 +771,7 @@ fn expected(at: usize) -> wire::PhysicalNode {
             }),
         }),
         5 => wire::physical_node::Kind::Window(wire::WindowNode {
+            execution: Some(wire::window_node::Execution::Analytic(Empty {})),
             partition_by: vec![ws(
                 1,
                 wire::SortDirection::Descending,

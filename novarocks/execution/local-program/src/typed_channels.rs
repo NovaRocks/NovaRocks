@@ -627,13 +627,14 @@ impl ChannelValidation<'_> {
                         )?;
                     }
                 }
-                ProgramNodeKind::Analytic {
-                    input,
-                    functions,
-                    order_by_exprs,
-                    output_columns,
-                    ..
-                } => {
+                ProgramNodeKind::Analytic { input, .. }
+                | ProgramNodeKind::RowNumber { input, .. } => {
+                    let crate::program::WindowParts {
+                        functions,
+                        order_by_exprs,
+                        output_columns,
+                        ..
+                    } = node.kind().window_parts();
                     for (ordinal, source) in functions.iter().enumerate() {
                         work.step()?;
                         let site = ProgramCallSite::Window {

@@ -440,16 +440,29 @@ impl MvWriteAnalysis {
         workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     ) -> Result<MvWriteConnectorNeeds, SqlCompileError> {
+        let pipeline_dop = crate::query_execution::contract::completed_plan_dop_domain(None)?;
         let (continuation, needs) = match self {
             Self::First(analyzed, required, ordinal) => {
                 let (completion, needs) = begin_final_mv_first_refresh_connector_write_plan(
-                    analyzed, statistics, workers, control, &required, ordinal,
+                    analyzed,
+                    statistics,
+                    workers,
+                    control,
+                    &required,
+                    ordinal,
+                    pipeline_dop,
                 )?;
                 (MvWriteContinuation::First(completion), needs)
             }
             Self::FirstJoin(analyzed, required, ordinal) => {
                 let (completion, needs) = begin_final_join_first_refresh_connector_write_plan(
-                    analyzed, statistics, workers, control, &required, ordinal,
+                    analyzed,
+                    statistics,
+                    workers,
+                    control,
+                    &required,
+                    ordinal,
+                    pipeline_dop,
                 )?;
                 (MvWriteContinuation::First(completion), needs)
             }
@@ -461,6 +474,7 @@ impl MvWriteAnalysis {
                     control,
                     targets,
                     novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
+                    pipeline_dop,
                 )?;
                 (MvWriteContinuation::Incremental(completion), needs)
             }
@@ -474,6 +488,7 @@ impl MvWriteAnalysis {
                     control,
                     targets,
                     novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
+                    pipeline_dop,
                 )?;
                 (MvWriteContinuation::Incremental(completion), needs)
             }
@@ -485,6 +500,7 @@ impl MvWriteAnalysis {
                     control,
                     targets,
                     novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
+                    pipeline_dop,
                 )?;
                 (MvWriteContinuation::Incremental(completion), needs)
             }
@@ -531,8 +547,6 @@ impl MvWriteFinishInput {
         use novarocks_sql::planning::dml::*;
         let targets = finalized_write_targets(&self.session)?;
         let version = crate::query_execution::physical_encoding::mint_plan_version();
-        let dop = crate::query_execution::contract::completed_plan_dop_domain(None)
-            .map_err(contract_error)?;
         let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(
             self.facts.take().expect("original read facts"),
         )
@@ -543,17 +557,11 @@ impl MvWriteFinishInput {
             .expect("original MV SQL continuation")
         {
             MvWriteContinuation::First(completion) => completion
-                .finish(version, dop, reads, targets, &self.control)
+                .finish(version, reads, targets, &self.control)
                 .map_err(MvApplicationError::from_compile)?,
             MvWriteContinuation::Incremental(completion) => {
                 completion
-                    .finish(
-                        DmlFinalWritePlanContext::new(
-                            DmlFinalPlanContext::new(version, dop, reads),
-                            targets,
-                        ),
-                        &self.control,
-                    )
+                    .finish(version, reads, targets, &self.control)
                     .map_err(MvApplicationError::from_compile)?
                     .into_parts()
                     .0

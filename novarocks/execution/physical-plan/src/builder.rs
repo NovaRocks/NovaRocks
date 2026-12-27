@@ -408,6 +408,28 @@ impl FragmentBuilder {
         })
     }
 
+    pub fn add_local_exchange(
+        &mut self,
+        node: NodeId,
+        input: NodeId,
+        action: crate::LocalExchange,
+    ) -> Result<(), BuildError> {
+        let source = self
+            .nodes
+            .get(&input)
+            .ok_or(BuildError::UndefinedInput { node, input })?;
+        let columns = source.output.columns.clone();
+        self.insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: node,
+            inputs: Box::from([input]),
+            required_inputs: Box::from([source.output_properties.clone()]),
+            output_properties: action.output_properties(&source.output_properties),
+            output: OutputPort { node, columns },
+            kind: NodeKind::LocalExchange(action),
+        })
+    }
+
     /// Adds a top-N over `input`.
     ///
     /// Whether one stream is required follows from the phase rather than being
@@ -854,7 +876,17 @@ impl FragmentBuilder {
             inputs,
             required_inputs: required.into_boxed_slice(),
             output_properties: crate::PhysicalProperties {
-                local: crate::LocalLayout::Unknown,
+                local: if matches!(
+                    kind,
+                    NodeKind::SetOp {
+                        kind: crate::SetOperationKind::UnionAll,
+                        ..
+                    }
+                ) {
+                    crate::LocalLayout::Single
+                } else {
+                    crate::LocalLayout::Unknown
+                },
                 distribution: output_distribution,
                 row_multiplicity: crate::RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -994,7 +1026,7 @@ impl FragmentBuilder {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: crate::PhysicalProperties {
-                local: crate::LocalLayout::Unknown,
+                local: crate::LocalLayout::Single,
                 distribution: crate::Distribution::Singleton,
                 row_multiplicity: crate::RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1432,7 +1464,10 @@ impl PlanBuilder {
                     }
                     crate::NodeKind::TableFinish(finish) => !finish.final_aggregates.is_empty(),
                     crate::NodeKind::TableFunction { .. } => true,
-                    crate::NodeKind::Window(spec) => !spec.calls.is_empty(),
+                    crate::NodeKind::Window(spec)
+                    | crate::NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
+                        !spec.calls.is_empty()
+                    }
                     _ => false,
                 })
         }) || !self.constants.entries().is_empty()

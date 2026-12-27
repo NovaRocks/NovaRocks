@@ -255,6 +255,8 @@ pub(crate) fn validate<E>(
                     | ProgramNodeKind::TableFunction { input, .. }
                     | ProgramNodeKind::Aggregate { input, .. }
                     | ProgramNodeKind::GroupedTopN { input, .. }
+                    | ProgramNodeKind::RowNumber { input, .. }
+                    | ProgramNodeKind::LocalExchange { input, .. }
                     | ProgramNodeKind::Analytic { input, .. }
                     | ProgramNodeKind::RuntimeFilterConsumer { input, .. }
                     | ProgramNodeKind::TableWriter { input, .. } => Input::Layout(

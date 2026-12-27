@@ -1178,6 +1178,7 @@ pub fn begin_final_mv_first_refresh_connector_write_plan(
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
@@ -1193,6 +1194,7 @@ pub fn begin_final_mv_first_refresh_connector_write_plan(
         required_aggregations,
         &analyzed.settings,
         decimal_overflow_policy,
+        pipeline_dop,
     )
 }
 
@@ -1327,6 +1329,7 @@ pub fn begin_final_join_first_refresh_connector_write_plan(
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
@@ -1342,6 +1345,7 @@ pub fn begin_final_join_first_refresh_connector_write_plan(
         required_aggregations,
         &analyzed.settings,
         decimal_overflow_policy,
+        pipeline_dop,
     )
 }
 
@@ -1472,6 +1476,7 @@ pub fn begin_final_join_incremental_refresh_change_stream(
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         crate::planning::dml::DmlChangeStreamCompletion,
@@ -1486,6 +1491,7 @@ pub fn begin_final_join_incremental_refresh_change_stream(
         control,
         statistics_targets,
         shape,
+        pipeline_dop,
     )
 }
 
@@ -1650,6 +1656,7 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         crate::planning::dml::DmlChangeStreamCompletion,
@@ -1697,6 +1704,7 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         constant_policy,
         analyzed.required_repair_scope,
         &control,
+        pipeline_dop,
     )
 }
 

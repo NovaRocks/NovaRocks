@@ -661,6 +661,7 @@ message PhysicalNode {
     WriteLayoutKeyNode write_layout_key = 29;
     ContentApplyNode content_apply = 31;
     PersistentGroupingHashNode persistent_grouping_hash = 32;
+    LocalExchangeNode local_exchange = 33;
   }
 }
 message PersistentGroupingHashNode {
@@ -880,6 +881,10 @@ message WindowNode {
   reserved 3;
   reserved "expressions";
   repeated WindowCall calls = 4;
+  oneof execution {
+    novarocks.physical_control_v2.Empty analytic = 5;
+    RowNumberNode row_number = 6;
+  }
 }
 message SetOperationNode {
   SetOperationKind kind = 1;

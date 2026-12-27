@@ -986,6 +986,8 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
             .writer_payload(ordinal)
             .map_err(|error| error.to_string())?;
         let settings = execution.optimizer_settings().clone();
+        let pipeline_dop =
+            crate::query_execution::contract::completed_plan_dop_domain(query_opts.as_ref())?;
         let (completion, needs) = cpu
             .run("optimize", move |control| {
                 let request = SqlOptimizeRequest::new(analyzed, &statistics, workers, control);
@@ -997,6 +999,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
                     &requirements,
                     &settings,
                     policy,
+                    pipeline_dop,
                 )
             })
             .await?;
@@ -1172,7 +1175,6 @@ fn finish_prepared_iceberg_write_assembly(
     };
     let plan = completion.finish(
         crate::query_execution::physical_encoding::mint_plan_version(),
-        crate::query_execution::contract::completed_plan_dop_domain(query_opts.as_ref())?,
         novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?,
         novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([target])?,
         completion_control,

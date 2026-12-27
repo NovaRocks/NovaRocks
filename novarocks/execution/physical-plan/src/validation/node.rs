@@ -421,6 +421,7 @@ pub(crate) fn validate_node_output_closure(
             reduction: crate::TopNReduction::Rows,
             ..
         }
+        | NodeKind::LocalExchange(_)
         | NodeKind::Limit { .. }
         | NodeKind::AssertOneRow(_) => Some(input_columns.to_vec()),
         NodeKind::Project { expressions } => {
@@ -442,13 +443,15 @@ pub(crate) fn validate_node_output_closure(
                 .chain(calls.iter().map(|call| call.output))
                 .collect(),
         ),
-        NodeKind::Window(spec) => Some(
-            input_columns
-                .iter()
-                .copied()
-                .chain(spec.calls.iter().map(|expression| expression.output))
-                .collect(),
-        ),
+        NodeKind::Window(spec) | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
+            Some(
+                input_columns
+                    .iter()
+                    .copied()
+                    .chain(spec.calls.iter().map(|expression| expression.output))
+                    .collect(),
+            )
+        }
         NodeKind::Repeat {
             grouping_values,
             grouping_outputs,
@@ -765,6 +768,7 @@ pub(crate) fn value_origin_allowed(
         }
         (
             NodeKind::Window(_)
+            | NodeKind::RowNumber(_)
             | NodeKind::Values { .. }
             | NodeKind::SystemRelation { .. }
             | NodeKind::Repeat { .. }
@@ -1228,14 +1232,16 @@ pub(crate) fn validate_node_semantics(
                             "analytic sort needs an unsorted suffix",
                         ));
                     }
-                    validate_partition_ordering(
-                        fragment,
-                        node,
-                        indexes,
-                        partition_by,
-                        path,
-                        errors,
-                    );
+                    if !partition_by.is_empty() || *known_prefix == 0 {
+                        validate_partition_ordering(
+                            fragment,
+                            node,
+                            indexes,
+                            partition_by,
+                            path,
+                            errors,
+                        );
+                    }
                 }
                 crate::SortMode::PartitionTopN {
                     partition_by,
@@ -1312,6 +1318,19 @@ pub(crate) fn validate_node_semantics(
                 errors.push(ValidationError::new(
                     path,
                     "partial TopN cannot apply an offset before global completion",
+                ));
+            }
+        }
+        NodeKind::LocalExchange(action) => {
+            require_passthrough_output(fragment, node, path, errors);
+            if let crate::LocalExchange::HashToLanes(keys) = action
+                && (keys.is_empty()
+                    || fragment.dop_domain().min == 1
+                    || keys.iter().any(|key| !node.output.columns.contains(key)))
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "hash to lanes requires input keys and a parallel Task",
                 ));
             }
         }
@@ -1971,7 +1990,18 @@ pub(crate) fn validate_node_semantics(
                 }
             }
         }
-        NodeKind::Window(spec) => {
+        NodeKind::Window(spec) | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
+            if matches!(node.kind, NodeKind::RowNumber(_))
+                && (spec.partition_by.is_empty()
+                    || !spec.order_by.is_empty()
+                    || !matches!(spec.calls.as_ref(), [call] if call.binding.function_id.as_str() == "builtin.window/row_number/v1"
+                    && call.arguments.is_empty() && !call.distinct && call.order_by.is_empty() && call.aggregate_binding.is_none()))
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "RowNumber requires one unordered partitioned row_number call",
+                ));
+            }
             if !spec.partition_by.is_empty() {
                 validate_partition_ordering(
                     fragment,

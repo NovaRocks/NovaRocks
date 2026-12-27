@@ -1203,6 +1203,8 @@ async fn prepare_planned_ctas_connector_write_async(
             .statistics_requirements(write_target_ordinal)
             .map_err(|error| error.to_string())?
             .to_vec();
+        let pipeline_dop =
+            crate::query_execution::contract::completed_plan_dop_domain(query_options.as_ref())?;
         let (completion, needs) = cpu
             .run("ctas_target", move |control| {
                 novarocks_sql::planning::dml::begin_final_ctas_connector_write_plan(
@@ -1213,6 +1215,7 @@ async fn prepare_planned_ctas_connector_write_async(
                     &planned.optimizer_settings,
                     planned.decimal_overflow_policy,
                     &control,
+                    pipeline_dop,
                 )
             })
             .await?;

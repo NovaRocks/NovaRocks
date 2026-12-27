@@ -460,7 +460,7 @@ fn shuffle_compiled_typed_keys(
 }
 
 fn shuffle_local_partition(
-    mut build: PipelineBuildResult,
+    build: PipelineBuildResult,
     ctx: &mut PipelineBuildContext,
     owner: FactoryOwner<'_>,
     partition: LocalExchangePartitionSpec,
@@ -477,8 +477,7 @@ fn shuffle_local_partition(
             )
         })?;
     if dop == 1 {
-        build.stream = StreamDesc::single();
-        return Ok(build);
+        return gather_to_one(build, ctx, owner);
     }
     let exchange = LocalExchange::with_watermark(
         partition_count,
@@ -492,7 +491,11 @@ fn shuffle_local_partition(
         owner,
         exchange,
         partition_count,
-        StreamDesc { dop, distribution },
+        StreamDesc {
+            dop,
+            distribution,
+            ordering: Vec::new(),
+        },
     )
 }
 

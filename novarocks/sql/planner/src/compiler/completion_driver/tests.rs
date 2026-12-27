@@ -1661,7 +1661,8 @@ fn distinct_rows_topn_stages_fixture(
         },
     ];
     let mut input = request(installed![Value], sql, SqlCompileIntent::Query);
-    input.dop_domain = PipelineDopDomain {
+    input.dop_domain.requested = 2;
+    input.dop_domain.domain = PipelineDopDomain {
         min: 2,
         max: 2,
         requires_power_of_two: true,
@@ -1796,7 +1797,8 @@ fn grouped_state_topn_stages_fixture_with_options(
             .disabled_rules
             .push("PushDownTopNToPreAgg".into());
     }
-    input.dop_domain = PipelineDopDomain {
+    input.dop_domain.requested = 2;
+    input.dop_domain.domain = PipelineDopDomain {
         min: 2,
         max: 2,
         requires_power_of_two: true,

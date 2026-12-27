@@ -747,6 +747,33 @@ pub enum LocalExchange {
     HashToLanes(Box<[ValueId]>),
 }
 
+impl LocalExchange {
+    pub fn keys(&self) -> &[ValueId] {
+        match self {
+            Self::Gather => &[],
+            Self::HashToLanes(keys) => keys,
+        }
+    }
+
+    /// A single producer appends to each destination in input order. With
+    /// competing producers neither a gather nor hashing preserves order.
+    pub fn output_properties(&self, input: &PhysicalProperties) -> PhysicalProperties {
+        PhysicalProperties {
+            local: match self {
+                Self::Gather => LocalLayout::Single,
+                Self::HashToLanes(keys) => LocalLayout::Hash(keys.clone()),
+            },
+            distribution: input.distribution.clone(),
+            row_multiplicity: input.row_multiplicity,
+            ordering: if input.local == LocalLayout::Single {
+                input.ordering.clone()
+            } else {
+                Box::default()
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowNumberSpec {
     /// One bound unordered row_number call, kept in the normal call namespace.
@@ -1075,6 +1102,8 @@ pub enum NodeKind {
         offset: u64,
         phase: LimitPhase,
     },
+    LocalExchange(LocalExchange),
+    RowNumber(RowNumberSpec),
     Window(WindowSpec),
     SetOp {
         kind: SetOperationKind,
@@ -1226,7 +1255,7 @@ impl NodeKind {
                     }
                 }
             }
-            Self::Window(spec) => {
+            Self::Window(spec) | Self::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
                 output.extend(spec.partition_by.iter().map(|item| item.expr));
                 output.extend(spec.order_by.iter().map(|item| item.expr));
                 for call in &spec.calls {
@@ -1265,6 +1294,7 @@ impl NodeKind {
             | Self::SetOp { .. }
             | Self::Repeat { .. }
             | Self::AssertOneRow(_)
+            | Self::LocalExchange(_)
             | Self::ExchangeSource { .. }
             | Self::PositionShard(_)
             | Self::ContentApply(_)
@@ -1297,6 +1327,14 @@ impl PhysicalNode {
         // Validation separately rejects an incomplete or oversized declaration.
         &self.output.columns[..width.min(self.output.columns.len())]
     }
+}
+
+/// The statement's resolved request and its admissible domain have distinct
+/// meanings even when a deployment sets the domain ceiling to the request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PipelineDopRequest {
+    pub requested: u32,
+    pub domain: PipelineDopDomain,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

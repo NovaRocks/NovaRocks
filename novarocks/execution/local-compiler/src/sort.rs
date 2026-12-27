@@ -59,7 +59,10 @@ fn lower_core(
     if node.inputs.len() != 1
         || match mode {
             SortMode::Global => order_by.is_empty(),
-            SortMode::Analytic { .. } | SortMode::PartitionTopN { .. } => partition_by.is_empty(),
+            SortMode::Analytic { known_prefix, .. } => {
+                *known_prefix == 0 && partition_by.is_empty()
+            }
+            SortMode::PartitionTopN { .. } => partition_by.is_empty(),
         }
         || node.output.columns.len() != layout.slots().len()
     {

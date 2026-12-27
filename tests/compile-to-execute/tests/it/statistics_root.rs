@@ -149,10 +149,13 @@ fn sql_authored_statistics_program(label: &str, artifact_count: i32) -> Arc<Loca
     .unwrap();
     let context = DmlFinalPlanContext::new(
         PlanVersionId::try_new([31; 16]).unwrap(),
-        PipelineDopDomain {
-            min: 1,
-            max: 1,
-            requires_power_of_two: true,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: true,
+            },
         },
         DmlFinalizedConnectorReadSet::try_new([connector_read]).unwrap(),
     );

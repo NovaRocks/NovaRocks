@@ -351,11 +351,13 @@ impl<'a> SqlRelationalSourceFacts<'a> {
     ) -> Result<CheckedWindowLogicalSourceEntry<'a>, SqlSourceJournalError> {
         self.check_aggregate_owner_observed(fragment, node, work)?;
         let original = match (&node.kind, site) {
-            (NodeKind::Window(spec), PhysicalCallSite::Window { node: owner, call })
-                if owner == node.id =>
-            {
-                spec.calls.get(call as usize)
-            }
+            (
+                NodeKind::Window(spec)
+                | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec {
+                    window: spec, ..
+                }),
+                PhysicalCallSite::Window { node: owner, call },
+            ) if owner == node.id => spec.calls.get(call as usize),
             _ => None,
         };
         work.step()?;

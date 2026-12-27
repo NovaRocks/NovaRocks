@@ -341,6 +341,14 @@ fn compile_mutation_scans(
             shape: DmlWritePlanShape::Dataflow,
         },
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: novarocks_physical_plan::PipelineDopDomain {
+                min: 1,
+                max: 8,
+                requires_power_of_two: true,
+            },
+        },
     )?;
     Ok(MutationScans {
         needs,

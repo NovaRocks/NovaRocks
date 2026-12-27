@@ -31,7 +31,7 @@ use crate::query_execution::planning::sql_compile_control_from_execution;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorPlanningContext, MvStorageObservationPort,
 };
-use novarocks_physical_plan::PipelineDopDomain;
+use novarocks_physical_plan::PipelineDopRequest;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_query::cpu::DispatchExecutor;
@@ -440,7 +440,7 @@ impl CoordinatorQueryCompiler {
     /// will resolve from these query options. Backend count governs placement.
     fn pipeline_dop_domain(
         options: Option<&QueryOptions>,
-    ) -> Result<PipelineDopDomain, CoordinatorQueryCompilerError> {
+    ) -> Result<PipelineDopRequest, CoordinatorQueryCompilerError> {
         crate::query_execution::contract::completed_plan_dop_domain(options)
             .map_err(CoordinatorQueryCompilerError::Engine)
     }

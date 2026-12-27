@@ -172,7 +172,7 @@ pub(crate) fn visit_node_roots(
                 calls(items, &mut add, work)?;
             }
         }
-        NodeKind::Window(spec) => {
+        NodeKind::Window(spec) | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
             for key in spec.partition_by.iter().chain(spec.order_by.iter()) {
                 add(key.expr, Value, Port(0), work)?;
             }
@@ -241,6 +241,7 @@ pub(crate) fn visit_node_roots(
         }
         NodeKind::TableFinish(_)
         | NodeKind::SystemRelation { .. }
+        | NodeKind::LocalExchange(_)
         | NodeKind::Limit { .. }
         | NodeKind::SetOp { .. }
         | NodeKind::Repeat { .. }

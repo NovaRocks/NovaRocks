@@ -171,7 +171,11 @@ fn check_source_definitions(
                     )?;
                     let source = match site {
                         PhysicalCallSite::Window { call, .. } => {
-                            let novarocks_physical_plan::NodeKind::Window(spec) = &node.kind else {
+                            let (novarocks_physical_plan::NodeKind::Window(spec)
+                            | novarocks_physical_plan::NodeKind::RowNumber(
+                                novarocks_physical_plan::RowNumberSpec { window: spec, .. },
+                            )) = &node.kind
+                            else {
                                 return Err(SqlSourceSupportError::InvalidSource(
                                     "window call node has a different kind",
                                 ));
