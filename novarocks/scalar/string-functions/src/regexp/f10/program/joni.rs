@@ -136,6 +136,33 @@ pub(in crate::regexp::f10) struct JoniProgram {
     pub(in crate::regexp::f10) classes: HostVec<ClassNode, HostAggregateAllocator>,
 }
 
+// A raw escape can leave the cursor inside a UTF-8 scalar. Joni tests
+// such a byte against the single-byte set, without assigning it a Unicode
+// property or treating it as the same-numbered Latin-1 scalar.
+#[derive(Clone, Copy)]
+pub(in crate::regexp::f10) struct ClassInput {
+    lead: u8,
+    scalar: Option<char>,
+}
+
+impl ClassInput {
+    pub(in crate::regexp::f10) fn continuation(byte: u8) -> Self {
+        Self {
+            lead: byte,
+            scalar: None,
+        }
+    }
+}
+
+impl From<char> for ClassInput {
+    fn from(ch: char) -> Self {
+        Self {
+            lead: ch.encode_utf8(&mut [0; 4]).as_bytes()[0],
+            scalar: Some(ch),
+        }
+    }
+}
+
 impl JoniProgram {
     pub(in crate::regexp::f10) fn compile(
         pattern: &str,
@@ -151,7 +178,7 @@ impl JoniProgram {
     pub(in crate::regexp::f10) fn matches_class(
         &self,
         root: usize,
-        ch: char,
+        ch: impl Into<ClassInput>,
         scratch: &mut JoniClassScratch,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
@@ -161,9 +188,9 @@ impl JoniProgram {
 
 #[derive(Clone, Copy)]
 enum ClassFrame {
-    Test { node: usize, ch: char },
-    Union { right: usize, ch: char },
-    Intersection { right: usize, ch: char },
+    Test { node: usize, ch: ClassInput },
+    Union { right: usize, ch: ClassInput },
+    Intersection { right: usize, ch: ClassInput },
     Negate,
 }
 
@@ -182,27 +209,38 @@ impl JoniClassScratch {
         &mut self,
         nodes: &[ClassNode],
         root: usize,
-        ch: char,
+        ch: impl Into<ClassInput>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
         use ClassFrame as F;
         use ClassNode as N;
 
         self.frames.clear();
-        push_observed(&mut self.frames, F::Test { node: root, ch }, work)?;
+        push_observed(
+            &mut self.frames,
+            F::Test {
+                node: root,
+                ch: ch.into(),
+            },
+            work,
+        )?;
         let mut result = false;
         while let Some(frame) = self.frames.pop() {
             work.step()?;
             match frame {
                 F::Test { node, ch } => match nodes[node] {
                     N::Empty => result = false,
-                    N::Range { first, last } => result = (first..=last).contains(&(ch as u32)),
-                    N::ByteRange { first, last } => {
-                        let mut bytes = [0; 4];
-                        let lead = ch.encode_utf8(&mut bytes).as_bytes()[0];
-                        result = (first..=last).contains(&lead);
+                    N::Range { first, last } => {
+                        result = ch
+                            .scalar
+                            .is_some_and(|c| (first..=last).contains(&u32::from(c)))
                     }
-                    N::Property(property) => result = property.contains(ch),
+                    N::ByteRange { first, last } => {
+                        result = (first..=last).contains(&ch.lead);
+                    }
+                    N::Property(property) => {
+                        result = ch.scalar.is_some_and(|c| property.contains(c))
+                    }
                     N::Union { left, right } => {
                         push_observed(&mut self.frames, F::Union { right, ch }, work)?;
                         push_observed(&mut self.frames, F::Test { node: left, ch }, work)?;
@@ -217,12 +255,17 @@ impl JoniClassScratch {
                     }
                     N::IgnoreCase(child) => {
                         // Short-circuit OR across exact scalar representatives.
-                        for folded in unicode::equivalents(case_fold(ch)).filter(|&c| c != ch) {
+                        for folded in ch
+                            .scalar
+                            .into_iter()
+                            .flat_map(|c| unicode::equivalents(case_fold(c)))
+                            .filter(|&c| Some(c) != ch.scalar)
+                        {
                             push_observed(
                                 &mut self.frames,
                                 F::Union {
                                     right: child,
-                                    ch: folded,
+                                    ch: folded.into(),
                                 },
                                 work,
                             )?;

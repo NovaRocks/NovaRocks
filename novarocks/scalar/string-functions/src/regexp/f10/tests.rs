@@ -387,6 +387,13 @@ fn regexp_joni_reduces_laziness_and_preserves_class_range_state() {
         (r"[a-b-d]", "cd", Some(1..2)),
         (r"[[a]-b]", "Z-", Some(1..2)),
         (r"\xC3", "é", Some(0..1)),
+        (r"\xC3[^x]", "é", Some(0..2)),
+        (r"\xC3[\xA9]", "é", Some(0..2)),
+        (r"\xC3\p{So}", "é", None),
+        (r"\xC3\W", "é", Some(0..2)),
+        (r"\xC3\xA9{2}", "éé", None),
+        (r"\xC3\xA9+", "éé", Some(0..2)),
+        (r"(?i)\xC3\xA9", "É", None),
         (r"(\xC3)\xA9", "é", Some(0..2)),
     ] {
         let CompiledPattern::Joni(program) = PatternDomain::Joni484

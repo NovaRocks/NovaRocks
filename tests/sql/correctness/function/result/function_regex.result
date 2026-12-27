@@ -737,3 +737,8 @@ id	matched	pieces
 16	NULL	NULL
 17	NULL	NULL
 18	true	["",""]
+
+-- query 164
+-- types	boolean	array(varchar(1))	boolean	array(varchar(2))
+matched	pieces	repeated	fields
+true	["",""]	false	["","",""]

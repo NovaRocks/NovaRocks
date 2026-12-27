@@ -38,6 +38,7 @@ use search::RegexpSearch;
 
 pub(super) use batch::RegexpOperation;
 
+// Design: ADR-0422 (docs/adr/ADR-0422-select-regexp-programs-by-bound-operation.md)
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PatternDomain {
     F10,

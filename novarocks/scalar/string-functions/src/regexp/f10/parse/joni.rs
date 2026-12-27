@@ -42,7 +42,7 @@ use JoniInstruction as I;
 const MAX_REPEAT: u32 = 100_000;
 const MAX_BACKREF: usize = 1_000;
 // Braced hex values are confined to nonnegative Java ints.
-const RAW_CLASS_BYTE: u32 = 0x8000_0000;
+const RAW_BYTE: u32 = 0x8000_0000;
 
 pub(in crate::regexp::f10) fn compile(
     pattern: &str,
@@ -283,7 +283,7 @@ impl<'p> Parser<'p, '_, '_> {
                 ch,
                 ignore_case: self.frame.mode.ignore_case,
             },
-            None if value & RAW_CLASS_BYTE != 0 => I::RawByte(value as u8),
+            None if value & RAW_BYTE != 0 => I::RawByte(value as u8),
             None => I::Never,
         };
         self.atom(instruction, Width::ONE)
@@ -930,15 +930,18 @@ impl<'p> Parser<'p, '_, '_> {
     }
 
     fn raw_escape(&mut self, first: u32, base: u32, in_class: bool) -> ParseResult<u32> {
-        // These tokens describe UTF-8 bytes, unlike bracketed hexadecimal
-        // and \u escapes. Merge adjacent byte tokens into one SQL scalar.
+        // Syntax.Java joins adjacent raw bytes inside a character class.
+        // Outside it, \xC3\xA9+ repeats A9 alone, not the entire scalar.
         let lead = first as u8;
-        // When the sequence is incomplete, only the first token belongs
-        // to this atom. The following escape may itself be quantified.
-        let unmatched = RAW_CLASS_BYTE + u32::from(lead);
+        if lead.is_ascii() {
+            return Ok(u32::from(lead));
+        }
+        let unmatched = RAW_BYTE + u32::from(lead);
+        if !in_class {
+            return Ok(unmatched);
+        }
         let saved = self.input;
         let length = match lead {
-            0..=0x7f => return Ok(u32::from(lead)),
             0xc2..=0xdf => 2,
             0xe0..=0xef => 3,
             0xf0..=0xf4 => 4,
@@ -951,7 +954,7 @@ impl<'p> Parser<'p, '_, '_> {
                 return Ok(unmatched);
             }
             let value = match self.next()? {
-                Some('x') if self.input.peek() != Some('{') && (!in_class || base == 16) => {
+                Some('x') if self.input.peek() != Some('{') && base == 16 => {
                     let (value, digits) = self.radix_digits(0, 16, 2)?;
                     if digits == 0 {
                         self.input = saved;
@@ -959,7 +962,7 @@ impl<'p> Parser<'p, '_, '_> {
                     }
                     value
                 }
-                Some(digit @ '0'..='7') if !in_class || base == 8 => {
+                Some(digit @ '0'..='7') if base == 8 => {
                     self.radix_digits(digit.to_digit(8).expect("octal escape"), 8, 2)?
                         .0
                 }

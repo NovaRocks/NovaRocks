@@ -18,9 +18,7 @@
 //! Iterative Joni character-class sets, including nested negation and intersection.
 
 use super::super::super::program::joni::{ClassNode, JoniClassScratch, multi_case_folds};
-use super::{
-    I, ParseResult, Parser, RAW_CLASS_BYTE, Width, case_fold, data, property_id, push_observed,
-};
+use super::{I, ParseResult, Parser, RAW_BYTE, Width, case_fold, data, property_id, push_observed};
 use allocator_api2::vec::Vec as HostVec;
 
 #[derive(Clone, Copy)]
@@ -322,13 +320,13 @@ impl Parser<'_, '_, '_> {
 }
 
 fn class_range(first: u32, last: u32) -> ParseResult<ClassNode> {
-    let lower = first & !RAW_CLASS_BYTE;
-    let upper = last & !RAW_CLASS_BYTE;
+    let lower = first & !RAW_BYTE;
+    let upper = last & !RAW_BYTE;
     if lower > upper {
         return Err(data("empty range in char class"));
     }
-    let first_byte = first < 128 || first & RAW_CLASS_BYTE != 0;
-    let last_byte = last < 128 || last & RAW_CLASS_BYTE != 0;
+    let first_byte = first < 128 || first & RAW_BYTE != 0;
+    let last_byte = last < 128 || last & RAW_BYTE != 0;
     if first_byte && last_byte {
         Ok(ClassNode::ByteRange {
             first: lower as u8,

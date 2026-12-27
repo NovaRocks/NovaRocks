@@ -935,3 +935,8 @@ FROM (VALUES
 -- query 163
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT regexp_like('abc',CAST('[invalid' AS CHAR(8)));
+
+-- query 164
+-- Outside classes each raw byte escape owns its following quantifier.
+SELECT regexp_like('é','\xC3[^x]') AS matched, regexp_split('é','\xC3[^x]') AS pieces,
+       regexp_like('éé','\xC3\xA9{2}') AS repeated, regexp_split('éé','\xC3\xA9+') AS fields;

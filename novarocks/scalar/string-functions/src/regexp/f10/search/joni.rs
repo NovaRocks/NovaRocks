@@ -24,8 +24,8 @@ mod continuation;
 mod tests;
 
 use super::super::program::joni::{
-    JoniAnchor, JoniAssertion, JoniClassScratch, JoniInstruction, JoniProgram, case_fold,
-    fold_case_eq, word_char,
+    ClassInput, JoniAnchor, JoniAssertion, JoniClassScratch, JoniInstruction, JoniProgram,
+    case_fold, fold_case_eq, word_char,
 };
 use super::super::{init, push_observed, reserve};
 use allocator_api2::vec::Vec as HostVec;
@@ -402,16 +402,20 @@ impl<'g> JoniRegexpSearch<'g> {
                 *offset += ch.len_utf8();
             }
             I::Class(root) => {
-                let Some(ch) = next_char(source, *offset) else {
-                    return Ok(false);
+                let (unit, width) = match next_char(source, *offset) {
+                    Some(ch) => (ClassInput::from(ch), ch.len_utf8()),
+                    None if *offset < source.len() => {
+                        (ClassInput::continuation(source.as_bytes()[*offset]), 1)
+                    }
+                    None => return Ok(false),
                 };
                 if !self
                     .program
-                    .matches_class(root, ch, &mut self.classes, work)?
+                    .matches_class(root, unit, &mut self.classes, work)?
                 {
                     return Ok(false);
                 }
-                *offset += ch.len_utf8();
+                *offset += width;
             }
             I::Anchor(anchor) => return Ok(anchor_matches(anchor, source, *offset, search_start)),
             I::Sequence { left, right } => {

@@ -171,19 +171,26 @@ fn joni_compile_refusal_remains_the_original_cause_and_refunds_allocations() {
 }
 
 #[test]
-fn joni_byte_escapes_form_utf8_scalars_in_patterns_and_classes() {
+fn joni_byte_escapes_only_combine_inside_classes() {
     use super::super::super::program::joni::JoniClassScratch;
-    for pattern in [r"\xC3\xA9", r"\303\251", r"\u00E9"] {
+    for pattern in [r"\xC3\xA9", r"\303\251"] {
         with_program(pattern, |program, _| {
-            assert_eq!(
-                program.instructions[program.root],
-                I::Literal {
-                    ch: 'é',
-                    ignore_case: false
-                }
-            );
+            let I::Sequence { left, right } = program.instructions[program.root] else {
+                panic!("expected two byte instructions");
+            };
+            assert_eq!(program.instructions[left], I::RawByte(0xc3));
+            assert_eq!(program.instructions[right], I::RawByte(0xa9));
         });
     }
+    with_program(r"\u00E9", |program, _| {
+        assert_eq!(
+            program.instructions[program.root],
+            I::Literal {
+                ch: 'é',
+                ignore_case: false
+            }
+        );
+    });
     with_program(r"\xE9", |program, _| {
         assert_eq!(program.instructions[program.root], I::RawByte(0xe9))
     });
