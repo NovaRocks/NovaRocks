@@ -16,7 +16,7 @@
 // under the License.
 
 //! Public procedures run through a real Coordinator. The independent reader
-//! opens the original REST and MinIO endpoints outside both request relays.
+//! opens the original REST and object storage endpoints outside both request relays.
 mod failures;
 mod files;
 mod publication;

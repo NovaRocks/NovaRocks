@@ -988,15 +988,11 @@ fn verify_new_window(
     original_objects: &S3WriteFault,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
+    // The mapping stops belong to binding::interrupted. Only these two
+    // windows publish a second source batch while the first FE is down.
     for (label, gate) in [
         ("leading-plus-seven", "aggregate-state-committed"),
         ("published-plus-seven", "publication-committed"),
-        ("mapping-b", "aggregate-state-committed"),
-        ("mapping-c", "aggregate-state-committed"),
-        ("mapping-a", "aggregate-state-committed"),
-        ("group-field", "aggregate-state-committed"),
-        ("mapping-twice", "aggregate-state-committed"),
-        ("mapping-resume", "data-prepared"),
     ] {
         let token = label;
         let leading = label == "leading-plus-seven";
