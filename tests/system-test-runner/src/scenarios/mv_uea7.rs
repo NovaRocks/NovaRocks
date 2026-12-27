@@ -78,6 +78,37 @@ pub(super) enum MvObjectStore {
 }
 
 impl MvObjectStore {
+    pub(super) fn metadata_files(
+        &self,
+        location: &str,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        match self {
+            Self::Local(store) => store.metadata_files(location),
+            Self::Oss(store) => store.metadata_files(location),
+        }
+    }
+
+    pub(super) fn table_files(&self, location: &str) -> Result<std::collections::BTreeSet<String>> {
+        match self {
+            Self::Local(store) => store.table_files(location),
+            Self::Oss(store) => store.table_files(location),
+        }
+    }
+
+    pub(super) fn exists(&self, location: &str) -> Result<bool> {
+        match self {
+            Self::Local(store) => store.exists(location),
+            Self::Oss(store) => store.exists(location),
+        }
+    }
+
+    pub(super) fn delete(&self, location: &str) -> Result<()> {
+        match self {
+            Self::Local(store) => store.delete(location),
+            Self::Oss(store) => store.delete(location),
+        }
+    }
+
     pub(super) fn write(&self, location: &str, bytes: Vec<u8>) -> Result<()> {
         match self {
             Self::Local(store) => store.write(location, bytes),
@@ -201,6 +232,17 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
+        if let ManagedStorage::Oss(storage) = &self.rest {
+            std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
+            return oss_launch(
+                &storage.0,
+                declaration_root,
+                catalog,
+                rest_uri,
+                None,
+                BTreeMap::new(),
+            );
+        }
         self.static_launch_with_s3(
             declaration_root,
             catalog,
@@ -246,7 +288,7 @@ impl ManagedMvRestFixture {
                     declaration_root,
                     catalog,
                     rest_uri,
-                    object_store_endpoint,
+                    Some(object_store_endpoint),
                     properties,
                 );
             }
@@ -372,7 +414,7 @@ fn oss_launch(
     root: &Path,
     catalog: &str,
     rest_uri: &str,
-    proxy: &str,
+    proxy: Option<&str>,
     mut properties: BTreeMap<String, String>,
 ) -> Result<ScenarioLaunchConfig> {
     let region = &storage.config.region;
@@ -387,7 +429,10 @@ fn oss_launch(
         ("fs.s3.enabled".into(), "true".into()),
         (
             "s3.endpoint".into(),
-            format!("http://oss-{region}-internal.aliyuncs.com"),
+            format!(
+                "{}://oss-{region}-internal.aliyuncs.com",
+                if proxy.is_some() { "http" } else { "https" }
+            ),
         ),
         ("s3.region".into(), region.clone()),
         ("s3.path-style-access".into(), "false".into()),
@@ -423,8 +468,10 @@ fn oss_launch(
             &mut launch.child_environment.be,
         ),
     ] {
-        env.insert("HTTP_PROXY".into(), proxy.into());
-        env.insert("http_proxy".into(), proxy.into());
+        if let Some(proxy) = proxy {
+            env.insert("HTTP_PROXY".into(), proxy.into());
+            env.insert("http_proxy".into(), proxy.into());
+        }
         let directory = PreparedRoleCatalogDirectory::prepare_with_scope_files(
             &root.join(name),
             std::slice::from_ref(&definition),

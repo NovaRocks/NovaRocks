@@ -929,9 +929,12 @@ Iceberg REST catalog integration and request behavior
 - `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -1216,9 +1219,12 @@ Materialized view reconstruction and recovery after interrupted or lost state
 
 **System secondary**
 
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 ### `mv.refresh`
 
@@ -1324,9 +1330,12 @@ Materialized view refresh strategies and incremental result maintenance
 - `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g5/policies` · [definition](../system-test-runner/src/scenarios/auth_g5/policies.rs)
 - `system-scenario:mv/concurrent-external-refresh` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/content-late-landing` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/content-unknown-publication` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/external-refresh-and-cold-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 **System secondary**
 
@@ -1429,6 +1438,9 @@ Materialized view storage identities, layout, and result read contracts
 
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 ### `object-storage`
 

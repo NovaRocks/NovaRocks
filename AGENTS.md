@@ -408,6 +408,10 @@ SQL client
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 
+- `novarocks/server/coordinator/src/query/mv_action/expiry.rs` 在 REFRESH 确证数据或进度发布后，
+  用原语句与原目录代际依次过期结果表和本句实际引用的状态表。刷新准备从同一份状态表观察取得绑定和证明。
+  过期另取完整历史、核对原对象，未知时在原调用内核实。保留原发布和计数，按真实退出释放。
+  经公开视图的手动过期另保护发布路径，普通表入口仍禁止直接维护私有表。见 [ADR-0421](docs/adr/ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md)。
 - `novarocks/server/coordinator/src/query/mv_maintenance_action.rs` 在原语句内按结果表、状态表顺序执行
   ALTER MATERIALIZED VIEW EXECUTE，汇总同名指标。`mv/domain/maintenance.rs` 确认当前归属并在每表操作前复核，
   Iceberg 保护结果发布路径并在孤儿扫描前核对相互引用。见 [ADR-0411](docs/adr/ADR-0411-maintain-owned-iceberg-storage-through-the-public-materialized-view.md)。
@@ -1180,6 +1184,12 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   见 [ADR-0400](docs/adr/ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md)。
   普通扫描由 `novarocks/connector/iceberg/src/typed_read/manifest_split_source.rs` 在取批时读清单，读完删除清单后边读边交，
   见 [ADR-0406](docs/adr/ADR-0406-discover-iceberg-files-while-splits-are-consumed.md)。刷新输入和指定文件集合仍在打开时读完。
+
+- Iceberg FE 目录属性 `iceberg.materialized-views.refresh-snapshot-retention-period` 默认 4h，
+  `iceberg.materialized-views.refresh-max-snapshots-to-expire` 默认 200，0 关闭刷新后维护。
+  每表准备时独立观察 `maintenance_enabled`，不撤回在途操作。过期受 GC 约束，短保留期会影响旧读者。
+  metadata 日志轮转独立。新结果表显式值优先，复用时继承，状态表按自身布局管理。
+  见[物化视图的维护边界](docs/guides/zh/user-guide/connectors/iceberg/maintenance.md#物化视图的维护边界)。
 
 - Iceberg catalog 维护属性
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。

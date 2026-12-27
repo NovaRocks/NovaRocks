@@ -126,6 +126,10 @@ impl IcebergRoleInputs {
                 planning_threads: self.value("iceberg.planning-threads"),
                 split_manager_threads: self.value("iceberg.split-manager-threads"),
                 add_files_enabled: self.value("iceberg.add-files-procedure.enabled"),
+                refresh_snapshot_retention: self
+                    .value("iceberg.materialized-views.refresh-snapshot-retention-period"),
+                refresh_max_snapshots_to_expire: self
+                    .value("iceberg.materialized-views.refresh-max-snapshots-to-expire"),
                 expire_snapshots_min_retention: self
                     .value("iceberg.expire-snapshots.min-retention"),
                 remove_orphan_files_min_retention: self

@@ -728,7 +728,11 @@ fn cohort_plans_from_artifact(
             let read = ConnectorRewriteCohortRead::PinnedFileSet(ConnectorPinnedFileSet::try_new(
                 &artifact.namespace,
                 &artifact.table,
+                novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from(
+                    artifact.table_uuid.clone(),
+                ))?,
                 base_snapshot_id,
+                artifact.schema_id,
                 group.data_files.iter().map(|file| file.path.as_str()),
             )?);
             ConnectorDistributedRewriteCohortPlan::try_new_typed(
