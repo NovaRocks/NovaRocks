@@ -361,7 +361,9 @@ def publication(snapshot, rows):
     summary = snapshot["summary"]
     encoded = summary[record].split(".")[2]
     payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-    assert len(payload) == 25 and payload[0] == 3 and int.from_bytes(payload[17:], "big") == rows
+    assert len(payload) == 27 and payload[0] == 5
+    assert int.from_bytes(payload[17:25], "big") == rows
+    assert payload[25:] == b"\x10\x01"
     state, = json.loads(summary["refresh-state"])["source-states"]
     assert state["ref"] == "main"
     return payload[1:17].hex(), state["uuid"], state["snapshot-id"]
