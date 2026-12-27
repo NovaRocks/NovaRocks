@@ -112,6 +112,8 @@ impl ControlOwner {
             signatures,
             FixedRules {
                 nullable,
+                preserve_char_argument: matches!(operation, ControlOperation::OrderedRegexp(_))
+                    .then_some(1),
                 ..Default::default()
             },
             Implementation::Installed {

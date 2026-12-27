@@ -527,11 +527,13 @@
 | [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p), bigint` | `varchar(x)` |
 | [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p)` | `array(varchar(x))` |
 | [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p), bigint` | `array(varchar(x))` |
+| [`regexp_like`](strings.md#regexp_like) | scalar | `varchar(x), joniregexp` | `boolean` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p)` | `integer` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer` | `integer` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer, integer` | `integer` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p), varchar(y)` | `varchar(x+max(x*y/2,y)*(x+1))` |
+| [`regexp_split`](strings.md#regexp_split) | scalar | `varchar(x), joniregexp` | `array(varchar(x))` |
 | [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `double, double` | `double` |
 | [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `real, real` | `real` |
 | [`regr_slope`](statistics.md#regr_slope) | aggregate | `double, double` | `double` |
