@@ -22,11 +22,49 @@ use super::*;
 use crate::exec::operators::compiled_window_geometry::FrameColumns;
 use crate::exec::operators::retained_views::{compact_selected_views, contains_retained_bytes};
 use crate::exec::pipeline::operator::InputConstructionFactory;
+use arrow::array::{ArrayData, MutableArrayData, make_array};
+use arrow::datatypes::DataType;
+use novarocks_functions::selected_copy::{
+    CopyConstructionError, ExtendSegment, preflight_extend_multi_structure_construction,
+};
 use novarocks_functions::{
     ConstantValue, WindowArgument, WindowHistory, WindowInputView, WindowSegment, WindowSourceRow,
 };
+use novarocks_scalar_types::ValueSchemaCreation;
 use novarocks_value_arrays::storage::OwnerFacts;
 use std::collections::VecDeque;
+
+/// The original batch can retire before the last result buffer. Attach
+/// provenance before passing the arrays to a kernel: ARRAY_AGG can return
+/// a one-span List whose child is a slice of the input.
+pub(super) fn retain_input(chunk: Chunk, control: &RuntimeKernelControl) -> ExecutionResult<Chunk> {
+    if chunk.is_empty() || chunk.columns().is_empty() {
+        return Ok(chunk);
+    }
+    let schema = chunk.chunk_schema_ref();
+    let creation = SortCreation::new(control.construction_factory()?, &schema);
+    let owner = creation.begin(&chunk)?;
+    let storage = chunk.source_storage_lifetime_observed::<ConstructionFailure>(
+        owner.storage_lifetime(),
+        |layout| owner.request(layout),
+    )?;
+    let backing = SourceBackingOwner::try_from_owned(storage, control.state_host(), control)?;
+    let mut columns = creation.vector(chunk.columns().len(), owner.as_ref())?;
+    for column in chunk.columns() {
+        columns.push(retain_source_backing(column.clone(), &backing, control)?);
+    }
+    let mut result = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+        schema.clone(),
+        columns,
+        chunk.len(),
+        owner.storage_lifetime(),
+        |step| owner.observe(0, &[], step),
+    )?;
+    if let Some(source) = chunk.position_shard_source() {
+        result.set_position_shard_source(source.clone());
+    }
+    Ok(result)
+}
 
 #[derive(Clone)]
 pub(super) enum Binding {
@@ -115,8 +153,15 @@ pub(super) struct Live {
 struct Stored {
     rows: WindowRowRange,
     original: WindowSourceRow,
+    // The frozen declaration can fund a later copy without the original batch.
+    schema: ChunkSchemaRef,
     values: ArrayRef,
-    storage: ValueTypeStorageLifetime,
+}
+
+struct Capture<'a> {
+    column: usize,
+    factory: &'a dyn InputConstructionFactory,
+    control: &'a RuntimeKernelControl,
 }
 
 #[derive(Default)]
@@ -138,7 +183,7 @@ impl History {
             })
     }
 
-    fn retire(&mut self, need: &Need) {
+    fn retire(&mut self, need: &Need, capture: &Capture<'_>) -> ExecutionResult<()> {
         self.pinned.retain(|s| need.pins(s.rows));
         while self
             .suffix
@@ -146,83 +191,184 @@ impl History {
             .is_some_and(|s| need.from.is_none_or(|p| p >= s.rows.end))
         {
             let old = self.suffix.pop_front().expect("inspected suffix");
-            if need.pins(old.rows) {
-                self.pinned.push(old);
+            // A sliding reader may have kept a whole batch containing a
+            // prefix winner. Once the slide passes it, retain only winners.
+            for &p in &need.selected {
+                if (old.rows.start..old.rows.end).contains(&p) {
+                    if old.values.len() == 1 {
+                        self.pinned.push(old);
+                        break;
+                    }
+                    let offset = p - old.rows.start;
+                    self.pinned.push(capture.copy(
+                        &old.values,
+                        &old.schema,
+                        offset,
+                        WindowRowRange {
+                            start: p,
+                            end: p + 1,
+                        },
+                        WindowSourceRow {
+                            batch: old.original.batch,
+                            row: old.original.row + offset,
+                        },
+                    )?);
+                }
             }
         }
+        Ok(())
     }
 
-    fn retain(
-        &mut self,
-        live: &Live,
-        column: usize,
-        need: &Need,
-        factory: &dyn InputConstructionFactory,
-        control: &RuntimeKernelControl,
-    ) -> ExecutionResult<()> {
+    fn retain(&mut self, live: &Live, need: &Need, capture: &Capture<'_>) -> ExecutionResult<()> {
         let start = live.rows.start;
         let end = live.rows.end;
         let tail = need.from.unwrap_or(end).clamp(start, end);
+        let copy = |first: usize, end: usize| {
+            let row = live.original.row + (first - start);
+            capture.copy(
+                &live.chunk.columns()[capture.column],
+                &live.chunk.chunk_schema_ref(),
+                row,
+                WindowRowRange { start: first, end },
+                WindowSourceRow {
+                    batch: live.original.batch,
+                    row,
+                },
+            )
+        };
         for &p in &need.selected {
             if (start..tail).contains(&p) {
-                self.pinned
-                    .push(live.copy(column, p, p + 1, factory, control)?);
+                self.pinned.push(copy(p, p + 1)?);
             }
         }
         if tail < end {
-            self.suffix
-                .push_back(live.copy(column, tail, end, factory, control)?);
+            self.suffix.push_back(copy(tail, end)?);
         }
         Ok(())
     }
 }
 
-impl Live {
+impl Capture<'_> {
     fn copy(
         &self,
-        column: usize,
-        start: usize,
-        end: usize,
-        factory: &dyn InputConstructionFactory,
-        control: &RuntimeKernelControl,
+        array: &ArrayRef,
+        schema: &ChunkSchemaRef,
+        first: usize,
+        rows: WindowRowRange,
+        original: WindowSourceRow,
     ) -> ExecutionResult<Stored> {
-        let array = &self.chunk.columns()[column];
-        let first = self.original.row + (start - self.rows.start);
-        let schema = self.chunk.chunk_schema_ref();
-        let creation = SortCreation::new(factory, &schema);
-        let scratch = creation.begin(&self.chunk)?;
-        let owner = creation.begin(&self.chunk)?;
-        let indices = creation.range_indices(first, end - start, scratch.as_ref())?;
-        let mut values = creation.take_array(array, &indices, &self.chunk, owner.as_ref())?;
-        if contains_retained_bytes(values.data_type()) {
-            compact_selected_views(
-                std::slice::from_mut(&mut values),
-                Retention::Growing,
-                |_| OwnerFacts::default(),
-                owner.as_ref(),
-                scratch.as_ref(),
-                control,
-            )?;
-        }
+        let scratch = self.factory.begin_typed_construction(schema)?;
+        let owner = self.factory.begin_typed_construction(schema)?;
+        let len = rows.end - rows.start;
+        // take discards physical ranges below NULLs. They are part of an
+        // indexed window copy and may already be counted by ARRAY_AGG.
+        preflight_extend_multi_structure_construction(
+            &[array.as_ref()],
+            &[ExtendSegment {
+                source: 0,
+                start: first,
+                len,
+                repeats: 1,
+                nulls: 0,
+            }],
+            len,
+            &mut ValueSchemaCreation::new(
+                scratch.storage_lifetime(),
+                &mut |layout| scratch.request(layout),
+                &mut |bytes| scratch.observe_opaque_upper_bound(bytes),
+            ),
+            &mut ValueSchemaCreation::new(
+                owner.storage_lifetime(),
+                &mut |layout| owner.request(layout),
+                &mut |bytes| owner.observe_opaque_upper_bound(bytes),
+            ),
+            &mut |boundary| self.factory.observe_input_work(usize::from(!boundary)),
+        )
+        .map_err(|cause| match cause {
+            CopyConstructionError::Creator(cause) => ExecutionFailure::from(cause),
+            CopyConstructionError::Resource(cause) => ConstructionFailure::Resource(cause).into(),
+            CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
+        })?;
+        self.control.checkpoint(0)?;
+        let source = array.to_data();
+        let mut output =
+            MutableArrayData::try_new(vec![&source], false, len).map_err(copy_failure)?;
+        output
+            .try_extend(0, first, first + len)
+            .map_err(copy_failure)?;
+        let values =
+            make_array(self.compact_leaves(output.freeze(), owner.as_ref(), scratch.as_ref())?);
         let storage = owner
             .storage_lifetime()
             .retaining_observed::<ConstructionFailure>(
-                &schema.slots()[column]
+                &schema.slots()[self.column]
                     .typed_binding()
                     .layout()
                     .arrow_backing_storage_lifetime(),
                 |layout| owner.request(layout),
             )?;
         Ok(Stored {
-            rows: WindowRowRange { start, end },
-            original: WindowSourceRow {
-                batch: self.original.batch,
-                row: first,
-            },
-            values,
-            storage,
+            rows,
+            original,
+            schema: schema.clone(),
+            values: retain_source_backing(
+                values,
+                &SourceBackingOwner::try_from_owned(
+                    storage,
+                    self.control.state_host(),
+                    self.control,
+                )?,
+                self.control,
+            )?,
         })
     }
+
+    // The enclosing containers are already dense. Projecting them through
+    // an ancestor validity mask would remove physical child ranges again.
+    fn compact_leaves(
+        &self,
+        data: ArrayData,
+        owner: &dyn InputConstructionOwner,
+        scratch: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<ArrayData> {
+        self.control.checkpoint(1)?;
+        if !contains_retained_bytes(data.data_type()) {
+            return Ok(data);
+        }
+        if matches!(
+            data.data_type(),
+            DataType::Utf8View | DataType::BinaryView | DataType::Dictionary(..)
+        ) {
+            let mut leaf = make_array(data);
+            compact_selected_views(
+                std::slice::from_mut(&mut leaf),
+                Retention::Growing,
+                |_| OwnerFacts::default(),
+                owner,
+                scratch,
+                self.control,
+            )?;
+            return Ok(leaf.to_data());
+        }
+        let (ty, len, nulls, offset, buffers, mut children) = data.into_parts();
+        for child in &mut children {
+            let value = std::mem::replace(child, ArrayData::new_null(&DataType::Null, 0));
+            *child = self.compact_leaves(value, owner, scratch)?;
+        }
+        Ok(ArrayData::builder(ty)
+            .len(len)
+            .nulls(nulls)
+            .offset(offset)
+            .buffers(buffers)
+            .child_data(children)
+            .build()
+            .map_err(copy_failure)?)
+    }
+}
+
+fn copy_failure(error: arrow::error::ArrowError) -> KernelFailure {
+    novarocks_functions::control_values::AssemblyFailure::arrow("window history copy", error)
+        .into_kernel()
 }
 
 #[derive(Default)]
@@ -272,14 +418,19 @@ impl RowStore {
         control: &RuntimeKernelControl,
     ) -> ExecutionResult<()> {
         self.history.resize_with(needs.len(), History::default);
-        for (history, need) in self.history.iter_mut().zip(needs) {
-            history.retire(need);
+        let capture = |column| Capture {
+            column,
+            factory,
+            control,
+        };
+        for (i, (history, need)) in self.history.iter_mut().zip(needs).enumerate() {
+            history.retire(need, &capture(i))?;
         }
         while self.live.front().is_some_and(|s| s.rows.end <= delivered) {
             let live = self.live.pop_front().expect("inspected live segment");
             for (i, (column, need)) in self.history.iter_mut().zip(needs).enumerate() {
                 control.checkpoint(1)?;
-                column.retain(&live, i, need, factory, control)?;
+                column.retain(&live, need, &capture(i))?;
             }
         }
         Ok(())
@@ -390,32 +541,6 @@ impl<'a> CallInput<'a> {
         row: usize,
     ) -> Result<(&'a ArrayRef, usize), KernelFailure> {
         self.locate(self.binding(channel)?, row)?.value(row)
-    }
-
-    pub(super) fn source_storage(
-        &self,
-        channel: WindowArgument,
-        row: usize,
-        owner: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<Option<ValueTypeStorageLifetime>> {
-        let Binding::Column(i) = self.binding(channel)? else {
-            return Ok(None);
-        };
-        if let Some(live) = self.store.live(row) {
-            return Ok(Some(
-                live.chunk
-                    .source_storage_lifetime_observed::<ConstructionFailure>(
-                        owner.storage_lifetime(),
-                        |layout| owner.request(layout),
-                    )?,
-            ));
-        }
-        Ok(self
-            .store
-            .history
-            .get(*i)
-            .and_then(|h| h.get(row))
-            .map(|s| s.storage.clone()))
     }
 }
 

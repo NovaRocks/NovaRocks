@@ -30,7 +30,9 @@
 //! Exclusion is applied to these raw ranges by the shared invocation view.
 
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use arrow::array::{Array, ArrayRef, Int64Array};
+#[cfg(test)]
+use arrow::array::ArrayRef;
+use arrow::array::{Array, Int64Array};
 use novarocks_functions::{KernelEvaluationControl, WindowProgress, WindowRowRange, WindowWork};
 use novarocks_local_program::{WindowBoundary, WindowFrame, WindowOffset, WindowType};
 use novarocks_scalar_types::TemporalType;
@@ -100,6 +102,7 @@ pub(crate) fn admit_frame(frame: &WindowFrame) -> Result<(), WindowGeometryError
     Ok(())
 }
 
+#[cfg(test)]
 /// A partition can borrow a slice of the original invocation's roots. Never
 /// copy a boundary array or include it in the function argument list.
 pub(crate) struct FrameInputs<'a> {
@@ -108,6 +111,7 @@ pub(crate) struct FrameInputs<'a> {
     pub temporal: [Option<TemporalType>; 2],
 }
 
+#[cfg(test)]
 pub(crate) fn frame_table(
     frame: &WindowFrame,
     peers: &[WindowRowRange],
@@ -122,28 +126,13 @@ pub(crate) fn frame_table(
     Ok(out)
 }
 
-pub(crate) fn frame_table_tracked(
-    frame: &WindowFrame,
-    peers: &[WindowRowRange],
-    inputs: FrameInputs<'_>,
-    host: std::sync::Arc<dyn novarocks_functions::AggregateStateAllocator>,
-    control: &dyn KernelEvaluationControl,
-) -> ExecutionResult<novarocks_functions::WindowInvocationScratch<WindowRowRange>> {
-    let rows = peers.last().map_or(0, |p| p.end);
-    let mut out =
-        novarocks_functions::WindowInvocationScratch::try_with_capacity(rows, host, control)?;
-    frame_table_authored(frame, peers, inputs, control, |range| {
-        Ok(out.try_push(range, control)?)
-    })?;
-    Ok(out)
-}
-
 /// The projected root number is local to one call's frame. A boundary and
 /// a comparison key may be borrowed from different input segments.
 pub(super) trait FrameColumns {
     fn get(&self, column: usize, position: usize) -> ExecutionResult<(&dyn Array, usize)>;
 }
 
+#[cfg(test)]
 impl FrameColumns for FrameInputs<'_> {
     fn get(&self, column: usize, position: usize) -> ExecutionResult<(&dyn Array, usize)> {
         Ok((self.arrays[column].as_ref(), self.base + position))
@@ -471,6 +460,7 @@ impl FrameCursor {
     }
 }
 
+#[cfg(test)]
 fn frame_table_authored(
     frame: &WindowFrame,
     peers: &[WindowRowRange],
@@ -882,6 +872,75 @@ mod tests {
         let (full, paused) = run(usize::MAX);
         assert!(!paused);
         assert_eq!(run(1), (full, true));
+    }
+
+    #[test]
+    fn window_range_retreats_to_the_first_row_without_replaying_a_probe() {
+        const ROWS: usize = 1024;
+        let keys: ArrayRef = std::sync::Arc::new(Int64Array::from_iter_values(1..=ROWS as i64));
+        let boundaries: ArrayRef =
+            std::sync::Arc::new(Int64Array::from_iter_values((1..ROWS as i64).chain([1])));
+        let input = FrameInputs {
+            arrays: &[boundaries, keys],
+            base: 0,
+            temporal: [None; 2],
+        };
+        let frame = frame(
+            WindowType::Range,
+            Some(WindowBoundary::Preceding(WindowOffset::Range {
+                boundary: root(0),
+                comparison_key: root(1),
+                ascending: true,
+                nulls_first: false,
+            })),
+            Some(WindowBoundary::CurrentRow),
+        );
+        let peers = peer_groups(ROWS, |_| false);
+        let mut cursor = FrameCursor::default();
+        let mut probes = Vec::new();
+        for (row, &peer) in peers.iter().enumerate() {
+            let pos = FramePosition {
+                row,
+                rows: ROWS,
+                group: row,
+                peer,
+                groups: &|i| peers.get(i).copied(),
+                temporal: [None; 2],
+            };
+            loop {
+                let mut remaining = 256;
+                let progress = cursor
+                    .advance(
+                        &frame,
+                        &input,
+                        &pos,
+                        &mut WindowWork::new(&mut |n| {
+                            let used = n.min(remaining);
+                            remaining -= used;
+                            used
+                        }),
+                        &Control,
+                    )
+                    .unwrap();
+                if row + 1 == ROWS {
+                    probes.push(256 - remaining);
+                }
+                if let WindowProgress::Complete(actual) = progress {
+                    assert_eq!(actual.end, row + 1);
+                    assert_eq!(actual.start, if row + 1 == ROWS { 0 } else { row });
+                    break;
+                }
+                assert_eq!(row, ROWS - 1);
+                assert_eq!(remaining, 0);
+                let Some(Seek::Extend(last)) = cursor.bounds[0].seek else {
+                    panic!("lost the previous comparison position")
+                };
+                assert_eq!(last, ROWS - 1 - 256 * probes.len());
+            }
+        }
+        // Start at the preceding frame's first key (1023) and visit each
+        // position back to key 1 exactly once.
+        assert_eq!(probes, [256, 256, 256, 255]);
     }
 
     #[test]

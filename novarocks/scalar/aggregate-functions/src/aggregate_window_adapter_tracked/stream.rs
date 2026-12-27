@@ -138,7 +138,7 @@ impl<S: Strategy, A: WindowAccumulator + Send> WindowRowCursor for Modified<S, A
             visits.with_contribution(position, || self.state.add(input, position, control))?;
             *offset += 1;
         }
-        let value = self.state.finish(row, control)?;
+        let value = self.state.finish(input, row, control)?;
         self.update = None;
         self.rows.last = Some(row.frame);
         self.last = Some((row.position, value.clone()));

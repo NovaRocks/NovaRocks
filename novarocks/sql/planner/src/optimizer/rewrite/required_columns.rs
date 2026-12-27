@@ -37,7 +37,7 @@ use std::collections::HashSet;
 
 use crate::column_id::ColumnId;
 use crate::common::CteId;
-use crate::optimizer::operator::Operator;
+use crate::optimizer::operator::{Operator, WindowOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
@@ -58,11 +58,13 @@ use crate::optimizer::scalar_expr::collect_column_ids;
 #[derive(Clone, Copy)]
 struct ColumnDemand<'a> {
     arena: &'a ScalarArena,
+    prune_aggregates: bool,
     prune_projects: bool,
+    prune_unions: bool,
     prune_windows: bool,
 }
 
-pub(crate) fn tag_with_rules(
+fn tag_with_rules(
     expr: OptExpr,
     ctx: &RewriteContext<'_>,
     parent_needed: Option<HashSet<ColumnId>>,
@@ -72,7 +74,9 @@ pub(crate) fn tag_with_rules(
         expr,
         ColumnDemand {
             arena: &arena.borrow(),
+            prune_aggregates: ctx.is_rule_enabled("PruneAggregateColumns"),
             prune_projects: ctx.is_rule_enabled("PruneProjectColumns"),
+            prune_unions: ctx.is_rule_enabled("PruneUnionColumns"),
             prune_windows: ctx.is_rule_enabled("PruneWindowColumns"),
         },
         parent_needed,
@@ -89,7 +93,9 @@ pub(crate) fn tag_required_columns(
         expr,
         ColumnDemand {
             arena,
+            prune_aggregates: true,
             prune_projects: true,
+            prune_unions: true,
             prune_windows: true,
         },
         parent_needed,
@@ -122,7 +128,9 @@ fn tag(
         Operator::LogicalLimit(_) => tag_limit(expr, demand, parent_needed),
         Operator::LogicalAggregate(_) => tag_aggregate(expr, demand, parent_needed),
         Operator::LogicalJoin(_) => tag_join(expr, demand, parent_needed),
-        Operator::LogicalUnion(_) => tag_union(expr, demand, parent_needed),
+        Operator::LogicalUnion(_) => {
+            tag_union(expr, demand, parent_needed.filter(|_| demand.prune_unions))
+        }
         Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
             tag_passthrough(expr, demand, parent_needed)
         }
@@ -384,7 +392,7 @@ fn tag_aggregate(
             required_inputs.extend(collect_column_ids(demand.arena, gb));
         }
         for (agg, state) in node.aggregates.iter().zip(&node.state_inputs) {
-            if needed.contains(&agg.output_column_id) {
+            if !demand.prune_aggregates || needed.contains(&agg.output_column_id) {
                 if let Some(column) = state {
                     required_inputs.insert(*column);
                     continue;
@@ -418,6 +426,13 @@ fn tag_aggregate(
     }
 }
 
+/// A discarded window can take its dedicated sort with it unless that sort
+/// also enforces a per-partition row limit. Both pruning phases must agree.
+pub(super) fn can_drop_window_sort(window: &WindowOp, input: &Operator) -> bool {
+    window.owns_sort
+        && matches!(input, Operator::LogicalSort(sort) if sort.partition_limit.is_none())
+}
+
 fn tag_window(
     mut expr: OptExpr,
     demand: ColumnDemand<'_>,
@@ -428,10 +443,12 @@ fn tag_window(
     };
     // Passthrough columns preserve their IDs. Only the result of each
     // retained call is replaced by the inputs used to compute it.
+    let mut retains_call = false;
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut child = needed.clone();
         for call in &node.window_exprs {
             if child.remove(&call.output_column_id) {
+                retains_call = true;
                 for input in call.input_roots() {
                     child.extend(collect_column_ids(demand.arena, input));
                 }
@@ -440,9 +457,17 @@ fn tag_window(
         child
     });
     let input = expr.children.remove(0);
+    // An enclosing CTE anchor unions consumer demands during this walk.
+    // Waiting until the sort is removed would keep its keys in the producer.
+    let input = if child_needed.is_some() && !retains_call && can_drop_window_sort(node, &input.op)
+    {
+        tag_passthrough(input, demand, child_needed)
+    } else {
+        tag(input, demand, child_needed)
+    };
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, demand, child_needed)],
+        children: vec![input],
         required_output_columns: parent_needed,
     }
 }

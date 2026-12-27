@@ -210,6 +210,7 @@ impl<K: InlineAggregateWindowKernel> WindowAccumulator for Inline<K> {
     }
     fn finish(
         &mut self,
+        _: &dyn WindowInputView,
         _: WindowRow,
         control: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {

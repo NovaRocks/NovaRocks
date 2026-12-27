@@ -124,10 +124,10 @@ impl<'a> KeyBatch<'a> {
     ) -> ExecutionResult<Self> {
         let mut work = EvaluationCheckpoints::new(control);
         work.flush()?;
-        let mut fields = AggregateVec::new_in(allocator);
-        fields
-            .try_reserve_exact(keys.len())
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        let mut fields = AggregateVec::new_in(allocator.clone());
+        allocator.reserve_operation("window key bindings", || {
+            fields.try_reserve_exact(keys.len())
+        })?;
         for key in keys {
             fields.push(key.bind(columns, &mut work)?);
         }
@@ -172,6 +172,7 @@ impl Stream {
         Ok(boundary)
     }
 
+    #[cfg(test)]
     pub(super) fn observe(
         &mut self,
         keys: &[OrderKey],
@@ -194,9 +195,7 @@ impl Stream {
             control,
         )?;
         let mut work = EvaluationCheckpoints::new(control);
-        starts
-            .try_reserve_exact(rows)
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        allocator.reserve_operation("window key boundaries", || starts.try_reserve_exact(rows))?;
         for row in 0..rows {
             starts.push(self.at(&batch, row, allocator.clone(), &mut work)?);
         }

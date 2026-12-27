@@ -141,73 +141,19 @@ fn update_diagnostic_operation_bytes(
     Ok(count.0)
 }
 
-// The ONE original frame computation accepts an explicitly checked source
-// domain. It never treats several semantic partitions as a partition loan.
-#[derive(Clone, Copy)]
-enum ByWindowInput<'input> {
-    Partition(WindowPartitionInput<'input>),
-    Invocation(novarocks_functions::WindowInvocationInput<'input>),
-}
-impl<'input> ByWindowInput<'input> {
-    fn contract(self) -> &'input WindowCallContract {
-        match self {
-            Self::Partition(input) => input.full_input().contract(),
-            Self::Invocation(input) => input.full_input().contract(),
-        }
-    }
-    fn rows(self) -> usize {
-        match self {
-            Self::Partition(input) => input.full_input().partition_rows(),
-            Self::Invocation(input) => input.full_input().invocation_rows(),
-        }
-    }
-    fn logical_arguments(self) -> &'input [EvaluatedArgument<'input>] {
-        match self {
-            Self::Partition(input) => input.full_input().logical_arguments(),
-            Self::Invocation(input) => input.full_input().logical_arguments(),
-        }
-    }
-    fn retained_frames(self) -> novarocks_functions::WindowFrames<'input> {
-        match self {
-            Self::Partition(input) => input.retained_frames(),
-            Self::Invocation(input) => input.retained_frames(),
-        }
-    }
-    fn frame_origin(
-        self,
-        row: usize,
-        context: WindowInvocationContext,
-    ) -> novarocks_functions::WindowFrameOrigin {
-        match self {
-            Self::Invocation(input) => input
-                .frame_origin(row)
-                .expect("checked original frame source"),
-            Self::Partition(input) => novarocks_functions::WindowFrameOrigin {
-                partition_ordinal: context
-                    .partition_ordinal()
-                    .expect("actual partition context"),
-                output_row: row,
-                partition: WindowRowRange {
-                    start: 0,
-                    end: input.full_input().partition_rows(),
-                },
-            },
-        }
-    }
-}
-struct ByPartition<'input> {
+struct ByPartition {
     // Output buffers must be destroyed before dropping the retaining host
     // handles. External ArrayRef/Buffer loans have their own real custody.
     output: Option<RetainedScalarOutput>,
     owner: Arc<TrackedByWindow>,
-    input: ByWindowInput<'input>,
+    rows: usize,
     allocator: HostAggregateAllocator,
     host: Arc<dyn AggregateStateAllocator>,
     data_slot: WindowDataSlot,
     first_failure: Option<WindowEvaluationFailure>,
     finished: bool,
 }
-impl ByPartition<'_> {
+impl ByPartition {
     fn latch<T>(
         &mut self,
         result: Result<T, WindowEvaluationFailure>,
@@ -243,9 +189,6 @@ impl PreparedWindowKernel for TrackedByWindow {
     fn has_complete_carrier_handoff(&self) -> bool {
         true
     }
-    fn has_original_invocation_handoff(&self) -> bool {
-        true
-    }
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
@@ -273,43 +216,8 @@ impl PreparedWindowKernel for TrackedByWindow {
         host: Option<Arc<dyn AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn WindowKernelPartition + 'input>, WindowEvaluationFailure> {
-        self.initialize_original_frames(ByWindowInput::Partition(input), context, host, control)
-    }
-    fn begin_invocation_evaluated<'input>(
-        self: Arc<Self>,
-        input: novarocks_functions::WindowInvocationInput<'input>,
-        context: WindowInvocationContext,
-        host: Option<Arc<dyn AggregateStateAllocator>>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<Box<dyn WindowKernelPartition + 'input>, WindowEvaluationFailure> {
-        self.initialize_original_frames(ByWindowInput::Invocation(input), context, host, control)
-    }
-}
-impl TrackedByWindow {
-    fn initialize_original_frames<'input>(
-        self: Arc<Self>,
-        input: ByWindowInput<'input>,
-        context: WindowInvocationContext,
-        host: Option<Arc<dyn AggregateStateAllocator>>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<Box<dyn WindowKernelPartition + 'input>, WindowEvaluationFailure> {
         observed(control, |work, control| {
-            let source_matches = match input {
-                ByWindowInput::Partition(_) => matches!(
-                    context.scope(),
-                    novarocks_functions::WindowInvocationScope::Partition { .. }
-                ),
-                ByWindowInput::Invocation(_) => {
-                    context.scope()
-                        == novarocks_functions::WindowInvocationScope::CompleteInvocation
-                }
-            };
-            if !source_matches {
-                return Err(
-                    invalid("BY source domain differs from explicit invocation context").into(),
-                );
-            }
-            if !std::ptr::eq(input.contract(), self.contract.as_ref()) {
+            if !std::ptr::eq(input.full_input().contract(), self.contract.as_ref()) {
                 return Err(invalid(
                     "tracked BY partition differs from its exact checked contract",
                 )
@@ -318,106 +226,17 @@ impl TrackedByWindow {
             let host = host.ok_or_else(|| {
                 invalid("tracked BY window requires the actual runtime state allocator")
             })?;
-            let diagnostic_charge = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
-            work.flush()?;
-            let allocator = HostAggregateAllocator::try_new(Arc::clone(&host))?;
-            work.flush()?;
-            let rows = input.rows();
-            let slot = WindowDataSlot::prepare(
-                Arc::clone(&self.contract),
+            let rows = input.full_input().partition_rows();
+            let mut output_values = WindowOutputScalars::try_new(rows, Arc::clone(&host), work)?;
+            let (allocator, slot) = stream::collect(
+                self.clone(),
+                input,
                 context,
-                rows,
-                allocator.clone(),
+                host.clone(),
+                &mut output_values,
                 work,
-            )?;
-            let update = SelectedAggregateUpdateInput::try_new(
-                self.aggregate.contract(),
-                Selection::all(rows),
-                input.logical_arguments(),
-                &[],
                 control,
             )?;
-            let update = self.aggregate.prepare_update(update, control)?;
-            work.flush()?;
-            let diagnostic_bytes = update_diagnostic_operation_bytes(&self.contract, context)?;
-            work.flush()?;
-            let mut output_values = WindowOutputScalars::try_new(rows, Arc::clone(&host), work)?;
-            for (frame_ordinal, frame) in input.retained_frames().enumerate() {
-                let frame_origin = input.frame_origin(frame_ordinal, context);
-                work.flush()?;
-                let mut state = self
-                    .aggregate
-                    .create_state_with_allocator(Some(Arc::clone(&host)), control)?;
-                let result = (|| {
-                    for row in frame
-                        .segments()
-                        .flat_map(|segment| segment.start..segment.end)
-                    {
-                        work.flush()?;
-                        let reservation = diagnostic_charge.reserve_operation(diagnostic_bytes)?;
-                        work.flush()?;
-                        let result = observed(control, |row_work, _| {
-                            match self.aggregate.update_row_scalar(
-                                &mut state,
-                                &update,
-                                row,
-                                &mut ScalarWork::new(Some(row_work)),
-                            ) {
-                                Ok(_) => Ok(()),
-                                // This is already an unmaskable whole computation.
-                                // Preserve its source and the actual window invocation
-                                // facts under the original pre-granted diagnostic lease.
-                                Err(cause)
-                                    if {
-                                        use novarocks_failure_types::{
-                                            FailureClass, FailureProjection,
-                                        };
-                                        cause.failure_fact().class() == FailureClass::Data
-                                    } =>
-                                {
-                                    Err(slot
-                                        .publish_frame_source(
-                                            WindowInvocationPhase::FrameUpdate,
-                                            frame_origin,
-                                            Some(row),
-                                            cause,
-                                            reservation,
-                                        )
-                                        .into())
-                                }
-                                Err(cause) => Err(cause.into()),
-                            }
-                        });
-                        result?;
-                        work.step()?;
-                    }
-                    let resources = ScalarOutputResources::from_tracked(
-                        self.contract.result_type().data_type(),
-                        state.value.as_ref(),
-                        &mut ScalarWork::new(Some(work)),
-                    )
-                    .map_err(scalar_resource_failure)?;
-                    let output = with_scalar_output_operation(
-                        resources,
-                        Arc::clone(&host),
-                        &allocator,
-                        work,
-                        |scalar_work| {
-                            self.aggregate
-                                .build_final_scalar(std::iter::once(&state), scalar_work)
-                        },
-                    );
-                    output.map_err(WindowEvaluationFailure::from)
-                })();
-                // Same original destruction author: every initialized state is
-                // destroyed before inspecting the frame result or reading it.
-                drop(state);
-                let output = result?;
-                output_values
-                    .push_original_read(&output.values, 0, output.resources, work)
-                    .map_err(WindowEvaluationFailure::from)?;
-                work.step()?;
-            }
             let resources = ScalarOutputResources::from_owned(
                 self.contract.result_type().data_type(),
                 output_values.values(),
@@ -453,7 +272,7 @@ impl TrackedByWindow {
             Ok(Box::new(ByPartition {
                 output: Some(output),
                 owner: self,
-                input,
+                rows,
                 allocator,
                 host,
                 data_slot: slot,
@@ -463,7 +282,7 @@ impl TrackedByWindow {
         })
     }
 }
-impl WindowKernelPartition for ByPartition<'_> {
+impl WindowKernelPartition for ByPartition {
     fn evaluate<'selection>(
         &mut self,
         _selection: Selection<'selection>,
@@ -498,7 +317,7 @@ impl WindowKernelPartition for ByPartition<'_> {
                 novarocks_functions::WindowResultCarrier::from_actual_complete_input(
                     Arc::clone(&output.values),
                     Arc::clone(&self.owner.contract),
-                    self.input.rows(),
+                    self.rows,
                     self.data_slot.clone(),
                     output.original_carrier_stock,
                 ),
@@ -522,7 +341,7 @@ impl WindowKernelPartition for ByPartition<'_> {
             return Err(KernelFailure::InstanceFailed.into());
         }
         let result = observed(control, |work, _| {
-            if selection.batch_rows() != self.input.rows() || selection.len() > row_capacity {
+            if selection.batch_rows() != self.rows || selection.len() > row_capacity {
                 return Err(invalid(
                     "tracked BY output differs from its partition Selection or row grant",
                 )

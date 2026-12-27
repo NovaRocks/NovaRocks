@@ -25,7 +25,9 @@ use novarocks_failure_types::{
 use novarocks_functions::aggregate_scalar::{
     ScalarStateAllocator, ScalarWork, TrackedAggScalarValue,
 };
-use novarocks_functions::{KernelFailure, kernel_control::invalid};
+use novarocks_functions::{
+    KernelFailure, WindowArgument, WindowInputView, kernel_control::invalid,
+};
 use std::fmt;
 
 const MAX_OUTPUT_BYTES: usize = 1_048_576;
@@ -68,6 +70,10 @@ impl<'a> Arguments<'a> {
             filler: utf8(filler)?,
             show_count: *show_count,
         })
+    }
+    fn at(input: &'a dyn WindowInputView, position: usize) -> Result<Option<Self>, KernelFailure> {
+        let value = |i| input.value(WindowArgument::Logical(i), position);
+        Self::from_columns([value(0)?, value(1)?, value(2)?, value(3)?, value(4)?])
     }
     fn from_columns(columns: [(&'a ArrayRef, usize); 5]) -> Result<Option<Self>, KernelFailure> {
         for (source, row) in &columns {
@@ -298,10 +304,10 @@ impl Emission {
     }
 }
 
-// Keep only the first contributing row's options and the emitted prefix.
+// Keep only the first contribution position and the emitted prefix.
 // The truncation tail belongs to one result and never to the next prefix.
 pub(crate) struct WindowListagg<A: ScalarStateAllocator> {
-    options: Option<[(ArrayRef, usize); 5]>,
+    options: Option<usize>,
     emission: Emission,
     bytes: ScalarVec<u8, A>,
     complete: bool,
@@ -324,22 +330,22 @@ impl<A: ScalarStateAllocator> WindowListagg<A> {
     }
     pub(crate) fn add(
         &mut self,
-        columns: [(&ArrayRef, usize); 5],
+        input: &dyn WindowInputView,
+        position: usize,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
         if self.complete {
             return Ok(());
         }
         work.step()?;
-        let Some(args) = Arguments::from_columns(columns)? else {
+        let Some(args) = Arguments::at(input, position)? else {
             return Ok(());
         };
-        let options = if let Some(first) = &self.options {
-            Arguments::from_columns(first.each_ref().map(|(array, row)| (array, *row)))?
-                .expect("non-null LISTAGG options")
+        let options = if let Some(first) = self.options {
+            Arguments::at(input, first)?.expect("non-null LISTAGG options")
         } else {
             validate(args, work)?;
-            self.options = Some(columns.map(|(array, row)| (array.clone(), row)));
+            self.options = Some(position);
             args
         };
         self.bytes.truncate(self.emission.output_bytes);
@@ -352,13 +358,13 @@ impl<A: ScalarStateAllocator> WindowListagg<A> {
     }
     pub(crate) fn result(
         &mut self,
+        input: &dyn WindowInputView,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<Option<&str>, KernelFailure> {
-        let Some(first) = &self.options else {
+        let Some(first) = self.options else {
             return Ok(None);
         };
-        let options = Arguments::from_columns(first.each_ref().map(|(array, row)| (array, *row)))?
-            .expect("non-null LISTAGG options");
+        let options = Arguments::at(input, first)?.expect("non-null LISTAGG options");
         self.bytes.truncate(self.emission.output_bytes);
         self.emission.finish(options, work, |piece, work| {
             append(&mut self.bytes, piece, work)

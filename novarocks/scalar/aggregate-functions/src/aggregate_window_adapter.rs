@@ -477,5 +477,4 @@ impl<K: InlineAggregateWindowKernel> WindowKernelPartition for AggregateWindowPa
 }
 
 #[cfg(test)]
-#[path = "aggregate_window_adapter_tests.rs"]
 mod tests;

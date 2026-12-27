@@ -68,7 +68,12 @@ fn arena(plan: &Plan) -> &ScalarArena {
 }
 
 fn nodes(plan: &Plan) -> impl Iterator<Item = &Plan> {
-    std::iter::successors(Some(plan), |node| node.children.first())
+    let mut pending = vec![plan];
+    std::iter::from_fn(move || {
+        let node = pending.pop()?;
+        pending.extend(node.children.iter().rev());
+        Some(node)
+    })
 }
 
 fn windows(plan: &Plan) -> Vec<&WindowOp> {
@@ -168,6 +173,83 @@ fn eliminated_calls_drop_private_inputs_and_only_their_own_sort() {
         node.op,
         Operator::PhysicalTopN(_) | Operator::PhysicalSort(_)
     )));
+}
+
+#[test]
+fn discarded_window_sort_does_not_keep_a_shared_cte_frame_check_alive() {
+    for (selected, groups, checks) in [("i", 0, 0), ("rn", 2, 1)] {
+        let plan = optimized(&format!(
+            "WITH q AS (
+                 SELECT i, count(*) OVER (ORDER BY i RANGE d PRECEDING) bad
+                 FROM (VALUES (1,-1)) t(i,d))
+             SELECT {selected} FROM (SELECT i, row_number() OVER (ORDER BY bad) rn FROM q) s
+             UNION ALL SELECT i FROM q"
+        ));
+        assert!(nodes(&plan).any(|node| matches!(node.op, Operator::PhysicalCTEAnchor(_))));
+        assert_eq!(windows(&plan).len(), groups);
+        assert_eq!(projected_calls(&plan, "window_frame_offset"), checks);
+    }
+}
+
+#[test]
+fn discarded_window_sort_preserves_union_row_count_column_types() {
+    let plan = optimized(
+        "SELECT 1 FROM (SELECT row_number() OVER (ORDER BY b) rn
+         FROM (SELECT 1 a, 'x' b UNION ALL SELECT 2, 'y') u) s",
+    );
+    assert!(windows(&plan).is_empty());
+    let union = nodes(&plan)
+        .find(|node| matches!(node.op, Operator::PhysicalUnion(_)))
+        .unwrap();
+    assert_eq!(union.children.len(), 2);
+    assert_eq!(union.output_columns.len(), 1);
+    let expected = plan.output_columns[0].value_type.data_type();
+    assert_eq!(union.output_columns[0].value_type.data_type(), expected);
+    for branch in &union.children {
+        assert_eq!(branch.output_columns.len(), 1);
+        assert_eq!(branch.output_columns[0].value_type.data_type(), expected);
+    }
+}
+
+#[test]
+fn disabled_union_pruning_keeps_both_branch_columns_below_a_window() {
+    let mut settings = SessionOptimizerSettings::default();
+    settings.set_disabled_rules(vec!["PruneUnionColumns".to_owned()]);
+    let plan = optimized_with_settings(
+        "SELECT row_number() OVER (ORDER BY a)
+         FROM (SELECT 1 a, 'x' b UNION ALL SELECT 2, 'y') u",
+        &settings,
+    );
+    let union = nodes(&plan)
+        .find(|node| matches!(node.op, Operator::PhysicalUnion(_)))
+        .unwrap();
+    assert_eq!(union.output_columns.len(), 2);
+    assert_eq!(union.children.len(), 2);
+    for branch in &union.children {
+        assert_eq!(branch.output_columns.len(), 2);
+        for (input, output) in branch.output_columns.iter().zip(&union.output_columns) {
+            assert_eq!(input.value_type.data_type(), output.value_type.data_type());
+        }
+    }
+}
+
+#[test]
+fn disabled_aggregate_pruning_keeps_the_sum_input_below_a_window() {
+    let mut settings = SessionOptimizerSettings::default();
+    settings.set_disabled_rules(vec!["PruneAggregateColumns".to_owned()]);
+    let plan = optimized_with_settings(
+        "SELECT row_number() OVER (ORDER BY i)
+         FROM (SELECT i, sum(j) AS s FROM (VALUES (1,2),(2,3)) t(i,j) GROUP BY i) q",
+        &settings,
+    );
+    assert!(nodes(&plan).any(|node| matches!(
+        &node.op,
+        Operator::PhysicalHashAggregate(agg) if !agg.aggregates.is_empty()
+    )));
+    let values = nodes(&plan)
+        .find(|node| matches!(node.op, Operator::PhysicalValues(_)))
+        .unwrap();
+    assert_eq!(values.output_columns.len(), 2);
 }
 
 #[test]

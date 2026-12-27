@@ -26,7 +26,7 @@ use arrow::{
 use novarocks_execution::{
     exec::{
         chunk::{Chunk, ChunkSchema},
-        operators::prepare_window_factory_for_test,
+        operators::{prepare_project_factory_for_test, prepare_window_factory_for_test},
         pipeline::operator_factory::OperatorFactory,
     },
     runtime::layout_probe::LayoutProbe,
@@ -63,9 +63,21 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         &[("v", DataType::Int64), ("c", DataType::Int32)],
     );
     let mut found = None;
+    let mut producer = None;
     for program in compiler_results(&source, &functions).into_values() {
         let program = Arc::new(program.unwrap());
         for (index, node) in program.graph().nodes().iter().enumerate() {
+            if let ProgramNodeKind::Project { input, exprs, .. } = node.kind() {
+                for root in exprs {
+                    let unit = program.unit(root.unit).unwrap();
+                    let use_id = unit.root(root.root).unwrap().use_id;
+                    if unit.calls().iter().any(|(id,call)| {
+                        matches!(call.prepared(),PreparedPureKernel::Scalar(kernel) if *id==use_id && kernel.contract().function_id()==&shift && kernel.invocation_resource_profile().is_some())
+                    }) {
+                        assert!(producer.replace((program.clone(),ProgramNodeId::new(index),*input)).is_none());
+                    }
+                }
+            }
             if matches!(node.kind(), ProgramNodeKind::Analytic { .. }) {
                 assert!(
                     found
@@ -76,28 +88,17 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         }
     }
     let (program, node) = found.expect("actual SQL has one Analytic");
-    let ProgramNodeKind::Analytic {
-        input, functions, ..
-    } = program.graph().nodes()[node.index()].kind()
+    let ProgramNodeKind::Analytic { functions, .. } = program.graph().nodes()[node.index()].kind()
     else {
         unreachable!()
     };
     let wanted = functions[0].args[0];
     let unit = program.unit(wanted.unit).unwrap();
-    let root_use = unit.root(wanted.root).unwrap().use_id;
-    assert!(
-        unit.calls().iter().any(|(use_id, call)| {
-            let PreparedPureKernel::Scalar(kernel) = call.prepared() else {
-                return false;
-            };
-            *use_id == root_use
-                && unit.root_of_use(*use_id) == Some(wanted.root)
-                && kernel.contract().function_id() == &shift
-                && kernel.invocation_resource_profile().is_some()
-        }),
-        "the actual Window input owns an installed covered shift"
-    );
-    let layout = program.graph().nodes()[input.index()].output_layout();
+    let root = unit.root(wanted.root).unwrap();
+    assert!(unit.input(root.use_id).is_some());
+    let (source, project, input) =
+        producer.expect("the installed shift belongs to the upstream Project");
+    let layout = source.graph().nodes()[input.index()].output_layout();
     let batch = RecordBatch::try_new(
         layout.schema().clone(),
         vec![
@@ -106,7 +107,14 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         ],
     )
     .unwrap();
-    check_window(&program, node, batch, &Int64Array::from(vec![14; 3]));
+    check_window_input(
+        &program,
+        node,
+        batch,
+        &Int64Array::from(vec![14; 3]),
+        Some((&source, project, input)),
+        None,
+    );
 }
 
 #[test]
@@ -130,6 +138,52 @@ fn reduce_agg_window_recovers_a_null_slice_before_output() {
 }
 
 fn check_reduce_window(sql: &str, expected: &dyn arrow::array::Array) {
+    exercise_reduce(sql, expected, 3, None);
+}
+
+#[test]
+fn reduce_agg_window_resumes_the_original_callback_on_single_row_pages() {
+    for (frame, values, calls) in [
+        ("ROWS UNBOUNDED PRECEDING", [1, 12, 123], 3),
+        ("ROWS 1 PRECEDING", [1, 12, 23], 4),
+        (
+            "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+            [123; 3],
+            3,
+        ),
+    ] {
+        let sql = format!(
+            "SELECT reduce_agg(k,BIGINT '0',(s,v)->10*s+v,(a,b)->a/0)
+                         OVER (ORDER BY k {frame}) FROM fixture.source"
+        );
+        exercise_reduce(&sql, &Int64Array::from(values.to_vec()), calls, None);
+    }
+}
+
+#[test]
+fn reduce_agg_window_reports_the_contributing_row_and_the_output_frame() {
+    for (frame, values, output) in [
+        ("ROWS UNBOUNDED PRECEDING", vec![1, 12], 2),
+        (
+            "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING",
+            vec![12],
+            1,
+        ),
+    ] {
+        let sql = format!(
+            "SELECT reduce_agg(k,BIGINT '0',(s,v)->IF(v=3, s/(v-v),10*s+v),(a,b)->a)
+                         OVER (ORDER BY k {frame}) FROM fixture.source"
+        );
+        exercise_reduce(&sql, &Int64Array::from(values), 3, Some(output));
+    }
+}
+
+fn exercise_reduce(
+    sql: &str,
+    expected: &dyn arrow::array::Array,
+    calls: usize,
+    fail_at: Option<usize>,
+) {
     let source = novarocks_sql_testkit::sql_source_in(
         crate::fixtures::product_functions(),
         sql,
@@ -151,21 +205,38 @@ fn check_reduce_window(sql: &str, expected: &dyn arrow::array::Array) {
             let layout = program.graph().nodes()[input.index()].output_layout();
             let batch = RecordBatch::try_new(
                 layout.schema().clone(),
-                vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
+                vec![Arc::new(Int64Array::from(if fail_at.is_some() {
+                    vec![1, 2, 3, 4]
+                } else {
+                    vec![1, 2, 3]
+                }))],
             )
             .unwrap();
-            check_window(program, ProgramNodeId::new(index), batch, expected);
+            check_window_input(
+                program,
+                ProgramNodeId::new(index),
+                batch,
+                expected,
+                None,
+                Some((calls, fail_at)),
+            );
             seen += 1;
         }
     }
     assert_eq!(seen, 1);
 }
 
-fn check_window(
+fn check_window_input(
     program: &Arc<novarocks_local_program::LocalProgram>,
     node: ProgramNodeId,
     batch: RecordBatch,
     expected: &dyn arrow::array::Array,
+    producer: Option<(
+        &Arc<novarocks_local_program::LocalProgram>,
+        ProgramNodeId,
+        ProgramNodeId,
+    )>,
+    callbacks: Option<(usize, Option<usize>)>,
 ) {
     let ProgramNodeKind::Analytic { input, .. } = program.graph().nodes()[node.index()].kind()
     else {
@@ -189,8 +260,9 @@ fn check_window(
             novarocks_cluster_types::testkit::worker_process_id(),
         );
         let state = task_state_for_test(runtime, task, funded.then_some(binding)).unwrap();
-        let factory =
-            prepare_window_factory_for_test(program.clone(), node, state.error_state()).unwrap();
+        let factory = prepare_window_factory_for_test(program.clone(), node, state.error_state())
+            .unwrap()
+            .with_test_output_rows(std::num::NonZeroU32::MIN);
         let mut operator = factory.create(1, 0);
         let tracker = LayoutProbe::new("window scalar funding fixture");
 
@@ -201,21 +273,77 @@ fn check_window(
             state.error_state(),
         )
         .unwrap();
+        let input = if let Some((source, project, input)) = producer {
+            let raw_schema = ChunkSchema::from_compiled_layout(
+                source.graph().nodes()[input.index()].output_layout(),
+            )
+            .unwrap();
+            let raw = Chunk::try_new_with_chunk_schema(batch.clone(), raw_schema).unwrap();
+            let factory = prepare_project_factory_for_test(
+                source.clone(),
+                Some(project),
+                state.error_state(),
+            )
+            .unwrap();
+            let mut project = factory.create(1, 0);
+            project.set_construction_factory(construction.clone());
+            project.bind_runtime_state(&state).unwrap();
+            project.prepare().unwrap();
+            let mut projected = novarocks_execution::exec::pipeline::test_driver::TestDriver::new(
+                project.as_mut(),
+                &state,
+            )
+            .input_and_collect(raw)
+            .unwrap();
+            assert_eq!(projected.len(), 1);
+            let projected = projected.pop().unwrap();
+            let batch = RecordBatch::try_new(layout.schema().clone(), projected.columns().to_vec())
+                .unwrap();
+            Chunk::try_new_with_chunk_schema(batch, schema.clone()).unwrap()
+        } else {
+            Chunk::try_new_with_chunk_schema(batch.clone(), schema.clone()).unwrap()
+        };
         operator.set_construction_factory(construction);
         operator.prepare().unwrap();
         operator.bind_runtime_state(&state).unwrap();
-        let mut processor = novarocks_execution::exec::pipeline::test_driver::TestDriver::new(
-            operator.as_mut(),
-            &state,
-        );
-        processor
-            .input_without_output(
-                Chunk::try_new_with_chunk_schema(batch.clone(), schema.clone()).unwrap(),
-            )
-            .unwrap();
-        processor.signal_eos().unwrap();
+        let mut processor = factory.test_driver(operator.as_mut());
+        factory.take_test_callback_counts();
+        let output = if let Some((_, Some(position))) = callbacks {
+            use novarocks_failure_types::{FailureClass, FailureProjection};
+            let part = |offset| {
+                Chunk::try_new_with_chunk_schema(
+                    input.record_batch().slice(offset, 2),
+                    schema.clone(),
+                )
+                .unwrap()
+            };
+            let output = processor.input_and_collect(part(0)).unwrap();
+            assert_eq!(output.len(), position);
+            let failure = processor.input_and_collect(part(2)).unwrap_err();
+            assert_eq!(failure.failure_fact().class(), FailureClass::Data);
+            let site = failure
+                .window_site()
+                .expect("expression failure belongs to a frame");
+            assert_eq!(site.context.call_ordinal(), 0);
+            assert_eq!(site.row.position, position);
+            let raw = site.row.frame.raw();
+            assert_eq!((raw.start, raw.end), (0, 3));
+            let source = site.contribution.unwrap();
+            assert_eq!((source.batch, source.row), (1, 0));
+            assert!(failure.same_occurrence(&processor.signal_eos().unwrap_err()));
+            output
+        } else {
+            let mut output = processor.input_and_collect(input).unwrap();
+            processor.signal_eos().unwrap();
+            output.extend(processor.collect_until_finished().unwrap());
+            output
+        };
+        if let Some((calls, _)) = callbacks {
+            assert_eq!(factory.take_test_callback_counts(), [calls, 0]);
+        }
         let mut offset = 0;
-        for chunk in processor.collect_until_finished().unwrap() {
+        for chunk in output {
+            assert_eq!(chunk.len(), 1);
             let values = chunk.columns().last().unwrap();
             assert_eq!(
                 values.as_ref(),

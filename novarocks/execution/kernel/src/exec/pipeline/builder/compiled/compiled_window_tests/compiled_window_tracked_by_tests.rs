@@ -292,8 +292,6 @@ fn by_window_compiled_original_output_validator_keeps_full_text_and_check_order(
     );
 }
 
-#[path = "compiled_window_source_custody_tests.rs"]
 mod source_custody_tests;
 
-#[path = "compiled_window_tests/output_boundaries.rs"]
 mod output_boundaries_tests;

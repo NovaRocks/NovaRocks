@@ -178,13 +178,13 @@ fn compiled_unnest_keeps_all_batch_boundaries_at_zero_and_large_slices() {
 }
 
 #[test]
-fn compiled_window_keeps_partition_outputs_at_zero_and_large_slices() {
+fn compiled_window_preserves_sorted_lag_pages_at_zero_and_large_slices() {
     let (program, expected) = super::super::compiled_window_tests::sliced_window_program();
     let policy = ScanOutputPolicy {
         max_rows: NonZeroU32::new(2).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    // The sorted arrival closes ten rows, followed by the final singleton.
+    // A fixed lag is ready as each sorted row arrives, including a partition head.
     let expected = expected.chunks(2).map(<[_]>::to_vec).collect::<Vec<_>>();
     assert_eq!(run_both_slices(&program, policy), expected);
 }

@@ -31,6 +31,7 @@ use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
+use crate::optimizer::rewrite::required_columns::can_drop_window_sort;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::rewrite::rules::utils::collect_output_ids_opt;
@@ -118,7 +119,7 @@ impl LogicalRewriteRule for PruneWindowColumns {
     fn apply(
         &self,
         expr: OptExpr,
-        ctx: &mut RewriteContext,
+        _ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
         let OptExpr {
             op,
@@ -149,6 +150,7 @@ impl LogicalRewriteRule for PruneWindowColumns {
             }
         }
 
+        let drop_sort_if_unused = can_drop_window_sort(&node, &input.op);
         let retained_window_exprs: Vec<_> = node
             .window_exprs
             .into_iter()
@@ -157,16 +159,9 @@ impl LogicalRewriteRule for PruneWindowColumns {
 
         if retained_window_exprs.is_empty() {
             let mut input = input;
-            if node.owns_sort
-                && matches!(&input.op, Operator::LogicalSort(sort) if sort.partition_limit.is_none())
-            {
-                // Drop only the dedicated analytic sort. Its keys are no
-                // longer required, so revisit the input's projection demand.
-                input = crate::optimizer::rewrite::required_columns::tag_with_rules(
-                    input.children.remove(0),
-                    ctx,
-                    Some(needed),
-                );
+            if drop_sort_if_unused {
+                // The first pass already tagged the child without the sort keys.
+                input = input.children.remove(0);
             } else {
                 input.required_output_columns = Some(needed);
             }

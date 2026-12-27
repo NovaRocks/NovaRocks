@@ -25,7 +25,6 @@ use crate::{
 use arrow_array::ArrayRef;
 use novarocks_scalar_types::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits};
 
-
 /// Successful suspension is distinct from cancellation and evaluation errors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
@@ -378,8 +377,11 @@ pub trait WindowAccumulator {
         position: usize,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), WindowEvaluationFailure>;
+    /// Reborrow any retained positions here. Compaction between updates
+    /// may have changed their physical array addresses and offsets.
     fn finish(
         &mut self,
+        input: &dyn WindowInputView,
         row: WindowRow,
         control: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure>;
@@ -446,7 +448,7 @@ impl WindowFoldCursor {
             }
             cursor.range += 1;
         }
-        let value = state.finish(row, control)?;
+        let value = state.finish(input, row, control)?;
         self.last = Some((row, value.clone()));
         self.traversal = None;
         Ok(WindowProgress::Complete(value))

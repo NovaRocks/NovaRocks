@@ -150,6 +150,7 @@ impl WindowAccumulator for Mutable {
     }
     fn finish(
         &mut self,
+        _: &dyn WindowInputView,
         _: WindowRow,
         _: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {

@@ -211,8 +211,8 @@ fn partitioned_window_keeps_local_ordering_after_pruning_the_first_call() {
 
 #[test]
 fn window_journal_keeps_projected_inputs_and_original_callback_positions() {
-    use novarocks_expression_types::{ExprKind, RootScope};
-    use novarocks_physical_plan::{NodeKind, window_frame_roots};
+    use novarocks_expression_types::RootScope;
+    use novarocks_physical_plan::{NodeKind, ValueOrigin, window_frame_roots};
 
     let owner = crate::compiler::compile_authored_aggregate_for_test(
         installed![Window, Aggregate, Numeric, Conversion, Value],
@@ -220,7 +220,7 @@ fn window_journal_keeps_projected_inputs_and_original_callback_positions() {
              reduce_agg(order_key + 3, BIGINT '0', (s,v)->s+v, (a,b)->a+b) OVER w
          FROM orders WINDOW w AS (ORDER BY order_key ROWS (order_key + 4) PRECEDING)",
     );
-    let (_, node, _, _) = window_source(&owner);
+    let (fragment, node, _, _) = window_source(&owner);
     let NodeKind::Window(window) = &node.kind else {
         unreachable!()
     };
@@ -239,12 +239,36 @@ fn window_journal_keeps_projected_inputs_and_original_callback_positions() {
     };
     assert_ne!(input(array.arguments[0]), input(array.order_by[0].expr));
     input(reduce.arguments[0]);
-    let initial = unit.root(reduce.arguments[1]).unwrap();
-    assert_eq!(initial.scope, RootScope::Port(0));
-    assert!(matches!(
-        unit.definition(initial.definition).unwrap().kind,
-        ExprKind::Constant(_)
-    ));
+    // FoldConstant is disabled in this fixture. Trace the typed initial
+    // expression through any gather back to the Project that evaluated it.
+    let mut producer = fragment;
+    let mut initial = input(reduce.arguments[1]);
+    while let ValueOrigin::ExchangeImport { edge, source_value } =
+        producer.values()[&initial].origin
+    {
+        let edge = &owner.plan().edges()[&edge];
+        assert!(
+            edge.destination
+                .receive_mapping
+                .contains(&(source_value, initial))
+        );
+        producer = &owner.plan().fragments()[&edge.source.fragment];
+        initial = source_value;
+    }
+    let ValueOrigin::Expr {
+        node: project,
+        root,
+    } = producer.values()[&initial].origin
+    else {
+        panic!("expected a projected initial expression")
+    };
+    let NodeKind::Project { expressions } = &producer.nodes()[&project].kind else {
+        panic!("initial state producer must be a Project")
+    };
+    assert!(expressions.contains(&(root, initial)));
+    let definition = producer.root_expression(project, root).unwrap();
+    assert_eq!(definition.ty.data_type(), &DataType::Int64);
+    assert!(definition.kind.input_value().is_none());
     for position in [2, 3] {
         assert_eq!(
             unit.root(reduce.arguments[position]).unwrap().scope,

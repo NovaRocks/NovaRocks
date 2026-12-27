@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow_array::{ArrayRef, Int64Array};
-use arrow_schema::DataType;
+use arrow_array::{ArrayRef, FixedSizeListArray, Int64Array, StringArray};
+use arrow_schema::{DataType, Field};
 use novarocks_functions::*;
 use novarocks_scalar_types::WindowFrameExclusion;
 use novarocks_scalar_types::{
@@ -221,11 +221,31 @@ pub(super) fn advance(
 pub(super) const ROWS: usize = 2048;
 const WIDTH: usize = 1 << 20;
 
+/// A top-level VARCHAR binds as Utf8View. A one-item fixed list keeps the
+/// original Utf8 child and adds no offset column of its own.
+pub(super) fn utf8_rows(values: Vec<&str>) -> ArrayRef {
+    Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Utf8, true)),
+        1,
+        Arc::new(StringArray::from(values)),
+        None,
+    ))
+}
+
+pub(super) fn utf8_values(rows: &ArrayRef) -> &StringArray {
+    let list = rows.as_any().downcast_ref::<FixedSizeListArray>().unwrap();
+    assert_eq!(list.value_length(), 1);
+    list.values()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap()
+}
+
 pub(super) fn repeated_source() -> ArrayRef {
     let text = "w".repeat(WIDTH);
     let mut values = vec![""; ROWS];
     values[0] = &text;
-    std::sync::Arc::new(arrow_array::StringArray::from(values))
+    utf8_rows(values)
 }
 
 /// Traversing the layout accounts for 2^31 bytes without allocating that
@@ -275,11 +295,7 @@ pub(super) fn check_repeated_source(
             let page = part
                 .evaluate(Selection::try_sparse(ROWS, &positions).unwrap(), 2, control)
                 .unwrap();
-            let values = page
-                .values()
-                .as_any()
-                .downcast_ref::<arrow_array::StringArray>()
-                .unwrap();
+            let values = utf8_values(page.values());
             assert_eq!(values.value(0).len(), WIDTH);
             assert_eq!(values.value(1), values.value(0));
         }

@@ -170,6 +170,165 @@ fn narrow_history_releases_the_wide_input_owner_and_preserves_source_rows() {
 }
 
 #[test]
+fn history_preserves_physical_child_ranges_below_selected_nulls() {
+    use arrow::array::{ListArray, NullArray, StringViewArray};
+    use arrow::buffer::{NullBuffer, OffsetBuffer};
+    use arrow::datatypes::Field;
+
+    let error = Arc::new(RuntimeErrorState::default());
+    let control = RuntimeKernelControl::new(error.clone());
+    let copies = LayoutProbe::new("physical window history");
+    let factory = try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        copies.clone(),
+        error,
+    )
+    .unwrap();
+    let baseline = copies.current();
+    let children: [ArrayRef; 3] = [
+        Arc::new(NullArray::new(5)),
+        Arc::new(Int32Array::from(vec![10, 20, 30, 40, 50])),
+        Arc::new(StringViewArray::from(vec![
+            "keep the external view bytes";
+            5
+        ])),
+    ];
+    for child in children {
+        let array = ListArray::new(
+            Arc::new(Field::new("item", child.data_type().clone(), true)),
+            OffsetBuffer::new(vec![0, 1, 4, 5].into()),
+            child,
+            Some(NullBuffer::from(vec![true, false, true])),
+        );
+        let batch = columns(
+            &["v"],
+            &[SlotId::new(1)],
+            &[FunctionValueType::new(array.data_type().clone(), true)],
+            vec![Arc::new(array)],
+            3,
+        );
+        let mut part = Partition::default();
+        part.store.append(5, 1, &batch);
+        part.store.append(5, 2, &batch);
+        drop(batch);
+        // The first copy serves a frame. The second keeps its selected
+        // NULL once the sliding reader no longer needs the second row.
+        for (from, offsets) in [(Some(0), &[0, 3, 4][..]), (None, &[0, 3][..])] {
+            let mut need = Need::default();
+            need.include(WindowHistory {
+                from,
+                selected: Some(0),
+            });
+            part.store
+                .release(2, &[need], factory.as_ref(), &control)
+                .unwrap();
+            let view = CallInput {
+                store: &part.store,
+                arguments: &[Binding::Column(0)],
+                order: &[],
+                frame: &[],
+            };
+            let (source, row) = view.value(WindowArgument::Logical(0), 0).unwrap();
+            let values = source.as_any().downcast_ref::<ListArray>().unwrap();
+            assert!(values.is_null(row));
+            assert_eq!(values.value_offsets(), offsets);
+            assert_eq!(
+                view.source(0).unwrap(),
+                WindowSourceRow { batch: 5, row: 1 }
+            );
+            if let Some(items) = values.values().as_any().downcast_ref::<StringViewArray>() {
+                assert_eq!(items.value(2), "keep the external view bytes");
+            }
+        }
+        drop(part);
+        assert_eq!(copies.current(), baseline);
+    }
+}
+
+#[test]
+fn retired_sliding_segment_leaves_only_its_pinned_winners() {
+    let error = Arc::new(RuntimeErrorState::default());
+    let control = RuntimeKernelControl::new(error.clone());
+    let copies = LayoutProbe::new("sliding history and prefix winners");
+    let factory = try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        copies.clone(),
+        error,
+    )
+    .unwrap();
+    let baseline = copies.current();
+    let wide = vec![b'X'; 64 * 1024];
+    let values = BinaryArray::from_iter_values([b"x".as_slice(), b"a", &wide, b"z"]);
+    let batch = columns(
+        &["v"],
+        &[SlotId::new(1)],
+        &[FunctionValueType::new(DataType::Binary, false)],
+        vec![Arc::new(values)],
+        4,
+    );
+    let mut part = Partition::default();
+    for row in 1..4 {
+        part.store.append(7, row, &batch);
+    }
+    drop(batch);
+    let need = |from| {
+        let mut need = Need::default();
+        for selected in [0, 2] {
+            need.include(WindowHistory {
+                from,
+                selected: Some(selected),
+            });
+        }
+        need
+    };
+    let value = |part: &Partition, row| {
+        let view = CallInput {
+            store: &part.store,
+            arguments: &[Binding::Column(0)],
+            order: &[],
+            frame: &[],
+        };
+        view.value(WindowArgument::Logical(0), row)
+            .map(|(v, _)| v.clone())
+    };
+    part.store
+        .release(3, &[need(Some(0))], factory.as_ref(), &control)
+        .unwrap();
+    let previous = value(&part, 1).unwrap();
+    assert_eq!(previous.len(), 3);
+    let old = Arc::downgrade(&previous);
+    part.store
+        .release(3, &[need(Some(3))], factory.as_ref(), &control)
+        .unwrap();
+    assert!(value(&part, 1).is_err());
+    assert_eq!(
+        previous
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .value(1),
+        wide
+    );
+    drop(previous);
+    assert!(old.upgrade().is_none());
+    for (p, expected) in [(0, b"a"), (2, b"z")] {
+        let values = value(&part, p).unwrap();
+        assert_eq!(values.len(), 1);
+        let array = values.as_any().downcast_ref::<BinaryArray>().unwrap();
+        assert_eq!(array.value_data(), expected);
+        assert_eq!(
+            part.store.original(p).unwrap(),
+            WindowSourceRow {
+                batch: 7,
+                row: p + 1
+            }
+        );
+    }
+    drop(part);
+    assert_eq!(copies.current(), baseline);
+}
+
+#[test]
 fn constant_only_callback_retains_addresses_but_no_input_columns() {
     let error = Arc::new(RuntimeErrorState::default());
     let control = RuntimeKernelControl::new(error.clone());

@@ -239,14 +239,15 @@ impl WindowRowCursor for ValueCursor {
         let WindowProgress::Complete(selected) = self.select(input, row, visits, control)? else {
             return Ok(WindowProgress::Pending);
         };
-        self.previous = Some((row.frame, selected));
-        Ok(WindowProgress::Complete(match selected {
+        let result = match selected {
             Some(position) => WindowRowResult::Source {
                 channel: VALUE,
                 position,
             },
             None => self.missing.result(input, row.position, control)?,
-        }))
+        };
+        self.previous = Some((row.frame, selected));
+        Ok(WindowProgress::Complete(result))
     }
 
     fn history(&self, channel: WindowArgument) -> WindowHistory {

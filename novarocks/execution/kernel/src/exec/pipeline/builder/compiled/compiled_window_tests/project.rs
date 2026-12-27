@@ -17,7 +17,7 @@
 
 //! Actual compiled window first-Data witness, through the original physical
 //! fixture emitter, real binding, LocalCompiler, runtime allocator and driver.
-//! This permanent original-equivalence expectation must not be changed to #1.
+//! The argument Project runs before the two window bodies.
 use super::super::window_fixture::package_typed;
 use super::*;
 use crate::exec::pipeline::test_driver::TestDriver;
@@ -28,7 +28,7 @@ use arrow::datatypes::DataType;
 use novarocks_functions::FunctionKind;
 
 use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
-fn whole_invocation_probe(step: usize, later_root_error: bool) {
+fn projected_arguments_probe(step: usize, later_root_error: bool) {
     use WindowBound::{CurrentRow, UnboundedPreceding};
     let shape = Shape {
         partition: vec![3],
@@ -110,6 +110,29 @@ fn whole_invocation_probe(step: usize, later_root_error: bool) {
         1,
     );
     let (node, schema) = analytic(&program);
+    let state = RuntimeState::default().with_test_query_memory();
+    let tracker = LayoutProbe::new("projected BY arguments");
+    tracker.reject_above(64 * 1024 * 1024);
+    let producer = program
+        .graph()
+        .nodes()
+        .iter()
+        .enumerate()
+        .find_map(|(index, n)| {
+            if let ProgramNodeKind::Project { input, .. } = n.kind() {
+                Some((ProgramNodeId::new(index), *input))
+            } else {
+                None
+            }
+        });
+    let schema = if let Some((_, input)) = producer {
+        program.graph().nodes()[input.index()]
+            .output_layout()
+            .schema()
+            .clone()
+    } else {
+        schema
+    };
     let columns: Vec<ArrayRef> = vec![
         Arc::new(arrow::array::Int32Array::from(vec![10, 11, 20, 21])),
         Arc::new(Float64Array::from(key0.to_vec())),
@@ -119,44 +142,54 @@ fn whole_invocation_probe(step: usize, later_root_error: bool) {
         Arc::new(Int64Array::from(vec![2, 2, 2, 2])),
     ];
     let batch = RecordBatch::try_new(schema, columns).unwrap();
-    let ProgramNodeKind::Analytic {
-        input,
-        partition_exprs,
-        order_by_exprs,
-        ..
-    } = program.graph().nodes()[node.index()].kind()
-    else {
-        unreachable!()
+    let (factory, chunk_schema): (Box<dyn OperatorFactory>, _) = if later_root_error {
+        let (project, input) = producer.expect("ordinary argument is projected upstream");
+        let factory = crate::exec::operators::compiled_expression::ProjectOperatorFactory::try_new(
+            program.clone(),
+            project,
+            state.error_state(),
+        )
+        .unwrap();
+        (
+            Box::new(factory),
+            ChunkSchema::from_compiled_layout(
+                program.graph().nodes()[input.index()].output_layout(),
+            )
+            .unwrap(),
+        )
+    } else {
+        let ProgramNodeKind::Analytic {
+            input, functions, ..
+        } = program.graph().nodes()[node.index()].kind()
+        else {
+            unreachable!()
+        };
+        for argument in functions.iter().flat_map(|f| &f.args) {
+            let unit = program.unit(argument.unit).unwrap();
+            let root = unit.root(argument.root).unwrap();
+            assert!(unit.input(root.use_id).is_some());
+        }
+        let factory =
+            WindowOperatorFactory::try_new(program.clone(), node, state.error_state()).unwrap();
+        (
+            Box::new(factory),
+            ChunkSchema::from_compiled_layout(
+                program.graph().nodes()[input.index()].output_layout(),
+            )
+            .unwrap(),
+        )
     };
-    let chunk_schema =
-        ChunkSchema::from_compiled_layout(program.graph().nodes()[input.index()].output_layout())
-            .unwrap();
-    let factory = WindowOperatorFactory::try_new(
-        Arc::clone(&program),
-        node,
-        Arc::new(RuntimeErrorState::default()),
-    )
-    .unwrap();
-    // The projecting producer supplies the key once. Window only evaluates
-    // the two argument pairs. Neither key root gets an expression instance.
-    assert_eq!(factory.evaluation_sites_for_test().len(), 4);
-    for key in partition_exprs.iter().chain(order_by_exprs) {
-        assert!(!factory.evaluation_sites_for_test().contains(&key.expr));
-    }
     let mut operator = factory.create(1, 0);
-    let tracker = LayoutProbe::new("original function-major BY probe");
-    tracker.reject_above(64 * 1024 * 1024);
-
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
-            Arc::new(RuntimeErrorState::default()),
+            state.error_state(),
         ),
     );
-    let state = RuntimeState::default().with_test_query_memory();
     operator.bind_runtime_state(&state).unwrap();
     operator.prepare().unwrap();
     let mut processor = TestDriver::new(operator.as_mut(), &state);
+    let mut output = Vec::new();
     let mut earlier = None;
     for start in (0..4).step_by(step) {
         processor
@@ -170,15 +203,18 @@ fn whole_invocation_probe(step: usize, later_root_error: bool) {
             chunk_schema.clone(),
         )
         .unwrap();
-        if let Err(cause) = processor.input_without_output(input) {
-            earlier = Some(cause);
-            break;
+        match processor.input_and_collect(input) {
+            Ok(rows) => output.extend(rows),
+            Err(cause) => {
+                earlier = Some(cause);
+                break;
+            }
         }
     }
     if !later_root_error {
         assert!(earlier.is_none());
         processor.signal_eos().unwrap();
-        let output = processor.collect_until_finished().unwrap();
+        output.extend(processor.collect_until_finished().unwrap());
         let mut winners = Vec::new();
         for chunk in &output {
             let values = chunk
@@ -232,12 +268,12 @@ fn whole_invocation_probe(step: usize, later_root_error: bool) {
 #[test]
 fn by_window_compiled_nan_does_not_mask_later_root_data_for_original_chunk_shapes() {
     for step in [1, 2, 4] {
-        whole_invocation_probe(step, true);
+        projected_arguments_probe(step, true);
     }
 }
 #[test]
 fn by_window_compiled_nan_keeps_winners_across_original_chunk_shapes() {
     for step in [1, 2, 4] {
-        whole_invocation_probe(step, false);
+        projected_arguments_probe(step, false);
     }
 }

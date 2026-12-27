@@ -22,72 +22,48 @@
 //! the order keys: the checked plan places an analytic or global Sort below
 //! every window that partitions or orders, and the compiler admits only that
 //! source. The operator relies on that order and never re-sorts.
-//!
-//! Relation keys are bound columns. The two evaluation paths consume the
-//! same ordered stream without reordering or re-evaluating key roots. Only
-//! function inputs and independent frame roots have expression instances.
-//! Their required errors and the original function-major handoff stay with
-//! the prepared window kernels.
-//!
-//! Partitions and peers use typed adjacent comparisons. Only a batch's last
-//! key survives for the next arrival, independently of the source arrays.
-//!
-//! Partitions: rows of the open partition are buffered with their evaluated
-//! boundaries and arguments. A partition closes when a row with different partition
-//! keys arrives or at finish; its peer groups and each call's frame table are
-//! computed over the complete partition, every call's kernel evaluates it
-//! once, and the partition's rows are emitted with their call values. A whole
-//! partition is held in memory (no spill, ADR-0162).
 
+//! Each lane owns a partition and at most one active row. Projected inputs
+//! are evaluated upstream. Only aggregate callbacks execute expressions here.
+//! The output builder takes custody before releasing historical column ranges.
+
+use super::retained_views::{Retention, contains_views};
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
 };
-use crate::exec::pipeline::operator::OperatorLifecycle;
-use std::{num::NonZeroU32, sync::Arc};
-
-use super::retained_views::{Retention, contains_views};
 use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
+use crate::exec::pipeline::operator::OperatorLifecycle;
 use arrow::array::{Array, ArrayRef};
-use arrow::compute::concat;
 use novarocks_functions::{
-    AggregateStateAllocator, EvaluatedArgument, FullPartitionWindowInput, KernelEvaluationControl,
-    KernelFailure, PreparedWindowKernel, Selection, WindowEvaluationPartition,
-    WindowInvocationContext, WindowInvocationScratch, WindowPartitionInput, WindowResultCarrier,
-    WindowRowRange,
+    AggregateStateAllocator, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
+    PreparedWindowKernel, WindowClass, WindowInputView, WindowInvocationContext,
+    WindowInvocationScratch, WindowRowRange, WindowRowResult,
 };
 use novarocks_local_program::{
     AnalyticOutputColumn, LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
     ProgramRootRef, ProgramStateTemplate, WindowFrame, WindowFunctionKind,
 };
-
-#[path = "compiled_window_invocation_input.rs"]
-mod invocation_input;
-use invocation_input::{InvocationInputBuffer, InvocationRanges};
+use std::sync::Arc;
 mod history;
 mod keys;
+mod lane;
 mod stream;
+use history::{Binding, CallInput};
 use keys::{Boundary, Stream};
+use lane::Lane;
+use stream::{Arrival, Partition, Wait};
 #[path = "compiled_window_batch.rs"]
 mod output_batch;
-use output_batch::{
-    BatchedCall, PreparedPartitionCall, PreparedWindowOutput, WindowBatchCursor, invalid_batch,
-};
-
-use super::analytic_shared::{
-    AnalyticOutputValidationFailure, validate_analytic_output_column_typed,
-    validate_analytic_output_columns_typed,
-};
-use super::compiled_expression::{
-    RuntimeKernelControl, evaluate_all, instances, root_value_type_ref,
-};
-use super::compiled_window_geometry::{FrameInputs, admit_frame, frame_table, frame_table_tracked};
+use super::compiled_expression::{RuntimeKernelControl, root_value_type_ref};
+use super::compiled_window_geometry::admit_frame;
+use super::output_batch::BatchedOutput;
 use super::sort::{creation::SortCreation, keys::OrderKey};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner};
 use crate::exec::pipeline::operator::{InputEncodingPolicy, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
-    driver_step::DriverStep,
+    driver_step::{DriverStep, WorkPages},
     input::PreparedInput,
     shape::{Transform, TransformKernel},
     step::{NextStep, StepResult},
@@ -95,78 +71,30 @@ use crate::exec::pipeline::{
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
-use novarocks_scalar_types::ValueTypeStorageLifetime;
+use novarocks_functions::{SourceBackingOwner, retain_source_backing};
+use output_batch::{WindowBatchCursor, invalid_batch};
 
-#[derive(Clone, Copy, Debug)]
-enum WindowArrowOperation {
-    ConcatenatePartitions,
-}
-#[derive(Debug)]
-struct WindowArrowFailure {
-    operation: WindowArrowOperation,
-    source: arrow::error::ArrowError,
-}
-impl std::fmt::Display for WindowArrowFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "compiled window {:?}: {}", self.operation, self.source)
-    }
-}
-impl std::error::Error for WindowArrowFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.source)
-    }
-}
-impl novarocks_failure_types::FailureProjection for WindowArrowFailure {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        let (class, reason) = match &self.source {
-            arrow::error::ArrowError::MemoryError(_) => (
-                novarocks_failure_types::FailureClass::Resource,
-                crate::runtime::task::ExecutionReason::WindowArrowAllocation,
-            ),
-            _ => (
-                novarocks_failure_types::FailureClass::Invariant,
-                crate::runtime::task::ExecutionReason::WindowArrow,
-            ),
-        };
-        novarocks_failure_types::FailureFact::new(class, reason.reason())
-    }
-}
-fn arrow_failure(
-    operation: WindowArrowOperation,
-    source: arrow::error::ArrowError,
-) -> ExecutionFailure {
-    ExecutionFailure::from_domain(WindowArrowFailure { operation, source })
-}
-
-/// One call's exact prepared kernel, its explicit frame and its roots.
-#[derive(Clone)]
 struct CallPlan {
     callbacks: Vec<ProgramRootRef>,
     kernel: Arc<dyn PreparedWindowKernel>,
     frame: WindowFrame,
-    /// Offset of this call's argument roots in the operator's root list.
-    first_root: usize,
     temporal: [Option<novarocks_scalar_types::TemporalType>; 2],
-    logical_roots: usize,
-    order_roots: usize,
+    arguments: Vec<Binding>,
+    order: Vec<Binding>,
+    frame_inputs: Vec<Binding>,
+    class: WindowClass,
+    output: Option<usize>,
 }
-
 impl CallPlan {
-    fn inputs<'a>(&self, arrays: &'a [ArrayRef], base: usize) -> FrameInputs<'a> {
-        FrameInputs {
-            arrays: &arrays[self.roots()..self.total_roots()],
-            base,
-            temporal: self.temporal,
+    fn input<'a>(&'a self, partition: &'a Partition) -> CallInput<'a> {
+        CallInput {
+            store: &partition.store,
+            arguments: &self.arguments,
+            order: &self.order,
+            frame: &self.frame_inputs,
         }
     }
-    fn total_roots(&self) -> usize {
-        self.roots() + self.frame.roots().count()
-    }
-    fn roots(&self) -> usize {
-        self.logical_roots + self.order_roots
-    }
 }
-
 /// Where one output column comes from.
 #[derive(Clone, Copy)]
 enum OutputSource {
@@ -174,19 +102,24 @@ enum OutputSource {
     Call(usize),
 }
 
+struct WindowPlan {
+    partition_keys: usize,
+    keys: Vec<OrderKey>,
+    calls: Vec<CallPlan>,
+    columns: Vec<OutputSource>,
+    input_width: usize,
+    wait: Wait,
+    has_callbacks: bool,
+}
+
 pub struct WindowOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
-    sites: Vec<ProgramRootRef>,
-    partition_keys: usize,
-    keys: Arc<[OrderKey]>,
-    calls: Vec<CallPlan>,
-    columns: Vec<OutputSource>,
+    plan: Arc<WindowPlan>,
     output_node: ProgramNodeId,
     error: Arc<RuntimeErrorState>,
-    original_function_major: bool,
-    owned_partition: bool,
-    output_batch_rows: NonZeroU32,
+    prompt: bool,
+    pages: WorkPages,
 }
 
 impl WindowOperatorFactory {
@@ -196,19 +129,18 @@ impl WindowOperatorFactory {
         node: ProgramNodeId,
         error: Arc<RuntimeErrorState>,
     ) -> ExecutionResult<Self> {
-        Self::try_new_with_output_batch_rows(
-            program,
-            node,
-            error,
-            novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.max_rows,
-        )
+        Self::try_new_with_pages(program, node, error, WorkPages::ENGINE)
+    }
+    pub(crate) fn with_prompt(mut self, prompt: bool) -> Self {
+        self.prompt = prompt;
+        self
     }
 
-    pub(crate) fn try_new_with_output_batch_rows(
+    pub(crate) fn try_new_with_pages(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
         error: Arc<RuntimeErrorState>,
-        output_batch_rows: NonZeroU32,
+        pages: WorkPages,
     ) -> ExecutionResult<Self> {
         let at = node.index();
         let nodes = program.graph().nodes();
@@ -236,7 +168,8 @@ impl WindowOperatorFactory {
             .chain(order_by_exprs)
             .map(|key| OrderKey::direct(&program, key, &error))
             .collect::<ExecutionResult<Vec<_>>>()?;
-        let mut sites = Vec::new();
+
+        let mut wait = Wait::default();
         let mut calls = Vec::with_capacity(functions.len());
         for (ordinal, function) in functions.iter().enumerate() {
             let call = novarocks_local_program::checked_program_ordinal(ordinal)
@@ -282,10 +215,48 @@ impl WindowOperatorFactory {
                     ),
                 ));
             }
-            let first_root = sites.len();
-            sites.extend_from_slice(&function.args);
-            sites.extend_from_slice(&function.function_order_by);
-            sites.extend(frame.roots());
+
+            let bind = |root| Binding::resolve(&program, root);
+            let arguments = function
+                .args
+                .iter()
+                .copied()
+                .map(bind)
+                .collect::<ExecutionResult<_>>()?;
+            let order = function
+                .function_order_by
+                .iter()
+                .copied()
+                .map(bind)
+                .collect::<ExecutionResult<_>>()?;
+            let frame_inputs = frame
+                .roots()
+                .map(bind)
+                .collect::<ExecutionResult<Vec<_>>>()?;
+            let mut distances = [None; 2];
+            let mut offset = 0;
+            for (i, bound) in [frame.start, frame.end].into_iter().enumerate() {
+                use novarocks_local_program::{WindowBoundary, WindowOffset};
+                match bound {
+                    Some(
+                        WindowBoundary::Preceding(WindowOffset::Count(_))
+                        | WindowBoundary::Following(WindowOffset::Count(_)),
+                    ) => {
+                        distances[i] = frame_inputs[offset].distance();
+                        offset += 1;
+                    }
+                    Some(
+                        WindowBoundary::Preceding(WindowOffset::Range { .. })
+                        | WindowBoundary::Following(WindowOffset::Range { .. }),
+                    ) => offset += 2,
+                    _ => {}
+                }
+            }
+            let class =
+                kernel
+                    .access()
+                    .classify(!order_by_exprs.is_empty(), contract.options(), distances);
+            wait.include(class);
             let mut temporal = [None; 2];
             for (i, bound) in [frame.start, frame.end].into_iter().enumerate() {
                 use novarocks_local_program::{WindowBoundary, WindowOffset};
@@ -310,9 +281,11 @@ impl WindowOperatorFactory {
                 callbacks: function.callbacks.clone(),
                 kernel,
                 frame,
-                first_root,
-                logical_roots,
-                order_roots,
+                arguments,
+                order,
+                frame_inputs,
+                class,
+                output: None,
             });
         }
         let input_slots = nodes
@@ -340,6 +313,7 @@ impl WindowOperatorFactory {
                         })?,
                 ),
                 AnalyticOutputColumn::Window(call) if *call < calls.len() => {
+                    calls[*call].output.get_or_insert(columns.len());
                     OutputSource::Call(*call)
                 }
                 AnalyticOutputColumn::Window(call) => {
@@ -352,44 +326,33 @@ impl WindowOperatorFactory {
         if graph_node.output_layout().schema().fields().len() != columns.len() {
             return Err(program_binding_failure(
                 PlanBindingKind::InvalidAssignment,
-                format!(
-                    "compiled Analytic at local node {at} output width differs from its columns"
-                ),
+                super::analytic_shared::AnalyticOutputValidationFailure::ColumnCount {
+                    expected: graph_node.output_layout().schema().fields().len(),
+                    actual: columns.len(),
+                }
+                .to_string(),
             ));
         }
-        let partition_keys = partition_exprs.len();
-        // Positive immutable owner capability, never a function-name decision.
-        let original_function_major = calls
-            .iter()
-            .any(|call| call.kernel.has_original_invocation_handoff());
 
-        let owned_partition = calls
-            .iter()
-            .any(|call| call.kernel.supports_owned_partition());
-
+        let plan = Arc::new(WindowPlan {
+            partition_keys: partition_exprs.len(),
+            keys,
+            input_width: input_slots.len(),
+            has_callbacks: calls.iter().any(|c| !c.callbacks.is_empty()),
+            calls,
+            columns,
+            wait,
+        });
         Ok(Self {
             name: format!("COMPILED_ANALYTIC (node={at})"),
             program,
-            sites,
-            partition_keys,
-            keys: keys.into(),
-            calls,
-            columns,
+            plan,
             output_node: node,
             error,
-            original_function_major,
-            owned_partition,
-            output_batch_rows,
+            prompt: false,
+            pages,
         })
     }
-}
-
-impl WindowOperatorFactory {
-    #[cfg(test)]
-    pub(crate) fn evaluation_sites_for_test(&self) -> &[ProgramRootRef] {
-        &self.sites
-    }
-
     #[cfg(test)]
     pub(crate) fn bind_runtime_memory_for_test(
         &self,
@@ -399,36 +362,29 @@ impl WindowOperatorFactory {
         operator.bind_runtime_state(state)?;
         Ok(operator.control.query_memory().cloned())
     }
+
     fn create_operator(&self) -> WindowOperator {
         WindowOperator {
             name: self.name.clone(),
-            program: Arc::clone(&self.program),
-            sites: self.sites.clone(),
-            partition_keys: self.partition_keys,
-            keys: Arc::clone(&self.keys),
-            calls: self.calls.clone(),
-            columns: self.columns.clone(),
+            program: self.program.clone(),
+            plan: self.plan.clone(),
             output_node: self.output_node,
             output: None,
             construction: None,
-            control: RuntimeKernelControl::new(Arc::clone(&self.error))
+            control: RuntimeKernelControl::new(self.error.clone())
                 .at_expression_node(self.output_node),
-            instances: None,
-            stream: Stream::default(),
-            open: Vec::new(),
-            emission: None,
-            batched: None,
-            owned_partition: self.owned_partition,
-            output_batch_rows: self.output_batch_rows,
             failed: None,
-            original_function_major: self.original_function_major,
-            invocation_input: None,
-            partition_ordinal: 0,
+            pages: self.pages,
+            lane: Lane::new(self.plan.calls.len()),
+            batch: BatchedOutput::new(self.prompt),
         }
     }
 }
-
 impl OperatorFactory for WindowOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        "WindowOperator"
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -438,115 +394,25 @@ impl OperatorFactory for WindowOperatorFactory {
     }
 }
 
-/// Rows of the open partition with local peer starts and evaluated arguments.
-struct Piece {
-    batch: Chunk,
-    peer_starts: AggregateVec<usize>,
-    arguments: Vec<ArrayRef>,
-    argument_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-}
-
 struct WindowOperator {
     name: String,
     program: Arc<LocalProgram>,
-    sites: Vec<ProgramRootRef>,
-    partition_keys: usize,
-    keys: Arc<[OrderKey]>,
-    calls: Vec<CallPlan>,
-    columns: Vec<OutputSource>,
+    plan: Arc<WindowPlan>,
     output_node: ProgramNodeId,
     output: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    instances: Option<Vec<CompiledExpressionInstance>>,
-    stream: Stream,
-    open: Vec<Piece>,
-    emission: Option<WindowOutputCursor>,
-    batched: Option<WindowBatchCursor>,
-    owned_partition: bool,
-    output_batch_rows: NonZeroU32,
     failed: Option<ExecutionFailure>,
-    original_function_major: bool,
-    invocation_input: Option<InvocationInputBuffer>,
-    partition_ordinal: usize,
-}
-
-struct PartitionSource {
-    batch: Chunk,
-    /// Includes separate logical and function sort root arrays in call order.
-    arguments: Vec<ArrayRef>,
-    peers: Vec<WindowRowRange>,
-    retained: Box<dyn InputConstructionOwner>,
-    pieces: Vec<Piece>,
-}
-
-/// The complete relation is computed in the original function-major order.
-/// Only one original arrival-sized wrapper is constructed per output step.
-struct WindowOutputCursor {
-    output: Chunk,
-    lengths: Vec<usize>,
-    index: usize,
-    offset: usize,
-    _length_storage: ValueTypeStorageLifetime,
-}
-
-/// Original RecordBatch slice, with its actual wrapper constructors admitted
-/// before construction and finite source custody carried to the new wrapper.
-/// This does not call a new payload transfer or change SchemeS accounting.
-fn slice_body(
-    source: &Chunk,
-    offset: usize,
-    len: usize,
-    factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
-) -> ExecutionResult<Chunk> {
-    let owner = factory.begin_input_construction(source)?;
-    owner.observe(
-        0,
-        &[],
-        crate::exec::chunk::ArrayNormalizationStep::CreateChunkColumns {
-            channels: source.columns().len(),
-        },
-    )?;
-    for array in source.columns() {
-        owner.observe(
-            0,
-            &[],
-            crate::exec::chunk::ArrayNormalizationStep::SliceArray {
-                source: array,
-                offset,
-                length: len,
-            },
-        )?;
-    }
-    let storage = source.source_storage_lifetime_observed::<ConstructionFailure>(
-        owner.storage_lifetime(),
-        |layout| owner.request(layout),
-    )?;
-    let batch = source.record_batch().slice(offset, len);
-    Ok(Chunk::try_new_typed_record_batch_owned_observed::<
-        ConstructionFailure,
-        _,
-        _,
-    >(
-        batch,
-        source.chunk_schema_ref(),
-        storage,
-        owner.storage_lifetime(),
-        |layout| owner.request(layout),
-        |step| owner.observe(0, &[], step),
-    )?)
+    pages: WorkPages,
+    lane: Lane,
+    batch: BatchedOutput,
 }
 
 impl WindowOperator {
     fn release_owned(&mut self) {
-        self.emission = None;
-        self.batched = None;
-        self.instances = None;
-        self.invocation_input = None;
-        self.stream = Stream::default();
-        drop(std::mem::take(&mut self.open));
+        self.batch.clear();
+        self.lane = Lane::new(0);
     }
-
     fn prepared_output(&self) -> ExecutionResult<&ChunkSchemaRef> {
         self.output.as_ref().ok_or_else(|| {
             crate::exec::pipeline::operator::ConstructionFailure::MissingOwner.into()
@@ -571,1246 +437,66 @@ impl WindowOperator {
         }
     }
 
-    fn consume_invocation(&mut self, chunk: Chunk) -> ExecutionResult<()> {
-        let chunk = if chunk
-            .columns()
-            .iter()
-            .any(|array| contains_views(array.data_type()))
-        {
-            let factory = self
-                .construction
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
-            let schema = chunk.chunk_schema_ref();
-            SortCreation::new(factory.as_ref(), &schema).retain_chunk_range(
-                &chunk,
-                0,
-                chunk.len(),
-                &self.control,
-            )?
-        } else {
-            chunk
-        };
-        if self.invocation_input.is_none() {
-            let host = self.control.allocator().ok_or_else(|| {
-                KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(
-                    "tracked window invocation requires its actual allocator",
-                ))
-            })?;
-            self.invocation_input = Some(InvocationInputBuffer::try_new(host, &self.control)?);
+    fn run(&mut self, ctx: &mut DriverStep<'_>, rows: u64) -> ExecutionResult<StepResult> {
+        if let Some(cause) = &self.failed {
+            return Err(cause.clone());
         }
-        self.invocation_input
-            .as_mut()
-            .expect("input owner installed")
-            .push(chunk, &self.control)?;
-        Ok(())
-    }
-    fn finish_invocation(&mut self) -> ExecutionResult<()> {
-        use novarocks_functions::{
-            FullWindowInvocationInput, WindowEvaluationInvocation, WindowInvocationInput,
-        };
-        // Check the real capability even for an empty source. No default host.
-        let host = self.control.allocator().ok_or_else(|| {
-            KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(
-                "tracked window invocation requires its actual allocator",
-            ))
-        })?;
-        if host.opaque_allocation_host().is_none() {
-            return Err(
-                KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(
-                    "tracked window invocation requires its actual opaque host",
-                ))
-                .into(),
-            );
-        }
-        let Some(input_owner) = self.invocation_input.take() else {
-            return Ok(());
-        };
-        let input = input_owner.chunks();
-        if input.is_empty() {
-            return Ok(());
-        }
-        let ordered = if input.len() > 1
-            && input.iter().any(|chunk| {
-                chunk
-                    .columns()
-                    .iter()
-                    .any(|array| contains_views(array.data_type()))
-            }) {
-            let source = &input[0];
-            let factory = self
-                .construction
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
-            let schema = source.chunk_schema_ref();
-            let creation = SortCreation::new(factory.as_ref(), &schema);
-            let retained = creation.begin(source)?;
-            let batch = creation.concat(input, retained.as_ref())?;
-            let (batch, _) = creation.compact_selected(
-                batch,
-                &mut [],
-                Retention::Complete,
-                source,
-                retained.as_ref(),
-                &self.control,
-            )?;
-            creation.publish_with_storage(
-                batch,
-                source,
-                retained.storage_lifetime(),
-                retained.as_ref(),
-            )?
-        } else {
-            super::analytic_shared::concat_original_analytic_input(input)?
-        };
-        let rows = ordered.len();
-        if rows == 0 {
-            return Ok(());
-        }
-        instances(
-            &mut self.instances,
-            &self.program,
-            &self.sites,
-            &self.control,
-        )?;
-        let instances = self.instances.as_mut().expect("instances created");
-        let batch = ordered.record_batch();
-        let InvocationRanges { partitions, peers } = input_owner.ranges(
-            &self.keys,
-            self.partition_keys,
-            rows,
-            host.clone(),
-            &self.control,
-        )?;
-        let mixed_owner = if self.owned_partition {
-            let factory = self
-                .construction
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
-            Some(factory.begin_input_construction(&ordered)?)
-        } else {
-            None
-        };
-        let mut results = if mixed_owner.is_some() {
-            InvocationOutputs::Mixed(WindowInvocationScratch::try_with_capacity(
-                self.calls.len(),
-                host.clone(),
-                &self.control,
-            )?)
-        } else {
-            InvocationOutputs::Complete(WindowInvocationScratch::try_with_capacity(
-                self.calls.len(),
-                host.clone(),
-                &self.control,
-            )?)
-        };
-        for (call_ordinal, call) in self.calls.iter().enumerate() {
-            // Original function-major order: this call's full-input argument
-            // uses precede THIS call's all-partition work, not later call roots.
-            let mut arguments = WindowInvocationScratch::try_with_capacity(
-                call.total_roots(),
-                host.clone(),
-                &self.control,
-            )?;
-            for (root, instance) in instances
-                .iter_mut()
-                .enumerate()
-                .skip(call.first_root)
-                .take(call.total_roots())
-            {
-                arguments.try_push(
-                    evaluate_all(
-                        instance,
-                        self.sites[root],
-                        ordered.record_batch(),
-                        &self.control,
-                    )?,
-                    &self.control,
-                )?;
-            }
-            if call.kernel.has_original_invocation_handoff() {
-                let mut frames =
-                    WindowInvocationScratch::try_with_capacity(rows, host.clone(), &self.control)?;
-                for part in &partitions {
-                    let mut local_peers = WindowInvocationScratch::try_with_capacity(
-                        part.end - part.start,
-                        host.clone(),
-                        &self.control,
-                    )?;
-                    for peer in peers
-                        .iter()
-                        .filter(|peer| peer.start >= part.start && peer.end <= part.end)
-                    {
-                        local_peers.try_push(
-                            WindowRowRange {
-                                start: peer.start - part.start,
-                                end: peer.end - part.start,
-                            },
-                            &self.control,
-                        )?;
-                    }
-                    let local_frames = frame_table_tracked(
-                        &call.frame,
-                        &local_peers,
-                        call.inputs(&arguments, part.start),
-                        host.clone(),
-                        &self.control,
-                    )?;
-                    for frame in local_frames.iter() {
-                        frames.try_push(
-                            WindowRowRange {
-                                start: part.start + frame.start,
-                                end: part.start + frame.end,
-                            },
-                            &self.control,
-                        )?;
-                    }
+        let result = self.progress(ctx).map(|output| {
+            let next = if self.batch.has_pending() || self.lane.runnable(self.plan.wait) {
+                NextStep::Runnable
+            } else if self.lane.drained() {
+                if self.batch.is_empty() {
+                    NextStep::Finished
+                } else {
+                    NextStep::Runnable
                 }
-                let mut logical = WindowInvocationScratch::try_with_capacity(
-                    arguments.len(),
-                    host.clone(),
-                    &self.control,
-                )?;
-                for argument in &arguments[..call.roots()] {
-                    logical.try_push(EvaluatedArgument::Column(argument), &self.control)?;
-                }
-                let full = FullWindowInvocationInput::try_new(
-                    call.kernel.contract().as_ref(),
-                    rows,
-                    &logical[..call.logical_roots],
-                    &logical[call.logical_roots..],
-                    &self.control,
-                )?;
-                let source = WindowInvocationInput::try_new(
-                    full,
-                    &partitions,
-                    &peers,
-                    &frames,
-                    &self.control,
-                )?;
-                let mut invocation = WindowEvaluationInvocation::begin(
-                    Arc::clone(&call.kernel),
-                    source,
-                    WindowInvocationContext::complete_invocation(call_ordinal),
-                    Some(Arc::clone(&host)),
-                    &self.control,
-                )?;
-                let carrier = invocation.complete_carrier(&self.control)?;
-                let values = Arc::clone(carrier.values());
-                invocation.finish(&self.control)?;
-                results.push_complete(
-                    CallOutput {
-                        values,
-                        carrier: Some(carrier),
-                    },
-                    &self.control,
-                )?;
-            } else if call.kernel.supports_owned_partition() {
-                let owner = mixed_owner
-                    .as_ref()
-                    .expect("owned window input scope installed");
-                let mut calls = WindowInvocationScratch::try_with_capacity(
-                    partitions.len(),
-                    Arc::clone(&host),
-                    &self.control,
-                )?;
-                for (ordinal, part) in partitions.iter().enumerate() {
-                    let len = part.end - part.start;
-                    let arrays = slice_observed(&arguments, part.start, len, owner.as_ref())?;
-                    let mut inputs = WindowInvocationScratch::try_with_capacity(
-                        arrays.len(),
-                        Arc::clone(&host),
-                        &self.control,
-                    )?;
-                    for argument in &arrays[..call.roots()] {
-                        inputs.try_push(EvaluatedArgument::Column(argument), &self.control)?;
-                    }
-                    let (logical, order) = inputs.split_at(call.logical_roots);
-                    let mut local_peers = WindowInvocationScratch::try_with_capacity(
-                        len,
-                        Arc::clone(&host),
-                        &self.control,
-                    )?;
-                    for peer in peers
-                        .iter()
-                        .filter(|peer| peer.start >= part.start && peer.end <= part.end)
-                    {
-                        local_peers.try_push(
-                            WindowRowRange {
-                                start: peer.start - part.start,
-                                end: peer.end - part.start,
-                            },
-                            &self.control,
-                        )?;
-                    }
-                    let frames = frame_table_tracked(
-                        &call.frame,
-                        &local_peers,
-                        call.inputs(&arrays, 0),
-                        Arc::clone(&host),
-                        &self.control,
-                    )?;
-                    calls.try_push(
-                        call.prepare_owned_call(
-                            &self.program,
-                            WindowInvocationContext::partition(call_ordinal, ordinal),
-                            *part,
-                            logical,
-                            order,
-                            &local_peers,
-                            &frames,
-                            Arc::clone(&host),
-                            &self.control,
-                        )?,
-                        &self.control,
-                    )?;
-                }
-                let InvocationOutputs::Mixed(results) = &mut results else {
-                    return Err(invalid_batch(
-                        "owned window partition has no invocation output carrier",
-                    )
-                    .into());
-                };
-                results.try_push(BatchedCall::Owned(calls), &self.control)?;
             } else {
-                // Mixed nodes retain the existing FixedZero partition owner
-                // and its errors, while preserving original call priority.
-                let mut outputs = Vec::with_capacity(partitions.len());
-                for (part_ordinal, part) in partitions.iter().enumerate() {
-                    let arguments = slice(&arguments, part.start, part.end - part.start);
-                    let logical = arguments[..call.roots()]
-                        .iter()
-                        .map(EvaluatedArgument::Column)
-                        .collect::<Vec<_>>();
-                    let mut local_peers = WindowInvocationScratch::try_with_capacity(
-                        part.end - part.start,
-                        host.clone(),
-                        &self.control,
-                    )?;
-                    for peer in peers
-                        .iter()
-                        .filter(|peer| peer.start >= part.start && peer.end <= part.end)
-                    {
-                        local_peers.try_push(
-                            WindowRowRange {
-                                start: peer.start - part.start,
-                                end: peer.end - part.start,
-                            },
-                            &self.control,
-                        )?;
-                    }
-                    let local_frames = frame_table(
-                        &call.frame,
-                        &local_peers,
-                        call.inputs(&arguments, 0),
-                        &self.control,
-                    )?;
-                    outputs.push(
-                        evaluate_call(
-                            &call.kernel,
-                            call_ordinal,
-                            part_ordinal,
-                            part.end - part.start,
-                            &logical[..call.logical_roots],
-                            &logical[call.logical_roots..],
-                            &local_peers,
-                            &local_frames,
-                            &self.control,
-                        )?
-                        .values,
-                    );
-                }
-                let values = if outputs.len() == 1 {
-                    outputs.pop().expect("one partition")
-                } else {
-                    let parts = outputs
-                        .iter()
-                        .map(|array| array.as_ref())
-                        .collect::<Vec<&dyn Array>>();
-                    concat(&parts).map_err(|error| {
-                        arrow_failure(WindowArrowOperation::ConcatenatePartitions, error)
-                    })?
-                };
-                results.push_complete(
-                    CallOutput {
-                        values,
-                        carrier: None,
-                    },
-                    &self.control,
-                )?;
-            }
-        }
-        let results = match results {
-            InvocationOutputs::Complete(results) => results,
-            InvocationOutputs::Mixed(results) => {
-                let owner = mixed_owner.expect("owned window input scope installed");
-                validate_mixed_complete_output(
-                    batch,
-                    &self.columns,
-                    &results,
-                    self.prepared_output()?,
-                    rows,
-                    &self.control,
-                )?;
-                let mut arrival_ends = WindowInvocationScratch::try_with_capacity(
-                    input.len(),
-                    Arc::clone(&host),
-                    &self.control,
-                )?;
-                let mut boundary = 0usize;
-                for chunk in input.iter().filter(|chunk| !chunk.is_empty()) {
-                    boundary = boundary
-                        .checked_add(chunk.len())
-                        .ok_or(KernelFailure::ResourceExhausted)?;
-                    arrival_ends.try_push(boundary, &self.control)?;
-                }
-                if boundary != rows {
-                    return Err(invalid_batch(
-                        "window continuation differs from original arrival rows",
-                    )
-                    .into());
-                }
-                let mut groups = WindowInvocationScratch::try_with_capacity(
-                    1,
-                    Arc::clone(&host),
-                    &self.control,
-                )?;
-                groups.try_push(
-                    Some(PreparedWindowOutput {
-                        calls: results,
-                        source: ordered,
-                        argument_storage: owner.storage_lifetime(),
-                    }),
-                    &self.control,
-                )?;
-                self.batched = Some(WindowBatchCursor::new(
-                    groups,
-                    arrival_ends,
-                    Some(input_owner),
-                    true,
-                ));
-                return Ok(());
-            }
-        };
-
-        let mut columns = WindowInvocationScratch::try_with_capacity(
-            self.columns.len(),
-            host.clone(),
-            &self.control,
-        )?;
-        for source in &self.columns {
-            columns.try_push(
-                match source {
-                    OutputSource::Input(ordinal) => Arc::clone(batch.column(*ordinal)),
-                    OutputSource::Call(call) => Arc::clone(&results[*call].values),
-                },
-                &self.control,
-            )?;
-        }
-        validate_complete_output(
-            &columns,
-            &self.columns,
-            |call| results.get(call).and_then(|output| output.carrier.as_ref()),
-            self.prepared_output()?,
-            rows,
-            &self.control,
-        )?;
-        // Keep original arrival chunk boundaries; changing them would alter
-        // batch-sensitive downstream legacy semantics independently of BY.
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        let owner = factory.begin_input_construction(&ordered)?;
-        let creation = SortCreation::new(factory.as_ref(), self.prepared_output()?);
-        let mut lengths = creation.vector::<usize>(input.len(), owner.as_ref())?;
-        lengths.extend(
-            input
-                .iter()
-                .filter(|chunk| !chunk.is_empty())
-                .map(Chunk::len),
-        );
-        let mut output_columns = creation.vector::<ArrayRef>(columns.len(), owner.as_ref())?;
-        output_columns.extend(columns.iter().cloned());
-        let storage = Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
-            input,
-            owner.storage_lifetime(),
-            |layout| owner.request(layout),
-        )?;
-        let output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-            self.prepared_output()?.clone(),
-            output_columns,
-            rows,
-            storage,
-            |step| owner.observe(0, &[], step),
-        )?;
-        self.emission = Some(WindowOutputCursor {
-            output,
-            lengths,
-            index: 0,
-            offset: 0,
-            _length_storage: owner.storage_lifetime(),
-        });
-        Ok(())
-    }
-    /// Evaluate each call input over the arriving rows, then split them at the
-    /// partition boundaries; every partition the rows close is evaluated.
-    fn consume(&mut self, chunk: &Chunk) -> ExecutionResult<Option<Chunk>> {
-        instances(
-            &mut self.instances,
-            &self.program,
-            &self.sites,
-            &self.control,
-        )?;
-        let instances = self.instances.as_mut().expect("instances were created");
-        let factory = self
-            .construction
-            .as_ref()
-            .cloned()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        let references = factory.begin_input_construction(chunk)?;
-        references.request(std::alloc::Layout::array::<ArrayRef>(self.sites.len())
-            .map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
-        let mut values = Vec::with_capacity(self.sites.len());
-        for (instance, site) in instances.iter_mut().zip(&self.sites) {
-            values.push(evaluate_all(
-                instance,
-                *site,
-                chunk.record_batch(),
-                &self.control,
-            )?);
-        }
-        let input_schema = chunk.chunk_schema_ref();
-        let input_creation = SortCreation::new(factory.as_ref(), &input_schema);
-        let arrays = input_creation.begin(chunk)?;
-        let types = input_creation.begin(chunk)?;
-        let source_types = input_creation.source_type_storage(chunk, types.as_ref())?;
-        let argument_storage = arrays
-            .storage_lifetime()
-            .retaining_observed::<crate::exec::pipeline::operator::ConstructionFailure>(
-            &source_types,
-            |layout| arrays.request(layout),
-        )?;
-        let rows = chunk.len();
-        let allocator = AggregateAllocator(self.control.state_host());
-        let boundaries = self.stream.observe(
-            &self.keys,
-            self.partition_keys,
-            chunk.columns(),
-            rows,
-            allocator.clone(),
-            &self.control,
-        )?;
-        let starts = boundaries
-            .iter()
-            .enumerate()
-            .filter_map(|(row, boundary)| (*boundary == Boundary::Partition).then_some(row));
-        let mut closed = Vec::new();
-        let mut prepared = if self.owned_partition {
-            Some(WindowInvocationScratch::try_new(
-                self.batch_host()?,
-                &self.control,
-            )?)
-        } else {
-            None
-        };
-        let mut cursor = 0;
-        for start in starts.chain(std::iter::once(rows)) {
-            if start > cursor {
-                let len = start - cursor;
-                let mut peer_starts = AggregateVec::new_in(allocator.clone());
-                for (offset, boundary) in boundaries[cursor..start].iter().enumerate() {
-                    if *boundary == Boundary::Peer {
-                        peer_starts
-                            .try_reserve(1)
-                            .map_err(|_| KernelFailure::ResourceExhausted)?;
-                        peer_starts.push(offset);
-                    }
-                }
-                let values = values.as_slice();
-                let piece = if chunk
-                    .columns()
-                    .iter()
-                    .chain(values)
-                    .any(|array| contains_views(array.data_type()))
-                {
-                    let scratch = input_creation.begin(chunk)?;
-                    let owner = input_creation.begin(chunk)?;
-                    let indices = input_creation.range_indices(cursor, len, scratch.as_ref())?;
-                    let batch = input_creation.take_batch(
-                        chunk.record_batch(),
-                        &indices,
-                        chunk,
-                        owner.as_ref(),
-                    )?;
-                    let mut columns = input_creation.vector(values.len(), owner.as_ref())?;
-                    for value in values {
-                        columns.push(input_creation.take_array(
-                            value,
-                            &indices,
-                            chunk,
-                            owner.as_ref(),
-                        )?);
-                    }
-                    let (batch, _) = input_creation.compact_selected(
-                        batch,
-                        &mut columns,
-                        Retention::Complete,
-                        chunk,
-                        owner.as_ref(),
-                        &self.control,
-                    )?;
-                    let storage = owner
-                        .storage_lifetime()
-                        .retaining_observed::<ConstructionFailure>(&source_types, |layout| {
-                            owner.request(layout)
-                        })?;
-                    Piece {
-                        batch: input_creation.publish_with_storage(
-                            batch,
-                            chunk,
-                            storage.clone(),
-                            owner.as_ref(),
-                        )?,
-                        peer_starts,
-                        arguments: columns,
-                        argument_storage: storage,
-                    }
-                } else {
-                    Piece {
-                        argument_storage: argument_storage.clone(),
-                        batch: slice_body(chunk, cursor, len, factory.as_ref())?,
-                        peer_starts,
-                        arguments: slice_observed(values, cursor, len, arrays.as_ref())?,
-                    }
-                };
-                self.open.push(piece);
-                cursor = start;
-            }
-            if start < rows && !self.open.is_empty() {
-                if let Some(groups) = &mut prepared {
-                    groups.try_push(Some(self.prepare_batched_partition()?), &self.control)?;
-                } else {
-                    closed.push(self.close()?);
-                }
-            }
-        }
-        if let Some(groups) = prepared {
-            if !groups.is_empty() {
-                self.install_batches(groups, false)?;
-            }
-            Ok(None)
-        } else {
-            self.publish(closed)
-        }
-    }
-
-    fn collect_partition(&mut self) -> ExecutionResult<PartitionSource> {
-        let pieces = &self.open;
-        let factory = self
-            .construction
-            .as_ref()
-            .cloned()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        let source = &pieces[0].batch;
-        let input_schema = source.chunk_schema_ref();
-        let input_creation = SortCreation::new(factory.as_ref(), &input_schema);
-        let temporary = factory.begin_input_construction(source)?;
-        let retained = factory.begin_input_construction(source)?;
-        let batch = if pieces.len() == 1 {
-            source.clone()
-        } else {
-            let mut input = input_creation.vector::<Chunk>(pieces.len(), temporary.as_ref())?;
-            input.extend(pieces.iter().map(|piece| piece.batch.clone()));
-            let batch = input_creation.concat(&input, retained.as_ref())?;
-            let storage = Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
-                &input,
-                retained.storage_lifetime(),
-                |layout| retained.request(layout),
-            )?;
-            input_creation.publish_with_storage(batch, source, storage, retained.as_ref())?
-        };
-        let rows = batch.len();
-        let join = |column: &dyn Fn(&Piece) -> &ArrayRef| -> ExecutionResult<ArrayRef> {
-            if pieces.len() == 1 {
-                return Ok(Arc::clone(column(&pieces[0])));
-            }
-            let mut sources =
-                input_creation.vector::<&ArrayRef>(pieces.len(), temporary.as_ref())?;
-            sources.extend(pieces.iter().map(column));
-            input_creation.concat_array(&sources, source, retained.as_ref())
-        };
-        let arguments_count = self.sites.len();
-        let mut arguments =
-            input_creation.vector::<ArrayRef>(arguments_count, retained.as_ref())?;
-        for root in 0..arguments_count {
-            arguments.push(join(&|piece| &piece.arguments[root])?);
-        }
-        let count = 1 + pieces
-            .iter()
-            .map(|piece| piece.peer_starts.len())
-            .sum::<usize>();
-        let mut peers = input_creation.vector(count, retained.as_ref())?;
-        let (mut base, mut first) = (0, 0);
-        for piece in pieces {
-            for &offset in &piece.peer_starts {
-                input_creation.observe_work(1)?;
-                let end = base + offset;
-                peers.push(WindowRowRange { start: first, end });
-                first = end;
-            }
-            base += piece.batch.len();
-        }
-        peers.push(WindowRowRange {
-            start: first,
-            end: rows,
-        });
-        Ok(PartitionSource {
-            batch,
-            arguments,
-            peers,
-            retained,
-            pieces: std::mem::take(&mut self.open),
-        })
-    }
-
-    /// Legacy fixed-window output retains its complete partition boundary.
-    fn close(&mut self) -> ExecutionResult<Chunk> {
-        let PartitionSource {
-            batch,
-            arguments,
-            peers,
-            retained,
-            pieces: _pieces,
-        } = self.collect_partition()?;
-        let rows = batch.len();
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        let input_schema = batch.chunk_schema_ref();
-        let input_creation = SortCreation::new(factory.as_ref(), &input_schema);
-        let mut results = Vec::with_capacity(self.calls.len());
-        for (call_ordinal, call) in self.calls.iter().enumerate() {
-            let start = call.first_root;
-            let frames = frame_table(
-                &call.frame,
-                &peers,
-                call.inputs(&arguments[start..], 0),
-                &self.control,
-            )?;
-            let logical = arguments[start..start + call.roots()]
-                .iter()
-                .map(EvaluatedArgument::Column)
-                .collect::<Vec<_>>();
-            results.push(evaluate_call(
-                &call.kernel,
-                call_ordinal,
-                self.partition_ordinal,
-                rows,
-                &logical[..call.logical_roots],
-                &logical[call.logical_roots..],
-                &peers,
-                &frames,
-                &self.control,
-            )?);
-        }
-        let mut columns =
-            input_creation.vector::<ArrayRef>(self.columns.len(), retained.as_ref())?;
-        columns.extend(self.columns.iter().map(|source| match source {
-            OutputSource::Input(ordinal) => Arc::clone(batch.record_batch().column(*ordinal)),
-            OutputSource::Call(call) => Arc::clone(&results[*call].values),
-        }));
-        // Only the new complete-carrier route invokes the original final
-        // analytic validator. Existing FixedZero rows retain their old route.
-        if results.iter().any(|result| result.carrier.is_some()) {
-            validate_complete_output(
-                &columns,
-                &self.columns,
-                |call| results.get(call).and_then(|output| output.carrier.as_ref()),
-                self.prepared_output()?,
-                rows,
-                &self.control,
-            )?;
-        }
-        let storage = batch.source_storage_lifetime_observed::<ConstructionFailure>(
-            retained.storage_lifetime(),
-            |layout| retained.request(layout),
-        )?;
-        let result = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-            self.prepared_output()?.clone(),
-            columns,
-            rows,
-            storage,
-            |step| retained.observe(0, &[], step),
-        )?;
-        self.partition_ordinal = self
-            .partition_ordinal
-            .checked_add(1)
-            .ok_or(KernelFailure::ResourceExhausted)?;
-        Ok(result)
-    }
-
-    fn batch_host(&self) -> ExecutionResult<Arc<dyn AggregateStateAllocator>> {
-        self.control.allocator().ok_or_else(|| {
-            invalid_batch("window continuation requires its actual allocator").into()
-        })
-    }
-
-    fn prepare_batched_partition(&mut self) -> ExecutionResult<PreparedWindowOutput> {
-        let PartitionSource {
-            batch,
-            arguments,
-            peers,
-            retained,
-            pieces,
-        } = self.collect_partition()?;
-        let host = self.batch_host()?;
-        let mut output_calls = WindowInvocationScratch::try_with_capacity(
-            self.calls.len(),
-            Arc::clone(&host),
-            &self.control,
-        )?;
-        let rows = batch.len();
-        for (call_ordinal, call) in self.calls.iter().enumerate() {
-            let start = call.first_root;
-            let frames = frame_table_tracked(
-                &call.frame,
-                &peers,
-                call.inputs(&arguments[start..], 0),
-                Arc::clone(&host),
-                &self.control,
-            )?;
-            let mut args = WindowInvocationScratch::try_with_capacity(
-                call.roots(),
-                Arc::clone(&host),
-                &self.control,
-            )?;
-            for argument in &arguments[start..start + call.roots()] {
-                args.try_push(EvaluatedArgument::Column(argument), &self.control)?;
-            }
-            let (logical, order) = args.split_at(call.logical_roots);
-            let output = if call.kernel.supports_owned_partition() {
-                let mut partitions = WindowInvocationScratch::try_with_capacity(
-                    1,
-                    Arc::clone(&host),
-                    &self.control,
-                )?;
-                let range = WindowRowRange {
-                    start: 0,
-                    end: rows,
-                };
-                partitions.try_push(
-                    call.prepare_owned_call(
-                        &self.program,
-                        WindowInvocationContext::partition(call_ordinal, self.partition_ordinal),
-                        range,
-                        logical,
-                        order,
-                        &peers,
-                        &frames,
-                        Arc::clone(&host),
-                        &self.control,
-                    )?,
-                    &self.control,
-                )?;
-                BatchedCall::Owned(partitions)
-            } else {
-                BatchedCall::Complete(evaluate_call(
-                    &call.kernel,
-                    call_ordinal,
-                    self.partition_ordinal,
-                    rows,
-                    logical,
-                    order,
-                    &peers,
-                    &frames,
-                    &self.control,
-                )?)
+                NextStep::NeedInput
             };
-            output_calls.try_push(output, &self.control)?;
-        }
-        self.partition_ordinal = self
-            .partition_ordinal
-            .checked_add(1)
-            .ok_or(KernelFailure::ResourceExhausted)?;
-        let mut inputs = WindowInvocationScratch::try_with_capacity(
-            pieces.len(),
-            Arc::clone(&host),
-            &self.control,
-        )?;
-        for piece in pieces {
-            let source = piece
-                .batch
-                .retaining_array_type_storage_observed::<ConstructionFailure>(
-                    &piece.argument_storage,
-                    |layout| retained.request(layout),
-                )?;
-            inputs.try_push(source, &self.control)?;
-        }
-        let argument_storage = Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
-            &inputs,
-            retained.storage_lifetime(),
-            |layout| retained.request(layout),
-        )?;
-        Ok(PreparedWindowOutput {
-            calls: output_calls,
-            source: batch,
-            argument_storage,
-        })
-    }
-
-    fn install_batches(
-        &mut self,
-        groups: WindowInvocationScratch<Option<PreparedWindowOutput>>,
-        eos: bool,
-    ) -> ExecutionResult<()> {
-        if self.batched.is_some() || self.emission.is_some() {
-            return Err(invalid_batch("window output continuation is already active").into());
-        }
-        let arrival_ends = WindowInvocationScratch::try_new(self.batch_host()?, &self.control)?;
-        self.batched = Some(WindowBatchCursor::new(groups, arrival_ends, None, eos));
-        Ok(())
-    }
-
-    /// Emit the partitions one arrival closed as one chunk, in partition order.
-    fn publish(&mut self, closed: Vec<Chunk>) -> ExecutionResult<Option<Chunk>> {
-        let output = match closed.len() {
-            0 => return Ok(None),
-            1 => closed.into_iter().next().expect("one closed partition"),
-            _ => {
-                let factory = self
-                    .construction
-                    .as_ref()
-                    .ok_or(ConstructionFailure::MissingOwner)?;
-                let creation = SortCreation::new(factory.as_ref(), self.prepared_output()?);
-                let retained = factory.begin_input_construction(&closed[0])?;
-                let batch = creation.concat(&closed, retained.as_ref())?;
-                let (batch, compacted) = creation.compact_selected(
-                    batch,
-                    &mut [],
-                    Retention::Complete,
-                    &closed[0],
-                    retained.as_ref(),
-                    &self.control,
-                )?;
-                let storage = if compacted {
-                    retained.storage_lifetime()
-                } else {
-                    Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
-                        &closed,
-                        retained.storage_lifetime(),
-                        |layout| retained.request(layout),
-                    )?
-                };
-                creation.publish_with_storage(batch, &closed[0], storage, retained.as_ref())?
-            }
-        };
-        Ok(Some(output))
-    }
-}
-
-fn slice_observed(
-    values: &[ArrayRef],
-    offset: usize,
-    len: usize,
-    owner: &dyn InputConstructionOwner,
-) -> ExecutionResult<Vec<ArrayRef>> {
-    owner.request(
-        std::alloc::Layout::array::<ArrayRef>(values.len()).map_err(|_| {
-            ConstructionFailure::Resource(
-                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
-            )
-        })?,
-    )?;
-    let mut output = Vec::with_capacity(values.len());
-    for value in values {
-        owner.observe(
-            0,
-            &[],
-            crate::exec::chunk::ArrayNormalizationStep::SliceArray {
-                source: value,
-                offset,
-                length: len,
-            },
-        )?;
-        output.push(value.slice(offset, len));
-    }
-    Ok(output)
-}
-
-// The function-major invocation keeps its original payload/scratch author.
-fn slice(values: &[ArrayRef], offset: usize, len: usize) -> Vec<ArrayRef> {
-    values
-        .iter()
-        .map(|value| value.slice(offset, len))
-        .collect()
-}
-
-/// Run one call's exact kernel once over one complete partition. Its whole
-/// input is supplied even when no output were demanded; the partition latches
-/// any failure, which is returned as a required error.
-struct CallOutput {
-    values: ArrayRef,
-    carrier: Option<WindowResultCarrier>,
-}
-// Old whole-invocation-only windows preserve the original exact scratch
-// element. The mixed continuation allocates its separate layout only when
-// an exact installed call requires it.
-enum InvocationOutputs {
-    Complete(WindowInvocationScratch<CallOutput>),
-    Mixed(WindowInvocationScratch<BatchedCall>),
-}
-
-impl InvocationOutputs {
-    fn push_complete(
-        &mut self,
-        output: CallOutput,
-        control: &RuntimeKernelControl,
-    ) -> Result<(), KernelFailure> {
-        match self {
-            Self::Complete(results) => results.try_push(output, control),
-            Self::Mixed(results) => results.try_push(BatchedCall::Complete(output), control),
-        }
-    }
-}
-
-fn evaluate_call(
-    kernel: &Arc<dyn PreparedWindowKernel>,
-    call_ordinal: usize,
-    partition_ordinal: usize,
-    rows: usize,
-    logical: &[EvaluatedArgument<'_>],
-    order: &[EvaluatedArgument<'_>],
-    peers: &[WindowRowRange],
-    frames: &[WindowRowRange],
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<CallOutput> {
-    let contract = Arc::clone(kernel.contract());
-    let full = FullPartitionWindowInput::try_new(contract.as_ref(), rows, logical, order, control)?;
-    let input = WindowPartitionInput::try_new(full, peers, frames, control)?;
-    let mut partition = WindowEvaluationPartition::begin_evaluated(
-        Arc::clone(kernel),
-        input,
-        WindowInvocationContext::partition(call_ordinal, partition_ordinal),
-        control.allocator(),
-        control,
-    )?;
-    if let Some(carrier) = partition.complete_carrier_evaluated(control)? {
-        // Original final output-layout validation is still pending. In
-        // particular a raw builder panic is never caught or reclassified here.
-        let values = Arc::clone(carrier.values());
-        partition.finish_evaluated(control)?;
-        return Ok(CallOutput {
-            values,
-            carrier: Some(carrier),
+            StepResult::new(output, next, rows)
         });
-    }
-    let output = partition.evaluate_evaluated(Selection::all(rows), rows, control)?;
-    partition.finish_evaluated(control)?;
-    let (_, values, errors) = output.into_parts();
-    validate_unmasked_window_output(
-        call_ordinal,
-        partition_ordinal,
-        rows,
-        values.len(),
-        errors.len(),
-    )?;
-    Ok(CallOutput {
-        values,
-        carrier: None,
-    })
-}
-
-impl CallPlan {
-    fn prepare_owned_call(
-        &self,
-        program: &Arc<LocalProgram>,
-        context: WindowInvocationContext,
-        range: WindowRowRange,
-        logical: &[EvaluatedArgument<'_>],
-        order: &[EvaluatedArgument<'_>],
-        peers: &[WindowRowRange],
-        frames: &[WindowRowRange],
-        host: Arc<dyn AggregateStateAllocator>,
-        control: &RuntimeKernelControl,
-    ) -> ExecutionResult<PreparedPartitionCall> {
-        let kernel = &self.kernel;
-        let rows = range.end - range.start;
-        let full =
-            FullPartitionWindowInput::try_new(kernel.contract(), rows, logical, order, control)?;
-        let input = WindowPartitionInput::try_new(full, peers, frames, control)?;
-        let continuation = super::aggregate_callbacks::with_callbacks(
-            program,
-            &self.callbacks,
-            control,
-            |control| {
-                Ok(WindowEvaluationPartition::begin_owned_evaluated(
-                    Arc::clone(kernel),
-                    input,
-                    context,
-                    host,
-                    control,
-                )?)
-            },
-        )?;
-        Ok(PreparedPartitionCall {
-            range,
-            ordinal: context.partition_ordinal().expect("owned partition call"),
-            continuation: Some(continuation),
-        })
-    }
-}
-
-// Count the ONE original Display without allocating or rendering a second
-// diagnostic. The caller requests real host capacity before invoking the
-// validator or constructing its full original String.
-fn validation_message_bytes(
-    error: &AnalyticOutputValidationFailure<'_>,
-) -> Result<usize, KernelFailure> {
-    struct Count(usize);
-    impl std::fmt::Write for Count {
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            self.0 = self.0.checked_add(text.len()).ok_or(std::fmt::Error)?;
-            Ok(())
+        if let Err(cause) = &result {
+            ctx.report_failure(cause.clone());
         }
+        self.failure_result(result)
     }
-    use std::fmt::Write;
-    let mut count = Count(0);
-    write!(&mut count, "{error}").map_err(|_| KernelFailure::ResourceExhausted)?;
-    Ok(count.0)
-}
-fn validate_complete_output<'a>(
-    columns: &[ArrayRef],
-    sources: &[OutputSource],
-    carrier_for_call: impl Fn(usize) -> Option<&'a WindowResultCarrier>,
-    schema: &ChunkSchemaRef,
-    rows: usize,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<()> {
-    use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
-    use std::fmt::Write;
-    control.checkpoint(0)?;
-    // The envelope covers every possible diagnostic of this actual complete
-    // schema/carrier. No payload value is formatted by the original validator.
-    let mut bytes = validation_message_bytes(&AnalyticOutputValidationFailure::ColumnCount {
-        expected: schema.slots().len(),
-        actual: columns.len(),
-    })?;
-    for (column, (array, slot)) in columns.iter().zip(schema.slots()).enumerate() {
-        bytes = bytes.max(validation_message_bytes(
-            &AnalyticOutputValidationFailure::Length {
-                column,
-                expected_rows: rows,
-                actual: array.len(),
-            },
-        )?);
-        bytes = bytes.max(validation_message_bytes(
-            &AnalyticOutputValidationFailure::Type {
-                column,
-                expected: slot.field().data_type(),
-                actual: array.data_type(),
-            },
-        )?);
-        control.checkpoint(1)?;
-    }
-    let host = control.allocator().ok_or_else(|| {
-        KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(
-            "complete window output requires its actual allocator",
-        ))
-    })?;
-    let charge = OpaqueRetainedCharge::try_new(host)?;
-    let reservation = charge.reserve_operation(bytes)?;
-    // Complete the admitted formatter backing before the original validator
-    // can publish Data. Its first Data therefore has no later fallible
-    // allocation, host request, checkpoint or error footer.
-    let mut message = String::new();
-    message
-        .try_reserve_exact(bytes)
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    if let Err(error) = validate_analytic_output_columns_typed(columns, schema, rows) {
-        let ordinal = error.output_ordinal().ok_or_else(|| {
-            KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-                "compiled window factory violated its exact output count",
-            ))
-        })?;
-        let source = sources.get(ordinal).ok_or_else(|| {
-            KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-                "compiled window output source ordinal is absent",
-            ))
-        })?;
-        let carrier = match source {
-            OutputSource::Call(call) => carrier_for_call(*call),
-            OutputSource::Input(_) => None,
-        }
-        .ok_or_else(|| {
-            KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-                "exact validated input or FixedZero output violated its immutable layout",
-            ))
-        })?;
-        write!(&mut message, "{error}")
-            .expect("original analytic Display writes the measured exact text");
-        let cause = carrier.original_output_validation_data(ordinal, message, reservation);
-        return Err(novarocks_functions::WindowEvaluationFailure::InvocationData(cause).into());
-    }
-    drop(reservation);
-    control.checkpoint(0)?;
-    Ok(())
-}
 
-fn validate_mixed_complete_output(
-    batch: &arrow::record_batch::RecordBatch,
-    sources: &[OutputSource],
-    calls: &[BatchedCall],
-    schema: &ChunkSchemaRef,
-    rows: usize,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<()> {
-    use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
-    use std::fmt::Write;
-    if sources.len() != schema.slots().len() {
-        return Err(
-            invalid_batch("window continuation output count differs from its schema").into(),
-        );
-    }
-    for (column, (source, slot)) in sources.iter().zip(schema.slots()).enumerate() {
-        control.checkpoint(1)?;
-        let (array, carrier) = match *source {
-            OutputSource::Input(input) => (batch.column(input), None),
-            OutputSource::Call(call) => {
-                let Some(complete) = calls[call].complete() else {
-                    continue;
-                };
-                (&complete.values, complete.carrier.as_ref())
+    fn progress(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<Option<Chunk>> {
+        let pages = self.pages;
+        debug_assert_eq!(pages, ctx.pages());
+        self.control.checkpoint_execution()?;
+        let schema = self.prepared_output()?.clone();
+        if let Some(page) = self.batch.append(pages, &self.control)? {
+            return Ok(Some(page));
+        }
+        let step = ctx.step_work();
+        let mut debit = |n| step.take(pages.rows(), n);
+        let mut work = novarocks_functions::WindowWork::new(&mut debit);
+        loop {
+            let block = self.lane.advance(
+                &self.plan,
+                &self.program,
+                &schema,
+                pages,
+                &mut work,
+                &self.control,
+            )?;
+            let Some(block) = block else { break };
+            self.batch.queue(block, None);
+            if let Some(page) = self.batch.append(pages, &self.control)? {
+                return Ok(Some(page));
             }
-        };
-        let Err(error) =
-            validate_analytic_output_column_typed(column, array, slot.field().data_type(), rows)
-        else {
-            continue;
-        };
-        let carrier = carrier.ok_or_else(|| {
-            invalid_batch("exact window input or fixed result violated its immutable layout")
-        })?;
-        let host = control.allocator().ok_or_else(|| {
-            invalid_batch("original window output validation requires its actual allocator")
-        })?;
-        let charge = OpaqueRetainedCharge::try_new(host)?;
-        let bytes = validation_message_bytes(&error)?;
-        let reservation = charge.reserve_operation(bytes)?;
-        let mut message = String::new();
-        message
-            .try_reserve_exact(bytes)
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        write!(&mut message, "{error}")
-            .expect("original analytic Display writes the measured exact text");
-        let cause = carrier.original_output_validation_data(column, message, reservation);
-        return Err(novarocks_functions::WindowEvaluationFailure::InvocationData(cause).into());
+            if !self.lane.runnable(self.plan.wait) {
+                break;
+            }
+        }
+        if self.lane.drained() {
+            self.batch.flush(&self.control)
+        } else {
+            self.batch.after_evaluation(&self.control)
+        }
     }
-    control.checkpoint(0)?;
-    Ok(())
 }
-
 impl OperatorLifecycle for WindowOperator {
     #[cfg(any(test, novarocks_dev_controls))]
     fn prepared_schema_for_test(&self) -> Option<ChunkSchemaRef> {
@@ -1875,167 +561,62 @@ impl OperatorLifecycle for WindowOperator {
 }
 
 impl InputEncodingPolicy for WindowOperator {}
+
 impl TransformKernel for WindowOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        if let Some(cause) = &self.failed {
-            return Err(cause.clone());
-        }
-        let chunk = input.into_chunk();
-        let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
-        let result = (|| {
-            self.prepared_output()?;
-            if chunk.is_empty() {
-                Ok(None)
-            } else if self.original_function_major {
-                self.consume_invocation(chunk)?;
-                Ok(None)
-            } else {
-                self.consume(&chunk)
-            }
-        })();
+        let result = super::retained_views::compact_growing_chunk(
+            input.into_chunk(),
+            self.construction.as_deref(),
+            &self.control,
+        );
+        let result = result.and_then(|chunk| history::retain_input(chunk, &self.control));
         if let Err(error) = &result {
             ctx.report_failure(error.clone());
         }
-        let output = self.failure_result(result)?;
-        let next = if self.batched.is_some() {
-            NextStep::Runnable
-        } else {
-            NextStep::NeedInput
-        };
-        Ok(StepResult::new(output, next, rows))
+        let chunk = self.failure_result(result)?;
+        let rows = chunk.len() as u64;
+        self.lane.accept(chunk);
+        self.run(ctx, rows)
     }
-
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        if let Some(cause) = &self.failed {
-            return Err(cause.clone());
-        }
-        if self.batched.is_some() {
-            let result = (|| {
-                let schema = self.prepared_output()?.clone();
-                let factory = self
-                    .construction
-                    .as_ref()
-                    .ok_or(ConstructionFailure::MissingOwner)?;
-                self.batched
-                    .as_mut()
-                    .expect("active window continuation")
-                    .next(
-                        self.output_batch_rows.get() as usize,
-                        &self.columns,
-                        &schema,
-                        factory.as_ref(),
-                        &self.control,
-                    )
-            })();
-            if let Err(error) = &result {
-                ctx.report_failure(error.clone());
-            }
-            let output = self.failure_result(result)?;
-            let cursor = self.batched.as_ref().expect("active window continuation");
-            let next = if cursor.drained() {
-                let eos = cursor.eos;
-                self.batched = None;
-                if eos {
-                    self.release_owned();
-                    NextStep::Finished
-                } else {
-                    NextStep::NeedInput
-                }
-            } else {
-                NextStep::Runnable
-            };
-            return Ok(StepResult::new(Some(output), next, 0));
-        }
-        let Some(cursor) = &self.emission else {
-            return Ok(StepResult::new(None, NextStep::NeedInput, 0));
-        };
-        let result = (|| {
-            let factory = self
-                .construction
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
-            let len = cursor.lengths[cursor.index];
-            if cursor
-                .output
-                .columns()
-                .iter()
-                .any(|array| contains_views(array.data_type()))
-            {
-                let schema = cursor.output.chunk_schema_ref();
-                SortCreation::new(factory.as_ref(), &schema).retain_chunk_range(
-                    &cursor.output,
-                    cursor.offset,
-                    len,
-                    &self.control,
-                )
-            } else {
-                slice_body(&cursor.output, cursor.offset, len, factory.as_ref())
-            }
-        })();
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        let output = self.failure_result(result)?;
-        let cursor = self.emission.as_mut().expect("live output cursor");
-        cursor.offset += cursor.lengths[cursor.index];
-        cursor.index += 1;
-        let next = if cursor.index == cursor.lengths.len() {
-            self.release_owned();
-            NextStep::Finished
-        } else {
-            NextStep::Runnable
-        };
-        Ok(StepResult::new(Some(output), next, 0))
+        self.run(ctx, 0)
     }
-
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        if let Some(cause) = &self.failed {
-            return Err(cause.clone());
-        }
-        let result: ExecutionResult<StepResult> = (|| {
-            self.prepared_output()?;
-            if self.original_function_major {
-                self.finish_invocation()?;
-                self.instances = None;
-                if self.emission.is_some() || self.batched.is_some() {
-                    return Ok(StepResult::new(None, NextStep::Runnable, 0));
-                }
-                self.release_owned();
-                Ok(StepResult::new(None, NextStep::Finished, 0))
-            } else {
-                if self.owned_partition && !self.open.is_empty() {
-                    let mut groups = WindowInvocationScratch::try_with_capacity(
-                        1,
-                        self.batch_host()?,
-                        &self.control,
-                    )?;
-                    groups.try_push(Some(self.prepare_batched_partition()?), &self.control)?;
-                    self.install_batches(groups, true)?;
-                    self.instances = None;
-                    return Ok(StepResult::new(None, NextStep::Runnable, 0));
-                }
-                let output = if self.open.is_empty() {
-                    None
-                } else {
-                    Some(self.close()?)
-                };
-                self.release_owned();
-                Ok(StepResult::new(output, NextStep::Finished, 0))
-            }
-        })();
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        self.failure_result(result)
+        self.lane.finish();
+        self.run(ctx, 0)
     }
 }
-
 #[cfg(test)]
 mod tests;
+
+#[cfg(novarocks_dev_controls)]
+impl WindowOperatorFactory {
+    pub fn with_test_output_rows(mut self, rows: std::num::NonZeroU32) -> Self {
+        let mut policy = self.pages.output_policy();
+        policy.max_rows = rows;
+        self.pages = WorkPages::new(policy);
+        self
+    }
+
+    pub fn test_driver<'a, O: Operator + ?Sized>(
+        &self,
+        operator: &'a mut O,
+    ) -> crate::exec::pipeline::test_driver::TestDriver<'a, O> {
+        crate::exec::pipeline::test_driver::TestDriver::with_pages(
+            operator,
+            self.error.clone(),
+            self.pages,
+        )
+    }
+
+    pub fn take_test_callback_counts(&self) -> [usize; 2] {
+        super::aggregate_callbacks::COUNTS.with(|counts| counts.take())
+    }
+}
 
 /// The real factory retains frozen declarations; prepare owns runtime creation.
 #[cfg(novarocks_dev_controls)]
@@ -2076,64 +657,6 @@ fn admit_compiled_frame(node: usize, call: u32, frame: &WindowFrame) -> Executio
     admit_frame(frame)
         .map_err(|source| ExecutionFailure::from_domain(WindowFrameFailure { node, call, source }))
 }
-#[derive(Debug)]
-enum WindowOutputViolation {
-    RowErrors { count: usize },
-    Length { expected: usize, actual: usize },
-}
-#[derive(Debug)]
-struct WindowOutputFailure {
-    call: usize,
-    partition: usize,
-    violation: WindowOutputViolation,
-}
-impl std::fmt::Display for WindowOutputFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.violation {
-            WindowOutputViolation::RowErrors { count } => write!(
-                f,
-                "compiled window kernel returned {count} row errors on a channel without row masking (call={} partition={})",
-                self.call, self.partition
-            ),
-            WindowOutputViolation::Length { expected, actual } => write!(
-                f,
-                "compiled window kernel output length differs from its partition rows (call={} partition={} expected={} actual={})",
-                self.call, self.partition, expected, actual
-            ),
-        }
-    }
-}
-impl std::error::Error for WindowOutputFailure {}
-impl novarocks_failure_types::FailureProjection for WindowOutputFailure {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureFact::new(
-            novarocks_failure_types::FailureClass::Invariant,
-            crate::runtime::task::ExecutionReason::WindowKernelOutputContract.reason(),
-        )
-    }
-}
-fn validate_unmasked_window_output(
-    call: usize,
-    partition: usize,
-    expected: usize,
-    actual: usize,
-    row_errors: usize,
-) -> ExecutionResult<()> {
-    // WindowCallContract::try_window admits NotRowEvaluated exclusively.
-    // A journal here violates that already checked kernel declaration.
-    let violation = if row_errors != 0 {
-        WindowOutputViolation::RowErrors { count: row_errors }
-    } else if expected != actual {
-        WindowOutputViolation::Length { expected, actual }
-    } else {
-        return Ok(());
-    };
-    Err(ExecutionFailure::from_domain(WindowOutputFailure {
-        call,
-        partition,
-        violation,
-    }))
-}
 #[cfg(test)]
 mod frame_source_properties {
     use super::*;
@@ -2171,23 +694,6 @@ mod frame_source_properties {
                 .source()
                 .unwrap()
                 .is::<super::super::compiled_window_geometry::WindowGeometryError>()
-        );
-    }
-
-    #[test]
-    fn window_output_failure_reports_call_partition_and_observed_shape() {
-        let row_errors = validate_unmasked_window_output(7, 11, 3, 3, 2).unwrap_err();
-        assert!(
-            row_errors
-                .detail()
-                .contains("2 row errors on a channel without row masking (call=7 partition=11)")
-        );
-
-        let length = validate_unmasked_window_output(7, 11, 3, 4, 0).unwrap_err();
-        assert!(
-            length
-                .detail()
-                .contains("call=7 partition=11 expected=3 actual=4")
         );
     }
 }

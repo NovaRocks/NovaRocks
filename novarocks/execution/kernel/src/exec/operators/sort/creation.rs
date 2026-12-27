@@ -774,25 +774,6 @@ impl<'a> SortCreation<'a> {
         Ok(project_schema_owned(slots, owner.storage_lifetime(), owner)?.arrow_schema_ref())
     }
 
-    pub(crate) fn source_type_storage(
-        &self,
-        source: &Chunk,
-        types: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<novarocks_scalar_types::ValueTypeStorageLifetime> {
-        let mut storage = types.storage_lifetime();
-        for slot in source.chunk_schema().slots() {
-            self.factory.observe_input_work(1)?;
-            storage = storage.retaining_observed::<ConstructionFailure>(
-                &slot
-                    .typed_binding()
-                    .layout()
-                    .arrow_backing_storage_lifetime(),
-                |layout| types.request(layout),
-            )?;
-        }
-        Ok(storage)
-    }
-
     pub(crate) fn begin(&self, source: &Chunk) -> ExecutionResult<Box<dyn InputConstructionOwner>> {
         Ok(self.factory.begin_input_construction(source)?)
     }

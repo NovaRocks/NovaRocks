@@ -389,6 +389,24 @@ fn unordered_fields_lose_in_both_directions_and_equal_fields_continue() {
 
 #[test]
 fn arrays_inside_a_nested_row_compare_elements_before_lengths() {
+    let unequal = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        Some(vec![Some(4)]),
+        Some(vec![Some(1), Some(2)]),
+        Some(vec![Some(1)]),
+    ]);
+    let nested = record(vec![("items", Arc::new(unequal), false)], None);
+    let rows = record(vec![("details", nested, true)], None);
+    for (name, expected) in [("min", [1, 2, 2]), ("max", [0, 0, 1])] {
+        check(
+            name,
+            &rows,
+            &[
+                (0..2, Some(expected[0])),
+                (0..3, Some(expected[1])),
+                (1..3, Some(expected[2])),
+            ],
+        );
+    }
     let arrays = [
         Some(vec![Some(1), None]),
         Some(vec![Some(1), Some(2)]),

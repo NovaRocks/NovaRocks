@@ -16,8 +16,7 @@
 // under the License.
 
 use super::fixtures::*;
-use arrow_array::{Array, StringArray};
-use arrow_array::{ArrayRef, Int32Array, Int64Array};
+use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, StringViewArray};
 use novarocks_failure_types::FailureProjection;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::testkit::CountingAllocator;
@@ -46,7 +45,7 @@ fn repeated_wide_dynamic_lag_checks_only_the_selected_page() {
     );
     let mut small = vec![""; ROWS];
     small[0] = "first";
-    let small: ArrayRef = Arc::new(StringArray::from(small));
+    let small = utf8_rows(small);
     let arguments = [
         EvaluatedArgument::Column(&small),
         EvaluatedArgument::Column(&offsets),
@@ -57,11 +56,7 @@ fn repeated_wide_dynamic_lag_checks_only_the_selected_page() {
         .begin_partition(geometry(&prepared, &arguments, &peers, &frames), &control)
         .unwrap();
     let output = part.evaluate(Selection::all(ROWS), ROWS, &control).unwrap();
-    let strings = output
-        .values()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap();
+    let strings = utf8_values(output.values());
     assert_eq!(strings.len(), ROWS);
     assert!(strings.iter().all(|s| s == Some("first")));
 }
@@ -69,7 +64,13 @@ fn repeated_wide_dynamic_lag_checks_only_the_selected_page() {
 #[test]
 fn fixed_lead_can_select_the_last_segment_without_combining_its_aliases() {
     let text = "w".repeat(1 << 20);
-    let source: ArrayRef = Arc::new(StringArray::from(vec!["", text.as_str()]));
+    let view: ArrayRef = Arc::new(StringViewArray::from(vec!["", text.as_str()]));
+    for source in [utf8_rows(vec!["", text.as_str()]), view] {
+        check_last_segment(source, &text);
+    }
+}
+
+fn check_last_segment(source: ArrayRef, text: &str) {
     let weak = Arc::downgrade(&source);
     let distance = ROWS as i64 - 1;
     let prepared = prepare("lead", &[column(&source), bigint(distance)], false);
@@ -102,11 +103,10 @@ fn fixed_lead_can_select_the_last_segment_without_combining_its_aliases() {
     };
     assert_eq!(position, ROWS - 1);
     let (source, address) = input.value(VALUE, position).unwrap();
-    let value = source
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap()
-        .value(address);
+    let value = match source.as_any().downcast_ref::<StringViewArray>() {
+        Some(views) => views.value(address),
+        None => utf8_values(source).value(address),
+    };
     assert_eq!(value, text);
     assert_eq!(input.rows() * value.len(), 1usize << 31);
     drop(input);
@@ -308,5 +308,40 @@ fn a_missing_position_checks_the_single_synthetic_null_in_its_own_row() {
             selected_copy::CopyError::Invalid("copy contract").failure_fact()
         );
         assert!(std::error::Error::source(&error).is_some());
+    }
+}
+
+#[test]
+fn run_end_encoding_is_rejected_before_the_plain_window_call() {
+    use arrow_array::{RunArray, types::Int32Type};
+    use arrow_schema::DataType;
+
+    let runs: ArrayRef = Arc::new(
+        RunArray::<Int32Type>::try_new(
+            &Int32Array::from(vec![1, 3]),
+            &Int32Array::from(vec![99, 10]),
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        selected_copy::preflight_take(runs.as_ref(), &[None], |_| Ok(())),
+        Err(selected_copy::CopyError::Invalid(_))
+    ));
+    let control = testkit::EvaluationRecorder::new(false, None);
+    for name in ["lead", "first_value"] {
+        let prepared = prepare(name, &[column(&runs)], false);
+        let contract = prepared.contract();
+        assert_eq!(contract.result_type().data_type(), &DataType::Int32);
+        // REE is an encoding, not the carrier of this frozen input.
+        assert!(matches!(
+            FullPartitionWindowInput::try_new(
+                contract,
+                runs.len(),
+                &[EvaluatedArgument::Column(&runs)],
+                &[],
+                &control,
+            ),
+            Err(KernelFailure::InvalidProgram(_))
+        ));
     }
 }

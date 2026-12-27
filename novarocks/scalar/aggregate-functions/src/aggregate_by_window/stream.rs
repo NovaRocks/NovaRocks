@@ -42,6 +42,7 @@ struct Running {
     origin: WindowFrameOrigin,
     winner: Option<usize>,
     state: ByState<HostAggregateAllocator>,
+    checked: Option<RetainedScalarOutput>,
 }
 
 pub(super) fn start(
@@ -50,16 +51,30 @@ pub(super) fn start(
     host: Arc<dyn AggregateStateAllocator>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
-    control.checkpoint(0)?;
-    let partition_ordinal = context
-        .partition_ordinal()
-        .ok_or_else(|| invalid("BY requires an original partition context"))?;
-    let body = reserve_body::<Cursor>(host.clone())?;
-    let allocator = HostAggregateAllocator::try_new(host.clone())?;
-    let diagnostic = OpaqueRetainedCharge::try_new(host.clone())?;
-    let diagnostic_bytes = update_diagnostic_operation_bytes(&owner.contract, context)?;
+    let state = Running::new(owner, context, host.clone(), control)?;
+    let body = reserve_body::<Cursor>(host)?;
     Ok(Box::new(Cursor {
-        state: Running {
+        state,
+        fold: WindowFoldCursor::default(),
+        failure: None,
+        _body: body,
+    }))
+}
+
+impl Running {
+    fn new(
+        owner: Arc<TrackedByWindow>,
+        context: WindowInvocationContext,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Self, WindowEvaluationFailure> {
+        control.checkpoint(0)?;
+        let partition_ordinal = context.partition_ordinal();
+        let allocator = HostAggregateAllocator::try_new(host.clone())?;
+        let diagnostic = OpaqueRetainedCharge::try_new(host.clone())?;
+        let diagnostic_bytes = update_diagnostic_operation_bytes(&owner.contract, context)?;
+        Ok(Running {
+            checked: None,
             owner,
             context,
             host,
@@ -74,11 +89,64 @@ pub(super) fn start(
                 partition: WindowRowRange { start: 0, end: 0 },
             },
             winner: None,
-        },
-        fold: WindowFoldCursor::default(),
-        failure: None,
-        _body: body,
-    }))
+        })
+    }
+    fn prepare(
+        &mut self,
+        rows: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        self.origin.partition.end = rows;
+        self.slot = Some(WindowDataSlot::prepare(
+            self.owner.contract.clone(),
+            self.context,
+            rows,
+            self.allocator.clone(),
+            work,
+        )?);
+        Ok(())
+    }
+}
+
+/// Single-segment consumers request one complete carrier. Drive the same
+/// contribution cursor, then read its checked scalar without a second fold.
+pub(super) fn collect(
+    owner: Arc<TrackedByWindow>,
+    input: WindowPartitionInput<'_>,
+    context: WindowInvocationContext,
+    host: Arc<dyn AggregateStateAllocator>,
+    values: &mut WindowOutputScalars,
+    work: &mut EvaluationCheckpoints<'_>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<(HostAggregateAllocator, WindowDataSlot), WindowEvaluationFailure> {
+    let mut state = Running::new(owner, context, host, control)?;
+    let mut cursor = WindowFoldCursor::default();
+    let finalization = state.owner.finalization();
+    let full = input.full_input();
+    state.prepare(full.partition_rows(), work)?;
+    let mut peer_ordinal = 0;
+    let mut all = |n| n;
+    let mut visits = WindowWork::new(&mut all);
+    for (position, frame) in input.retained_frames().enumerate() {
+        if position == input.peers()[peer_ordinal].end {
+            peer_ordinal += 1;
+        }
+        let row = WindowRow {
+            position,
+            frame,
+            peer_ordinal,
+            peer: input.peers()[peer_ordinal],
+        };
+        state.origin.output_row = position;
+        let WindowProgress::Complete(_) =
+            cursor.advance(&mut state, finalization, &full, row, &mut visits, control)?
+        else {
+            return Err(internal("unlimited BY partition suspended").into());
+        };
+        let checked = state.checked.as_ref().expect("completed BY frame");
+        values.push_original_read(&checked.values, 0, checked.resources, work)?;
+    }
+    Ok((state.allocator, state.slot.expect("prepared BY diagnostic")))
 }
 
 impl WindowRowCursor for Cursor {
@@ -95,20 +163,15 @@ impl WindowRowCursor for Cursor {
         let result = observed(control, |work, control| {
             let state = &mut self.state;
             if state.slot.is_none() {
-                state.origin.partition.end = input.rows();
-                state.slot = Some(WindowDataSlot::prepare(
-                    state.owner.contract.clone(),
-                    state.context,
-                    input.rows(),
-                    state.allocator.clone(),
-                    work,
-                )?);
+                state.prepare(input.rows(), work)?;
             }
             state.origin.output_row = row.position;
             let finalization = state.owner.finalization();
             self.fold
                 .advance(state, finalization, input, row, visits, control)
         });
+        // Segmented delivery keeps only the winning source position.
+        self.state.checked = None;
         if let Err(original) = &result {
             self.state.state.latch_failure();
             self.failure = Some(original.clone());
@@ -129,6 +192,7 @@ impl WindowAccumulator for Running {
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), WindowEvaluationFailure> {
         self.winner = None;
+        self.checked = None;
         self.state = self
             .owner
             .aggregate
@@ -142,6 +206,7 @@ impl WindowAccumulator for Running {
         position: usize,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), WindowEvaluationFailure> {
+        self.checked = None;
         let reservation = self.diagnostic.reserve_operation(self.diagnostic_bytes)?;
         let kernel = &self.owner.aggregate;
         observed(control, |work, control| {
@@ -178,6 +243,7 @@ impl WindowAccumulator for Running {
 
     fn finish(
         &mut self,
+        _: &dyn WindowInputView,
         _: WindowRow,
         control: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {
@@ -188,7 +254,7 @@ impl WindowAccumulator for Running {
                 &mut ScalarWork::new(Some(work)),
             )
             .map_err(scalar_resource_failure)?;
-            with_scalar_output_operation(
+            self.checked = Some(with_scalar_output_operation(
                 resources,
                 self.host.clone(),
                 &self.allocator,
@@ -198,7 +264,7 @@ impl WindowAccumulator for Running {
                         .aggregate
                         .build_final_scalar(std::iter::once(&self.state), scalar_work)
                 },
-            )?;
+            )?);
             Ok(match self.winner {
                 Some(position) => WindowRowResult::Source {
                     channel: WindowArgument::Logical(0),

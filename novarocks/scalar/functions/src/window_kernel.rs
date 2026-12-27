@@ -163,12 +163,6 @@ pub trait PreparedWindowKernel: Send + Sync + fmt::Debug + 'static {
     fn has_complete_carrier_handoff(&self) -> bool {
         false
     }
-    /// Positive owner proof for original function-major whole-input assembly.
-    /// Existing row-bounded owners keep their established partition route.
-    fn has_original_invocation_handoff(&self) -> bool {
-        false
-    }
-
     fn partition_retention(&self, rows: usize) -> Result<WindowPartitionRetention, KernelFailure> {
         self.partition_retained_upper_bound(rows)
             .map(|bytes| WindowPartitionRetention::RowBounded { bytes })
@@ -186,17 +180,6 @@ pub trait PreparedWindowKernel: Send + Sync + fmt::Debug + 'static {
         _control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn WindowKernelPartition>, crate::WindowEvaluationFailure> {
         Err(invalid("prepared window owner has no owned partition continuation").into())
-    }
-    /// Explicit whole-invocation source. This does not reinterpret a partition
-    /// loan, infer an invocation mode, or supply a missing host capability.
-    fn begin_invocation_evaluated<'input>(
-        self: Arc<Self>,
-        _input: crate::WindowInvocationInput<'input>,
-        _context: crate::WindowInvocationContext,
-        _allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
-        _control: &dyn KernelEvaluationControl,
-    ) -> Result<Box<dyn WindowKernelPartition + 'input>, crate::WindowEvaluationFailure> {
-        Err(invalid("prepared window owner has no whole-invocation source capability").into())
     }
     fn begin_partition_evaluated<'input>(
         self: Arc<Self>,

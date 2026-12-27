@@ -42,12 +42,7 @@ pub(super) fn start(
             let state = Elements {
                 contract: prepared.contract.clone(),
                 extents,
-                sources: scratch(0, &allocator)?,
-                segments: scratch(0, &allocator)?,
-                source_index: HashMap::with_hasher_in(
-                    DefaultHashBuilder::default(),
-                    allocator.clone(),
-                ),
+                positions: scratch(0, &allocator)?,
                 allocator,
                 host: host.clone(),
             };
@@ -99,6 +94,7 @@ impl WindowAccumulator for Extrema {
     }
     fn finish(
         &mut self,
+        _: &dyn WindowInputView,
         _: WindowRow,
         _: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {
@@ -130,21 +126,22 @@ impl WindowAccumulator for Listagg {
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), WindowEvaluationFailure> {
         observed(control, |work, _| {
-            let value = |i| input.value(WindowArgument::Logical(i), position);
-            self.emission.add(
-                [value(0)?, value(1)?, value(2)?, value(3)?, value(4)?],
-                &mut ScalarWork::new(Some(work)),
-            )
+            self.emission
+                .add(input, position, &mut ScalarWork::new(Some(work)))
         })?;
         Ok(())
     }
     fn finish(
         &mut self,
+        input: &dyn WindowInputView,
         _: WindowRow,
         control: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {
         Ok(observed(control, |work, control| {
-            let Some(text) = self.emission.result(&mut ScalarWork::new(Some(work)))? else {
+            let Some(text) = self
+                .emission
+                .result(input, &mut ScalarWork::new(Some(work)))?
+            else {
                 return Ok(WindowRowResult::Null);
             };
             let ty = self.contract.result_type().data_type();
@@ -165,11 +162,8 @@ impl WindowAccumulator for Listagg {
 struct Elements {
     contract: Arc<WindowCallContract>,
     extents: WindowVec<usize>,
-    // An immutable segment of the closed partition gets a single source,
-    // even if a frame-internal order alternates between segments.
-    source_index: HashMap<usize, usize, DefaultHashBuilder, HostAggregateAllocator>,
-    sources: WindowVec<ArrayRef>,
-    segments: WindowVec<ExtendSegment>,
+    // Logical encounter runs, independent of the current segment layout.
+    positions: WindowVec<WindowRowRange>,
     allocator: HostAggregateAllocator,
     host: Arc<dyn AggregateStateAllocator>,
 }
@@ -181,35 +175,10 @@ impl Elements {
         position: usize,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
-        let segment = input.segment(WindowArgument::Logical(0), position)?;
-        let (array, start) = segment.value(position)?;
-        let DataType::List(field) = self.contract.result_type().data_type() else {
-            return Err(internal("ARRAY window result is not a list"));
-        };
-        let source = if let Some(&id) = self.source_index.get(&segment.rows.start) {
-            id
-        } else {
-            let id = self.sources.len();
-            work.flush()?;
-            let normalized = normalize_indexed_value_in(
-                array,
-                field.data_type(),
-                self.host.clone(),
-                work.control(),
-            )?;
-            self.sources
-                .try_reserve(1)
-                .map_err(|_| self.allocator.take_failure())?;
-            self.source_index
-                .try_reserve(1)
-                .map_err(|_| self.allocator.take_failure())?;
-            self.sources.push(normalized);
-            self.source_index.insert(segment.rows.start, id);
-            id
-        };
+        let (array, start) = input.value(WindowArgument::Logical(0), position)?;
         self.extents[0] += 1;
         visit_indexed_value_offsets(
-            self.sources[source].as_ref(),
+            array.as_ref(),
             start,
             1,
             &mut |index, bytes| {
@@ -224,32 +193,97 @@ impl Elements {
             },
             work.control(),
         )?;
-        if let Some(last) = self.segments.last_mut()
-            && last.source == source
-            && last.start + last.len == start
+        if let Some(last) = self.positions.last_mut()
+            && last.end == position
         {
-            last.len += 1;
+            last.end += 1;
         } else {
-            self.segments
+            self.positions
                 .try_reserve(1)
                 .map_err(|_| self.allocator.take_failure())?;
-            self.segments.push(ExtendSegment {
-                source,
-                start,
-                len: 1,
-                repeats: 1,
-                nulls: 0,
+            self.positions.push(WindowRowRange {
+                start: position,
+                end: position + 1,
             });
         }
         work.step()
+    }
+
+    // The copy author borrows the arrays only for this output. The next
+    // advance can see a different segment boundary or a compact origin.
+    fn output(
+        &self,
+        input: &dyn WindowInputView,
+        field: &arrow_schema::FieldRef,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let mut sources = scratch(0, &self.allocator)?;
+        let mut segments = scratch(self.positions.len(), &self.allocator)?;
+        let mut index =
+            HashMap::with_hasher_in(DefaultHashBuilder::default(), self.allocator.clone());
+        for run in &self.positions {
+            let mut position = run.start;
+            while position < run.end {
+                work.step()?;
+                let segment = input.segment(WindowArgument::Logical(0), position)?;
+                let (array, start) = segment.value(position)?;
+                let source = if let Some(&id) = index.get(&segment.rows.start) {
+                    id
+                } else {
+                    let id = sources.len();
+                    work.flush()?;
+                    let values = normalize_indexed_value_in(
+                        array,
+                        field.data_type(),
+                        self.host.clone(),
+                        work.control(),
+                    )?;
+                    sources
+                        .try_reserve(1)
+                        .map_err(|_| self.allocator.take_failure())?;
+                    index
+                        .try_reserve(1)
+                        .map_err(|_| self.allocator.take_failure())?;
+                    sources.push(values);
+                    index.insert(segment.rows.start, id);
+                    id
+                };
+                let end = segment.rows.end.min(run.end);
+                let count = end - position;
+                let (len, repeats) = match segment.argument {
+                    EvaluatedArgument::Column(_) | EvaluatedArgument::SelectedColumn(_) => {
+                        (count, 1)
+                    }
+                    _ => (1, count),
+                };
+                segments
+                    .try_reserve(1)
+                    .map_err(|_| self.allocator.take_failure())?;
+                segments.push(ExtendSegment {
+                    source,
+                    start,
+                    len,
+                    repeats,
+                    nulls: 0,
+                });
+                position = end;
+            }
+        }
+        list_from_segments_in(
+            field,
+            &sources,
+            &segments,
+            &[Some(self.extents[0])],
+            &self.host,
+            &self.allocator,
+            work,
+        )
     }
 }
 
 impl WindowAccumulator for Elements {
     fn reset(&mut self, _: &dyn KernelEvaluationControl) -> Result<(), WindowEvaluationFailure> {
-        self.segments.clear();
-        self.sources.clear();
-        self.source_index.clear();
+        self.positions.clear();
         self.extents.fill(0);
         Ok(())
     }
@@ -264,6 +298,7 @@ impl WindowAccumulator for Elements {
     }
     fn finish(
         &mut self,
+        input: &dyn WindowInputView,
         _: WindowRow,
         control: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {
@@ -281,15 +316,7 @@ impl WindowAccumulator for Elements {
                     return Err(window_i32_offset_failure(ty, index, units));
                 }
             }
-            list_from_segments_in(
-                field,
-                &self.sources,
-                &self.segments,
-                &[Some(self.extents[0])],
-                &self.host,
-                &self.allocator,
-                work,
-            )
+            self.output(input, field, work)
         })?;
         Ok(WindowRowResult::Value(value))
     }

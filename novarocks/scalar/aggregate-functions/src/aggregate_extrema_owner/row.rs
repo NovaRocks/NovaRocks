@@ -163,6 +163,7 @@ impl WindowAccumulator for Winner {
     }
     fn finish(
         &mut self,
+        _: &dyn WindowInputView,
         _: WindowRow,
         _: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {

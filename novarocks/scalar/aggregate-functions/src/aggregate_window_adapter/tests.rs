@@ -1504,52 +1504,6 @@ fn bitwise_fold_rebuilds_distinct_keys_after_exclusion_and_recovery() {
 }
 
 #[test]
-fn max_by_excludes_ties_in_whole_invocation_coordinates() {
-    let source = int64s(&[Some(3), Some(1), Some(9), Some(5)]);
-    let logical = [EvaluatedArgument::Column(&source); 2];
-    let kernel = tracked_window_with_options(
-        "max_by",
-        &logical,
-        &[],
-        false,
-        None,
-        Some(excluding(
-            WindowFrameExclusion::Ties,
-            WindowBound::UnboundedFollowing,
-        )),
-    );
-    let partitions = ranges(&[(0, 2), (2, 4)]);
-    let frames = ranges(&[(0, 2), (0, 2), (2, 4), (2, 4)]);
-    let control = Control::default();
-    let full =
-        FullWindowInvocationInput::try_new(kernel.contract(), 4, &logical, &[], &control).unwrap();
-    let input =
-        WindowInvocationInput::try_new(full, &partitions, &partitions, &frames, &control).unwrap();
-    let host = Arc::new(TrackedHost::default());
-    let mut invocation = WindowEvaluationInvocation::begin(
-        kernel.clone(),
-        input,
-        WindowInvocationContext::complete_invocation(0),
-        Some(host.clone()),
-        &control,
-    )
-    .unwrap();
-    let carrier = invocation.complete_carrier(&control).unwrap();
-    assert_eq!(
-        carrier
-            .values()
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap(),
-        source.as_any().downcast_ref::<Int64Array>().unwrap()
-    );
-    invocation.finish(&control).unwrap();
-    drop(invocation);
-    drop(carrier);
-    assert_eq!(host.live(), 0);
-}
-
-#[test]
 fn array_agg_retains_frame_encounter_order_when_bounds_change() {
     let values = int64s(
         &(0..ROWS)
@@ -1958,5 +1912,4 @@ fn tracked_array_rejects_one_unrepresentable_nested_list_during_setup() {
     assert_eq!(host.live(), 0);
 }
 
-#[path = "aggregate_window_adapter/stream_tests.rs"]
-mod stream_tests;
+mod stream;

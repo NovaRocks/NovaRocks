@@ -202,6 +202,7 @@ struct ValueSizer<'a> {
     dictionary_values: Option<SelectedDictionaryValues>,
     plain: bool,
     borrowed_windows: bool,
+    copy_children: bool,
 }
 
 impl<'a> RowSizer<'a> {
@@ -218,6 +219,7 @@ impl<'a> RowSizer<'a> {
                 dictionary_values: Some(HashSet::new()),
                 plain: false,
                 borrowed_windows,
+                copy_children: false,
             },
         }
     }
@@ -321,12 +323,34 @@ pub(crate) fn output_row_bytes(
     row: usize,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<u128> {
+    cell_size(array, output, row, false, control)
+}
+
+/// Indexed extension copies the physical child slices, including payload
+/// hidden by a real parent NULL. A missing position never reaches this path.
+pub(crate) fn indexed_row_bytes(
+    array: &ArrayRef,
+    output: &DataType,
+    row: usize,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<u128> {
+    cell_size(array, output, row, true, control)
+}
+
+fn cell_size(
+    array: &ArrayRef,
+    output: &DataType,
+    row: usize,
+    copy_children: bool,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<u128> {
     let mut values = ValueSizer {
         checked: EvaluationCheckpoints::new(control),
         previous_dictionary_values: None,
         dictionary_values: None,
         plain: true,
-        borrowed_windows: false,
+        borrowed_windows: copy_children,
+        copy_children,
     };
     let size = values.array_row(array, output, row, true)?;
     values.checked.finish()?;
@@ -375,7 +399,7 @@ impl ValueSizer<'_> {
                         row,
                         live && array.is_valid(row),
                     )?;
-                    size = size.add(if array.is_valid(row) {
+                    size = size.add(if array.is_valid(row) || self.copy_children {
                         child
                     } else {
                         child.extent_only()
@@ -393,7 +417,7 @@ impl ValueSizer<'_> {
                     usize::try_from(offsets[row]).map_err(|_| invalid_carrier())?
                         ..usize::try_from(offsets[row + 1]).map_err(|_| invalid_carrier())?,
                 )?;
-                BatchSize::plain(4).add(if array.is_valid(row) {
+                BatchSize::plain(4).add(if array.is_valid(row) || self.copy_children {
                     child
                 } else {
                     child.extent_only()
@@ -409,7 +433,7 @@ impl ValueSizer<'_> {
                     usize::try_from(offsets[row]).map_err(|_| invalid_carrier())?
                         ..usize::try_from(offsets[row + 1]).map_err(|_| invalid_carrier())?,
                 )?;
-                BatchSize::plain(8).add(if array.is_valid(row) {
+                BatchSize::plain(8).add(if array.is_valid(row) || self.copy_children {
                     child
                 } else {
                     child.extent_only()
@@ -425,7 +449,7 @@ impl ValueSizer<'_> {
                     live && array.is_valid(row),
                     start..start + width,
                 )?;
-                if array.is_valid(row) {
+                if array.is_valid(row) || self.copy_children {
                     child
                 } else {
                     child.extent_only().add(BatchSize::plain(1))
@@ -450,7 +474,7 @@ impl ValueSizer<'_> {
                         live && array.is_valid(row),
                         range,
                     )?);
-                BatchSize::plain(4).add(if array.is_valid(row) {
+                BatchSize::plain(4).add(if array.is_valid(row) || self.copy_children {
                     child
                 } else {
                     child.extent_only()
@@ -485,7 +509,7 @@ impl ValueSizer<'_> {
                 let bytes = source.value_len(row).map_err(value_failure)?.unwrap_or(0);
                 let mut size = BatchSize::plain(bytes).add(BatchSize::plain(byte_geometry(layout)));
                 if self.borrowed_windows && array.is_null(row) {
-                    size.extent += match other {
+                    let hidden = match other {
                         DataType::Utf8 => {
                             offset_span(downcast::<StringArray>(array)?.value_offsets(), row)
                         }
@@ -500,6 +524,10 @@ impl ValueSizer<'_> {
                         }
                         _ => Ok(0),
                     }? as u128;
+                    size.extent += hidden;
+                    if self.copy_children {
+                        size.expanded += hidden;
+                    }
                 }
                 size
             }

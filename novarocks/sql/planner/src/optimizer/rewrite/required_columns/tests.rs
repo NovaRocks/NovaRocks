@@ -911,15 +911,13 @@ fn tag_cte_anchor_unions_multi_consumer_producer_ids() {
 // Window test
 // -----------------------------------------------------------------------
 
-#[test]
-fn tag_window_only_requests_dependencies_of_retained_calls() {
-    let arena_rc = make_arena();
+fn row_number_window(arena_rc: &Rc<RefCell<ScalarArena>>) -> OptExpr {
     let mut arena_mut = arena_rc.borrow_mut();
     let part_by = col_ref_scalar(&mut arena_mut, ColumnId::new_for_test(2));
     let order_by = col_ref_scalar(&mut arena_mut, ColumnId::new_for_test(3));
     drop(arena_mut);
 
-    let window = OptExpr::new(
+    OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             owns_sort: false,
             window_exprs: vec![ScalarWindowSpec {
@@ -951,8 +949,14 @@ fn tag_window_only_requests_dependencies_of_retained_calls() {
                 make_output_column(ColumnId::new_for_test(301), "row_number"),
             ],
         }),
-        vec![scan_with_3_cols(&arena_rc)],
-    );
+        vec![scan_with_3_cols(arena_rc)],
+    )
+}
+
+#[test]
+fn tag_window_only_requests_dependencies_of_retained_calls() {
+    let arena_rc = make_arena();
+    let window = row_number_window(&arena_rc);
     let arena = arena_rc.borrow();
     let retained = tag_required_columns(window.clone(), &arena, Some(needed_set(&[301])));
     assert_eq!(
@@ -974,45 +978,7 @@ fn tag_window_only_requests_dependencies_of_retained_calls() {
 #[test]
 fn tag_window_with_none_parent_child_also_keeps_all() {
     let arena_rc = make_arena();
-    let mut arena_mut = arena_rc.borrow_mut();
-    let part_by = col_ref_scalar(&mut arena_mut, ColumnId::new_for_test(2));
-    let order_by = col_ref_scalar(&mut arena_mut, ColumnId::new_for_test(3));
-    drop(arena_mut);
-
-    let window = OptExpr::new(
-        Operator::LogicalWindow(WindowOp {
-            owns_sort: false,
-            window_exprs: vec![ScalarWindowSpec {
-                output_column_id: ColumnId::new_for_test(301),
-                name: "row_number".to_string(),
-                args: vec![],
-                distinct: false,
-                binding: crate::analysis::test_window_binding(
-                    "row_number",
-                    &[],
-                    DataType::Int64,
-                    false,
-                ),
-                function_order_by: vec![],
-                aggregate_binding: None,
-                partition_by: vec![part_by],
-                order_by: vec![SortKey {
-                    expr: order_by,
-                    asc: true,
-                    nulls_first: false,
-                    display: None,
-                }],
-                window_frame: None,
-                ignore_nulls: false,
-            }],
-            output_columns: vec![
-                make_output_column(ColumnId::new_for_test(1), "a"),
-                make_output_column(ColumnId::new_for_test(2), "b"),
-                make_output_column(ColumnId::new_for_test(301), "row_number"),
-            ],
-        }),
-        vec![scan_with_3_cols(&arena_rc)],
-    );
+    let window = row_number_window(&arena_rc);
     let arena = arena_rc.borrow();
     let tagged = tag_required_columns(window, &arena, None);
     assert!(matches!(&tagged.op, Operator::LogicalWindow(_)));
@@ -1022,6 +988,48 @@ fn tag_window_with_none_parent_child_also_keeps_all() {
     // None propagated → Scan keeps all columns.
     let req = required_columns(input);
     assert_eq!(req.len(), 3);
+}
+
+#[test]
+fn tag_window_skips_only_the_discarded_groups_own_unlimited_sort() {
+    let arena_rc = make_arena();
+    let mut window = row_number_window(&arena_rc);
+    let Operator::LogicalWindow(node) = &window.op else {
+        unreachable!();
+    };
+    let sort = SortOp {
+        items: node.window_exprs[0].order_by.clone(),
+        analytic_partition_exprs: node.window_exprs[0].partition_by.clone(),
+        partition_limit: None,
+        topn_type: None,
+    };
+    let scan = window.children.remove(0);
+    window
+        .children
+        .push(OptExpr::new(Operator::LogicalSort(sort), vec![scan]));
+    let arena = arena_rc.borrow();
+    for (owned, limit, needed, expected) in [
+        (true, None, 1, vec![1]),
+        (true, None, 301, vec![2, 3]),
+        (false, None, 1, vec![1, 2, 3]),
+        (true, Some(2), 1, vec![1, 2, 3]),
+    ] {
+        let mut plan = window.clone();
+        let Operator::LogicalWindow(node) = &mut plan.op else {
+            unreachable!();
+        };
+        node.owns_sort = owned;
+        let Operator::LogicalSort(sort) = &mut plan.children[0].op else {
+            unreachable!();
+        };
+        sort.partition_limit = limit;
+        sort.topn_type = limit.map(|_| crate::common::SqlTopNType::RowNumber);
+        let tagged = tag_required_columns(plan, &arena, Some(needed_set(&[needed])));
+        assert_eq!(
+            required_columns(tagged.unary_input().unary_input()),
+            &needed_set(&expected),
+        );
+    }
 }
 
 // -----------------------------------------------------------------------

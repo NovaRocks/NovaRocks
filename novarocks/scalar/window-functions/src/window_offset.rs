@@ -142,7 +142,6 @@ impl WindowRowCursor for OffsetCursor {
             None
         };
         self.pending_offset = None;
-        self.next = row.position + 1;
         let result =
             match self
                 .prepared
@@ -161,6 +160,7 @@ impl WindowRowCursor for OffsetCursor {
                 }
                 None => self.missing.result(input, row.position, control)?,
             };
+        self.next = row.position + 1;
         Ok(WindowProgress::Complete(result))
     }
 

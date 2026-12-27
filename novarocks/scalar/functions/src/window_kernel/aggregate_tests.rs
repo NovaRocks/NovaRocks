@@ -829,6 +829,7 @@ fn repeated_frame_retains_mutating_finalization_even_for_sparse_output() {
         }
         fn finish(
             &mut self,
+            _: &dyn WindowInputView,
             _: WindowRow,
             _: &dyn KernelEvaluationControl,
         ) -> Result<WindowRowResult, WindowEvaluationFailure> {

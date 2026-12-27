@@ -159,6 +159,7 @@ impl<K: FrameFold> WindowAccumulator for Running<K> {
     }
     fn finish(
         &mut self,
+        _: &dyn WindowInputView,
         _: WindowRow,
         control: &dyn KernelEvaluationControl,
     ) -> Result<WindowRowResult, WindowEvaluationFailure> {

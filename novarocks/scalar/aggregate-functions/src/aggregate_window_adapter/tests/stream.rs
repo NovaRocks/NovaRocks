@@ -19,8 +19,9 @@
 //! Arrow origins. Every visit after the first can suspend each phase.
 
 use super::*;
-
 use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+
+mod by;
 
 fn step(
     cursor: &mut dyn WindowRowCursor,
@@ -839,6 +840,143 @@ fn segmented_binary_sketches_build_distinct_and_merge_once_per_added_row() {
             }
         }
         drop(expected);
+        assert_eq!(host.live(), 0);
+    }
+}
+
+/// A live batch starts with the last row of the previous partition. When the
+/// batch retires, the same logical positions have compact, zero-based origins.
+struct LiveBatch {
+    logical: Vec<ArrayRef>,
+    order: Vec<ArrayRef>,
+}
+impl WindowInputView for LiveBatch {
+    fn rows(&self) -> usize {
+        3
+    }
+    fn source(&self, position: usize) -> Result<WindowSourceRow, KernelFailure> {
+        Ok(WindowSourceRow {
+            batch: 0,
+            row: position + 1,
+        })
+    }
+    fn segment(
+        &self,
+        channel: WindowArgument,
+        _: usize,
+    ) -> Result<WindowSegment<'_>, KernelFailure> {
+        let array = match channel {
+            WindowArgument::Logical(i) => &self.logical[i],
+            WindowArgument::Order(i) => &self.order[i],
+        };
+        Ok(WindowSegment {
+            rows: WindowRowRange { start: 0, end: 3 },
+            argument: EvaluatedArgument::Column(array),
+            ordinal: 0,
+            batch_row: 1,
+        })
+    }
+}
+
+#[test]
+fn collections_reborrow_compacted_history_after_a_partial_update() {
+    use WindowFrameExclusion::NoOthers;
+    use arrow_array::ListArray;
+    let host = Arc::new(TrackedHost::default());
+    for name in ["array_agg", "listagg"] {
+        let live = if name == "array_agg" {
+            LiveBatch {
+                logical: vec![int64s(&[Some(99), Some(1), Some(2), Some(3)])],
+                order: vec![],
+            }
+        } else {
+            LiveBatch {
+                logical: vec![
+                    Arc::new(StringArray::from(vec!["old", "x", "y", "z"])),
+                    Arc::new(StringArray::from(vec!["old", "|", "!", "?"])),
+                    Arc::new(BooleanArray::from(vec![true; 4])),
+                    Arc::new(StringArray::from(vec!["..."; 4])),
+                    Arc::new(BooleanArray::from(vec![false; 4])),
+                ],
+                order: vec![int64s(&[Some(-1), Some(1), Some(2), Some(3)])],
+            }
+        };
+        let channels =
+            |values: &[ArrayRef]| values.iter().map(|a| a.slice(1, 3)).collect::<Vec<_>>();
+        let compact = Segments::new(
+            &channels(&live.logical),
+            &channels(&live.order),
+            if name == "array_agg" { 3 } else { 2 },
+        );
+        let kernel = tracked_window(
+            name,
+            &live
+                .logical
+                .iter()
+                .map(EvaluatedArgument::Column)
+                .collect::<Vec<_>>(),
+            &live
+                .order
+                .iter()
+                .map(EvaluatedArgument::Column)
+                .collect::<Vec<_>>(),
+            false,
+        );
+        let mut cursor = start(kernel, WindowClass::Partition, &host);
+        let row = frame(0, 0, 3, NoOthers);
+        // Three scan visits, three temporary slots, two merge passes and
+        // the first ordered update. Unordered input prepays its first update.
+        let mut grant = if name == "listagg" { 13 } else { 0 };
+        let mut take = |wanted: usize| {
+            let n = grant.min(wanted);
+            grant -= n;
+            n
+        };
+        let progress = cursor
+            .advance(
+                &live,
+                row,
+                &mut WindowWork::new(&mut take),
+                &Control::default(),
+            )
+            .unwrap();
+        assert!(matches!(progress, WindowProgress::Pending));
+        let old = Arc::downgrade(&live.logical[0]);
+        drop(live);
+        assert!(
+            old.upgrade().is_none(),
+            "cursor kept the retired {name} input"
+        );
+        let WindowRowResult::Value(result) = step(cursor.as_mut(), &compact, row).unwrap() else {
+            panic!("missing {name} result")
+        };
+        if name == "array_agg" {
+            let items = result
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap()
+                .value(0);
+            assert_eq!(
+                items
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .as_ref(),
+                [1, 2, 3]
+            );
+        } else {
+            assert_eq!(
+                result
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .value(0),
+                "x|y|z"
+            );
+        }
+        drop(result);
+        drop(cursor);
         assert_eq!(host.live(), 0);
     }
 }
