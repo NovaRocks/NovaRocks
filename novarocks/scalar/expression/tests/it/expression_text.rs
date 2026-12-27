@@ -1105,6 +1105,11 @@ fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
         ("typeof(INTEGER '7')", "integer"),
         ("typeof(REAL '1.5')", "real"),
         ("typeof('é中')", "varchar(2)"),
+        ("typeof('😀')", "varchar(1)"),
+        ("typeof(CHAR 'a ')", "char(2)"),
+        ("typeof(CHAR '')", "char(0)"),
+        ("typeof(cHaR '😀')", "char(2)"),
+        ("typeof(CAST('abc' AS CHAR))", "char(1)"),
         ("typeof(CAST(NULL AS DECIMAL(5,2)))", "decimal(5,2)"),
         ("typeof(CAST(NULL AS TIMESTAMP(12)))", "timestamp(12)"),
         (
@@ -1145,6 +1150,43 @@ fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
     assert_eq!(
         result.batch.values.to_data(),
         StringViewArray::from(vec![Some("integer"), None, Some("integer")]).to_data()
+    );
+}
+
+#[test]
+fn char_literals_keep_their_width_in_ordered_regexp_arguments() {
+    use arrow::array::ListArray;
+    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
+
+    let functions = installed(&[&Text, &Conversion]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    for (sql, expected) in [
+        ("regexp_like('ala', CHAR 'ala  ')", false),
+        ("regexp_like('ala  ', CHAR 'ala  ')", true),
+        ("regexp_like('😀', CHAR '😀')", false),
+        ("regexp_like('😀 ', CHAR '😀')", true),
+    ] {
+        assert_eq!(
+            constant(sql, &context).batch.values.to_data(),
+            BooleanArray::from(vec![expected]).to_data(),
+            "{sql}"
+        );
+    }
+
+    let split = constant("regexp_split(CHAR 'a ', ' ')", &context).batch;
+    let ValueKind::List(item) = split.result_type.value_type().kind() else {
+        panic!("expected a split list");
+    };
+    assert_eq!(
+        item.kind(),
+        &ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 2).unwrap())
+    );
+    let fields = split.values.as_any().downcast_ref::<ListArray>().unwrap();
+    assert!(fields.is_valid(0));
+    assert_eq!(
+        fields.value(0).to_data(),
+        StringViewArray::from(vec!["a"]).to_data()
     );
 }
 

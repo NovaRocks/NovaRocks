@@ -239,13 +239,17 @@ pub enum MemoryPoint {
     BeforeBlock,
     AcceptedRoot,
     Input,
+    BeforeCompileFlush,
     BeforeSearchFlush,
 }
 
 impl TaskHold {
     pub fn validate(self) -> Result<(), String> {
         if self.reserve_bytes > i64::MAX as u64
-            || (self.point == MemoryPoint::BeforeSearchFlush && self.reserve_bytes != 0)
+            || (matches!(
+                self.point,
+                MemoryPoint::BeforeCompileFlush | MemoryPoint::BeforeSearchFlush
+            ) && self.reserve_bytes != 0)
         {
             return Err("invalid Task memory hold reservation".into());
         }

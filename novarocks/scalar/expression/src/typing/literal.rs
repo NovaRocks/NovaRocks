@@ -32,7 +32,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, Number, NumberError,
     ValueLogicalType,
 };
-use novarocks_sql_parser::ast;
+use novarocks_sql_parser::{ast, build};
 
 use super::{Conversion, LiteralValue, TypingError, admit_syntax_constant};
 
@@ -189,7 +189,21 @@ pub(super) fn type_literal(
             use super::declaration::{TypeDeclarationProblem, resolve_trino_type};
             use novarocks_scalar_types::TrinoCastMode;
 
-            let syntax = novarocks_sql_parser::build::simple_type(name);
+            let syntax = if name.eq_ignore_ascii_case("char") {
+                // Trino 484 uses Java String.length() before trimming trailing spaces.
+                // Only a literal infers this width. CAST(... AS CHAR) keeps its default.
+                let mut width = 0;
+                for _ in value.encode_utf16() {
+                    work.step()?;
+                    width += 1;
+                }
+                build::type_name(
+                    build::ident(name, false),
+                    vec![build::numeric_parameter(width)],
+                )
+            } else {
+                build::simple_type(name)
+            };
             let target =
                 resolve_trino_type(&syntax, false, work.control()).map_err(|error| match error
                     .problem

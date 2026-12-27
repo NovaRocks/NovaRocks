@@ -1049,3 +1049,74 @@ fn try_does_not_hide_edit_distance_scratch_refusal() {
     drop(evaluator);
     assert_eq!(host.outstanding(), 0);
 }
+
+#[test]
+fn ordered_regexp_predicate_and_split_preserve_sparse_error_ordinals() {
+    use arrow::array::{BooleanArray, ListArray};
+    let columns = [varchar("s", 11, 16), varchar("p", 12, 8)];
+    let input = batch(
+        &columns,
+        vec![
+            Arc::new(StringArray::from(vec![
+                Some("before"),
+                None,
+                Some("skip"),
+                Some("a,b,"),
+                Some("bad"),
+                Some("xy"),
+                Some("tail"),
+            ])),
+            Arc::new(StringArray::from(vec![
+                "[", "a{2,4}", "a{2,4}", ",", "[", "z", "[",
+            ])),
+        ],
+    )
+    .slice(1, 5);
+    let allocation = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, errors) in [
+        ("regexp_like(s,p)", 1),
+        ("TRY(regexp_like(s,p))", 0),
+        ("regexp_split(s,p)", 1),
+        ("TRY(regexp_split(s,p))", 0),
+    ] {
+        let (program, _) = text_program(sql, &columns).unwrap();
+        let result = evaluate(
+            &mut instance(&program, &allocation),
+            &input,
+            Selection::try_sparse(5, &[0, 2, 3, 4]).unwrap(),
+            &HarnessControl,
+        )
+        .unwrap();
+        assert_eq!(result.errors().len(), errors);
+        if errors != 0 {
+            assert_eq!(result.errors()[0].selected_ordinal(), 2);
+            assert_eq!(
+                result.errors()[0].reason(),
+                DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+            );
+        }
+        if let Some(values) = result.values().as_any().downcast_ref::<BooleanArray>() {
+            assert_eq!(
+                values.iter().collect::<Vec<_>>(),
+                [None, Some(true), None, Some(false)]
+            );
+        } else {
+            let values = result
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            assert!(values.is_null(0) && values.is_null(2));
+            assert_eq!(values.value_offsets(), &[0, 0, 3, 3, 4]);
+            let fields = values
+                .values()
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap();
+            assert_eq!(
+                fields.iter().collect::<Vec<_>>(),
+                [Some("a"), Some("b"), Some(""), Some("xy")]
+            );
+        }
+    }
+}

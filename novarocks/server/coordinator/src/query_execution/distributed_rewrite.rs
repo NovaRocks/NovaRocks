@@ -773,7 +773,12 @@ mod tests {
                             novarocks_connector_types::ConnectorPinnedFileSet::try_new(
                                 "db",
                                 "orders",
+                                novarocks_connector_types::ConnectorTableObjectId::try_new(
+                                    "orders".into(),
+                                )
+                                .unwrap(),
                                 1,
+                                0,
                                 [format!("s3://warehouse/orders/group-{index}.parquet").as_str()],
                             )
                             .unwrap(),

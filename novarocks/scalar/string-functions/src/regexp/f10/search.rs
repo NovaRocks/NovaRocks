@@ -23,7 +23,7 @@ use allocator_api2::vec::Vec as HostVec;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::kernel_control::invalid;
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
-use novarocks_functions::{AggregateStateAllocator, KernelFailure};
+use novarocks_functions::{AggregateStateAllocator, KernelFailure, RegexpPhase};
 use std::{ops::Range, sync::Arc};
 
 struct ActiveStates {
@@ -128,7 +128,7 @@ impl<'g, 'p> RegexpSearch<'g, 'p> {
         let found = match self.find_ordered(source, start, &mut boundary, work) {
             Ok(found) => found,
             Err(cause) => {
-                work.regexp_search_stopped(boundary);
+                work.regexp_stopped(RegexpPhase::Search, boundary);
                 return Err(cause);
             }
         };
@@ -172,7 +172,7 @@ impl<'g, 'p> RegexpSearch<'g, 'p> {
             if !progress_reported
                 && offset - start >= novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK as usize
             {
-                work.regexp_search_progress(offset)?;
+                work.regexp_progress(RegexpPhase::Search, offset)?;
                 progress_reported = true;
             }
             if !matched {

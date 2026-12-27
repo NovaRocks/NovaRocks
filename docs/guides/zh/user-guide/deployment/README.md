@@ -19,7 +19,7 @@ under the License.
 
 # 部署独立的 FE 和 BE
 
-[用户手册](../README.md) · [Linux 容器](containers.md) · [客户端](../clients/README.md)
+[用户手册](../README.md) · [Linux 容器](containers.md) · [客户端](../clients/README.md) · [四台主机启用密码与加密](linux-cluster.md#四台主机启用密码与加密)
 
 **直接在四台空白主机部署**　从[Linux 四机手册](linux-cluster.md)开始，含打包、四份角色目录、装湖、读表与停机。
 

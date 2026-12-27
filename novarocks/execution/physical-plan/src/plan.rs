@@ -123,6 +123,7 @@ pub enum ResultValueDomain {
     QDigestDouble,
     TDigest,
     SetDigest,
+    Color,
 }
 
 // Design: ADR-0325 (docs/adr/ADR-0325-select-root-formats-by-consumer.md)
@@ -131,6 +132,7 @@ impl ResultValueDomain {
         use arrow_schema::DataType as D;
         match self {
             Self::Plain => true,
+            Self::Color => matches!(data_type, D::Int32),
             Self::Json => matches!(data_type, D::LargeBinary),
             Self::Variant => matches!(data_type, D::LargeBinary),
             Self::HyperLogLog
@@ -162,6 +164,7 @@ impl ResultValueDomain {
             V::QDigestDouble => Self::QDigestDouble,
             V::TDigest => Self::TDigest,
             V::SetDigest => Self::SetDigest,
+            V::Color => Self::Color,
         }
     }
 }

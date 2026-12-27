@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::isolated_iceberg_rest::oss::OssConfig;
 use novarocks_cluster_harness::mv_snapshot_oracle::{REFRESH_STATE, RefreshState, SourceState};
 use novarocks_fs::FileCancellation;
 use serde_json::Value;
@@ -1236,13 +1237,6 @@ fn document_prefixes<'a>(
 fn verify_no_staging_files(metadata: &Value, verify_managed_create: bool) -> Result<()> {
     let warehouse = std::env::var("NOVAROCKS_ICEBERG_REST_WAREHOUSE")
         .context("isolated warehouse URI unavailable")?;
-    let endpoint = std::env::var("AWS_S3_ENDPOINT").context("MinIO endpoint unavailable")?;
-    let access = std::env::var("AWS_S3_ACCESS_KEY_ID").context("MinIO access key unavailable")?;
-    let secret = std::env::var("AWS_S3_SECRET_ACCESS_KEY").context("MinIO secret unavailable")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let storage = FixtureObjectStore::new(endpoint, access, secret)?;
     let mut prefixes = document_prefixes(metadata, &warehouse)?.to_vec();
     if verify_managed_create {
         let location = metadata["location"]
@@ -1264,6 +1258,25 @@ fn verify_no_staging_files(metadata: &Value, verify_managed_create: bool) -> Res
             ),
         ]);
     }
+    if OssConfig::selected()? {
+        for (bucket, prefix) in prefixes {
+            let location = format!("s3://{bucket}/{prefix}");
+            ensure!(
+                !OssConfig::has_files(&warehouse, &location)?,
+                "unexpected object below staging prefix {location}"
+            );
+        }
+        return Ok(());
+    }
+    let endpoint = std::env::var("AWS_S3_ENDPOINT").context("S3 fixture endpoint unavailable")?;
+    let access =
+        std::env::var("AWS_S3_ACCESS_KEY_ID").context("S3 fixture access key unavailable")?;
+    let secret =
+        std::env::var("AWS_S3_SECRET_ACCESS_KEY").context("S3 fixture secret unavailable")?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let storage = FixtureObjectStore::new(endpoint, access, secret)?;
     for (bucket, prefix) in prefixes {
         let location = format!("s3://{bucket}/{prefix}");
         let has_files = runtime

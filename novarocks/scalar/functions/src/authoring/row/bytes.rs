@@ -984,6 +984,111 @@ impl ByteBuffer {
     }
 }
 
+/// A transactional text child column for ordered evaluation. The parent
+/// appends its list offset only after the group has committed.
+pub struct NestedTextBuffer(ByteBuffer);
+
+fn with_row_work<T>(
+    checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    apply: impl FnOnce(&RowWork<'_>) -> Result<T, KernelFailure>,
+) -> Result<T, KernelFailure> {
+    // Temporarily lend the original clock, including its pending work and
+    // first refusal. The byte buffer already owns its allocation authority.
+    let placeholder = crate::EvaluationCheckpoints::new(checkpoints.control());
+    let work = RowWork {
+        checkpoints: std::cell::RefCell::new(std::mem::replace(checkpoints, placeholder)),
+        host: None,
+        operations: None,
+        pattern: None,
+    };
+    let result = apply(&work);
+    *checkpoints = work.checkpoints.into_inner();
+    result
+}
+
+impl NestedTextBuffer {
+    pub fn new(
+        layout: ByteLayout,
+        host: &std::sync::Arc<dyn crate::AggregateStateAllocator>,
+        control: &dyn crate::KernelEvaluationControl,
+    ) -> Result<Self, KernelFailure> {
+        if !matches!(layout, ByteLayout::Utf8 | ByteLayout::Utf8View) {
+            return Err(invalid("expected a text child layout"));
+        }
+        let work = RowWork {
+            checkpoints: std::cell::RefCell::new(crate::EvaluationCheckpoints::new(control)),
+            host: Some(host),
+            operations: None,
+            pattern: None,
+        };
+        ByteBuffer::nested(layout, &work).map(Self)
+    }
+
+    pub fn end_offset(&self) -> Result<i32, KernelFailure> {
+        i32::try_from(self.0.values.len()).map_err(|_| KernelFailure::ResourceExhausted)
+    }
+
+    pub fn begin(&mut self) -> Result<(), KernelFailure> {
+        self.0.begin()
+    }
+    pub fn commit(&mut self) -> Result<(), KernelFailure> {
+        self.0.commit()
+    }
+    pub fn rollback(
+        &mut self,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        with_row_work(checkpoints, |work| self.0.rollback(work))
+    }
+
+    pub fn append(
+        &mut self,
+        value: Option<&str>,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        with_row_work(checkpoints, |work| match value {
+            Some(value) => self.write(work, |writer| writer.append(value)),
+            None => self.0.null(work),
+        })
+    }
+
+    fn write(
+        &mut self,
+        work: &RowWork<'_>,
+        write: impl FnOnce(&mut TextWriter<'_, '_>) -> Result<(), KernelFailure>,
+    ) -> Result<(), KernelFailure> {
+        self.0
+            .text(work, |writer| Ok(write(writer)?))
+            .map_err(|failure| match failure {
+                RowFailure::Call(error) => error,
+                RowFailure::Data(_) => {
+                    invalid("writing a checked text region cannot raise a row error")
+                }
+            })
+    }
+
+    pub fn borrow(
+        &mut self,
+        cell: crate::RegexpText<'_>,
+        range: Range<usize>,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        with_row_work(checkpoints, |work| {
+            let text = TextValue::get(cell.values, cell.row, work)?
+                .ok_or_else(|| invalid("selected text cell is null"))?;
+            let region = text.region(range)?;
+            self.write(work, |writer| writer.borrow(region))
+        })
+    }
+
+    pub fn finish(
+        self,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        with_row_work(checkpoints, |work| self.0.finish(work))
+    }
+}
+
 macro_rules! child_writer {
     ($name:ident,$writer:ident) => {
         impl ByteBuffer {

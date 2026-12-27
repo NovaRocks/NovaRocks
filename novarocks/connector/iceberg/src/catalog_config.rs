@@ -361,11 +361,27 @@ fn parse_file_size(value: &str) -> Option<u64> {
     (bytes != 0).then_some(bytes)
 }
 
+pub const REFRESH_SNAPSHOT_RETENTION: &str =
+    "iceberg.materialized-views.refresh-snapshot-retention-period";
+pub const REFRESH_MAX_SNAPSHOTS: &str =
+    "iceberg.materialized-views.refresh-max-snapshots-to-expire";
+
+fn parse_refresh_retention(value: &str) -> Option<i64> {
+    ConnectorMaintenanceDuration::parse(value)?
+        .rounded_millis()
+        .filter(|ms| *ms >= 0)
+}
+fn parse_refresh_max(value: &str) -> Option<u32> {
+    value.trim().parse::<i32>().ok()?.try_into().ok()
+}
+
 pub const EXPIRE_SNAPSHOTS_MIN_RETENTION: &str = "iceberg.expire-snapshots.min-retention";
 pub const REMOVE_ORPHAN_FILES_MIN_RETENTION: &str = "iceberg.remove-orphan-files.min-retention";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IcebergCatalogMaintenanceConfig {
+    pub refresh_snapshot_retention_ms: i64,
+    pub refresh_max_snapshots_to_expire: u32,
     pub expire_snapshots_min_retention: ConnectorMaintenanceDuration,
     pub remove_orphan_files_min_retention: ConnectorMaintenanceDuration,
 }
@@ -373,6 +389,8 @@ pub struct IcebergCatalogMaintenanceConfig {
 impl Default for IcebergCatalogMaintenanceConfig {
     fn default() -> Self {
         Self {
+            refresh_snapshot_retention_ms: 4 * 60 * 60 * 1000,
+            refresh_max_snapshots_to_expire: 200,
             expire_snapshots_min_retention: ConnectorMaintenanceDuration::SEVEN_DAYS,
             remove_orphan_files_min_retention: ConnectorMaintenanceDuration::SEVEN_DAYS,
         }
@@ -387,7 +405,9 @@ impl IcebergCatalogMaintenanceConfig {
             None => Ok(ConnectorMaintenanceDuration::SEVEN_DAYS),
         };
         Ok(Self {
-            expire_snapshots_min_retention: retention(EXPIRE_SNAPSHOTS_MIN_RETENTION)?,
+            refresh_snapshot_retention_ms: properties.get(REFRESH_SNAPSHOT_RETENTION).map(|v|parse_refresh_retention(v).ok_or_else(||format!("Invalid duration for Iceberg catalog property {REFRESH_SNAPSHOT_RETENTION}"))).transpose()?.unwrap_or(Self::default().refresh_snapshot_retention_ms),
+refresh_max_snapshots_to_expire:properties.get(REFRESH_MAX_SNAPSHOTS).map(|v|parse_refresh_max(v).ok_or_else(||format!("Invalid count for Iceberg catalog property {REFRESH_MAX_SNAPSHOTS}"))).transpose()?.unwrap_or(Self::default().refresh_max_snapshots_to_expire),
+expire_snapshots_min_retention: retention(EXPIRE_SNAPSHOTS_MIN_RETENTION)?,
             remove_orphan_files_min_retention: retention(REMOVE_ORPHAN_FILES_MIN_RETENTION)?,
         })
     }

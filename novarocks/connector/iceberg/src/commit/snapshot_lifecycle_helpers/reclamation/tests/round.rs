@@ -186,7 +186,8 @@ impl Fixture {
             .build()
             .unwrap()
             .metadata;
-        let retention = RetentionPlan::compute(&before, 10000, Some(9000), Some(1)).unwrap();
+        let retention =
+            RetentionPlan::compute_execute(&before, 10000, 9000, 1, Default::default()).unwrap();
         assert_eq!(
             retention
                 .removed_snapshots

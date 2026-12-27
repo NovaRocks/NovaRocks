@@ -1028,6 +1028,223 @@ mod tests {
         bytes
     }
 
+    #[tokio::test]
+    async fn first_nonempty_position_shard_requires_the_original_metadata_even_with_the_same_head()
+    {
+        use crate::commit::write_stack::domain::{
+            IcebergCreationScope, IcebergMutationReadRecipe, IcebergMutationSnapshot,
+            IcebergWriteSessionId, IcebergWriteTableFacts, IcebergWriterOutput,
+        };
+        use crate::commit::write_stack::test_support::{staged_table_metadata, writer_resources};
+        use crate::iceberg::spec::{Operation, Snapshot, Summary};
+        use novarocks_connector_api::connector::write_stack::ConnectorWriteExecution;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorMutationContributionGroupId,
+            ConnectorName, ConnectorWriteBinding, WriteTargetOrdinal,
+        };
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = format!("file://{}", dir.path().canonicalize().unwrap().display());
+        let mut empty = serde_json::to_value(staged_table_metadata().as_ref()).unwrap();
+        empty["location"] = root.clone().into();
+        let empty: TableMetadata = serde_json::from_value(empty).unwrap();
+        let manifest = format!("{root}/snap-1.avro");
+        let snapshot = Snapshot::builder()
+            .with_snapshot_id(1)
+            .with_parent_snapshot_id(None)
+            .with_sequence_number(1)
+            .with_timestamp_ms(empty.last_updated_ms() + 1)
+            .with_manifest_list(manifest.clone())
+            .with_schema_id(empty.current_schema_id())
+            .with_row_range(0, 1)
+            .with_summary(Summary {
+                operation: Operation::Append,
+                additional_properties: Default::default(),
+            })
+            .build();
+        let original = empty
+            .into_builder(None)
+            .upgrade_format_version(FormatVersion::V3)
+            .unwrap()
+            .set_branch_snapshot(snapshot, "main")
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let m0 = format!("{root}/M0.metadata.json");
+        std::fs::write(
+            dir.path().join("M0.metadata.json"),
+            serde_json::to_vec(&original).unwrap(),
+        )
+        .unwrap();
+        let facts = IcebergWriteTableFacts::try_new(
+            original.uuid().to_string(),
+            "db".into(),
+            "t".into(),
+            root.clone(),
+            format!("{root}/data"),
+            "main".into(),
+            Some(1),
+            1,
+            original.current_schema_id(),
+            original.default_partition_spec_id(),
+            3,
+        )
+        .unwrap();
+        let recipe = IcebergMutationReadRecipe::try_new(
+            &facts,
+            m0.clone(),
+            crate::read_snapshot::metadata_identity(&original).unwrap(),
+            Some(IcebergMutationSnapshot::try_new(manifest, original.current_schema_id()).unwrap()),
+        )
+        .unwrap();
+        let group = ConnectorMutationContributionGroupId::from_bytes([4; 32]);
+        let output = IcebergWriterOutput::for_test(
+            crate::delete_file::IcebergFileFormat::Puffin,
+            parquet::basic::Compression::SNAPPY,
+        );
+        let handle =
+            IcebergWriterHandle::try_new_delete(IcebergWriteBranch::DeletionVector, facts, output)
+                .unwrap()
+                .try_with_mutation_read(recipe, Some(group))
+                .unwrap()
+                .with_creation_scope(
+                    IcebergCreationScope::try_new(IcebergWriteSessionId::new(), [1; 16], [2; 32])
+                        .unwrap(),
+                );
+        let catalog = CatalogHandle::new(
+            CatalogName::parse("fixed-reader").unwrap(),
+            CatalogVersion::from_bytes([7; 32]),
+        );
+        let adapter = crate::commit::write_stack::runtime::build_write_adapter(
+            ConnectorWriteBinding::new(catalog.clone(), ConnectorName::parse("iceberg").unwrap()),
+        );
+        let runtime = tokio::runtime::Handle::current();
+        let binding = IcebergReadBinding::new(
+            None,
+            novarocks_fs::FsAccessResolver::new(),
+            Arc::new(novarocks_fs::TokioFileIoRuntime::new(runtime.clone())),
+            novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
+            Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime)),
+        );
+        let execution = IcebergWriteStackExecution::new(catalog, adapter.clone(), binding);
+        let target = WriteTargetOrdinal::try_new(0).unwrap();
+        let bitmap = serialized(&[0]);
+        // The first of two windows loads metadata but does not yet materialize a file.
+        let batch = RecordBatch::try_from_iter(vec![
+            (
+                "_file",
+                Arc::new(StringArray::from(vec![format!("{root}/data/file.parquet")]))
+                    as arrow::array::ArrayRef,
+            ),
+            (
+                "_spec_id",
+                Arc::new(Int32Array::from(vec![original.default_partition_spec_id()])),
+            ),
+            (
+                "_partition",
+                Arc::new(StructArray::new_empty_fields(1, None)),
+            ),
+            ("driver", Arc::new(Int64Array::from(vec![0]))),
+            ("high_word", Arc::new(Int32Array::from(vec![0]))),
+            ("container_key", Arc::new(Int32Array::from(vec![0]))),
+            ("shard_index", Arc::new(Int64Array::from(vec![0]))),
+            ("shard_count", Arc::new(Int64Array::from(vec![2]))),
+            (
+                "positions",
+                Arc::new(BinaryArray::from(vec![bitmap.as_slice()])),
+            ),
+        ])
+        .unwrap();
+        let latest = original
+            .clone()
+            .into_builder(Some(m0.clone()))
+            .set_properties(std::collections::HashMap::from([(
+                "comment".into(),
+                "new".into(),
+            )]))
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        assert_eq!(original.current_snapshot_id(), latest.current_snapshot_id());
+        assert_ne!(
+            crate::read_snapshot::metadata_identity(&original).unwrap(),
+            crate::read_snapshot::metadata_identity(&latest).unwrap()
+        );
+        std::fs::write(
+            dir.path().join("M1.metadata.json"),
+            serde_json::to_vec(&latest).unwrap(),
+        )
+        .unwrap();
+        for evicted in [false, true] {
+            let stop = novarocks_resource_api::stop::StopSource::new();
+            let mut writer = MaterializedDeleteWriter::open(
+                &execution,
+                handle.clone(),
+                ConnectorOpenWriterRequest {
+                    physical_written_bytes: None,
+                    resources: Some(writer_resources()),
+                    prepared: execution
+                        .prepare_writer(
+                            adapter.wrap_writer_handle(handle.clone()),
+                            target,
+                            &batch.schema(),
+                        )
+                        .unwrap(),
+                    target,
+                    expected_schema: batch.schema(),
+                    physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
+                    context: ConnectorRequestContext::try_new(
+                        Instant::now() + Duration::from_secs(30),
+                        stop.view(),
+                        novarocks_connector_types::testkit::statement_operation_identity(),
+                    )
+                    .unwrap(),
+                },
+            )
+            .unwrap();
+            let source = ConnectorPositionShardSource::new(group, [3; 16], 1.try_into().unwrap());
+            if evicted {
+                std::fs::remove_file(dir.path().join("M0.metadata.json")).unwrap();
+            }
+            writer
+                .append_position_shards(source, batch.slice(0, 0))
+                .await
+                .unwrap();
+            assert!(writer.endpoint.is_none());
+            let result = writer.append_position_shards(source, batch.clone()).await;
+            if evicted {
+                let missing = writer
+                    .read_io
+                    .new_input(&m0)
+                    .unwrap()
+                    .read()
+                    .await
+                    .unwrap_err();
+                let actual = result.unwrap_err();
+                assert_eq!(actual.kind(), read_error(missing).kind());
+                assert!(writer.endpoint.is_none());
+                assert!(writer.authors.is_empty());
+            } else {
+                result.unwrap();
+                assert_eq!(
+                    writer
+                        .endpoint
+                        .as_ref()
+                        .unwrap()
+                        .scope
+                        .metadata()
+                        .properties(),
+                    original.properties()
+                );
+                assert_eq!(writer.authors.len(), 1);
+            }
+            writer.abort().await.unwrap();
+        }
+    }
+
     #[test]
     fn decode_windows_keeps_real_low_bits_and_refuses_an_extra_container_or_tail() {
         let mut vector = DeletionVector::new();
