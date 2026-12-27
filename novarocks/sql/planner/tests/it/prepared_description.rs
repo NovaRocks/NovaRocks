@@ -537,3 +537,13 @@ fn color_has_fixed_width_only_at_the_top_level() {
         Some(ValueLogicalType::Color)
     );
 }
+
+#[test]
+fn exclude_columns_describes_the_projected_input() {
+    let result=describe(crate::fixtures::without_builtins(),
+    r#"SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 "É", 2 "Keep", 3), DESCRIPTOR("é")))"#,None).unwrap();
+    assert_eq!(result.columns.len(), 2);
+    assert_eq!(result.columns[0].display_name(), "Keep");
+    assert_eq!(result.columns[0].value_type.data_type(), &DataType::Int32);
+    assert_eq!(result.columns[1].display_name(), "_col1");
+}

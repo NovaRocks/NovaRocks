@@ -163,6 +163,50 @@ async fn invisible_use_keeps_the_original_catalog_and_schema() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exclude_columns_checks_retained_columns_even_under_constant_projection() {
+    let (policy, _) = policy();
+    let host = control(policy.clone());
+    crate::server::with_statement_service_and_control(
+        AdmissionConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        host.clone(),
+        async |service, workload, _| {
+            let run = async |sql: &str| {
+                let session = service
+                    .open_coordinator_statement_session(request(&service, &host))
+                    .unwrap();
+                let result = execute(&session, sql).await;
+                session.close();
+                workload.wait_until_idle().await;
+                result
+            };
+            run("CREATE VIEW src AS SELECT 1 AS secret, 2 AS visible").await.unwrap();
+            policy.decide(|_, call| match call {
+                Call::Catalog(_, CatalogAction::SelectFromColumns { table, columns, .. })
+                    if table.table == "src" && columns.contains("secret") =>
+                {
+                    Err(AccessError::Denied("source column".into()))
+                }
+                _ => Ok(()),
+            });
+            run("CREATE VIEW safe_result AS SELECT * FROM TABLE(exclude_columns(TABLE(src), DESCRIPTOR(secret)))").await.unwrap();
+            for sql in [
+                // This service installs only identity. A constant projection also
+                // consumes no columns from the required table-function output.
+                "CREATE VIEW rejected AS SELECT 1 AS n FROM TABLE(exclude_columns(TABLE(src) t(a,b), DESCRIPTOR(b)))",
+                "CREATE VIEW rejected AS SELECT * FROM TABLE(exclude_columns(TABLE(SELECT secret, visible FROM src), DESCRIPTOR(secret)))",
+            ] {
+                let error = run(sql).await.unwrap_err();
+                assert_eq!(error.user_error().unwrap().code().as_str(),"sql.analyze.permission_denied","{sql}");
+            }
+        },
+    ).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invoker_view_checks_the_definition_before_creating_or_replacing_the_local_declaration() {
     let (policy, _) = policy();
     let host = control(policy.clone());
