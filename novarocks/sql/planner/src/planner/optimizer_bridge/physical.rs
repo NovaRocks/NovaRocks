@@ -594,14 +594,21 @@ fn physical_node_output_columns(node: &OptimizedOperatorNode) -> Result<Vec<Outp
 /// stores this contract in fragment-cut owner nodes so distributed planning
 /// can consume it without walking the physical subtree again.
 ///
-/// Aggregate completeness comes from `AggregateOutputLayout`, not from the
-/// aggregate's planner-visible output projection.
+/// Intermediate aggregation stages carry their full state layout. A final
+/// aggregate publishes only its projected columns, even when a hidden grouping
+/// key was needed to distinguish the groups.
 fn physical_node_materialized_output_columns(
     node: &OptimizedOperatorNode,
 ) -> Result<Vec<OutputColumn>, String> {
     match &node.op {
         Operator::PhysicalHashAggregate(aggregate) => {
-            Ok(aggregate.output_layout.full_output_columns())
+            use crate::optimizer::operator::AggMode;
+            match aggregate.mode {
+                AggMode::Single | AggMode::Global => Ok(aggregate.output_columns.clone()),
+                AggMode::Local | AggMode::DistinctGlobal | AggMode::DistinctLocal => {
+                    Ok(aggregate.output_layout.full_output_columns())
+                }
+            }
         }
         _ => physical_node_output_columns(node),
     }

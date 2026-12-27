@@ -168,6 +168,10 @@ fn window(
     else {
         panic!("expected window")
     };
+    assert_eq!(
+        kernel.finalization(),
+        novarocks_functions::WindowFinalization::PerRow
+    );
     let host = Arc::new(Host::default());
     let control = control(&host, None);
     let rows = ranges.len();

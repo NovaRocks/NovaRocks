@@ -21,9 +21,6 @@ use super::*;
 /// A frame receives only logical inputs after ordering and tuple DISTINCT.
 /// Each emitted Arrow array must be independent of the temporary frame states.
 pub(crate) trait FrameFold: PreparedAggregateKernel {
-    fn window_finalization(&self) -> WindowFinalization {
-        WindowFinalization::Reusable
-    }
     fn window_add(
         &self,
         state: &mut Self::State,
@@ -182,7 +179,11 @@ impl<K: FrameFold> WindowAccumulator for Running<K> {
 
 impl<K: FrameFold> Strategy for Arc<K> {
     fn finalization(&self) -> WindowFinalization {
-        self.window_finalization()
+        if self.repeat_output() {
+            WindowFinalization::PerRow
+        } else {
+            WindowFinalization::Reusable
+        }
     }
 
     fn stream(
