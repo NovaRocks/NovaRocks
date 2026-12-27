@@ -378,15 +378,33 @@ fn sort_retains_one_input_charge_and_exits_under_partial_demand() {
     use crate::exec::{
         operators::compiled_sort::SortOperatorFactory,
         pipeline::{
-            driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
-            operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
+            driver_step::WorkPages,
+            operator::ExitReason,
+            operator_exit::test_support::{ExitProbe, exit_now},
+            operator_factory::OperatorFactory,
+            step::NextStep,
+            test_driver::TestDriver,
         },
     };
-    use crate::runtime::layout_probe::LayoutProbe;
+    use crate::runtime::{layout_probe::LayoutProbe, task::ExecutionFailure};
+    use novarocks_functions::KernelFailure;
     use novarocks_local_program::ProgramNodeId;
     use novarocks_memory::MemoryConsumer;
-    let program = program(&[A_ASC_NULLS_LAST], Shape::Sort);
-    for receive in [false, true] {
+    for (shape, receive, failure) in [
+        (Shape::Sort, false, None),
+        (Shape::Sort, true, None),
+        (Shape::Sort, false, Some(KernelFailure::Cancelled)),
+        (Shape::Sort, true, Some(KernelFailure::DeadlineExceeded)),
+        (
+            Shape::TopN {
+                limit: 5,
+                offset: 0,
+            },
+            true,
+            Some(KernelFailure::Cancelled),
+        ),
+    ] {
+        let program = program(&[A_ASC_NULLS_LAST], shape);
         let original = LayoutProbe::new("input before sort");
         let chunk = family_fixture::paid_input(&program, &original);
         let original_bytes = original.current();
@@ -450,8 +468,20 @@ fn sort_retains_one_input_charge_and_exits_under_partial_demand() {
             assert!(step.output.is_none() && matches!(step.next, NextStep::Runnable));
             None
         };
-        drop(driver);
-        exit_now(op.as_mut(), ExitReason::DemandEnded).unwrap();
+        if let Some(failure) = failure {
+            let cause = ExecutionFailure::from(failure);
+            state.error_state().set_error(cause.clone());
+            assert_eq!(driver.drive().unwrap_err(), cause);
+            assert_eq!(driver.drive().unwrap_err(), cause);
+            drop(driver);
+            assert_eq!(
+                ExitProbe::new().poll(op.as_mut()),
+                std::task::Poll::Ready(Ok(()))
+            );
+        } else {
+            drop(driver);
+            exit_now(op.as_mut(), ExitReason::DemandEnded).unwrap();
+        }
         drop(op);
         if let Some(rows) = first {
             assert_eq!(
