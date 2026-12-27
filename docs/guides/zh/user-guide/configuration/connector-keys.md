@@ -19,7 +19,7 @@ under the License.
 
 # Catalog、Iceberg 与扩展选项
 
-[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md)
+[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md) · [四机部署与角色凭据](../deployment/linux-cluster.md#交付凭据和角色目录)
 
 公共文件放在 `catalog/lake.properties`，同名扩展为 `novarocks/catalog-extensions/lake.properties`，两者随角色启动读取。下列默认值来自当前目录声明，服务端还可能按协议提供目录配置。变更后在各角色预检、重启并核对成员资格。文件系统见[协议和身份](../storage/properties.md)。
 
