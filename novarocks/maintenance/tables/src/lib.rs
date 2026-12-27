@@ -78,18 +78,6 @@ pub enum MaintenanceActionOutcome {
         /// `None` is an unknown publication fact, distinct from zero rows.
         output_record_count: Option<i64>,
     },
-    RewriteManifests {
-        rewritten_manifests_count: i32,
-        added_manifests_count: i32,
-    },
-    ExpireSnapshots {
-        deleted_data_files_count: Option<i64>,
-        deleted_position_delete_files_count: Option<i64>,
-        deleted_equality_delete_files_count: Option<i64>,
-        deleted_manifest_files_count: Option<i64>,
-        deleted_manifest_lists_count: Option<i64>,
-        deleted_statistics_files_count: Option<i64>,
-    },
     RemoveOrphanFiles {
         orphan_file_locations: Vec<String>,
     },

@@ -1083,10 +1083,17 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
                 ConnectorMetadataMaintenancePlanningRequest::try_new(
                     novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     key.clone(),
-                    ConnectorMetadataMaintenanceOperation::expire_snapshots(handle,i64::MAX,Some(1),novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
- retention: novarocks_connector_types::ConnectorMaintenanceRetention {
- requested:novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS, session_minimum:None },
- clean_expired_metadata:false },
+                    ConnectorMetadataMaintenanceOperation::expire_snapshots(
+                        handle,
+                        i64::MAX,
+                        Some(1),
+                        novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                            retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                                requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                                session_minimum: None,
+                            },
+                            clean_expired_metadata: false,
+                        },
                     )
                     .unwrap(),
                     context(),

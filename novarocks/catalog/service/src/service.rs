@@ -2688,10 +2688,17 @@ mod tests {
             let plan = first
                 .plan_operation(
                     novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                    ConnectorMetadataMaintenanceOperation::expire_snapshots(handle,i64::MAX,Some(2),novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
- retention: novarocks_connector_types::ConnectorMaintenanceRetention {
- requested:novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS, session_minimum:None },
- clean_expired_metadata:false },
+                    ConnectorMetadataMaintenanceOperation::expire_snapshots(
+                        handle,
+                        i64::MAX,
+                        Some(2),
+                        novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                            retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                                requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                                session_minimum: None,
+                            },
+                            clean_expired_metadata: false,
+                        },
                     )
                     .unwrap(),
                     planning.clone(),

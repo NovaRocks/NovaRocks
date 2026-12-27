@@ -308,6 +308,8 @@ fn original_compaction_scalar_retains_real_manifest_source_until_footer() {
         "read-only observation"
     );
 }
+
+#[test]
 fn execute_rewrite_append_conflict_reuses_outputs_and_counts_concurrent_manifest_as_kept() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
@@ -464,6 +466,8 @@ fn execute_rewrite_append_conflict_reuses_outputs_and_counts_concurrent_manifest
         "only the reused manifest and committed manifest list remain"
     );
 }
+
+#[test]
 fn execute_rewrite_source_replacement_discards_outputs_and_rechecks_the_skip_rule() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();

@@ -39,7 +39,9 @@ use super::super::manifest_encoding::{
 };
 use super::super::model::ManifestRewriteReuse;
 use super::super::model::{ArtifactWriter, FrozenEntry};
-use super::super::staging::{ManifestEntryWrite, RollingDataManifest, write_sourced_manifest};
+#[cfg(test)]
+use super::super::staging::write_sourced_manifest;
+use super::super::staging::{ManifestEntryWrite, RollingDataManifest};
 use crate::iceberg::spec::{
     DataFile, Literal, ManifestContentType, ManifestFile, Operation, PartitionSpec,
     PrimitiveLiteral, PrimitiveType, Snapshot, Summary, TableMetadata, Type,
@@ -131,7 +133,6 @@ fn keyed_record_error(error: novarocks_connector_types::ConnectorError) -> crate
     )
 }
 
-/// Stable byte encoding for `ManifestContentType` used as `BTreeMap` key.
 #[cfg(test)]
 /// Merge all entries from a group of manifest files into one new manifest.
 /// Drops DELETED entries (spec §5.2 Step 3). Sets remaining entries' status

@@ -161,7 +161,6 @@ pub trait DistributedRewriteSession: Send {
     ) -> crate::product::MaintenanceFuture<'a, Result<RewriteAbort, RewriteFailure>>;
 }
 
-/// One owned-ref fact eligible for the GC first-observation safety window.
 /// The only adapter surface needed by the table-maintenance product.
 ///
 /// Implementations may own connector leases, encoders, and query clients,
@@ -184,7 +183,7 @@ pub trait TableMaintenanceEffectPort: Sync {
         'a,
         Result<Box<dyn DistributedRewriteSession + 'a>, String>,
     >;
-    /// Plans one automatic distributed rewrite with the caller-frozen identity.
+    /// Run orphan cleanup on the original governed statement.
     /// Any failure after a possible connector call needs its true terminal
     /// classification, including `CommitUnknown` when commitment is uncertain.
     fn execute_cleanup<'a>(
@@ -1093,14 +1092,7 @@ mod async_metadata_tests {
             Box::pin(async move {
                 self.entered.store(true, Ordering::SeqCst);
                 self.release.notified().await;
-                Ok(MaintenanceActionOutcome::ExpireSnapshots {
-                    deleted_data_files_count: None,
-                    deleted_position_delete_files_count: None,
-                    deleted_equality_delete_files_count: None,
-                    deleted_manifest_files_count: None,
-                    deleted_manifest_lists_count: None,
-                    deleted_statistics_files_count: None,
-                })
+                Ok(MaintenanceActionOutcome::Procedure { metrics: None })
             })
         }
         fn begin_rewrite<'a>(
