@@ -258,17 +258,23 @@ fn window_ordering_reuses_only_the_matching_null_position() {
 }
 
 #[test]
-fn a_global_window_gathers_only_the_published_grouping_key() {
+fn a_global_window_gathers_the_full_group_layout_before_projection() {
     let source = compile("SELECT sum(a) OVER () FROM fixture.source GROUP BY a, b");
-    let window = source
+    let (fragment, window) = source
         .plan()
         .fragments()
         .values()
-        .flat_map(|fragment| fragment.nodes().values())
-        .find(|node| matches!(node.kind, NodeKind::Window(_)))
+        .find_map(|fragment| {
+            fragment.nodes().values().find_map(|node| match &node.kind {
+                NodeKind::Window(_) => Some((fragment, node)),
+                _ => None,
+            })
+        })
         .expect("global window");
-    // The aggregate groups by both keys, but only a and the sum leave the window.
-    assert_eq!(window.output.columns.len(), 2);
+    // Both keys distinguish groups. The window appends the sum before projection.
+    assert_eq!(window.output.columns.len(), 3);
+    let root = &fragment.nodes()[&fragment.root()];
+    assert_eq!(root.output.columns.as_ref(), &window.output.columns[2..]);
 }
 
 #[test]
