@@ -205,9 +205,8 @@ pub(super) fn sealed(lines: &[String], dequeue: &str) -> bool {
 }
 
 impl Trace {
-    // The fixture supplies exactly one split per participating Worker. The
-    // first two SEND decisions are recorded before the first wire operation
-    // leaves that scheduling turn, while the only other manifest is held.
+    // Each participating Worker gets one split from M1. Tasks can report
+    // installation in different turns, so order SEND against its own WIRE.
     fn queue(&self, process: &str, lines: &[String], dequeue: &str) -> Result<Queue> {
         ensure!(
             field(dequeue, "backend")? == process
@@ -232,10 +231,11 @@ impl Trace {
                     && value(line, "accepted_through") == Some(sequence)
             })
             .context("dequeue has no fresh M1 acceptance")?;
-        let wire = self
+        let (wire_index, wire) = self
             .frontend
             .iter()
-            .find(|line| {
+            .enumerate()
+            .find(|(_, line)| {
                 line.contains(WIRE)
                     && same(dequeue, line, FE_KEY)
                     && same(accepted, line, &["operation"])
@@ -244,10 +244,8 @@ impl Trace {
                     && value(line, "sealed") == Some("false")
             })
             .context("fresh acceptance lacks its FE operation")?;
-        let send = self
-            .frontend
+        let send = self.frontend[..wire_index]
             .iter()
-            .take_while(|line| !line.contains(WIRE))
             .find(|line| {
                 line.contains(SEND)
                     && same(dequeue, line, FE_KEY)
@@ -260,7 +258,7 @@ impl Trace {
                         .all(|name| value(line, name) == Some("0"))
                     && value(line, "closed") == Some("false")
             })
-            .context("M1 was not placed on idle queues in the initial scheduling turn")?;
+            .context("missing M1 decision for an idle queue before its first wire attempt")?;
         Ok(Queue {
             dequeue: dequeue.into(),
             accepted: accepted.clone(),

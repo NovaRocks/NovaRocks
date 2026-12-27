@@ -124,8 +124,18 @@ fn remote_delivery_requires_fresh_operation_and_matching_sender() {
         *line = line.replace(old, new);
         assert!(trace.delivery(true).is_err(), "{old} became {new}");
     }
+}
+
+#[test]
+fn workers_can_send_in_different_turns_but_each_decision_precedes_its_first_attempt() {
     let mut trace = initial();
+    // The local task installs and sends before the remote task installs.
     trace.frontend.swap(1, 2);
+    trace.delivery(true).unwrap();
+
+    // A retry cannot rescue an out-of-order decision on the remote queue.
+    trace.frontend.swap(2, 3);
+    trace.frontend.push(trace.frontend[2].clone());
     assert!(trace.delivery(true).is_err());
 }
 
