@@ -105,7 +105,7 @@ pub use sink::{
     ProgramOutputRole, SinkCompileError, StaticMulticastInput, StaticRetainedOutput,
     StaticRouterRoute, StaticSinkError, StaticSinkProgram, StaticStreamBranch,
     StaticStreamContract, StaticStreamRouting, StaticSummaryAuthor, StaticSummaryBranch,
-    validate_summary_layout,
+    StreamBatching, validate_summary_layout,
 };
 pub use typed_channels::*;
 pub use values::{

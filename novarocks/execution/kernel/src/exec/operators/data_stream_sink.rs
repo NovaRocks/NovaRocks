@@ -3256,7 +3256,7 @@ impl DataStreamSinkOperator {
                     &mut self.held,
                     chunk,
                     rows,
-                    self.output_policy.eager,
+                    self.output_policy.seal_after_append(),
                     factory,
                     control,
                 )?;

@@ -33,6 +33,7 @@ use crate::runtime::endpoint::RuntimeEndpoint;
 mod test_support;
 use test_support::*;
 
+mod gather;
 pub(super) mod pressure;
 
 #[test]
@@ -225,6 +226,21 @@ fn prepare_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOperator) {
     op.compiled_control = Some(control);
     op.set_construction_factory(factory);
     op.prepare().expect("actual sink preparation");
+}
+
+fn prepare_driver_pair(
+    fixture: &Fixture,
+    mut first: DataStreamSinkOperator,
+) -> (DataStreamSinkOperator, DataStreamSinkOperator) {
+    let mut second = make_test_operator(fixture);
+    second.driver_id = 1;
+    second.output_policy = first.output_policy;
+    second.input = first.input.clone();
+    second.frozen_output = first.frozen_output.clone();
+    prepare_test_operator(fixture, &mut first);
+    share_factory_binding(&first, &mut second);
+    prepare_test_operator(fixture, &mut second);
+    (first, second)
 }
 
 fn typed_int64_chunk(rows: usize) -> Chunk {
@@ -2319,6 +2335,21 @@ fn decoded_int64_rows(sink: &DataStreamSinkOperator, payload: &[u8]) -> Vec<i64>
             .to_vec()
     })
     .collect()
+}
+
+fn all_int64_units(sink: &DataStreamSinkOperator, fixture: &Fixture) -> Vec<Vec<i64>> {
+    fixture
+        .transport()
+        .frames()
+        .iter()
+        .flat_map(|frame| {
+            frame
+                .receiver
+                .units
+                .iter()
+                .map(|unit| decoded_int64_rows(sink, &unit.payload))
+        })
+        .collect()
 }
 
 fn prepared_destination(fixture: &Fixture) -> DataStreamSinkOperator {
