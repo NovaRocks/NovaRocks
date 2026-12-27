@@ -16,7 +16,6 @@
 # under the License.
 
 """Observe real Gateway API state and compare with independent FE history."""
-from contextlib import contextmanager
 import http.client
 import json
 from pathlib import Path

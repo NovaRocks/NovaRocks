@@ -24,7 +24,6 @@ from pathlib import Path
 import ssl
 import sys
 from threading import Thread
-from urllib.parse import urlsplit
 
 from https_client import Client, check, pages, seed
 
