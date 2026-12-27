@@ -351,10 +351,16 @@ pub(crate) fn observe_mv_view_binding(
             metadata.identity.table
         );
         if let std::collections::btree_map::Entry::Vacant(entry) = schemas.entry(identity) {
-            entry.insert(
-                storage::source_schema_from_spi(schema, &context)
-                    .map_err(|error| connector(error, "project MV base schema"))?,
-            );
+            let observation = storage::source_schema_from_spi(schema, &context)
+                .map_err(|error| connector(error, "project MV base schema"))?;
+            // Every definition, including a full-only rebind, crosses this
+            // boundary. Policy-only dependencies use ordinary SQL revisions.
+            crate::mv::domain::refresh::target_apply::ensure_base_source_contract(
+                &observation,
+                entry.key(),
+            )
+            .map_err(MvApplicationError::from_compile)?;
+            entry.insert(observation);
         }
         if revisions.insert(occurrence_id, revision).is_some() {
             return Err(invalid("MV analysis repeats a source occurrence identity"));

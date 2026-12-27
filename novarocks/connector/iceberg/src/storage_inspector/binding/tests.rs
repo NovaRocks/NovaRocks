@@ -561,14 +561,11 @@ fn mapping_edits_and_missing_ids_are_decisive_before_history_loading() {
 }
 
 #[test]
-fn definition_source_rejects_v1_even_when_empty() {
+fn connector_reports_empty_source_facts_independently_of_definition_eligibility() {
     let table = metadata_at(
         nested_fields(false, false),
         HashMap::new(),
         FormatVersion::V1,
     );
-    assert_eq!(
-        observe(&table, &[]).unwrap_err().kind(),
-        ConnectorErrorKind::Unsupported
-    );
+    assert!(observe(&table, &[]).is_ok());
 }

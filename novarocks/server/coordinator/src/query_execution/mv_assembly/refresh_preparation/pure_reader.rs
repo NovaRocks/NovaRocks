@@ -655,6 +655,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
     }
     io.check_definition_access(ports, &analysis.access, connector_context)
         .await?;
+    analysis.refresh_input.validate_persistent_views()?;
     Ok((analysis, captured_catalog.bindings))
 }
 

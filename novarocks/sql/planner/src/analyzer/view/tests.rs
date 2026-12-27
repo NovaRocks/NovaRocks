@@ -332,6 +332,7 @@ fn visible_mv_view_dependencies(
         &crate::compiler::SqlCompileControl::unbounded(),
     )?
     .into_parts();
+    crate::analyzer::validate_mv_view_origins(&views)?;
     Ok(views)
 }
 

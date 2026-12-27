@@ -351,7 +351,12 @@ mod captured_create_analysis_tests {
                 SqlCompileControl::unbounded(),
             );
             if origin == SqlViewOrigin::Session {
-                let error = result.unwrap_err();
+                let analyzed = result.unwrap();
+                assert!(!analyzed.access.is_empty());
+                let error = analyzed
+                    .refresh_input
+                    .validate_persistent_views()
+                    .unwrap_err();
                 assert!(matches!(
                     error,
                     novarocks_sql::compiler::SqlCompileError::Analyze(_)

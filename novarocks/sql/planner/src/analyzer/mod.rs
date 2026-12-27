@@ -322,6 +322,13 @@ pub(crate) fn analyze_mv_definition_with_factory(
         )));
     }
     let dependencies = views.take_dependencies();
+    Ok(AdmittedMvDefinition(query, registry, factory, dependencies))
+}
+
+/// A persistence decision follows access checks on the complete expansion.
+pub(crate) fn validate_mv_view_origins(
+    dependencies: &[crate::planning::catalog::SqlMvViewDependency],
+) -> Result<(), AnalyzeError> {
     if let Some(view) = dependencies
         .iter()
         .find(|view| view.iceberg_version().is_none())
@@ -331,7 +338,7 @@ pub(crate) fn analyze_mv_definition_with_factory(
             view.identity().fqn()
         )));
     }
-    Ok(AdmittedMvDefinition(query, registry, factory, dependencies))
+    Ok(())
 }
 
 /// Analyze using the semantic setting frozen by the SQL compiler.

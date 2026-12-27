@@ -1884,7 +1884,6 @@ mod original_stage_tests {
     };
     use novarocks_sql::column_value_type::ColumnValueType;
     use std::{
-        collections::BTreeMap,
         sync::atomic::AtomicUsize,
         time::{Duration, Instant},
     };
@@ -2212,6 +2211,11 @@ mod original_stage_tests {
         };
         // Pure captured facts use the same CREATE authors as the active reader.
         // These values grant neither Connector permission nor a management admission.
+        crate::mv::domain::refresh::target_apply::ensure_base_source_contract(
+            &observation,
+            &format!("{current_catalog}.{current_database}.orders"),
+        )
+        .unwrap();
         let plan = finish_mv_create_preparation(
             shape,
             statement,
@@ -2219,10 +2223,6 @@ mod original_stage_tests {
             persistence,
             source_fields,
             binding,
-            BTreeMap::from([(
-                format!("{current_catalog}.{current_database}.orders"),
-                observation,
-            )]),
         )
         .unwrap();
         let seed = Arc::new(

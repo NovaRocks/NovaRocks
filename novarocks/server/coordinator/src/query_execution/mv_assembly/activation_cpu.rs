@@ -687,6 +687,11 @@ pub(crate) enum MvWriteActivationRequest {
         workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     },
+    InstallSnapshots {
+        needs: Option<Box<MvWriteConnectorNeeds>>,
+        facts: Option<Box<[novarocks_sql::compiler::SystemTableSnapshotFact]>>,
+        control: SqlCompileControl,
+    },
     Finish(MvWriteFinishInput),
     PreparePublication(MvWritePreparePublicationInput),
     Create(super::create_publication::CreatePublicationInput),
@@ -762,6 +767,25 @@ impl MvWriteActivationOriginal {
                 .optimize(statistics, *workers, control.clone())
                 .map_err(MvApplicationError::from_compile)
                 .map(|needs| MvWriteActivationOutput::ConnectorNeeds(Box::new(needs))),
+            MvWriteActivationRequest::InstallSnapshots {
+                needs,
+                facts,
+                control,
+            } => {
+                let mut needs = needs
+                    .take()
+                    .expect("original MV system snapshot continuation");
+                let MvWriteContinuation::First(completion) = &mut needs.continuation else {
+                    unreachable!("MV system tables require a complete write");
+                };
+                completion
+                    .install_system_tables(
+                        facts.take().expect("original MV system snapshots"),
+                        control,
+                    )
+                    .map_err(MvApplicationError::from_compile)
+                    .map(|()| MvWriteActivationOutput::ConnectorNeeds(needs))
+            }
             MvWriteActivationRequest::Finish(input) => input
                 .finish()
                 .map(|parts| MvWriteActivationOutput::Static(Box::new(parts))),

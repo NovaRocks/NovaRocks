@@ -164,7 +164,6 @@ pub(super) async fn reset_to_current_view(
         persistence,
         observed.relations,
         observed.document,
-        observed.schemas,
     )?;
     let documents = planning.derive_document_storage_lease()?;
     let admission =

@@ -58,7 +58,6 @@ use crate::mv::domain::refresh::strategy::{
     should_use_join_delta_append_only_fast_path,
 };
 use crate::mv::domain::refresh::target::{IcebergMvTarget, resolve_refresh_target};
-use crate::mv::domain::refresh::target_apply::ensure_base_source_contract;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use crate::mv::domain::schema_validation::{
     validate_branch_id_field, validate_join_schema_contract, validate_schema_contract,
@@ -372,7 +371,6 @@ pub(crate) fn finish_mv_create_preparation(
         novarocks_mv::persistence::aggregate_bindings::MvCreateRelationObservation,
     >,
     binding_document: novarocks_mv::persistence::codec::keyed::BindingDocument,
-    base_field_observations: BTreeMap<String, MvSourceSchemaObservation>,
 ) -> Result<Arc<IcebergMvCreatePlan>, novarocks_sql::compiler::SqlCompileError> {
     let MvCreateShape {
         target,
@@ -403,12 +401,6 @@ pub(crate) fn finish_mv_create_preparation(
         return Err("Iceberg aggregate MV requires a private state table layout"
             .to_owned()
             .into());
-    }
-    for base_ref in &resolved_dependencies.base_refs {
-        ensure_base_source_contract(
-            observed_base(&base_field_observations, base_ref)?,
-            &base_ref.fqn(),
-        )?;
     }
     let has_partitioning = stmt.storage.properties.iter().any(|(name, value)| {
         name.as_ref() == "partitioning"
@@ -744,25 +736,6 @@ fn union_branch_count(query: &ast::Query) -> u32 {
         }
     }
     count(query.body.as_ref())
-}
-
-/// Neutral schema observation for `base_ref`.
-///
-/// Fails closed: a base the caller did not observe is a programming error, not
-/// a reason to fall back to reading connector metadata.
-fn observed_base<'a>(
-    base_field_observations: &'a std::collections::BTreeMap<
-        String,
-        crate::mv::domain::storage_observation::MvSourceSchemaObservation,
-    >,
-    base_ref: &TableIdentity,
-) -> Result<&'a crate::mv::domain::storage_observation::MvSourceSchemaObservation, String> {
-    base_field_observations.get(&base_ref.fqn()).ok_or_else(|| {
-        format!(
-            "MV base {} was not observed before contract build",
-            base_ref.fqn()
-        )
-    })
 }
 
 #[cfg(test)]

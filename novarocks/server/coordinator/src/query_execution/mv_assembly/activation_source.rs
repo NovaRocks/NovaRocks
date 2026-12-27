@@ -298,7 +298,10 @@ impl MvWritePreparationCustody {
         install_coordinator_fact_source(
             &self.connector,
             self.owners.clone(),
-            scope,
+            scope.with_snapshot_planning_owned(
+                control.clone(),
+                self.execution.cancellation().clone(),
+            ),
             crate::query_execution::compiler::connector_session(&self.context)
                 .map_err(|error| F::Domain(contract_error(error)))?,
             Arc::clone(self.execution.session_property_inputs()),
@@ -314,6 +317,44 @@ impl MvWritePreparationCustody {
                 .await
                 .map_err(F::Connector)?,
         );
+        if let super::activation_cpu::MvWriteContinuation::First(completion) =
+            &self.connector_needs.as_ref().unwrap().continuation
+            && !completion.system_table_needs().is_empty()
+        {
+            let snapshots = self
+                .connector
+                .resolve_write_snapshots(completion.system_table_needs())
+                .await
+                .map_err(|error| F::Domain(MvApplicationError::from_compile(error)))?;
+            let needs = self.connector_needs.take().map(Box::new);
+            self.install_phase(MvWriteActivationRequest::InstallSnapshots {
+                needs,
+                facts: Some(snapshots.into_boxed_slice()),
+                control: control.clone(),
+            });
+            self.receive_phase().await?;
+            self.connector_needs = Some(
+                match self
+                    .phase_response
+                    .take()
+                    .expect("same original snapshot receiver")
+                {
+                    Ok(MvWriteActivationOutput::ConnectorNeeds(needs)) => *needs,
+                    Err(error) => return Err(F::Domain(error)),
+                    _ => {
+                        return Err(F::Domain(contract_error(
+                            "MV snapshot installation returned a foreign phase",
+                        )));
+                    }
+                },
+            );
+            self.retire_transferred()?;
+        }
+        self.bindings
+            .as_ref()
+            .unwrap()
+            .seal_catalog_observations()
+            .await;
         self.connector.close().await.map_err(F::Health)?;
         let sink = self.sink.take().expect("same original read access sink");
         self.access = Some(match sink.try_into_access() {

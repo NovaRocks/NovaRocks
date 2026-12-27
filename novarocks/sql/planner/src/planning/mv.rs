@@ -1336,6 +1336,10 @@ impl SqlResolvedMvRefreshInput {
         }
     }
 
+    pub fn validate_persistent_views(&self) -> Result<(), SqlCompileError> {
+        crate::analyzer::validate_mv_view_origins(&self.views).map_err(SqlCompileError::from)
+    }
+
     pub fn view_dependencies(&self) -> &[SqlMvViewDependency] {
         &self.views
     }

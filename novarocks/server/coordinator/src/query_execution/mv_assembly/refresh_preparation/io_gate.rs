@@ -66,6 +66,13 @@ use novarocks_sql::compiler::SqlCompileError;
     reason = "The complete request stays in the original Arc-owned gate slot and its single loan, then moves into the existing boxed operation; inline variants avoid another request allocation."
 )]
 enum Request {
+    TableChanges {
+        need: Box<novarocks_sql::compiler::TableChangesNeed>,
+        selectors: Box<novarocks_sql::compiler::TableChangesSelectors>,
+        source: IcebergMvCorePorts,
+        bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+        context: ConnectorRequestContext,
+    },
     AwaitWorkers,
     ObserveCurrent {
         documents: ConnectorDocumentStorage,
@@ -166,6 +173,12 @@ enum Request {
     },
 }
 enum Response {
+    TableChanges(
+        Result<
+            crate::query_execution::completion_facts::table_changes::PreparedChangeRead,
+            SqlCompileError,
+        >,
+    ),
     AwaitWorkers(Result<NonZeroU32, WorkerWaitError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     ReadPolicies(Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError>),
@@ -592,6 +605,23 @@ impl MvRefreshPreparationIo {
                         .await
                         .map_err(document_error);
                         Response::ObserveCurrent(Box::new(result))
+                    }
+                    Request::TableChanges {
+                        need,
+                        selectors,
+                        source,
+                        bindings,
+                        context,
+                    } => {
+                        let result = async {
+                            let session = crate::query_execution::compiler::connector_session(&context)
+                                .map_err(SqlCompileError::Compilation)?;
+                            crate::query_execution::completion_facts::table_changes::prepare_change_read(
+                                &bindings, &need, &selectors, &context, &session,
+                                source.catalog_application(), source.connector_control_host(),
+                            ).await
+                        }.await;
+                        Response::TableChanges(result)
                     }
                     Request::ReadPolicies {
                         needs,
@@ -1099,6 +1129,87 @@ impl MvRefreshPreparationIo {
         self.statement_time = time;
         self
     }
+    pub(super) async fn complete_table_changes(
+        &self,
+        preparation: &mut novarocks_sql::compiler::SqlCapturedCatalogPreparation,
+        input: &super::async_original::MvCatalogCaptureInput,
+    ) -> Result<(), MvApplicationError> {
+        use crate::query_execution::completion_facts::{
+            evaluate_change_selectors, table_changes::PreparedChangeRead,
+        };
+        use novarocks_sql::compiler::{AccessRecord, AccessTarget};
+        let ports = &input.ports;
+        let needs = preparation
+            .prepare_mv_table_changes(
+                ports.function_catalog().clone(),
+                ports.sealed_functions().clone(),
+                ports.constant_policy(),
+                self.statement_time,
+            )
+            .map_err(MvApplicationError::from_compile)?;
+        let interpreter = crate::RequiredConstantInterpreter::new(
+            ports.sealed_functions().clone(),
+            ports.constant_policy(),
+        );
+        let mut facts = Vec::with_capacity(needs.len());
+        for need in &needs {
+            // Nested calls produce ordered access records in the owning
+            // view's context. Only direct calls use the outer subject here.
+            if need.requires_early_authorization() {
+                let access = AccessRecord {
+                    span: need.span(),
+                    context: Default::default(),
+                    target: AccessTarget::Function {
+                        catalog: need.catalog_binding().catalog_name.as_str().to_string(),
+                        schema: "system".into(),
+                        function: "table_changes".into(),
+                    },
+                };
+                self.check_definition_access(ports, &[access], &input.context)
+                    .await?;
+            }
+            let selectors = evaluate_change_selectors(
+                &interpreter,
+                &self.services.scope,
+                &self.services.window,
+                need,
+            )
+            .map_err(MvApplicationError::from_compile)?;
+            let Response::TableChanges(result) = self
+                .exchange(Request::TableChanges {
+                    need: Box::new(need.clone()),
+                    selectors: Box::new(selectors.clone()),
+                    source: ports.clone(),
+                    bindings: input.bindings.clone(),
+                    context: input.context.clone(),
+                })
+                .await
+            else {
+                panic!("MV table_changes response changed kind")
+            };
+            let fact = match result.map_err(MvApplicationError::from_compile)? {
+                PreparedChangeRead::Known(fact) => *fact,
+                PreparedChangeRead::Source(source) => {
+                    let (description, binding) = *source;
+                    let columns = description
+                        .describe()
+                        .map_err(MvApplicationError::from_compile)?;
+                    binding
+                        .install(&input.bindings, need, &selectors, columns)
+                        .map_err(MvApplicationError::from_compile)?
+                }
+            };
+            if need.requires_early_authorization() {
+                self.check_definition_access(ports, &[fact.relation_access()], &input.context)
+                    .await?;
+            }
+            facts.push(fact);
+        }
+        preparation
+            .continue_table_changes(&needs, facts.into_boxed_slice())
+            .map_err(MvApplicationError::from_compile)
+    }
+
     pub(super) async fn read_policies(
         &self,
         needs: &[novarocks_sql::compiler::CatalogRelationNeed],

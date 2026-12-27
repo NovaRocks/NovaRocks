@@ -32,8 +32,9 @@ mod connector_source;
 mod planning_cpu;
 pub(crate) mod policies;
 mod system_source;
-mod table_changes;
+pub(crate) mod table_changes;
 pub(crate) mod view_storage;
+pub(crate) use planning_cpu::evaluate_change_selectors;
 pub(crate) use planning_cpu::{
     CompletedReadCpuInput, CoordinatorPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,

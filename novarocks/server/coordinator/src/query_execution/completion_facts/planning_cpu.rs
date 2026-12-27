@@ -277,32 +277,41 @@ impl TableChangesPreparationInput {
 
 impl TableChangesArgumentsInput {
     fn evaluate(self) -> Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError> {
-        use novarocks_sql::compiler::SqlConstantEvaluationError;
         let window = self
             .capacity
             .try_window_alias()
             .map_err(super::super::required_constant_eval::work_error_to_compile)?;
         let scope = self.capacity.scope();
-        let evaluate = |prepared| {
-            self.interpreter
-                .evaluate_prepared(prepared, scope, &window)
-                .map_err(|error| match error {
-                    SqlConstantEvaluationError::Control(error) => SqlCompileError::from(error),
-                    SqlConstantEvaluationError::Constant(error) => SqlCompileError::from(error),
-                    SqlConstantEvaluationError::Source(source)
-                    | SqlConstantEvaluationError::Outer(source) => {
-                        SqlCompileError::CompilationSource(source)
-                    }
-                })
-        };
-        let [schema, table, start, end] = self.need.arguments();
-        self.need.selectors([
-            evaluate(schema)?,
-            evaluate(table)?,
-            evaluate(start)?,
-            evaluate(end)?,
-        ])
+        evaluate_change_selectors(&self.interpreter, scope, &window, &self.need)
     }
+}
+
+pub(crate) fn evaluate_change_selectors(
+    interpreter: &crate::RequiredConstantInterpreter,
+    scope: &novarocks_query::cancellation::deadlines::StatementContext,
+    window: &novarocks_query_results::ResultWindowAlias,
+    need: &novarocks_sql::compiler::TableChangesNeed,
+) -> Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError> {
+    use novarocks_sql::compiler::SqlConstantEvaluationError;
+    let evaluate = |prepared| {
+        interpreter
+            .evaluate_prepared(prepared, scope, window)
+            .map_err(|error| match error {
+                SqlConstantEvaluationError::Control(error) => SqlCompileError::from(error),
+                SqlConstantEvaluationError::Constant(error) => SqlCompileError::from(error),
+                SqlConstantEvaluationError::Source(source)
+                | SqlConstantEvaluationError::Outer(source) => {
+                    SqlCompileError::CompilationSource(source)
+                }
+            })
+    };
+    let [schema, table, start, end] = need.arguments();
+    need.selectors([
+        evaluate(schema)?,
+        evaluate(table)?,
+        evaluate(start)?,
+        evaluate(end)?,
+    ])
 }
 
 pub(super) type WriteEncoding = Result<

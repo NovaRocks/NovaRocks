@@ -210,6 +210,7 @@ async fn prepare_create_inner(
     }
     io.check_definition_access(&input.ports, &analysis.access, &input.context)
         .await?;
+    analysis.refresh_input.validate_persistent_views()?;
     let persistence = analysis
         .refresh_input
         .create_persistence_facts()
@@ -285,7 +286,6 @@ async fn prepare_create_inner(
         persistence,
         observed.relations,
         observed.document,
-        observed.schemas,
     )?;
     Ok(PreparedNamedCreate::Apply {
         storage,
