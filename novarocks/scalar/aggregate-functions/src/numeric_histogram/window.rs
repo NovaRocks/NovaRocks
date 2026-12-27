@@ -19,6 +19,34 @@ use super::*;
 use crate::aggregate_window_adapter::tracked::{FrameFold, WindowChannel};
 
 impl FrameFold for Kernel {
+    fn window_add(
+        &self,
+        state: &mut Self::State,
+        logical: &[(&ArrayRef, usize)],
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        // The frame owner already applies DISTINCT before each update.
+        if let Some((limit, value, weight)) = self.contribution(logical.iter().copied())? {
+            Self::add_contribution(state, limit, value, weight, work.control())?;
+        }
+        Ok(())
+    }
+
+    fn window_result(
+        &self,
+        state: &mut Self::State,
+        _: &Allocator,
+        host: &Arc<dyn AggregateStateAllocator>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let buckets = state
+            .value
+            .as_mut()
+            .map(|histogram| histogram.compact(work.control()))
+            .transpose()?;
+        self.output(std::iter::once(&buckets), host, work)
+    }
+
     type Frame = Option<buckets::Buckets>;
     type Prefix = Option<Histogram>;
 

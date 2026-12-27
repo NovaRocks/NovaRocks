@@ -63,6 +63,7 @@ pub(crate) struct LocalWindowPlan {
     pub sort: Option<LocalSort>,
     pub row_number: Option<RowNumberPlan>,
     /// Actual order at the consumer, including a stronger shared suffix.
+    #[cfg(test)]
     pub ordering: Vec<SortItem>,
     pub known_prefix: u32,
 }
@@ -447,6 +448,7 @@ fn select(
         exchange_cost,
         sort,
         row_number,
+        #[cfg(test)]
         ordering: streams.ordering.clone(),
         known_prefix,
     })

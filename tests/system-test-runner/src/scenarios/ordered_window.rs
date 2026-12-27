@@ -19,10 +19,11 @@
 use super::connector::{create_catalog, create_warehouse, with_cleanup};
 use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use super::distributed_writer::{local_file_path, writer_file_row_counts};
+use super::observation_records::{num, records};
 use super::query_output::{
     observe_statement, read_typed_pages, require_three_backends, verify_ordered_input_routes,
 };
-use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{
@@ -37,6 +38,7 @@ use novarocks_cluster_harness::{
     LaunchProfile, TestClusterOwner, test_sessions::ClusterTestSessionPlan,
 };
 use novarocks_observation_markers::ObservationAction;
+use novarocks_observation_markers::TASK_OPERATOR_LANE;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::{Value, json};
 use std::{
@@ -92,14 +94,24 @@ impl Scenario for OrderedWindow {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        let specs = queries()
-            .into_iter()
-            .map(|case| StatementSpec {
-                sql: case.sql,
-                faults: vec![],
-                observations: (0..cluster_size)
-                    .map(|be| (be, ObservationAction::ExchangeSnapshot.as_str(), None))
-                    .collect(),
+        let specs = trials()
+            .flat_map(|(_, case)| {
+                [
+                    StatementSpec {
+                        sql: case.sql.clone(),
+                        faults: vec![],
+                        observations: (0..cluster_size)
+                            .map(|be| (be, ObservationAction::ExchangeSnapshot.as_str(), None))
+                            .collect(),
+                    },
+                    StatementSpec {
+                        sql: case.analyze(),
+                        faults: vec![],
+                        observations: (0..cluster_size)
+                            .map(|be| (be, ObservationAction::TaskProtocol.as_str(), None))
+                            .collect(),
+                    },
+                ]
             })
             .collect();
         Ok(Some(self.intent.freeze(
@@ -124,8 +136,8 @@ impl Scenario for OrderedWindow {
             samples(&mut session, warehouse.warehouse_path())?;
             verify_ranks(&mut session)?;
             ledger(&mut session)?;
-            for (i, case) in queries().into_iter().enumerate() {
-                self.observe(context, &mut session, i, case)?;
+            for (i, (dop, case)) in trials().enumerate() {
+                self.observe(context, &mut session, i, dop, case)?;
             }
             Ok(())
         })();
@@ -351,6 +363,17 @@ struct Case {
     distributed: bool,
 }
 
+impl Case {
+    fn analyze(&self) -> String {
+        format!("EXPLAIN ANALYZE VERBOSE {}", self.sql)
+    }
+}
+fn trials() -> impl Iterator<Item = (u64, Case)> {
+    [1, 4]
+        .into_iter()
+        .flat_map(|dop| queries().into_iter().map(move |case| (dop, case)))
+}
+
 fn queries() -> Vec<Case> {
     let mut cases = Vec::new();
     for key in ["r", "d"] {
@@ -419,6 +442,31 @@ fn queries() -> Vec<Case> {
             distributed: true,
         });
     }
+    // Final TopN establishes a single, ordered producer without an H.
+    cases.push(Case{
+        sql:format!("SELECT id,sum(v) OVER (PARTITION BY tenant,account_id),sum(v) OVER (PARTITION BY tenant,merchant_id)
+                     FROM (SELECT * FROM {LEDGER} ORDER BY id LIMIT 100) s ORDER BY id"),
+        expected:(0..100).map(|id|json!([id,([3,3,12,12][id%4]),([5,10,5,10][id%4])])).collect(),
+        exchanges:0,distributed:false,
+    });
+    cases.push(Case{
+        sql:format!("SELECT tenant,n FROM (SELECT tenant,row_number() OVER (PARTITION BY tenant) AS n FROM {LEDGER}) s WHERE n <= 2 ORDER BY tenant,n"),
+        expected:(0..TENANTS).flat_map(|t|[json!([t,1]),json!([t,2])]).collect(),exchanges:1,distributed:true,
+    });
+    cases.push(Case{
+        sql:format!("SELECT tenant,id,r FROM (SELECT tenant,id,rank() OVER (PARTITION BY tenant ORDER BY v DESC) AS r FROM {LEDGER}) s WHERE r <= 2 ORDER BY tenant,r"),
+        expected:(0..TENANTS).flat_map(|t|[json!([t,4*t+3,1]),json!([t,4*t+2,2])]).collect(),exchanges:1,distributed:true,
+    });
+    for (direction, prev) in [
+        ("ASC", [None, Some(1), None, Some(4)]),
+        ("DESC", [Some(2), None, Some(8), None]),
+    ] {
+        cases.push(Case{
+            sql:format!("SELECT id,lag(v) OVER (PARTITION BY tenant,account_id ORDER BY id {direction})
+                FROM (SELECT * FROM {LEDGER} ORDER BY tenant,account_id,id LIMIT 100) s ORDER BY id"),
+            expected:(0..100).map(|id|json!([id,prev[id%4]])).collect(),exchanges:0,distributed:false,
+        });
+    }
     cases
 }
 
@@ -463,12 +511,15 @@ fn window_routes(plan: &str) -> Result<Vec<Route>> {
             let lines = &fragments[&destination];
             let window = lines
                 .iter()
-                .position(|line| line.contains(":WINDOW"))
+                .position(|line| line.contains(":WINDOW") || line.contains(":ROW NUMBER"))
                 .context("expected a window after hash exchange")?;
             ensure!(
-                lines[window + 1..]
+                lines[window..]
                     .iter()
-                    .any(|line| line.contains(":SORT BY")),
+                    .any(|line| line.contains("sort=Direct") || line.contains("sort=None"))
+                    || lines[window + 1..]
+                        .iter()
+                        .any(|line| line.contains(":SORT BY")),
                 "missing sort above window exchange"
             );
             ensure!(fragments.contains_key(&source));
@@ -487,6 +538,7 @@ impl OrderedWindow {
         context: &mut ScenarioContext,
         session: &mut SqlSession,
         index: usize,
+        dop: u64,
         case: Case,
     ) -> Result<()> {
         let root = context
@@ -494,7 +546,7 @@ impl OrderedWindow {
             .join(format!("ordered-window-{index}"));
         fs::create_dir_all(&root)?;
         let explain = session.execute(format!(
-            "EXPLAIN WITH SESSION novarocks_explain_detail='CONTRACT' {}",
+            "EXPLAIN WITH SESSION novarocks_explain_detail='CONTRACT', novarocks_pipeline_dop={dop} {}",
             case.sql
         ))?;
         let mut plan = String::new();
@@ -506,6 +558,35 @@ impl OrderedWindow {
             plan.push('\n');
         }
         fs::write(root.join("plan.txt"), &plan)?;
+        ensure!(
+            !plan.contains("lane-input ["),
+            "plain plan contains runtime samples"
+        );
+        let mode = if case.sql.contains("lag(v)") {
+            if case.sql.contains("id ASC") {
+                "Direct"
+            } else {
+                "Incremental"
+            }
+        } else if case.sql.contains("row_number()") {
+            "None"
+        } else if case.sql.contains("rank() OVER (PARTITION BY tenant") {
+            "PartitionTopN"
+        } else {
+            "Full"
+        };
+        ensure!(
+            plan.contains(&format!("sort={mode}")),
+            "expected {mode}: {plan}"
+        );
+        ensure!(
+            plan.contains(if dop == 1 {
+                "width=TaskDOP(One)"
+            } else {
+                "width=TaskDOP(Many)"
+            }),
+            "wrong width: {plan}"
+        );
         let routes = window_routes(&plan)?;
         ensure!(
             routes.len() == case.exchanges,
@@ -516,14 +597,31 @@ impl OrderedWindow {
             context.sql_user(),
             context.deadline(),
             &root,
-        )?;
-        let selected = self.intent.take(index)?;
+        )?
+        .with_session(&[(
+            "x-trino-session",
+            &format!("novarocks_pipeline_dop={dop},novarocks_explain_detail=CONTRACT"),
+        )]);
+        let selected = self.intent.take(index * 2)?;
         let pages = observe_statement(context, &client, &selected, &case.sql)?;
         let (_, rows) = read_typed_pages(&pages, "ordered window")?;
         ensure!(
             rows == case.expected,
             "window {index} changed its output: {rows:?}"
         );
+        let analyze = self.intent.take(index * 2 + 1)?;
+        let raw = observe_statement(context, &client, &analyze, &case.analyze())?;
+        let (_, output) = read_typed_pages(&raw, "ordered analyze")?;
+        let profile = output
+            .iter()
+            .map(|v| v[0].as_str().context("missing profile text"))
+            .collect::<Result<Vec<_>>>()?
+            .join("\n");
+        fs::write(root.join("analyze.txt"), &profile)?;
+        verify_lanes(context, &analyze, dop, &root, &profile, &case)?;
+        if routes.is_empty() {
+            return Ok(());
+        }
         let detail = client.bind_query_details(&pages[0])?;
         let mut receivers = BTreeSet::new();
         for route in routes {
@@ -619,4 +717,108 @@ impl OrderedWindow {
             std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
         }
     }
+}
+
+// Match only this ANALYZE execution. The denominator is the set of
+// observed operator instances, including idle destinations.
+fn verify_lanes(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    dop: u64,
+    root: &Path,
+    profile: &str,
+    case: &Case,
+) -> Result<()> {
+    let owner = context.handle();
+    let mut details = Vec::new();
+    for worker in 0..owner.be_count() {
+        let Some(binding) = owner.selected_execution_observation_binding(
+            worker,
+            ObservationAction::TaskProtocol.as_str(),
+            &selected.token,
+            None,
+        )?
+        else {
+            continue;
+        };
+        let execution = format!(
+            "{}:{}:{}",
+            binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+        );
+        let log = owner.be_stdout_contents(worker, usize::MAX)?;
+        details.extend(
+            records(&log, &[TASK_OPERATOR_LANE])
+                .into_iter()
+                .filter(|r| r["execution_id"] == execution),
+        );
+    }
+    fs::write(root.join("lanes.json"), serde_json::to_vec(&details)?)?;
+    let mut samples = BTreeMap::<_, Vec<u64>>::new();
+    let mut tasks = BTreeMap::<_, BTreeMap<u64, u64>>::new();
+    for r in &details {
+        let label = r["operator"]
+            .as_str()
+            .context("missing operator")?
+            .replace("%3D", "=")
+            .replace("%20", " ")
+            .replace("%25", "%");
+        if !(label.starts_with("COMPILED_ANALYTIC") || label == "ROW_NUMBER") {
+            continue;
+        }
+        let key = (num(r, "stage")?, num(r, "node")?, label);
+        let rows = num(r, "input_rows")?;
+        ensure!(num(r, "dop")? == dop, "unexpected consumer width {r}");
+        samples.entry(key.clone()).or_default().push(rows);
+        let drivers = tasks
+            .entry((
+                key,
+                r["backend"].as_str().context("backend")?.to_owned(),
+                num(r, "task")?,
+                num(r, "pipeline")?,
+                num(r, "ordinal")?,
+            ))
+            .or_default();
+        ensure!(
+            drivers.insert(num(r, "driver")?, rows).is_none(),
+            "duplicate lane {r}"
+        );
+    }
+    ensure!(
+        !samples.is_empty(),
+        "missing original operator measurements"
+    );
+    let mut spread = false;
+    for lanes in tasks.values() {
+        ensure!(lanes.len() as u64 == dop, "incomplete lane population");
+        spread |= lanes.values().filter(|&&v| v > 0).count() > 1;
+    }
+    if dop > 1 {
+        ensure!(
+            spread == (case.distributed || case.exchanges == 0),
+            "unexpected number of nonempty lanes"
+        );
+    }
+    for ((_, _, operator), values) in samples {
+        let n = values.len();
+        let occupied = values.iter().filter(|&&v| v > 0).count();
+        let mean = values.iter().sum::<u64>() as f64 / n as f64;
+        let variance = values
+            .iter()
+            .map(|&v| (v as f64 - mean).powi(2))
+            .sum::<f64>()
+            / n as f64;
+        let relative = if mean == 0.0 {
+            "not applicable".to_owned()
+        } else {
+            format!("{:.2}%", 100.0 * variance.sqrt() / mean)
+        };
+        let expected = format!(
+            "lane-input [{operator}]: nonempty={occupied}/{n}, avg={mean:.2}, relative-stddev={relative}"
+        );
+        ensure!(
+            profile.contains(&expected),
+            "missing {expected} in {profile}"
+        );
+    }
+    Ok(())
 }

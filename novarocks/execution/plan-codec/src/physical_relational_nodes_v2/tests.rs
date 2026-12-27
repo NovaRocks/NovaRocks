@@ -2602,3 +2602,63 @@ fn relational_window_binding_projection_rejects_foreign_complete_result_type() {
         ))
     ));
 }
+
+#[test]
+fn lane_routing_and_row_number_execution_roundtrip_without_implicit_modes() {
+    let fixture = Fixture::new();
+    let window = source(5);
+    let p::NodeKind::Window(spec) = &window.kind else {
+        unreachable!()
+    };
+    let c = Control::default();
+    fixture.with_tokens(
+        &window,
+        &c,
+        |values, expressions, read, functions, aggregates| {
+            let mut node = window.clone();
+            for kind in [
+                p::NodeKind::LocalExchange(p::LocalExchange::Gather),
+                p::NodeKind::LocalExchange(p::LocalExchange::HashToLanes(Box::from([
+                    p::ValueId::new(1),
+                ]))),
+                p::NodeKind::RowNumber(p::RowNumberSpec {
+                    window: spec.clone(),
+                    limit: None,
+                }),
+                p::NodeKind::RowNumber(p::RowNumberSpec {
+                    window: spec.clone(),
+                    limit: std::num::NonZeroU64::new(7),
+                }),
+            ] {
+                node.kind = kind;
+                c.arm(None);
+                let (mut sent, _) =
+                    encode_relational_node(&node, values, expressions, SOURCE, limits()).unwrap();
+                let decode = |n: &wire::PhysicalNode| {
+                    decode_relational_node(
+                        n,
+                        read,
+                        functions,
+                        aggregates,
+                        binding_limits(),
+                        SOURCE,
+                        limits(),
+                    )
+                };
+                assert_eq!(decode(&sent).unwrap().0, node);
+                match sent.kind.as_mut().unwrap() {
+                    wire::physical_node::Kind::Window(v) => v.execution = None,
+                    wire::physical_node::Kind::LocalExchange(v) => v.action = None,
+                    _ => unreachable!(),
+                }
+                assert!(decode(&sent).is_err());
+                if let Some(wire::physical_node::Kind::Window(v)) = &mut sent.kind {
+                    v.execution = Some(wire::window_node::Execution::RowNumber(
+                        wire::RowNumberNode { limit: Some(0) },
+                    ));
+                    assert!(decode(&sent).is_err());
+                }
+            }
+        },
+    );
+}

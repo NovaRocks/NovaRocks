@@ -1667,7 +1667,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
         RootScope::Port(0),
     );
     let sorted = PhysicalProperties {
-        local: novarocks_physical_plan::LocalLayout::Unknown,
+        local: novarocks_physical_plan::LocalLayout::Single,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::from([OrderingKey {
@@ -1719,7 +1719,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
             inputs: Box::from([sort]),
             required_inputs: Box::from([unconstrained()]),
             output_properties: PhysicalProperties {
-                local: novarocks_physical_plan::LocalLayout::Unknown,
+                local: novarocks_physical_plan::LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

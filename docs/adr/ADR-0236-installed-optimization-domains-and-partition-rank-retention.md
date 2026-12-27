@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0419
+    scope: "Rule 2 permits independent unordered row numbering. Rule 3 remains exact."
+    link: "ADR-0419-plan-window-partitions-and-local-order-before-binding.md"
   - id: ADR-0417
     scope: "Rule 2 uses incremental heaps and peer groups. Retain the shared ranking rules and the optimizer domain."
     link: "ADR-0417-merge-stable-segments-and-gather-ordered-pages.md"

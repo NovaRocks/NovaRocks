@@ -665,7 +665,7 @@ fn append_topn(builder: &mut FragmentBuilder, input: NodeId, scan_value: ValueId
             inputs: Box::from([input]),
             required_inputs: Box::from([singleton()]),
             output_properties: PhysicalProperties {
-                local: crate::LocalLayout::Unknown,
+                local: crate::LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::from([OrderingKey {

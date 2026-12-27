@@ -460,8 +460,13 @@ impl FragmentBuilder {
                 partition_by: Box::default(),
             }
         };
-        let (output_properties, required) =
+        let (mut output_properties, required) =
             self.passthrough_ordering_properties(node, input, &mode, ordering)?;
+        // A partial reduction can merge its producers. Do not advertise
+        // the hash layout of the lanes that supplied the candidates.
+        if !require_singleton {
+            output_properties.local = crate::LocalLayout::Unknown;
+        }
         let source = self.nodes.get(&input).expect("checked above");
         let columns = source.output.columns.clone();
         self.insert_node_unchecked(PhysicalNode {

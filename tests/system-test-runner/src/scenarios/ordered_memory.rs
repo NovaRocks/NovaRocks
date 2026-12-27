@@ -64,6 +64,22 @@ fn query(limit: usize, ordered: bool) -> String {
     )
 }
 
+// The sixth byte is x in every file. One hot partition must retain the
+// original payload, even with four local drivers. Keep the output identical
+// to the streaming control, and require the window value before projection.
+fn partition_trial(limit: usize, window: bool) -> String {
+    let source = if window {
+        format!(
+            "(SELECT payload, row_number() OVER (PARTITION BY substr(payload,6,1) ORDER BY payload) AS n FROM {TABLE}) w WHERE n>0"
+        )
+    } else {
+        TABLE.to_owned()
+    };
+    format!(
+        "WITH SESSION novarocks_pipeline_dop=4, query_max_memory_per_node='{limit}B' SELECT payload FROM {source}"
+    )
+}
+
 #[derive(Default)]
 pub(super) struct OrderedMemory(SqlIntentOwner);
 impl Scenario for OrderedMemory {
@@ -98,8 +114,16 @@ impl Scenario for OrderedMemory {
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let statements = [(LOW, false), (HIGH, true), (LOW, true), (LOW, false)]
             .map(|(limit, sort)| observed_statement(&query(limit, sort)));
+        let windows = [
+            (HIGH, false),
+            (HIGH, true),
+            (LOW, false),
+            (LOW, true),
+            (LOW, false),
+        ]
+        .map(|(limit, window)| observed_statement(&partition_trial(limit, window)));
         Ok(Some(self.0.freeze(
-            statements.into(),
+            statements.into_iter().chain(windows).collect(),
             &[],
             cluster_size,
             deadline,
@@ -119,7 +143,7 @@ impl Scenario for OrderedMemory {
                 let write=session.execute(format!("INSERT INTO {TABLE} SELECT rpad(lpad(CAST(i AS VARCHAR),5,'0'),{WIDTH},'x') FROM TABLE(sequence({start},{last})) t(i)"))?;
                 sql::expect_update_count(&write, 2048)?;
             }
-            for index in 0..4 {
+            for index in 0..9 {
                 let baseline = resource_snapshot(context)?;
                 let trial = run_trial(context, &mut session, self.0.take(index)?, index);
                 with_cleanup(trial, await_resource_convergence(context, &baseline))?;
@@ -165,8 +189,9 @@ fn run_trial(
     index: usize,
 ) -> Result<()> {
     let deadline = context.deadline();
-    let sort = matches!(index, 1 | 2);
-    let healthy = index != 2;
+    let partitioned = matches!(index, 5 | 7);
+    let sort = partitioned || matches!(index, 1 | 2);
+    let healthy = !matches!(index, 2 | 7);
     let plan = session.execute(format!("EXPLAIN {}", selected.sql))?;
     let lines = plan
         .rows
@@ -183,6 +208,12 @@ fn run_trial(
             == sort,
         "unexpected sort plan {lines:?}"
     );
+    if partitioned {
+        ensure!(
+            lines.iter().any(|line| line.contains("PartitionLanes")),
+            "expected a partitioned sort: {lines:?}"
+        );
+    }
     let pending = session.submit(&selected.sql)?;
     let id = pending.query_id.clone();
     let cancel = pending.cancel_handle();
@@ -190,14 +221,16 @@ fn run_trial(
     let result = (|| -> Result<()> {
         let error = if healthy {
             let result = run_original_pending(session, pending, deadline)?;
-            verify_rows(&result, sort)?;
+            verify_rows(&result, sort && !partitioned)?;
             None
         } else {
             let actor = TrinoClient::new(
                 context.trino_port(),
                 context.sql_user(),
                 deadline,
-                &context.scenario_root().join("ordered-memory-pages"),
+                &context
+                    .scenario_root()
+                    .join(format!("ordered-memory-pages-{index}")),
             )?;
             let observed = observe_zero_row_failure(
                 &actor,
@@ -207,7 +240,11 @@ fn run_trial(
                     .clone()
                     .context("missing continuation")?,
             )?;
-            write_artifact(context, "ordered-memory-wire.json", &observed)?;
+            write_artifact(
+                context,
+                &format!("ordered-memory-wire-{index}.json"),
+                &observed,
+            )?;
             Some(serde_json::from_value::<TrinoError>(
                 observed["error"].clone(),
             )?)
@@ -226,7 +263,12 @@ fn run_trial(
             assert_healthy_terminal(&terminal)?;
         }
         if sort {
-            evidence["segments"] = held_segments(context, &selected, &terminal)?;
+            evidence["segments"] = held_segments(
+                context,
+                &selected,
+                &terminal,
+                if partitioned { 4 } else { 1 },
+            )?;
             write_artifact(context, &path, &evidence)?;
         }
         Ok(())
@@ -247,6 +289,7 @@ fn held_segments(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     terminal: &QueryLifecycleStructuredSnapshot,
+    dop: u64,
 ) -> Result<Value> {
     let execution = terminal
         .execution_id
@@ -299,6 +342,7 @@ fn held_segments(
                 .context("sort lacked a prepared Task on this Worker")?;
             ensure!(
                 prepared["backend"] == process.to_string()
+                    && num(prepared, "dop")? == dop
                     && held["task_key"].is_string()
                     && num(held, "segments")? >= 2
                     && num(held, "rows")? >= 2,

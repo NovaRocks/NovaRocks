@@ -186,3 +186,56 @@ fn analytic_sort_and_calls_share_the_original_named_key_projection() {
         );
     }
 }
+
+#[test]
+fn unordered_row_number_binds_hash_slots_original_call_and_only_a_safe_upper_bound() {
+    for (sql, bound) in [
+        (
+            "SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k) rn FROM fixture.source) t WHERE rn = 2",
+            Some(2),
+        ),
+        (
+            "SELECT k,row_number() OVER (PARTITION BY k) rn FROM fixture.source",
+            None,
+        ),
+    ] {
+        let source = novarocks_sql_testkit::try_sql_source_with_dop_in(
+            crate::fixtures::product_functions(),
+            sql,
+            &[arrow::datatypes::Field::new("k", DataType::Int64, false)],
+            Default::default(),
+            novarocks_sql_testkit::fixture_optimizer_settings(),
+            4,
+        )
+        .unwrap();
+        let catalogue = installed_builtin_owner_catalogue();
+        let programs = programs_with_catalogue(&source, &catalogue);
+        let mut found = 0;
+        for program in programs.values() {
+            let nodes = program.graph().nodes();
+            for node in nodes {
+                if let ProgramNodeKind::RowNumber { input, spec } = node.kind() {
+                    found += 1;
+                    assert_eq!(spec.limit.map(|k| k.get()), bound);
+                    assert_eq!(spec.partition_exprs.len(), 1);
+                    assert_eq!(spec.function.return_type, DataType::Int64);
+                    assert_eq!(spec.output_columns.len(), 2);
+                    let source = &nodes[input.index()];
+                    let ProgramNodeKind::LocalExchange {
+                        action: novarocks_local_program::LocalExchangeAction::HashToLanes(keys),
+                        ..
+                    } = source.kind()
+                    else {
+                        panic!("missing lane routing")
+                    };
+                    assert_eq!(keys.as_slice(), source.output_layout().slots());
+                    assert_eq!(node.stream().hash_slots, *keys);
+                    assert_eq!(node.physical_sources().len(), 1);
+                    assert_ne!(node.physical_sources(), source.physical_sources());
+                }
+                assert!(!matches!(node.kind(), ProgramNodeKind::Sort { .. }));
+            }
+        }
+        assert_eq!(found, 1);
+    }
+}

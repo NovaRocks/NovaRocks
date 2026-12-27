@@ -228,6 +228,7 @@ fn compiled_filter_factory_accepts_only_an_owned_predicate_site() {
 pub(super) mod exchange_support;
 mod join;
 mod limit;
+mod partition_lanes;
 mod sort;
 mod table_function;
 mod time_slice;

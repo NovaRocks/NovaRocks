@@ -544,7 +544,6 @@ fn finalized_write_targets(
 }
 impl MvWriteFinishInput {
     fn finish(&mut self) -> Result<PreparedMvWriteParts, MvApplicationError> {
-        use novarocks_sql::planning::dml::*;
         let targets = finalized_write_targets(&self.session)?;
         let version = crate::query_execution::physical_encoding::mint_plan_version();
         let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(

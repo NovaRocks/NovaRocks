@@ -17,6 +17,7 @@
 
 use arrow_schema::DataType;
 use novarocks_expression_types::ExprKind;
+use novarocks_physical_plan::testkit::ordered_window::*;
 use novarocks_physical_plan::testkit::ordering::{
     SourceDistribution, append_exchange_source, contains_error, ordering, sort_expr,
 };
@@ -37,7 +38,16 @@ fn finish_sort(
 ) -> Result<Fragment, ValidationErrors> {
     let mut builder = FragmentBuilder::new(FragmentId::new(401));
     let (source, key, order, input_properties) =
-        append_exchange_source(&mut builder, 401, distribution_kind, false);
+        novarocks_physical_plan::testkit::ordering::append_exchange_source_with_layout(
+            &mut builder,
+            401,
+            distribution_kind,
+            false,
+            |key| match fixture_mode {
+                SortFixtureMode::Global => LocalLayout::Unknown,
+                _ => LocalLayout::Hash(Box::from([key])),
+            },
+        );
     let node = builder.reserve_node_id().unwrap();
     let order_expression = builder
         .define(node, ty(DataType::Int64, false), ExprKind::input(order))
@@ -90,7 +100,11 @@ fn finish_sort(
             inputs: Box::from([source]),
             required_inputs: Box::from([input_properties.clone()]),
             output_properties: PhysicalProperties {
-                local: novarocks_physical_plan::LocalLayout::Unknown,
+                local: if matches!(fixture_mode, SortFixtureMode::Global) {
+                    LocalLayout::Single
+                } else {
+                    input_properties.local.clone()
+                },
                 distribution: input_properties.distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: output_ordering,
@@ -105,7 +119,7 @@ fn finish_sort(
     builder.finish_fixture_definition(
         node,
         FragmentSink::Noop,
-        dop(),
+        PipelineDopDomain { min: 2, ..dop() },
         novarocks_physical_plan::StagePlacementPolicy::Singleton,
     )
 }
@@ -134,7 +148,11 @@ fn finish_topn(
             inputs: Box::from([source]),
             required_inputs: Box::from([input_properties.clone()]),
             output_properties: PhysicalProperties {
-                local: novarocks_physical_plan::LocalLayout::Unknown,
+                local: if phase == TopNPhase::Partial {
+                    LocalLayout::Unknown
+                } else {
+                    LocalLayout::Single
+                },
                 distribution: input_properties.distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::from([ordering(order, NullOrdering::Last)]),
@@ -328,7 +346,7 @@ fn finish_topn_reduction(
                 ordering: Box::default(),
             }]),
             output_properties: PhysicalProperties {
-                local: novarocks_physical_plan::LocalLayout::Unknown,
+                local: novarocks_physical_plan::LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::from([ordering(final_value, NullOrdering::Last)]),
@@ -446,8 +464,20 @@ fn finish_assertion(
 
 #[test]
 fn sort_modes_close_global_analytic_and_partition_topn_contracts() {
-    finish_sort(SourceDistribution::Singleton, SortFixtureMode::Global).unwrap();
-    finish_sort(SourceDistribution::Hash(71), SortFixtureMode::Analytic).unwrap();
+    let global = finish_sort(SourceDistribution::Singleton, SortFixtureMode::Global).unwrap();
+    assert_eq!(
+        global.nodes()[&global.root()]
+            .output_properties
+            .order_scope(),
+        Some(OrderScope::InstanceStream)
+    );
+    let analytic = finish_sort(SourceDistribution::Hash(71), SortFixtureMode::Analytic).unwrap();
+    assert_eq!(
+        analytic.nodes()[&analytic.root()]
+            .output_properties
+            .order_scope(),
+        Some(OrderScope::PartitionLanes)
+    );
     finish_sort(
         SourceDistribution::Hash(72),
         SortFixtureMode::PartitionTopN(10),
@@ -857,4 +887,85 @@ fn limit_pair_checks_exact_gather_in_both_the_complete_plan_and_local_cuts() {
         let error = publish_limit_fixture(source, receiver, edge, &mut constants).unwrap_err();
         assert!(error.contains(expected), "{error}");
     }
+}
+
+#[test]
+fn window_owns_one_partition_order_and_preserves_frame_exclusion() {
+    let frame = WindowFrame {
+        units: WindowFrameUnits::Groups,
+        start: WindowBound::CurrentRow,
+        end: WindowBound::UnboundedFollowing,
+        exclusion: WindowFrameExclusion::Ties,
+    };
+    let (fragment, _pools) = finish_window(|_| frame, WindowFixtureLayout::Exact).unwrap();
+    let NodeKind::Window(spec) = &fragment.nodes()[&fragment.root()].kind else {
+        panic!("expected window root");
+    };
+    assert_eq!(
+        fragment.nodes()[&fragment.root()]
+            .output_properties
+            .order_scope(),
+        Some(OrderScope::PartitionLanes)
+    );
+    let frame = spec.calls[0].frame.as_ref().expect("window frame");
+    assert_eq!(frame.exclusion, WindowFrameExclusion::Ties);
+
+    assert!(contains_error(
+        finish_window(
+            |_| WindowFrame {
+                units: WindowFrameUnits::Rows,
+                start: WindowBound::CurrentRow,
+                end: WindowBound::UnboundedFollowing,
+                exclusion: WindowFrameExclusion::NoOthers,
+            },
+            WindowFixtureLayout::MissingOrdering,
+        ),
+        "window child and output properties differ from its exact partition ordering"
+    ));
+    assert!(contains_error(
+        finish_window(
+            |_| WindowFrame {
+                units: WindowFrameUnits::Range,
+                start: WindowBound::UnboundedFollowing,
+                end: WindowBound::UnboundedFollowing,
+                exclusion: WindowFrameExclusion::Group,
+            },
+            WindowFixtureLayout::Exact,
+        ),
+        "window frame start follows its end"
+    ));
+}
+
+#[test]
+fn window_accepts_singleton_coarser_hash_and_stronger_ordering() {
+    let frame =
+        |_: &mut dyn FnMut(FrameInput) -> novarocks_expression_types::RootOrdinal| WindowFrame {
+            units: WindowFrameUnits::Rows,
+            start: WindowBound::UnboundedPreceding,
+            end: WindowBound::CurrentRow,
+            exclusion: WindowFrameExclusion::NoOthers,
+        };
+    let (singleton, _) = finish_window(frame, WindowFixtureLayout::Singleton).unwrap();
+    assert_eq!(
+        singleton.nodes()[&singleton.root()]
+            .output_properties
+            .order_scope(),
+        Some(OrderScope::PartitionLanes)
+    );
+    assert!(contains_error(
+        finish_window(frame, WindowFixtureLayout::MissingSuffix),
+        "window child and output properties differ from its exact partition ordering"
+    ));
+    assert!(contains_error(
+        finish_window(frame, WindowFixtureLayout::Unrelated),
+        "window partition lacks its exact input and output distribution contract"
+    ));
+    let (subset, _) = finish_window(frame, WindowFixtureLayout::HashKeySubset).unwrap();
+    let node = &subset.nodes()[&subset.root()];
+    assert_eq!(
+        node.output_properties.local.keys(),
+        &[node.output_properties.ordering[0].value]
+    );
+    assert_eq!(node.output_properties.ordering.len(), 2);
+    finish_window(frame, WindowFixtureLayout::StrongerOrdering).unwrap();
 }

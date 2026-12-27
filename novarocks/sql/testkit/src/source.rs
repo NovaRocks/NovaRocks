@@ -244,6 +244,20 @@ pub fn try_sql_source_with_optimizer_in(
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     novarocks_sql::compiler::SqlCompileProgressError,
 > {
+    try_sql_source_with_dop_in(functions, sql, fields, sql_semantics, optimizer_settings, 1)
+}
+
+pub fn try_sql_source_with_dop_in(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    fields: &[Field],
+    sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
+    optimizer_settings: SessionOptimizerSettings,
+    requested: u32,
+) -> Result<
+    novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
+    novarocks_sql::compiler::SqlCompileProgressError,
+> {
     let control = SqlCompileControl::unbounded();
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([91; 16]).unwrap(),
@@ -262,7 +276,7 @@ pub fn try_sql_source_with_optimizer_in(
         crate::sql_fixture_constant_policy(),
         control.clone(),
         novarocks_physical_plan::PipelineDopRequest {
-            requested: 1,
+            requested,
             domain: PipelineDopDomain {
                 min: 1,
                 max: 8,

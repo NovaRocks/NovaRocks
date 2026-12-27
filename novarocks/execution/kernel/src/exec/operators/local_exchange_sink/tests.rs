@@ -947,3 +947,80 @@ fn only_the_destination_becomes_readable_until_the_last_producer_exits() {
         assert!(matches!(source_step(source, &rt).next, NextStep::Finished));
     }
 }
+
+#[test]
+fn hot_destination_blocks_producers_without_stalling_ready_siblings() {
+    use crate::exec::pipeline::step::NextStep;
+    use novarocks_scalar_types::FunctionValueType;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rt = RuntimeState::default();
+    let exchange = LocalExchange::with_watermark(
+        4,
+        2,
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
+            SlotId::new(1),
+            FunctionValueType::new(DataType::Int32, false),
+        )]),
+        1,
+    );
+    let sinks = LocalExchangeSinkOperatorFactory::new(-1, exchange.clone());
+    let mut first = sinks.create(2, 0);
+    let mut last = sinks.create(2, 1);
+    install_actual_creator(first.as_mut(), &rt);
+    install_actual_creator(last.as_mut(), &rt);
+    let factory = LocalExchangeSourceOperatorFactory::new(-1, 4, exchange.clone());
+    let mut sources = (0..4).map(|i| factory.create(4, i)).collect::<Vec<_>>();
+    let readable = (0..4)
+        .map(|lane| exchange.source_observable(lane))
+        .collect::<Vec<_>>();
+    let calls = (0..4)
+        .map(|_| Arc::new(AtomicUsize::new(0)))
+        .collect::<Vec<_>>();
+    let _subscriptions = readable
+        .iter()
+        .zip(&calls)
+        .map(|(reader, count)| {
+            let count = count.clone();
+            reader.subscribe(Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            }))
+        })
+        .collect::<Vec<_>>();
+    let values = (0..128)
+        .chain(std::iter::repeat_n(7, 512))
+        .collect::<Vec<i32>>();
+    push(&mut first, &rt, &values);
+    assert!(!exchange.need_input());
+    assert!(calls.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+    finish_sink(&mut first, &rt);
+    let writable = exchange.sink_observable();
+    let blocked = writable.generation();
+    let mut count = 0;
+    // Select the hot destination by its published volume, independently
+    // of the particular partition number chosen by DriverV1.
+    let hot = exchange
+        .stats_snapshot()
+        .partitions
+        .iter()
+        .position(|stats| stats.pushed_rows >= 512)
+        .expect("one hot partition");
+    for (lane, source) in sources.iter_mut().enumerate() {
+        if lane == hot {
+            continue;
+        }
+        count += pull(source, &rt).unwrap().len();
+        assert!(matches!(source_step(source, &rt).next, NextStep::Wait(_)));
+        assert_eq!(writable.generation(), blocked);
+        assert!(!exchange.need_input());
+    }
+    count += pull(&mut sources[hot], &rt).unwrap().len();
+    assert_eq!(count, values.len());
+    assert!(exchange.need_input());
+    assert!(writable.generation() > blocked);
+    push(&mut last, &rt, &[7]);
+    finish_sink(&mut last, &rt);
+    assert_eq!(first_value(&pull(&mut sources[hot], &rt).unwrap()), 7);
+    for source in &mut sources {
+        assert!(matches!(source_step(source, &rt).next, NextStep::Finished));
+    }
+}

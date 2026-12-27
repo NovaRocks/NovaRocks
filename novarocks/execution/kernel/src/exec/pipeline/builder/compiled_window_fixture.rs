@@ -361,6 +361,13 @@ pub(super) fn package(
     package_with_limit(rows, width, shape, catalog, max_dop, None)
 }
 
+#[derive(Default)]
+pub(super) struct LaneLayout {
+    pub hash: Vec<usize>,
+    pub physical_partition: Vec<Key>,
+    pub counter: Option<Option<std::num::NonZeroU64>>,
+}
+
 pub(super) fn package_with_limit(
     rows: &[Vec<Option<i64>>],
     width: usize,
@@ -368,6 +375,26 @@ pub(super) fn package_with_limit(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
     limit: Option<u64>,
+) -> Arc<FragmentPackage> {
+    lane_package(
+        rows,
+        width,
+        shape,
+        catalog,
+        max_dop,
+        limit,
+        LaneLayout::default(),
+    )
+}
+
+pub(super) fn lane_package(
+    rows: &[Vec<Option<i64>>],
+    width: usize,
+    shape: &Shape,
+    catalog: &PureEngineFunctionCatalog,
+    max_dop: u32,
+    limit: Option<u64>,
+    layout: LaneLayout,
 ) -> Arc<FragmentPackage> {
     let types = vec![int64(true); width];
     let literal_rows = rows
@@ -384,7 +411,15 @@ pub(super) fn package_with_limit(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    build_window(&literal_rows, &types, shape, catalog, max_dop, limit)
+    build_window(
+        &literal_rows,
+        &types,
+        shape,
+        catalog,
+        max_dop,
+        limit,
+        layout,
+    )
 }
 /// The SAME physical fixture author with explicit actual source types and
 /// literal values. No finished plan is cloned or relabelled; original BIGINT
@@ -397,7 +432,15 @@ pub(super) fn package_typed(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
 ) -> Arc<FragmentPackage> {
-    build_window(literal_rows, types, shape, catalog, max_dop, None)
+    build_window(
+        literal_rows,
+        types,
+        shape,
+        catalog,
+        max_dop,
+        None,
+        LaneLayout::default(),
+    )
 }
 
 fn build_window(
@@ -407,6 +450,7 @@ fn build_window(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
     limit: Option<u64>,
+    layout: LaneLayout,
 ) -> Arc<FragmentPackage> {
     let complete = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
@@ -523,68 +567,98 @@ fn build_window(
             .value(ordinal)
             .unwrap()
     };
-    // The sort the FE places below a window that partitions or orders.
-    let input = if shape.partition.is_empty() && shape.order.is_empty() {
-        source
+    let routed = !layout.hash.is_empty();
+    let source = if routed {
+        let id = NodeId::new(4);
+        builder
+            .add_local_exchange(
+                id,
+                source,
+                novarocks_physical_plan::LocalExchange::HashToLanes(
+                    layout.hash.iter().map(|i| columns[*i]).collect(),
+                ),
+            )
+            .unwrap();
+        id
     } else {
-        let order = shape
-            .order
+        source
+    };
+    let physical_partition = if layout.physical_partition.is_empty() {
+        shape
+            .partition
             .iter()
-            .map(|key| {
-                let expr = builder
-                    .unit(SORT)
-                    .unwrap()
-                    .add(
-                        None,
-                        types[key.column].clone(),
-                        ExprKind::input(columns[key.column]),
-                    )
-                    .unwrap();
-                sort_expr(
-                    builder
+            .map(|column| Key {
+                column: *column,
+                ascending: true,
+                nulls_first: true,
+            })
+            .collect()
+    } else {
+        layout.physical_partition
+    };
+    // The sort the FE places below a window that partitions or orders.
+    let input =
+        if layout.counter.is_some() || (shape.partition.is_empty() && shape.order.is_empty()) {
+            source
+        } else {
+            let order = shape
+                .order
+                .iter()
+                .map(|key| {
+                    let expr = builder
                         .unit(SORT)
                         .unwrap()
-                        .root(expr, EvaluationDemand::Value, RootScope::Port(0))
-                        .unwrap(),
-                    key.ascending,
-                    key.nulls_first,
-                )
-            })
-            .collect::<Box<[_]>>();
-        let mode = if shape.partition.is_empty() {
-            SortMode::Global
-        } else {
-            SortMode::Analytic {
-                known_prefix: 0,
-                partition_by: shape
-                    .partition
-                    .iter()
-                    .map(|column| {
-                        let expr = builder
+                        .add(
+                            None,
+                            types[key.column].clone(),
+                            ExprKind::input(columns[key.column]),
+                        )
+                        .unwrap();
+                    sort_expr(
+                        builder
                             .unit(SORT)
                             .unwrap()
-                            .add(
-                                None,
-                                types[*column].clone(),
-                                ExprKind::input(columns[*column]),
-                            )
-                            .unwrap();
-                        sort_expr(
-                            builder
+                            .root(expr, EvaluationDemand::Value, RootScope::Port(0))
+                            .unwrap(),
+                        key.ascending,
+                        key.nulls_first,
+                    )
+                })
+                .collect::<Box<[_]>>();
+            let mode = if shape.partition.is_empty() {
+                SortMode::Global
+            } else {
+                SortMode::Analytic {
+                    known_prefix: 0,
+                    partition_by: physical_partition
+                        .iter()
+                        .map(|key| {
+                            let column = &key.column;
+                            let expr = builder
                                 .unit(SORT)
                                 .unwrap()
-                                .root(expr, EvaluationDemand::Value, RootScope::Port(0))
-                                .unwrap(),
-                            true,
-                            true,
-                        )
-                    })
-                    .collect(),
-            }
+                                .add(
+                                    None,
+                                    types[*column].clone(),
+                                    ExprKind::input(columns[*column]),
+                                )
+                                .unwrap();
+                            sort_expr(
+                                builder
+                                    .unit(SORT)
+                                    .unwrap()
+                                    .root(expr, EvaluationDemand::Value, RootScope::Port(0))
+                                    .unwrap(),
+                                key.ascending,
+                                key.nulls_first,
+                            )
+                        })
+                        .collect(),
+                }
+            };
+            builder.add_sort(SORT, source, order, mode).unwrap();
+            SORT
         };
-        builder.add_sort(SORT, source, order, mode).unwrap();
-        SORT
-    };
     let partition_by = shape
         .partition
         .iter()
@@ -840,16 +914,18 @@ fn build_window(
         ));
     }
     builder
-        .add_row_widening(
-            WINDOW,
-            input,
-            output.into_boxed_slice(),
-            NodeKind::Window(WindowSpec {
+        .add_row_widening(WINDOW, input, output.into_boxed_slice(), {
+            let window = WindowSpec {
                 partition_by,
                 order_by,
                 calls: calls.into_boxed_slice(),
-            }),
-        )
+            };
+            if let Some(limit) = layout.counter {
+                NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window, limit })
+            } else {
+                NodeKind::Window(window)
+            }
+        })
         .unwrap();
     let root = if let Some(count) = limit {
         let root = NodeId::new(3);
@@ -872,7 +948,7 @@ fn build_window(
             root,
             FragmentSink::Result,
             PipelineDopDomain {
-                min: 1,
+                min: if routed { 2 } else { 1 },
                 max: max_dop,
                 requires_power_of_two: false,
             },
@@ -894,7 +970,10 @@ fn build_window(
     } else {
         SemanticParameters::try_new([]).unwrap()
     };
-    let NodeKind::Window(spec) = &fragment.nodes()[&WINDOW].kind else {
+    let (NodeKind::Window(spec)
+    | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. })) =
+        &fragment.nodes()[&WINDOW].kind
+    else {
         unreachable!()
     };
     // This fixture explicitly declares its complete Port(0) layout from the

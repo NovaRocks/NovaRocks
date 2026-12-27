@@ -9128,12 +9128,21 @@ impl<'a> ContractLoweringVisitor<'a> {
                     detail: "missing local window plan".into(),
                 })?;
         let child = self.lower_window_input(child, local, &plan.children[0].stats)?;
+        let layout = self.describe_window_input(&child, local)?;
         let mut current = self.lower_window_group(
             child,
             &window.window_exprs,
             &window_columns,
             local.row_number,
         )?;
+        self.plan_builder.add_annotation(PlanAnnotation {
+            subject: novarocks_physical_plan::AnnotationSubject::Node(
+                current.fragment,
+                current.node,
+            ),
+            key: crate::explain::completed::WINDOW_INPUT_KEY.into(),
+            value: layout.into_boxed_str(),
+        });
         // Window physically appends every call to the complete input. A sort
         // between groups passes that entire port through. Publish the selected
         // layout with a real projection so the next group sees exactly the
@@ -9191,6 +9200,91 @@ impl<'a> ContractLoweringVisitor<'a> {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Ok(current)
+    }
+
+    fn describe_window_input(
+        &mut self,
+        child: &LoweredNode,
+        local: &crate::planner::physical::LocalWindowPlan,
+    ) -> Result<String, ContractLoweringError> {
+        use std::fmt::Write;
+        let mut output = String::from("E=[");
+        for (i, key) in local.effective_keys.iter().enumerate() {
+            self.work.step()?;
+            let id = child
+                .columns
+                .get(key)
+                .ok_or(ContractLoweringError::UnknownColumnReference(*key))?;
+            if i > 0 {
+                output.push_str(", ");
+            }
+            write!(output, "v{}", id.get()).expect("String write");
+        }
+        output.push_str("], ");
+        if local.hash_keys.is_empty() {
+            output.push_str("layout=Single");
+        } else {
+            output.push_str("H=[");
+            for (i, value) in child.properties.local.keys().iter().enumerate() {
+                self.work.step()?;
+                if i > 0 {
+                    output.push_str(", ");
+                }
+                write!(output, "v{}", value.get()).expect("String write");
+            }
+            output.push(']');
+        }
+        let scope = if child.properties.ordering.is_empty() {
+            "Unordered"
+        } else if local.hash_keys.is_empty() {
+            "InstanceStream"
+        } else {
+            "PartitionLanes"
+        };
+        write!(
+            output,
+            ", width=TaskDOP({:?}), scope={scope}, physical-order=[",
+            local.width
+        )
+        .expect("String write");
+        for (i, key) in child.properties.ordering.iter().enumerate() {
+            self.work.step()?;
+            if i > 0 {
+                output.push_str(", ");
+            }
+            write!(
+                output,
+                "v{} {} NULLS {}",
+                key.value.get(),
+                if key.direction == SortDirection::Ascending {
+                    "ASC"
+                } else {
+                    "DESC"
+                },
+                if key.null_ordering == NullOrdering::First {
+                    "FIRST"
+                } else {
+                    "LAST"
+                }
+            )
+            .expect("String write");
+        }
+        let mode = match &local.sort {
+            Some(sort) if sort.sort.partition_limit.is_some() => "PartitionTopN",
+            Some(sort) if sort.known_prefix > 0 => "Incremental",
+            Some(_) => "Full",
+            None if local.row_number.is_some() => "None",
+            None => "Direct",
+        };
+        write!(output, "], prefix={}, sort={mode}", local.known_prefix).expect("String write");
+        if let Some(number) = local.row_number {
+            if let Some(k) = number.limit {
+                write!(output, ", K={k}").expect("String write");
+            } else {
+                output.push_str(", K=unbounded");
+            }
+        }
+        Ok(output)
     }
 
     fn lower_window_input(

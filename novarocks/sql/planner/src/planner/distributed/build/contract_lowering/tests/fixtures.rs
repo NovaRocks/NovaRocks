@@ -343,3 +343,18 @@ pub(super) fn receiver_estimates(plan: &PhysicalPlan) -> BTreeMap<EdgeId, Option
         })
         .collect()
 }
+
+/// These binding fixtures already supply the complete sort as a physical child.
+pub(super) fn direct_window() -> Option<Box<crate::planner::physical::LocalWindowPlan>> {
+    Some(Box::new(crate::planner::physical::LocalWindowPlan {
+        width: novarocks_physical_plan::PipelineWidth::One,
+        effective_keys: vec![],
+        hash_keys: vec![],
+        exchange: None,
+        exchange_cost: None,
+        sort: None,
+        row_number: None,
+        ordering: Vec::new(),
+        known_prefix: 0,
+    }))
+}

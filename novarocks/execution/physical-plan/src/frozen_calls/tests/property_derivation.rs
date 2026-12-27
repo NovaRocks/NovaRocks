@@ -195,6 +195,7 @@ fn fixture(
                 inputs: Box::from([values]),
                 required_inputs: Box::from([properties()]),
                 output_properties: PhysicalProperties {
+                    local: crate::LocalLayout::Single,
                     ordering: Box::from([OrderingKey {
                         value: input_value,
                         direction: SortDirection::Descending,

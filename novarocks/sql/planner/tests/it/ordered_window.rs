@@ -310,3 +310,57 @@ fn partitioned_join_reads_the_original_char_window_key() {
     }
     assert_eq!(hash_widths(&source), [1, 1]);
 }
+
+#[test]
+fn final_topn_to_window_keeps_instance_placement_and_routes_only_for_parallel_consumption() {
+    for requested in [1, 4] {
+        let source = novarocks_sql_testkit::try_sql_source_with_dop_in(
+            installed![Window, Aggregate, Numeric, Conversion],
+            "SELECT row_number() OVER (PARTITION BY a ORDER BY b)
+             FROM (SELECT a,b FROM fixture.source ORDER BY a NULLS FIRST,b LIMIT 100) s",
+            &["a", "b"].map(|name| Field::new(name, DataType::Int64, true)),
+            Default::default(),
+            novarocks_sql_testkit::fixture_optimizer_settings(),
+            requested,
+        )
+        .unwrap();
+        let (fragment, window) = source
+            .plan()
+            .fragments()
+            .values()
+            .find_map(|f| {
+                f.nodes()
+                    .values()
+                    .find(|node| matches!(node.kind, NodeKind::Window(_)))
+                    .map(|node| (f, node))
+            })
+            .unwrap();
+        assert_eq!(fragment.dop_domain().select(requested).unwrap(), requested);
+        assert_eq!(fragment.dop_domain().select(1).is_ok(), requested == 1);
+        assert_eq!(fragment.dop_domain().select(4).unwrap(), requested);
+        let mut at = window.inputs[0];
+        let mut local = 0;
+        loop {
+            let input = &fragment.nodes()[&at];
+            match &input.kind {
+                NodeKind::TopN {
+                    phase:
+                        novarocks_physical_plan::TopNPhase::Final
+                        | novarocks_physical_plan::TopNPhase::Single,
+                    ..
+                } => break,
+                NodeKind::LocalExchange(novarocks_physical_plan::LocalExchange::HashToLanes(
+                    keys,
+                )) => {
+                    assert_eq!(keys.len(), 1);
+                    assert_eq!(input.output_properties.ordering.len(), 2);
+                    local += 1;
+                }
+                NodeKind::Project { .. } => {}
+                other => panic!("unexpected operation between Final TopN and Window: {other:?}"),
+            }
+            at = input.inputs[0];
+        }
+        assert_eq!(local, usize::from(requested > 1));
+    }
+}

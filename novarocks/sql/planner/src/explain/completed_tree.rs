@@ -1408,6 +1408,17 @@ impl TreeContext<'_> {
                     }
                 };
                 let suffix = text(|f| {
+                    if let novarocks_physical_plan::SortMode::Analytic { known_prefix, .. } = mode {
+                        write!(
+                            f,
+                            " mode={} prefix={known_prefix}",
+                            if *known_prefix > 0 {
+                                "Incremental"
+                            } else {
+                                "Full"
+                            }
+                        )?;
+                    }
                     if let novarocks_physical_plan::SortMode::PartitionTopN {
                         limit, kind, ..
                     } = mode
@@ -1472,7 +1483,19 @@ impl TreeContext<'_> {
                 });
                 line(out, format_args!("{label} ({parts})"))?;
             }
-            NodeKind::Window(spec) => {
+            NodeKind::LocalExchange(action) => {
+                line(
+                    out,
+                    format_args!(
+                        "LOCAL EXCHANGE {}",
+                        super::completed::ExchangeDisplay(action)
+                    ),
+                )?;
+            }
+            NodeKind::Window(spec)
+            | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec {
+                window: spec, ..
+            }) => {
                 let functions = joined(&spec.calls, "; ", |call, f| {
                     write!(
                         f,
@@ -1490,14 +1513,24 @@ impl TreeContext<'_> {
                     .fmt(f)?;
                     f.write_str(")")
                 });
-                line(out, format_args!("WINDOW [{functions}]"))?;
-                if self.detailed() && !spec.partition_by.is_empty() {
+                let label = if matches!(node.kind, NodeKind::RowNumber(_)) {
+                    "ROW NUMBER"
+                } else {
+                    "WINDOW"
+                };
+                line(out, format_args!("{label} [{functions}]"))?;
+                if let Some(layout) =
+                    self.node_annotation(fragment.id(), node.id, super::completed::WINDOW_INPUT_KEY)
+                {
+                    out.push(format_args!("{pad}  {layout}"))?;
+                }
+                if !spec.partition_by.is_empty() {
                     out.push(format_args!(
                         "{pad}  partition by: [{}]",
                         sort_items_text(self, fragment, node.id, &spec.partition_by)
                     ))?;
                 }
-                if self.detailed() && !spec.order_by.is_empty() {
+                if !spec.order_by.is_empty() {
                     out.push(format_args!(
                         "{pad}  order by: [{}]",
                         sort_items_text(self, fragment, node.id, &spec.order_by)

@@ -1543,7 +1543,7 @@ fn derive_node_output_properties_from(
                         && actual.row_multiplicity == input.row_multiplicity
                 }
             };
-            if !distribution_valid || !multiplicity_valid {
+            if !distribution_valid || !multiplicity_valid || actual.local != expected.local {
                 errors.push(ValidationError::new(
                     path,
                     "sort mode lacks its exact input and output distribution contract",
@@ -1619,7 +1619,7 @@ fn derive_node_output_properties_from(
                         && actual.row_multiplicity == input.row_multiplicity
                 }
             };
-            if !distribution_valid || !multiplicity_valid {
+            if !distribution_valid || !multiplicity_valid || actual.local != expected.local {
                 errors.push(ValidationError::new(
                     path,
                     "TopN phase lacks its exact distribution contract",

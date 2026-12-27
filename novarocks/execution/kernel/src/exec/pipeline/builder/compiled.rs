@@ -569,6 +569,18 @@ fn publish_stream(
             "compiled stream has a different number of producers than the bound layout",
         ));
     }
+    if let ProgramNodeKind::LocalExchange {
+        action: LocalExchangeAction::HashToLanes(_),
+        ..
+    } = node.kind()
+        && !matches!(&build.stream.distribution, Distribution::HashInputSlots { slots, partitions, hash_version:1 }
+            if slots == &port.hash_slots && *partitions == positive_dop(dop)?)
+    {
+        return Err(program_failure(
+            FragmentBindingErrorKind::InvalidAssignment,
+            "local exchange did not establish its bound hash layout",
+        ));
+    }
     build.stream = StreamDesc {
         dop,
         distribution: if parallel {

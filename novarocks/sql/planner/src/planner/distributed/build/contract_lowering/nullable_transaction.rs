@@ -1292,6 +1292,7 @@ impl ContractLoweringVisitor<'_> {
                     | NodeKind::Aggregate { .. }
                     | NodeKind::HashJoin { .. }
                     | NodeKind::NestLoopJoin { .. }
+                    | NodeKind::LocalExchange(_)
                     | NodeKind::Sort { .. }
                     | NodeKind::TopN { .. }
                     | NodeKind::Limit { .. }

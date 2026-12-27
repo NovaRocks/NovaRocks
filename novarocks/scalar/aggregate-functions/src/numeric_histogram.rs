@@ -229,6 +229,23 @@ impl Kernel {
         48 + 2 * u8::from(self.real) + u8::from(self.contract.call().logical_argument_count() == 3)
     }
 
+    fn add_contribution(
+        state: &mut State,
+        limit: i64,
+        value: f64,
+        weight: f64,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        let histogram = match &mut state.value {
+            Some(histogram) => histogram,
+            slot => slot.insert(Histogram::new(
+                limit,
+                &Allocator::try_new(Arc::clone(&state.owner))?,
+            )?),
+        };
+        histogram.add(value, weight, control)
+    }
+
     fn contribution<'a>(
         &self,
         mut inputs: impl Iterator<Item = (&'a ArrayRef, usize)>,
@@ -418,14 +435,7 @@ impl PreparedAggregateKernel for Kernel {
         if self.contract.distinct() && !state.admit(limit, value, weight, control)? {
             return Ok(());
         }
-        let histogram = match &mut state.value {
-            Some(histogram) => histogram,
-            slot => slot.insert(Histogram::new(
-                limit,
-                &Allocator::try_new(Arc::clone(&state.owner))?,
-            )?),
-        };
-        histogram.add(value, weight, control)
+        Self::add_contribution(state, limit, value, weight, control)
     }
 
     fn prepare_merge<'batch>(
