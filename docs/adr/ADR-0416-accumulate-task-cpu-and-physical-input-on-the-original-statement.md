@@ -1,5 +1,5 @@
 ---
-id: ADR-0415
+id: ADR-0416
 title: "Accumulate Task CPU and physical input on the original statement"
 domain: [distributed-query-lifecycle]
 status: active
