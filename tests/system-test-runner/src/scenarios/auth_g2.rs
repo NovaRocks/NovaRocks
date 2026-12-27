@@ -426,11 +426,7 @@ impl Scenario for AuthorizationScenario {
                 "{SRC}/auth_g2/{}.py",
                 self.case().replace("policy-", "g4_").replace('-', "_")
             ),
-            kind: if self.case() == "query-visibility" {
-                InputKind::Container
-            } else {
-                InputKind::Member
-            },
+            kind: InputKind::Member,
         });
         if self.name.starts_with("auth-g4/") {
             d.owned_inputs.push(shared("auth_g2/g4_common.py"));
@@ -448,6 +444,7 @@ impl Scenario for AuthorizationScenario {
             d.owned_inputs.extend(
                 [
                     "auth_g1/IdentityProbe.java",
+                    "auth_g2/query_controls.py",
                     "trino_protocol/query_observation.rs",
                 ]
                 .map(shared),

@@ -27,7 +27,7 @@ from client import ALL, check, wait_for
 from g4_common import EAST, unchanged
 from lake import rule
 from probe import write
-from query_visibility import cancel, kill_sql, list_query, running, target_url, view
+from query_controls import cancel, kill_sql, list_query, running, target_url, view
 from https_client import Client as Listener
 
 RUNTIME = rule("runtime|metadata|jdbc", ".*", user="alice|bob", catalog="system")
