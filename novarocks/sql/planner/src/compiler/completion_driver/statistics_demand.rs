@@ -25,8 +25,9 @@ use super::{
     SqlCompileIntent, SqlTableBindingId, StatisticsNeed,
 };
 use crate::common::CteId;
+use crate::optimizer::cascades_rules::mv_rewrite::descriptor::may_feed_aggregate;
 use crate::optimizer::cte_rewrite::shared_producer;
-use crate::optimizer::statistics_demand::{Choices, Reason};
+use crate::optimizer::statistics_demand::{Choices, Reason, may_expose_join};
 use crate::planner::logical::{LogicalPlanKind as Kind, LogicalPlanNode};
 use crate::planner::table::{ScanSource, SqlScanKind, TableDef};
 use crate::planning::statistics_bounds::statistics_metrics;
@@ -74,8 +75,10 @@ struct Input<'a> {
     node: &'a LogicalPlanNode,
     children: Vec<usize>,
     visited: BTreeSet<Visit>,
+    exposes_join: bool,
 }
 
+// Design: ADR-0417 (docs/adr/ADR-0417-request-planning-statistics-by-bound-input.md)
 pub(super) fn collect(
     common: &FinalPlanCommon,
     analyzed: &mut SqlAnalyzedQuery,
@@ -104,6 +107,7 @@ pub(super) fn collect(
             node,
             children: Vec::new(),
             visited: BTreeSet::new(),
+            exposes_join: false,
         });
         for (ordinal, child) in node.children.iter().enumerate().rev() {
             // Only the main branch contributes to the anchor's result.
@@ -112,36 +116,61 @@ pub(super) fn collect(
         }
     }
 
-    let mut visits = vec![(0usize, Visit::Reachable)];
+    // Count only consumers reachable from the main query. Whether a definition
+    // disappears into its consumer must be known before examining its parent.
+    let mut reachable = Vec::new();
+    let mut pending = vec![0usize];
     let mut counts = HashMap::<CteId, usize>::new();
+    while let Some(index) = pending.pop() {
+        control.check()?;
+        let input = &mut inputs[index];
+        if !input.visited.insert(Visit::Reachable) {
+            continue;
+        }
+        if let Kind::CTEConsume(consume) = &input.node.kind {
+            let producer = *producers.get(&consume.cte_id).ok_or_else(|| {
+                SqlCompileError::Compilation(format!("missing CTE producer {}", consume.cte_id))
+            })?;
+            input.children.push(producer);
+            *counts.entry(consume.cte_id).or_default() += 1;
+        }
+        reachable.push(index);
+        pending.extend(&input.children);
+    }
+
+    // Reverse discovery visits each single-use definition before its consumer.
+    // Shared references are opaque to join matching, regardless of visit order.
+    let mut visits = Vec::new();
+    for index in reachable.into_iter().rev() {
+        control.check()?;
+        let node = inputs[index].node;
+        let child_join = inputs[index]
+            .children
+            .iter()
+            .any(|&child| inputs[child].exposes_join);
+        inputs[index].exposes_join = may_expose_join(&node.kind, child_join, &counts);
+        if let Kind::CTEProduce(producer) = &node.kind
+            && shared_producer(counts[&producer.cte_id])
+        {
+            visits.push((index, Visit::Statistics(Reason::SharedProducer)));
+        }
+        if choices.mv_rewrite && matches!(node.kind, Kind::Aggregate(_) | Kind::Apply(_)) {
+            visits.push((index, Visit::AggregateInput));
+        }
+        visits.extend(
+            choices
+                .inputs(node, child_join)
+                .into_iter()
+                .map(|reason| (index, Visit::Statistics(reason))),
+        );
+    }
     while let Some((index, visit)) = visits.pop() {
         control.check()?;
         let input = &mut inputs[index];
-        if !input.visited.insert(visit) {
+        if !input.visited.insert(visit)
+            || (visit == Visit::AggregateInput && !may_feed_aggregate(&input.node.kind))
+        {
             continue;
-        }
-        if visit == Visit::Reachable {
-            let node = input.node;
-            if let Kind::CTEConsume(consume) = &node.kind {
-                let producer = *producers.get(&consume.cte_id).ok_or_else(|| {
-                    SqlCompileError::Compilation(format!("missing CTE producer {}", consume.cte_id))
-                })?;
-                input.children.push(producer);
-                let count = counts.entry(consume.cte_id).or_default();
-                *count += 1;
-                if shared_producer(*count) {
-                    visits.push((producer, Visit::Statistics(Reason::SharedProducer)));
-                }
-            }
-            if choices.mv_rewrite && matches!(node.kind, Kind::Aggregate(_) | Kind::Apply(_)) {
-                visits.push((index, Visit::AggregateInput));
-            }
-            visits.extend(
-                choices
-                    .inputs(node)
-                    .into_iter()
-                    .map(|reason| (index, Visit::Statistics(reason))),
-            );
         }
         visits.extend(input.children.iter().map(|child| (*child, visit)));
     }

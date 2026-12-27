@@ -308,6 +308,73 @@ fn disabled_choices_are_not_statistics_consumers() {
 }
 
 #[test]
+fn inlined_ctes_expose_joins_to_reordering_and_aggregate_pushdown() {
+    let seed = |sql: &str| {
+        let mut seed = query(sql);
+        let settings = &mut seed.session.optimizer_settings;
+        settings.join_distribution_type = Some(crate::compiler::JoinDistributionType::Partitioned);
+        settings.disabled_rules.extend([
+            "JoinCommutativity".into(),
+            "RuntimeFilterPushDown".into(),
+            "SplitAggregateRule".into(),
+        ]);
+        seed
+    };
+    for (sql, wanted, all) in [
+        (
+            "with ab as (select a.order_key as k from orders a join items b on a.order_key = b.order_key)
+             select ab.k from ab join unrelated c on ab.k = c.order_key",
+            &[41, 42, 43][..],
+            &[41, 42, 43][..],
+        ),
+        (
+            "with ab as (select a.order_key as k from orders a join items b on a.order_key = b.order_key),
+                  alias_ab as (select k as x from ab)
+             select x from alias_ab join unrelated c on x = c.order_key",
+            &[41, 42, 43],
+            &[41, 42, 43],
+        ),
+        (
+            "with ab as (select a.order_key as k from orders a join items b on a.order_key = b.order_key)
+             select k, sum(k) from ab group by k",
+            &[41, 42],
+            &[41, 42],
+        ),
+        (
+            "with a as (select order_key as k from orders)
+             select a.k from a join items b on a.k = b.order_key",
+            &[],
+            &[41, 42],
+        ),
+        (
+            "with ab as (select a.order_key as k from orders a join items b on a.order_key = b.order_key)
+             select ab.k from ab join unrelated c on ab.k = c.order_key union all select k from ab",
+            &[41, 42],
+            &[41, 42, 43],
+        ),
+    ] {
+        let (_, actual) = finish(bind_tables(seed(sql)), wanted);
+        let (_, reference) = finish(bind_tables(seed(sql).for_show()), all);
+        assert_eq!(actual, reference, "{sql}");
+    }
+}
+
+#[test]
+fn pruned_ordered_aggregates_do_not_block_staging_of_retained_calls() {
+    for call in ["sum(order_key)", "count(distinct order_key)"] {
+        let sql = format!(
+            "select n from (select {call} as n,
+                array_agg(order_key order by order_key) as unused_values from orders) q"
+        );
+        let (_, actual) = finish(bind_tables(query(&sql)), &[41]);
+        let (_, reference) = finish(bind_tables(query(&sql).for_show()), &[41]);
+        assert_eq!(actual, reference, "{sql}");
+    }
+    let sql = "select array_agg(order_key order by order_key) from orders";
+    let _ = finish(bind_tables(query(sql)), &[]);
+}
+
+#[test]
 fn runtime_filter_alone_observes_both_inputs_and_keeps_the_same_placement() {
     let sql = "select o.order_key from orders o join items i on i.order_key = o.order_key";
     let seed = || {
@@ -555,6 +622,18 @@ fn detail_scans_only_compete_with_eligible_detail_views() {
 }
 
 #[test]
+fn an_unordered_limit_blocks_only_the_outer_grouped_mv_match() {
+    let input = "(select order_key from iceberg.db.orders limit 7) x";
+    let grouped = format!("select order_key from {input} group by order_key");
+    let _ = finish(offer_mv(query(&grouped), true), &[]);
+    // A detail rewrite can still replace the scan under the limit.
+    let _ = finish(offer_mv(query(&grouped), false), &[41, 44]);
+    // Staging a real aggregate still needs the input scan.
+    let sum = format!("select sum(order_key) from {input}");
+    let _ = finish(offer_mv(query(&sum), true), &[41]);
+}
+
+#[test]
 fn a_fatal_observation_for_the_only_requested_input_is_not_hidden_by_a_skipped_binding() {
     use crate::planning::dml::DmlStatisticsFailure;
     let sql = "select sum(order_key) from orders union all select order_key from unrelated";
@@ -607,4 +686,44 @@ fn unknown_variable_width_remains_unknown_in_the_limit_annotation() {
             .any(|text| text.contains("rows: 200000 (?)")),
         "{estimates:?}"
     );
+}
+
+#[test]
+fn unnest_keeps_missing_rows_and_only_the_outer_limit_supplies_a_bound() {
+    for suffix in ["", " limit 500000"] {
+        let sql = format!("select x from orders t cross join unnest(t.arr) as u(x){suffix}");
+        let catalog = catalog_step(request(
+            installed![Collection],
+            &sql,
+            SqlCompileIntent::Query,
+        ));
+        let facts = catalog_facts_with(&catalog, |need| {
+            let mut columns = resolved_table(need).planner.columns;
+            columns[0].name = "arr".into();
+            columns[0].data_type = DataType::List(std::sync::Arc::new(
+                arrow::datatypes::Field::new("item", DataType::Utf8, true),
+            ));
+            resolved_with_columns(need, columns)
+        });
+        let reads = incomplete(
+            SqlCompiler::finish(catalog, facts, &SqlCompileControl::unbounded()).unwrap(),
+        );
+        let (plan, _) = finish(reads, &[]);
+        let unnest = node_estimates(plan.plan(), |op| {
+            matches!(op, NodeKind::TableFunction { .. })
+        });
+        assert!(
+            !unnest.is_empty() && unnest.iter().all(|s| s.contains("rows: ? (?)")),
+            "{unnest:?}"
+        );
+        let limits = node_estimates(plan.plan(), |op| matches!(op, NodeKind::Limit { .. }));
+        if suffix.is_empty() {
+            assert!(limits.is_empty());
+        } else {
+            assert!(
+                !limits.is_empty() && limits.iter().all(|s| s.contains("rows: 500000 (?)")),
+                "{limits:?}"
+            );
+        }
+    }
 }

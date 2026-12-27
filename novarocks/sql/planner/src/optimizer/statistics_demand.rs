@@ -19,20 +19,24 @@
 //! A possible choice survives until its owner can evaluate the actual keys,
 //! effects and costs. A single implementation's cost is not a consumer.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use crate::common::JoinKind;
+use crate::common::{CteId, JoinKind};
 use crate::planner::logical::{LogicalPlanKind as Kind, LogicalPlanNode};
+use crate::planner::payload::AggregateCall;
 use crate::planner::physical::runtime_filter_placement::RuntimeFilterPlacementConfig;
 
 use super::cascades_rules::{
     implement, join_commutativity, mv_rewrite, push_topn_through_join, push_topn_to_preagg,
     sort_limit_to_top_n, split_aggregate, split_distinct_agg, split_top_n, topn_compactness,
 };
+use super::cte_rewrite::shared_producer;
 use super::options::{
     JoinReorderingStrategy, OptimizerOptions, OptimizerWorkerCount, SessionOptimizerSettings,
 };
+use super::rewrite::required_columns::TagRequiredColumns;
 use super::rewrite::rule::LogicalRewriteRule;
+use super::rewrite::rules::column_pruning::prune_aggregate::PruneAggregateColumns;
 use super::rewrite::rules::{aggregate_pushdown, subquery};
 use super::rule::Rule;
 
@@ -67,7 +71,7 @@ impl Choices {
         }
     }
 
-    pub(crate) fn inputs(&self, node: &LogicalPlanNode) -> BTreeSet<Reason> {
+    pub(crate) fn inputs(&self, node: &LogicalPlanNode, child_join: bool) -> BTreeSet<Reason> {
         let mut reasons = BTreeSet::new();
         let enabled = |name| self.options.is_enabled(name);
         match &node.kind {
@@ -77,7 +81,7 @@ impl Choices {
                     && join_commutativity::can_commute(kind))
                     || (self.options.join_reordering_strategy == JoinReorderingStrategy::Automatic
                         && matches!(kind, JoinKind::Inner | JoinKind::Cross)
-                        && node.children.iter().any(may_expose_join))
+                        && child_join)
                 {
                     reasons.insert(Reason::JoinOrder);
                 }
@@ -101,7 +105,7 @@ impl Choices {
             Kind::Aggregate(agg) => {
                 if enabled(aggregate_pushdown::AggregatePushdownRule.name())
                     && aggregate_pushdown::collector::may_push(agg)
-                    && node.children.iter().any(may_expose_join)
+                    && child_join
                 {
                     reasons.insert(Reason::AggregatePushdown);
                 }
@@ -110,17 +114,26 @@ impl Choices {
                 if !super::pure_group_dedup(agg.group_by.len(), agg.aggregates.len())
                     && enabled(implement::AggToHashAgg.name())
                 {
+                    // Column pruning runs after pushdown but before Memo splits.
+                    // Either split can become eligible with just one retained
+                    // call, even if an unused ordered call forbids staging now.
+                    let prune =
+                        enabled(TagRequiredColumns.name()) && enabled(PruneAggregateColumns.name());
+                    let may_stage = |accept: fn(&[AggregateCall]) -> bool| {
+                        let calls = &agg.aggregates;
+                        if prune {
+                            calls.iter().any(|call| accept(std::slice::from_ref(call)))
+                        } else {
+                            !calls.is_empty() && accept(calls)
+                        }
+                    };
                     if enabled(split_aggregate::SplitAggregateRule.name())
-                        && !agg.aggregates.is_empty()
-                        && agg
-                            .aggregates
-                            .iter()
-                            .all(crate::agg_mergeability::may_merge)
+                        && may_stage(|calls| calls.iter().all(crate::agg_mergeability::may_merge))
                     {
                         reasons.insert(Reason::AggregateStages);
                     }
                     if enabled(split_distinct_agg::SplitDistinctAgg.name())
-                        && split_distinct_agg::may_split(&agg.aggregates)
+                        && may_stage(split_distinct_agg::may_split)
                     {
                         reasons.insert(Reason::Distinct);
                     }
@@ -178,13 +191,19 @@ impl Choices {
     }
 }
 
-// Predicates and aliases can disappear before the structural rewrites.
-fn may_expose_join(mut input: &LogicalPlanNode) -> bool {
-    loop {
-        match &input.kind {
-            Kind::Filter(_) | Kind::Project(_) => input = input.unary_input(),
-            Kind::Apply(_) | Kind::Join(_) => return true,
-            _ => return false,
+// Predicates, aliases and inlined CTEs can disappear before structural rewrites.
+pub(crate) fn may_expose_join(
+    kind: &Kind,
+    child_join: bool,
+    counts: &HashMap<CteId, usize>,
+) -> bool {
+    match kind {
+        Kind::Filter(_) | Kind::Project(_) | Kind::CTEProduce(_) => child_join,
+        Kind::CTEAnchor(anchor) => {
+            child_join && !shared_producer(counts.get(&anchor.cte_id).copied().unwrap_or_default())
         }
+        Kind::CTEConsume(consume) => child_join && !shared_producer(counts[&consume.cte_id]),
+        Kind::Apply(_) | Kind::Join(_) => true,
+        _ => false,
     }
 }

@@ -1535,6 +1535,12 @@ fn derive_table_function_stats(is_left_join: bool, expr: &MExpr, memo: &Memo) ->
     };
     Statistics {
         output_row_count,
+        // The expansion factor models cost only. Even a bounded input can
+        // yield arbitrarily many elements per row and loses its input bound.
+        grounded_rows: match child.grounded_rows {
+            GroundedRows::MissingBase | GroundedRows::UpperBound(_) => GroundedRows::MissingBase,
+            GroundedRows::Known(_) | GroundedRows::Unbounded => GroundedRows::Unbounded,
+        },
         row_count_confidence: Confidence::Estimated,
         column_statistics: child.column_statistics,
         row_layout: child.row_layout,
