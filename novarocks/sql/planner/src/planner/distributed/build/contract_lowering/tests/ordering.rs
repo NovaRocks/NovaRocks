@@ -495,10 +495,10 @@ fn partition_sort_fails_without_exact_ordering_facts() {
 
     let input = column(1, "number", DataType::Int64, false);
 
-    let partition_sort = PhysicalPlanNode {
+    let mut partition_sort = PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(PlanSortNode {
             for_window: false,
-            items: vec![],
+            items: vec![sort_item(&input, true, false)],
             analytic_partition_by: vec![column_ref(&input)],
             output_columns: vec![input.clone()],
             offset: None,
@@ -510,6 +510,23 @@ fn partition_sort_fails_without_exact_ordering_facts() {
         stats: stats(),
         probe_runtime_filters: Vec::new(),
     };
+    // A complete partition prefix may use either NULL placement. Removing
+    // the physical key would leave the partition without an ordering.
+    let valid = finish_for_test(&partition_sort).unwrap();
+    let sort = valid
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+        .find(|node| matches!(node.kind, NodeKind::Sort { .. }))
+        .unwrap();
+    assert_eq!(
+        sort.output_properties.ordering[0].null_ordering,
+        novarocks_physical_plan::NullOrdering::Last
+    );
+    let PhysicalPlanKind::Sort(sort) = &mut partition_sort.kind else {
+        unreachable!()
+    };
+    sort.items.clear();
     assert!(matches!(
         lower_final_physical_plan(
             &partition_sort,

@@ -10,6 +10,7 @@ PLAN FRAGMENT 0
     Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   1:WINDOW [sum(v)]
       Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    E=[], layout=Single, width=TaskDOP(Many), scope=InstanceStream, physical-order=[v0 ASC NULLS FIRST], prefix=1, sort=Direct
     order by: [id ASC NULLS FIRST]
     2:PROJECT [id, v]
         Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
