@@ -34,7 +34,6 @@ pub enum WindowInvocationPhase {
     FrameFinal,
     FrameScalarRead,
     PartitionAssembly,
-    InvocationAssembly,
     OutputEmission,
     OutputValidation,
 }
@@ -52,41 +51,29 @@ struct OriginalData {
     reservation: OpaqueReservation,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WindowInvocationScope {
-    Partition { ordinal: usize },
-    CompleteInvocation,
+pub struct WindowFrameOrigin {
+    pub partition_ordinal: usize,
+    pub output_row: usize,
+    pub partition: crate::WindowRowRange,
 }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowInvocationContext {
     call_ordinal: usize,
-    scope: WindowInvocationScope,
+    partition_ordinal: usize,
 }
 impl WindowInvocationContext {
     pub const fn partition(call_ordinal: usize, partition_ordinal: usize) -> Self {
         Self {
             call_ordinal,
-            scope: WindowInvocationScope::Partition {
-                ordinal: partition_ordinal,
-            },
-        }
-    }
-    pub const fn complete_invocation(call_ordinal: usize) -> Self {
-        Self {
-            call_ordinal,
-            scope: WindowInvocationScope::CompleteInvocation,
+            partition_ordinal,
         }
     }
     pub const fn call_ordinal(self) -> usize {
         self.call_ordinal
     }
-    pub const fn scope(self) -> WindowInvocationScope {
-        self.scope
-    }
-    pub const fn partition_ordinal(self) -> Option<usize> {
-        match self.scope {
-            WindowInvocationScope::Partition { ordinal } => Some(ordinal),
-            WindowInvocationScope::CompleteInvocation => None,
-        }
+    pub const fn partition_ordinal(self) -> usize {
+        self.partition_ordinal
     }
 }
 
@@ -108,23 +95,11 @@ impl WindowInvocationData {
     pub fn invocation_rows(&self) -> usize {
         self.0.input_rows
     }
-    pub fn scope(&self) -> WindowInvocationScope {
-        self.0.context.scope()
+    pub fn partition_ordinal(&self) -> usize {
+        self.0.context.partition_ordinal()
     }
-    pub fn partition_ordinal(&self) -> Option<usize> {
-        self.data()
-            .frame_origin
-            .map(|origin| origin.partition_ordinal)
-            .or(self.0.context.partition_ordinal())
-    }
-    pub fn partition_rows(&self) -> Option<usize> {
-        if let Some(origin) = self.data().frame_origin {
-            Some(origin.partition.end - origin.partition.start)
-        } else if self.0.context.partition_ordinal().is_some() {
-            Some(self.0.input_rows)
-        } else {
-            None
-        }
+    pub fn partition_rows(&self) -> usize {
+        self.0.input_rows
     }
     pub fn partition_frame_ordinal(&self) -> Option<usize> {
         self.data()
@@ -190,7 +165,6 @@ impl fmt::Debug for WindowInvocationData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WindowInvocationData")
             .field("input_rows", &self.invocation_rows())
-            .field("scope", &self.scope())
             .field("partition_ordinal", &self.partition_ordinal())
             .field("phase", &self.phase())
             .field("frame_ordinal", &self.frame_ordinal())
@@ -247,7 +221,7 @@ impl WindowDataSlot {
                 .get()
                 .map_or(0, |data| data.reservation.remaining_bytes())
     }
-    pub(crate) fn publish_at_output(
+    pub fn publish_at_output(
         &self,
         phase: WindowInvocationPhase,
         frame_ordinal: Option<usize>,
@@ -319,7 +293,6 @@ impl WindowDataSlot {
             ),
             WindowInvocationPhase::FrameScalarRead
             | WindowInvocationPhase::PartitionAssembly
-            | WindowInvocationPhase::InvocationAssembly
             | WindowInvocationPhase::OutputEmission => {
                 crate::window_format::window_failure_message(
                     self.0.context.call_ordinal(),

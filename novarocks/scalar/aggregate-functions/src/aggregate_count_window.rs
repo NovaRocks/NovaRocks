@@ -18,6 +18,7 @@
 //! COUNT OVER reuses the installed aggregate's state contribution and emitter.
 //! Frames belong to the original partition owner; host memory grants are external.
 
+mod stream;
 use super::aggregate_count::CountKernel;
 use super::aggregate_count_core::{self as core, CountObservation, CountValue};
 use novarocks_functions::kernel_control::{KernelControlObservation, compile_failure, invalid};
@@ -108,6 +109,28 @@ fn reserve(rows: usize, work: &mut EvaluationCheckpoints<'_>) -> Result<Vec<i64>
 }
 
 impl PreparedWindowKernel for PreparedCountWindow {
+    fn start_stream(
+        self: Arc<Self>,
+        _: novarocks_functions::WindowInvocationContext,
+        class: novarocks_functions::WindowClass,
+        host: Arc<dyn novarocks_functions::AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<
+        Box<dyn novarocks_functions::WindowRowCursor>,
+        novarocks_functions::WindowEvaluationFailure,
+    > {
+        stream::start(&self, class, host, control)
+    }
+
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        WindowAccess::Frame
+    }
+
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        novarocks_functions::WindowFinalization::Reusable
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }

@@ -2021,6 +2021,7 @@ fn rewrite_window_factors_args_partition_and_order_by() {
     let mut node = OptimizedOperatorNode {
         op: Operator::PhysicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![ScalarWindowSpec {
                 output_column_id: ColumnId::new_for_test(201),
                 name: "sum".to_string(),

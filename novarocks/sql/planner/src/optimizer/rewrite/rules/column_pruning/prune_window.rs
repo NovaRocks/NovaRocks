@@ -31,6 +31,7 @@ use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
+use crate::optimizer::rewrite::required_columns::can_drop_window_sort;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::rewrite::rules::utils::collect_output_ids_opt;
@@ -149,6 +150,7 @@ impl LogicalRewriteRule for PruneWindowColumns {
             }
         }
 
+        let drop_sort_if_unused = can_drop_window_sort(&node, &input.op);
         let retained_window_exprs: Vec<_> = node
             .window_exprs
             .into_iter()
@@ -157,20 +159,12 @@ impl LogicalRewriteRule for PruneWindowColumns {
 
         if retained_window_exprs.is_empty() {
             let mut input = input;
-            // A removed group must not leave its ordering requirement
-            // between a filter and the next surviving window.
-            if matches!(&input.op, Operator::LogicalSort(sort)
-                if !sort.analytic_partition_exprs.is_empty() && sort.partition_limit.is_none())
-            {
+            if drop_sort_if_unused {
+                // The first pass already tagged the child without the sort keys.
                 input = input.children.remove(0);
+            } else {
+                input.required_output_columns = Some(needed);
             }
-            input.required_output_columns = Some(
-                needed
-                    .iter()
-                    .copied()
-                    .filter(|id| child_output_ids.contains(id))
-                    .collect(),
-            );
             return Ok(RewriteResult::Changed(input));
         }
 

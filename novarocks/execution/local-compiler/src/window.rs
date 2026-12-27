@@ -50,7 +50,7 @@ use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     AnalyticOutputColumn, ProgramCallSite, ProgramNodeId, ProgramNodeKind, StaticAggregateOrder,
     StaticLayout, StaticWindowFunction, WindowBoundary, WindowFrame as ProgramWindowFrame,
-    WindowFunctionKind, WindowType,
+    WindowFunctionKind,
 };
 use novarocks_physical_plan::{
     AggregatePhase, FragmentPackage, FunctionArgumentType, NodeId, NodeKind, NullOrdering,
@@ -58,7 +58,7 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, ExpressionEffects,
-    FunctionKind, PureCompileControl, WindowBound, WindowFrameExclusion,
+    FunctionKind, PureCompileControl, WindowBound,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -198,18 +198,7 @@ fn effective_frame(
 ) -> Result<ProgramWindowFrame, FragmentCompileError> {
     use novarocks_local_program::WindowOffset;
     use novarocks_scalar_types::WindowFrameOffset;
-    let Some(frame) = frozen else {
-        return Ok(ProgramWindowFrame {
-            window_type: if order.is_empty() {
-                WindowType::Rows
-            } else {
-                WindowType::Range
-            },
-            start: None,
-            end: (!order.is_empty()).then_some(WindowBoundary::CurrentRow),
-            exclusion: WindowFrameExclusion::NoOthers,
-        });
-    };
+    let frame = novarocks_functions::effective_window_frame(frozen.copied(), !order.is_empty());
     let root = |id| {
         expressions
             .get(&id)

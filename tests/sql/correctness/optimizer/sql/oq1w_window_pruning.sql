@@ -18,12 +18,17 @@
 -- Test Objective:
 -- 1. An unused window result is pruned from the Window node.
 -- 2. A Window node is removed when no window result is required by its parent.
+-- query 1
 DROP TABLE IF EXISTS ${case_db}.oq1w_sales;
+-- query 2
 CREATE TABLE ${case_db}.oq1w_sales (region VARCHAR(20), amount INT);
+-- query 3
 INSERT INTO ${case_db}.oq1w_sales VALUES
     ROW('A', 10), ROW('A', 20), ROW('B', 15), ROW('B', 30);
+-- query 4
 ANALYZE ${case_db}.oq1w_sales;
 
+-- query 5
 -- The outer query reads rn but never reads rk, so rank() must be pruned.
 -- @explain_contains=WINDOW [row_number
 -- @explain_not_contains=rank(
@@ -37,6 +42,7 @@ FROM (
 ) t
 ORDER BY region, rn;
 
+-- query 6
 -- The outer query reads only region, so the entire Window node is removable.
 -- @explain_not_contains=WINDOW [
 SELECT region
@@ -47,3 +53,34 @@ FROM (
     FROM ${case_db}.oq1w_sales
 ) t
 ORDER BY region;
+
+-- query 7
+-- @explain_not_contains=count(
+SELECT rn FROM (
+    SELECT i, row_number() OVER (ORDER BY i) AS rn,
+           count(*) OVER (ORDER BY i RANGE BETWEEN d PRECEDING AND CURRENT ROW) AS bad
+    FROM (VALUES (1,-1)) t(i,d)
+) s;
+
+-- query 8
+-- @explain_not_contains=WINDOW [
+SELECT i FROM (
+    SELECT i, row_number() OVER (ORDER BY i) AS rn,
+           count(*) OVER (ORDER BY i RANGE BETWEEN d PRECEDING AND CURRENT ROW) AS bad
+    FROM (VALUES (1,-1)) t(i,d)
+) s;
+
+-- query 9
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT bad FROM (
+    SELECT i, row_number() OVER (ORDER BY i) AS rn,
+           count(*) OVER (ORDER BY i RANGE BETWEEN d PRECEDING AND CURRENT ROW) AS bad
+    FROM (VALUES (1,-1)) t(i,d)
+) s;
+
+-- query 10
+WITH q AS (
+    SELECT i,count(*) OVER (ORDER BY i RANGE d PRECEDING) AS bad FROM (VALUES (1,-1)) t(i,d)
+)
+SELECT i FROM (SELECT i,row_number() OVER (ORDER BY bad) AS rn FROM q) s
+UNION ALL SELECT i FROM q;

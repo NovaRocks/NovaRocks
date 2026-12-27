@@ -448,6 +448,7 @@ fn window_preserves_exact_function_order_and_frame() {
         kind: PhysicalPlanKind::Window(PlanWindowNode {
             planning: Default::default(),
             local: None,
+            owns_sort: false,
             window_exprs: vec![WindowExpr {
                 name: "row_number".to_string(),
                 args: Vec::new(),
@@ -459,6 +460,7 @@ fn window_preserves_exact_function_order_and_frame() {
                 order_by: vec![sort_item(&input, false, true)],
                 window_frame: Some(crate::analysis::WindowFrame {
                     exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+                    source: None,
                     frame_type: crate::analysis::WindowFrameType::Rows,
                     start: crate::analysis::WindowBound::UnboundedPreceding,
                     end: crate::analysis::WindowBound::CurrentRow,
@@ -591,6 +593,7 @@ fn relational_nodes_reject_inexact_identity_and_mapping_facts() {
         kind: PhysicalPlanKind::Window(PlanWindowNode {
             planning: Default::default(),
             local: None,
+            owns_sort: false,
             window_exprs: vec![WindowExpr {
                 name: "not_a_window_function".to_string(),
                 args: Vec::new(),

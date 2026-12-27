@@ -724,6 +724,7 @@ fn all_variants_round_trip_and_dedup() {
                 order_by: (vec![sort(col(11, DataType::Int64), true, false)]).into(),
                 window_frame: Some(
                     WindowFrame {
+                        source: None,
                         frame_type: WindowFrameType::Rows,
                         exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
                         start: WindowBound::Preceding(

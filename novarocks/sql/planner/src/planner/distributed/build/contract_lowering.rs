@@ -9134,8 +9134,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             &window_columns,
             local.row_number,
         )?;
-        // What stands above reads the columns the statement published, in the
-        // order it published them.
+        // Window physically appends every call to the complete input. A sort
+        // between groups passes that entire port through. Publish the selected
+        // layout with a real projection so the next group sees exactly the
+        // input prefix used to assign its result ordinals.
         let visible = plan
             .output_columns
             .iter()
@@ -9145,6 +9147,42 @@ impl<'a> ContractLoweringVisitor<'a> {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if current.output.as_ref() != visible.as_slice() {
+            let node = self.fragment_mut().reserve_node_id()?;
+            let mut expressions = Vec::with_capacity(visible.len());
+            for &value in &visible {
+                self.work.step()?;
+                let ty = self.value_declared_type(value)?;
+                let definition =
+                    self.add_unscoped_expression(node, ty, ContractExprKind::input(value))?;
+                let root = self.root_definition(
+                    node,
+                    definition,
+                    EvaluationDemand::Value,
+                    RootScope::Port(0),
+                )?;
+                expressions.push((root, value));
+            }
+            self.record_state_projection(node, &current, &expressions)?;
+            self.fragment_mut().add_project(
+                node,
+                current.node,
+                expressions.into_boxed_slice(),
+                visible.clone().into_boxed_slice(),
+            )?;
+            current.node = node;
+            current.properties = self
+                .fragment_mut()
+                .node_output_properties(node)
+                .expect("window output projection was just inserted")
+                .clone();
+            current.columns = plan
+                .output_columns
+                .iter()
+                .zip(&visible)
+                .map(|(column, &value)| (column.column_id, value))
+                .collect();
+        }
         current.output = visible.into_boxed_slice();
         current.display_names = plan
             .output_columns

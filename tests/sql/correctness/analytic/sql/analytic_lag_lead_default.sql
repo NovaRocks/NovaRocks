@@ -23,12 +23,14 @@
 -- 1. Create/reset source table.
 -- 2. Insert deterministic ordered rows.
 -- 3. Compute LAG/LEAD and assert ordered output.
+-- query 1
 CREATE TABLE ${case_db}.t_analytic_lag_lead_default (
     grp VARCHAR(10),
     ts INT,
     v INT
 ) WITH (format_version = 3);
 
+-- query 2
 INSERT INTO ${case_db}.t_analytic_lag_lead_default VALUES
     ROW('A', 1, 10),
     ROW('A', 2, 20),
@@ -36,6 +38,7 @@ INSERT INTO ${case_db}.t_analytic_lag_lead_default VALUES
     ROW('B', 1, 7),
     ROW('B', 2, NULL);
 
+-- query 3
 SELECT
     grp,
     ts,
@@ -44,3 +47,14 @@ SELECT
     LEAD(v, 1, -1) OVER (PARTITION BY grp ORDER BY ts) AS next_v
 FROM ${case_db}.t_analytic_lag_lead_default
 ORDER BY grp, ts;
+
+-- query 4
+SELECT i, lag(v,1,99) OVER w AS prev_v, lead(v,2,99) OVER w AS next_v
+FROM (VALUES (1,3),(2,5),(3,2),(4,NULL)) t(i,v)
+WINDOW w AS (ORDER BY i)
+ORDER BY i;
+
+-- query 5
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+SELECT lead(x,0,CAST(s AS INTEGER)) OVER (ORDER BY x)
+FROM (VALUES (1,'wrong')) t(x,s) LIMIT 1;

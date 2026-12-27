@@ -281,6 +281,88 @@ fn window_call_occurrences_retire_and_their_arguments_become_window_input_roots(
 }
 
 #[test]
+fn window_direct_inputs_and_fixed_distances_retain_their_original_sources() {
+    use novarocks_expression::StaticExprKind;
+    use novarocks_local_program::WindowOffset;
+    let metadata = FUNCTIONS.relational_metadata();
+    let catalog = catalog(metadata);
+    let source = package(metadata, &mixed(), &catalog);
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let validated =
+        validate_fragment_connectors(Arc::clone(&source), &connectors, &Control).unwrap();
+    let program = novarocks_local_compiler::compile_fragment(
+        validated,
+        &catalog,
+        novarocks_local_compiler::testkit::options(),
+        &Control,
+    )
+    .unwrap();
+    let (
+        node,
+        ProgramNodeKind::Analytic {
+            functions,
+            order_by_exprs,
+            ..
+        },
+    ) = analytic(&program)
+    else {
+        panic!("expected an analytic node")
+    };
+    let fixed = |root| {
+        let StaticExprKind::Constant(value) = crate::units::kind(&program, root) else {
+            panic!("a fixed window input must retain its constant root")
+        };
+        assert!(source.constants().entries().values().any(|pool| {
+            pool.backing_identity() == value.pool().backing_identity()
+                && Arc::ptr_eq(pool.field_ref(), value.pool().field_ref())
+        }));
+        (value.ordinal(), value.try_i64().unwrap().unwrap())
+    };
+    let first = &functions[1];
+    let lead = &functions[4];
+    for call in [first, lead] {
+        assert_eq!(
+            crate::units::input_ordinal(&program, call.args[0]),
+            X as u32
+        );
+    }
+    assert_eq!(fixed(lead.args[1]), (0, 2));
+    assert_eq!(fixed(lead.args[2]), (1, 0));
+    let distances = first
+        .frame
+        .unwrap()
+        .offsets()
+        .map(|offset| {
+            let WindowOffset::Count(root) = offset else {
+                panic!("expected a ROWS distance")
+            };
+            fixed(root).1
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(distances, [1, 2]);
+    use novarocks_functions::WindowClass::{Partition, Peer, Row};
+    let classify = |call, offsets| {
+        let resolved = &program.resolved_calls().calls()[&ProgramCallSite::Window { node, call }];
+        let PreparedPureKernel::Window(kernel) = resolved.specialization().prepared() else {
+            panic!("expected the installed window specialization");
+        };
+        kernel.access().classify(
+            !order_by_exprs.is_empty(),
+            kernel.contract().options(),
+            offsets,
+        )
+    };
+    let offsets = [0, 1].map(|index| Some(u64::try_from(distances[index]).unwrap()));
+    assert_eq!(classify(0, [None; 2]), Row { following: 0 });
+    assert_eq!(classify(1, offsets), Row { following: 2 });
+    assert_eq!(classify(1, [None; 2]), Partition);
+    assert_eq!(classify(2, [None; 2]), Partition);
+    assert_eq!(classify(3, [None; 2]), Peer);
+    assert_eq!(classify(4, [None; 2]), Row { following: 2 });
+}
+
+#[test]
 fn nth_value_preserves_both_inputs_and_the_original_suffix() {
     let mut nth = Call::window("nth_value", &[Arg::Column(X), Arg::Column(1)]).framed(
         WindowFrameUnits::Rows,

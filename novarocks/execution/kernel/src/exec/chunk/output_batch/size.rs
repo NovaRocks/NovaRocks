@@ -340,6 +340,17 @@ pub(crate) fn physical_row_bytes(
     measure_cell(array, array.data_type(), row, control, true)
 }
 
+/// Indexed extension copies the physical child slices, including payload
+/// hidden by a real parent NULL. A missing position never reaches this path.
+pub(crate) fn indexed_row_bytes(
+    array: &ArrayRef,
+    output: &DataType,
+    row: usize,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<u128> {
+    measure_cell(array, output, row, control, true)
+}
+
 fn measure_cell(
     array: &ArrayRef,
     output: &DataType,

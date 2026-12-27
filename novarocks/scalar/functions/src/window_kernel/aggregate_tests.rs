@@ -793,3 +793,188 @@ fn controls_before_and_after_adapter_preserve_typed_failures_and_no_publication(
         }
     }
 }
+
+// Observe state across a pause, sparse output, repeated measurement and a
+// subsequent append. The test finalizer intentionally mutates the accumulator.
+#[test]
+fn repeated_frame_retains_mutating_finalization_even_for_sparse_output() {
+    use crate::{
+        WindowAccumulator, WindowArgument, WindowEvaluationFailure, WindowFinalization,
+        WindowFoldCursor, WindowInputView, WindowProgress, WindowRow, WindowRowResult, WindowWork,
+    };
+    #[derive(Default)]
+    struct Mutating {
+        updates: usize,
+        finishes: usize,
+        value: i64,
+    }
+    impl WindowAccumulator for Mutating {
+        fn reset(
+            &mut self,
+            _: &dyn KernelEvaluationControl,
+        ) -> Result<(), WindowEvaluationFailure> {
+            self.value = 0;
+            Ok(())
+        }
+        fn add(
+            &mut self,
+            input: &dyn WindowInputView,
+            position: usize,
+            _: &dyn KernelEvaluationControl,
+        ) -> Result<(), WindowEvaluationFailure> {
+            let (a, i) = input.value(WindowArgument::Logical(0), position)?;
+            self.value += a.as_any().downcast_ref::<Int64Array>().unwrap().value(i);
+            self.updates += 1;
+            Ok(())
+        }
+        fn finish(
+            &mut self,
+            _: &dyn WindowInputView,
+            _: WindowRow,
+            _: &dyn KernelEvaluationControl,
+        ) -> Result<WindowRowResult, WindowEvaluationFailure> {
+            self.value += 10;
+            self.finishes += 1;
+            Ok(WindowRowResult::Int64(self.value))
+        }
+    }
+    struct Segments([ArrayRef; 2]);
+    impl WindowInputView for Segments {
+        fn rows(&self) -> usize {
+            4
+        }
+        fn source(&self, p: usize) -> Result<crate::WindowSourceRow, KernelFailure> {
+            Ok(crate::WindowSourceRow {
+                batch: p / 2,
+                row: p % 2 + 1,
+            })
+        }
+        fn segment(
+            &self,
+            channel: WindowArgument,
+            p: usize,
+        ) -> Result<crate::WindowSegment<'_>, KernelFailure> {
+            assert_eq!(channel, WindowArgument::Logical(0));
+            let batch = p / 2;
+            Ok(crate::WindowSegment {
+                rows: WindowRowRange {
+                    start: batch * 2,
+                    end: batch * 2 + 2,
+                },
+                argument: EvaluatedArgument::Column(&self.0[batch]),
+                ordinal: 0,
+                batch_row: 1,
+            })
+        }
+    }
+    let input = Segments([
+        Arc::new(Int64Array::from(vec![99, 1, 2])),
+        Arc::new(Int64Array::from(vec![98, 3, 4])),
+    ]);
+    let peer = WindowRowRange { start: 0, end: 3 };
+    for (mode, expected, count) in [
+        (WindowFinalization::PerRow, [16, 26, 36, 50], 4),
+        (WindowFinalization::Reusable, [16, 16, 16, 30], 2),
+    ] {
+        let mut fold = WindowFoldCursor::default();
+        let mut state = Mutating::default();
+        let mut snapshots = Vec::new();
+        for i in 0..4 {
+            let peer = if i < 3 {
+                peer
+            } else {
+                WindowRowRange { start: 3, end: 4 }
+            };
+            let frame = WindowFrameRows::resolve(
+                WindowRowRange {
+                    start: 0,
+                    end: peer.end,
+                },
+                peer,
+                i,
+                WindowFrameExclusion::NoOthers,
+            );
+            let row = WindowRow {
+                position: i,
+                peer,
+                peer_ordinal: usize::from(i == 3),
+                frame,
+            };
+            let mut allowance = 0;
+            let mut take = |n: usize| {
+                let granted = n.min(allowance);
+                allowance -= granted;
+                granted
+            };
+            if i == 0 {
+                assert!(matches!(
+                    fold.advance(
+                        &mut state,
+                        mode,
+                        &input,
+                        row,
+                        &mut WindowWork::new(&mut take),
+                        &Runtime
+                    )
+                    .unwrap(),
+                    WindowProgress::Pending
+                ));
+                assert_eq!((state.updates, state.finishes), (1, 0));
+            }
+            for _ in 0..2 {
+                let mut budget = 2;
+                let mut charge = |n: usize| {
+                    let granted = n.min(budget);
+                    budget -= granted;
+                    granted
+                };
+                let WindowProgress::Complete(WindowRowResult::Int64(value)) = fold
+                    .advance(
+                        &mut state,
+                        mode,
+                        &input,
+                        row,
+                        &mut WindowWork::new(&mut charge),
+                        &Runtime,
+                    )
+                    .unwrap()
+                else {
+                    panic!("missing checked result")
+                };
+                if snapshots.len() == i {
+                    snapshots.push(value);
+                } else {
+                    assert_eq!(snapshots[i], value);
+                }
+            }
+            if i == 2 {
+                assert_eq!(state.updates, 3);
+                assert_eq!(
+                    state.finishes,
+                    if mode == WindowFinalization::PerRow {
+                        3
+                    } else {
+                        1
+                    }
+                );
+                assert_eq!(snapshots[2], expected[2]);
+            }
+        }
+        assert_eq!(snapshots, expected);
+        assert_eq!((state.updates, state.finishes), (4, count));
+    }
+}
+
+#[test]
+fn only_a_failed_update_retains_its_window_contribution_position() {
+    let mut unlimited = |n| n;
+    let mut work = crate::WindowWork::new(&mut unlimited);
+    assert_eq!(
+        work.with_contribution(17, || Ok::<_, KernelFailure>(12)),
+        Ok(12)
+    );
+    assert_eq!(work.contribution(), None);
+    let failure = work.with_contribution::<(), _>(29, || Err(KernelFailure::Cancelled));
+    assert_eq!(failure, Err(KernelFailure::Cancelled));
+    assert_eq!(work.contribution(), Some(29));
+}

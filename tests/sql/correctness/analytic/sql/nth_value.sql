@@ -152,6 +152,25 @@ SELECT rank() RESPECT NULLS OVER w WINDOW w AS (ORDER BY 1);
 SELECT nth_value(x,1) OVER w FROM (VALUES 1,2) t(x) WINDOW w AS () ORDER BY sum(x);
 
 -- query 28
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT nth_value(i,n) OVER (ORDER BY i ROWS BETWEEN d PRECEDING AND CURRENT ROW)
+FROM (VALUES (1,0,0),(2,1,-1)) t(i,n,d);
+
+-- query 29
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT nth_value(i,n) OVER (ORDER BY i ROWS BETWEEN d PRECEDING AND CURRENT ROW)
+FROM (VALUES (1,0,0),(2,1,0)) t(i,n,d);
+
+-- query 30
+SELECT nth_value(i,n) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS chosen
+FROM (VALUES (1,0)) t(i,n);
+
+-- query 31
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT nth_value(i,n) OVER (ORDER BY i ROWS CURRENT ROW EXCLUDE CURRENT ROW)
+FROM (VALUES (1,0)) t(i,n);
+
+-- query 32
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.nth_rows;

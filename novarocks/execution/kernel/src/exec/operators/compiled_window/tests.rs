@@ -26,7 +26,7 @@ use novarocks_functions::{ConstantValue, MAX_UNOBSERVED_KERNEL_WORK};
 use novarocks_physical_plan::{
     ConstantPools, FragmentId, NodeId, NullOrdering, SortDirection, SortExpr, SortMode,
 };
-use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ordered::Order;
 
 fn ordered_key(ordinal: usize, ty: &FunctionValueType, nulls_first: bool) -> OrderKey {
@@ -310,3 +310,5 @@ fn real_key_equality_guard_does_not_keep_its_input_array() {
         }
     }
 }
+
+mod stream;

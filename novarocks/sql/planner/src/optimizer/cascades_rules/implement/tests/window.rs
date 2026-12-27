@@ -86,6 +86,7 @@ fn window_to_physical_skips_sort_when_empty_signature() {
         id: memo.next_expr_id(),
         op: Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs,
             output_columns: vec![window_output_column("w1")],
         }),

@@ -15,14 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{FlatLeaf, FlatOrderPolicy, cast, compare_flat, invalid};
+use super::{FlatLeaf, FlatOrderPolicy, cast, compare_flat, internal, invalid};
 use crate::{
     KernelFailure, aggregate_scalar::ExtremaDirection, kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ListArray, StructArray};
+use arrow_array::{
+    Array, FixedSizeListArray, LargeBinaryArray, LargeListArray, ListArray, StructArray,
+};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType, ValueTypeRef};
-use std::cmp::Ordering;
+use std::{cmp::Ordering, ops::Range};
 
 /// Borrowed comparison over an exact selected value layout. Only the winning
 /// row address is retained by the scalar caller.
@@ -34,9 +36,16 @@ pub struct ExtremaOrder {
 
 #[derive(Debug)]
 enum Kind {
+    Number,
     Flat(FlatLeaf),
     List(Box<ExtremaOrder>),
     Row(Box<[ExtremaOrder]>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Domain {
+    Scalar,
+    RowWindow,
 }
 
 impl ExtremaOrder {
@@ -61,7 +70,7 @@ impl ExtremaOrder {
         carrier: &DataType,
         mut observe: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Self>, E> {
-        Self::prepare_node(declaration, carrier, &mut observe)
+        Self::prepare_node(declaration, carrier, Domain::Scalar, &mut observe)
     }
 
     pub fn supports<E>(
@@ -69,21 +78,52 @@ impl ExtremaOrder {
         carrier: &DataType,
         mut observe: impl FnMut() -> Result<(), E>,
     ) -> Result<bool, E> {
-        Self::supports_node(declaration, carrier, &mut observe)
+        Self::supports_node(declaration, carrier, Domain::Scalar, &mut observe)
+    }
+
+    /// The single-argument window accepts the ordered ROW domain. Scalar
+    /// extrema keep their existing subset of physical layouts and leaves.
+    pub fn supports_row_window<E>(
+        source: &novarocks_scalar_types::FunctionValueType,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let ty = source.value_type();
+        Ok(matches!(ty.kind(), ValueKind::Struct(_))
+            && crate::position_order::is_orderable_type(ty, &mut observe)?
+            && Self::supports_node(ty, source.data_type(), Domain::RowWindow, &mut observe)?)
+    }
+
+    pub fn prepare_row_window<E>(
+        source: &novarocks_scalar_types::FunctionValueType,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
+        let ty = source.value_type();
+        if !matches!(ty.kind(), ValueKind::Struct(_))
+            || !crate::position_order::is_orderable_type(ty, &mut observe)?
+        {
+            return Ok(None);
+        }
+        Self::prepare_node(ty, source.data_type(), Domain::RowWindow, &mut observe)
     }
 
     fn supports_node<E>(
         declaration: &ValueTypeRef,
         carrier: &DataType,
+        domain: Domain,
         observe: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<bool, E> {
         observe()?;
-        match rule(declaration, carrier) {
-            Some(Rule::Flat(_)) => Ok(true),
-            Some(Rule::List(item, layout)) => Self::supports_node(item, layout, observe),
+        match rule(declaration, carrier, domain) {
+            Some(Rule::Flat(_) | Rule::Number) => Ok(true),
+            Some(Rule::List(item, layout)) => Self::supports_node(item, layout, domain, observe),
             Some(Rule::Row(fields, layouts)) => {
                 for (field, layout) in fields.iter().zip(layouts) {
-                    if !Self::supports_node(field.value_type(), layout.data_type(), observe)? {
+                    if !Self::supports_node(
+                        field.value_type(),
+                        layout.data_type(),
+                        domain,
+                        observe,
+                    )? {
                         return Ok(false);
                     }
                 }
@@ -96,13 +136,15 @@ impl ExtremaOrder {
     fn prepare_node<E>(
         declaration: &ValueTypeRef,
         carrier: &DataType,
+        domain: Domain,
         observe: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Self>, E> {
         observe()?;
-        let kind = match rule(declaration, carrier) {
+        let kind = match rule(declaration, carrier, domain) {
             Some(Rule::Flat(leaf)) => Kind::Flat(leaf),
+            Some(Rule::Number) => Kind::Number,
             Some(Rule::List(item, layout)) => {
-                let Some(child) = Self::prepare_node(item, layout, observe)? else {
+                let Some(child) = Self::prepare_node(item, layout, domain, observe)? else {
                     return Ok(None);
                 };
                 Kind::List(Box::new(child))
@@ -110,8 +152,12 @@ impl ExtremaOrder {
             Some(Rule::Row(fields, layouts)) => {
                 let mut children = Vec::with_capacity(fields.len());
                 for (field, layout) in fields.iter().zip(layouts) {
-                    let Some(child) =
-                        Self::prepare_node(field.value_type(), layout.data_type(), observe)?
+                    let Some(child) = Self::prepare_node(
+                        field.value_type(),
+                        layout.data_type(),
+                        domain,
+                        observe,
+                    )?
                     else {
                         return Ok(None);
                     };
@@ -148,6 +194,14 @@ impl ExtremaOrder {
             return Ok(direction.compare_unordered(left_null, right_null));
         }
         match &self.kind {
+            Kind::Number => {
+                let left = number(left)?;
+                let right = number(right)?;
+                Ok(left.sql_compare(right).unwrap_or_else(|| {
+                    use novarocks_scalar_types::NumberClass::NaN;
+                    direction.compare_unordered(left.class() == NaN, right.class() == NaN)
+                }))
+            }
             Kind::Flat(leaf) => compare_flat(
                 *leaf,
                 left,
@@ -158,20 +212,11 @@ impl ExtremaOrder {
             )?
             .ok_or_else(|| invalid("extrema comparison returned NULL for present values")),
             Kind::List(item) => {
-                let lhs = cast::<ListArray>(left.0)?;
-                let rhs = cast::<ListArray>(right.0)?;
-                let l = lhs.value_offsets();
-                let r = rhs.value_offsets();
-                let l = l[left.1] as usize..l[left.1 + 1] as usize;
-                let r = r[right.1] as usize..r[right.1 + 1] as usize;
+                let (lhs, l) = list_members(left)?;
+                let (rhs, r) = list_members(right)?;
                 let lengths = l.len().cmp(&r.len());
                 for (left, right) in l.zip(r) {
-                    let order = item.compare(
-                        (lhs.values().as_ref(), left),
-                        (rhs.values().as_ref(), right),
-                        direction,
-                        work,
-                    )?;
+                    let order = item.compare((lhs, left), (rhs, right), direction, work)?;
                     if order != Ordering::Equal {
                         return Ok(order);
                     }
@@ -198,7 +243,47 @@ impl ExtremaOrder {
     }
 }
 
+fn number(
+    (array, row): (&dyn Array, usize),
+) -> Result<novarocks_scalar_types::NumberRef<'_>, KernelFailure> {
+    let values = cast::<LargeBinaryArray>(array)?;
+    novarocks_scalar_types::NumberRef::decode(values.value(row))
+        .map_err(|cause| internal(&cause.to_string()))
+}
+
+fn list_members(
+    (array, row): (&dyn Array, usize),
+) -> Result<(&dyn Array, Range<usize>), KernelFailure> {
+    match array.data_type() {
+        DataType::List(_) => {
+            let array = cast::<ListArray>(array)?;
+            let offsets = array.value_offsets();
+            Ok((
+                array.values().as_ref(),
+                offsets[row] as usize..offsets[row + 1] as usize,
+            ))
+        }
+        DataType::LargeList(_) => {
+            let array = cast::<LargeListArray>(array)?;
+            let offsets = array.value_offsets();
+            Ok((
+                array.values().as_ref(),
+                offsets[row] as usize..offsets[row + 1] as usize,
+            ))
+        }
+        DataType::FixedSizeList(_, width) => {
+            let array = cast::<FixedSizeListArray>(array)?;
+            let width =
+                usize::try_from(*width).map_err(|_| invalid("negative fixed array width"))?;
+            let start = row * width;
+            Ok((array.values().as_ref(), start..start + width))
+        }
+        _ => Err(invalid("invalid extrema array carrier")),
+    }
+}
+
 enum Rule<'a> {
+    Number,
     Flat(FlatLeaf),
     List(&'a ValueTypeRef, &'a DataType),
     Row(
@@ -207,7 +292,11 @@ enum Rule<'a> {
     ),
 }
 
-fn rule<'a>(declaration: &'a ValueTypeRef, carrier: &'a DataType) -> Option<Rule<'a>> {
+fn rule<'a>(
+    declaration: &'a ValueTypeRef,
+    carrier: &'a DataType,
+    domain: Domain,
+) -> Option<Rule<'a>> {
     Some(match (declaration.kind(), carrier) {
         (_, DataType::Timestamp(_, Some(zone)))
             if zone.parse::<arrow_array::timezone::Tz>().is_err() =>
@@ -215,6 +304,19 @@ fn rule<'a>(declaration: &'a ValueTypeRef, carrier: &'a DataType) -> Option<Rule
             return None;
         }
         (ValueKind::List(item), DataType::List(field)) => Rule::List(item, field.data_type()),
+        (ValueKind::List(item), DataType::LargeList(field)) if domain == Domain::RowWindow => {
+            Rule::List(item, field.data_type())
+        }
+        (ValueKind::FixedSizeList { item, length }, DataType::FixedSizeList(field, width))
+            if domain == Domain::RowWindow && length == width =>
+        {
+            Rule::List(item, field.data_type())
+        }
+        (ValueKind::Nominal(ValueLogicalType::Number), DataType::LargeBinary)
+            if domain == Domain::RowWindow =>
+        {
+            Rule::Number
+        }
         (ValueKind::Struct(fields), DataType::Struct(layout)) if fields.len() == layout.len() => {
             Rule::Row(fields, layout)
         }

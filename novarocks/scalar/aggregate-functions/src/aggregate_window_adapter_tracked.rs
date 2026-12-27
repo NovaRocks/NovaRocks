@@ -94,6 +94,21 @@ impl TrackedWindowOwner {
 }
 
 trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
+    fn stream(
+        prepared: Arc<PreparedTrackedWindow<Self>>,
+        class: WindowClass,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure>;
+
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        novarocks_functions::WindowFinalization::Reusable
+    }
+
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        novarocks_functions::WindowAccess::Partition
+    }
+
     type Saved: Send;
     type Prefix: Send;
     fn prefix_bytes(&self, _: &Self::Prefix) -> usize {
@@ -308,6 +323,24 @@ struct TrackedWindowPartition<S: Strategy> {
 }
 
 impl<S: Strategy> PreparedWindowKernel for PreparedTrackedWindow<S> {
+    fn start_stream(
+        self: Arc<Self>,
+        _: WindowInvocationContext,
+        class: WindowClass,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        S::stream(self, class, host, control)
+    }
+
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        self.owner.access()
+    }
+
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        self.owner.finalization()
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
@@ -475,8 +508,18 @@ impl WindowJsonKeys {
         allocator: &HostAggregateAllocator,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<u64, KernelFailure> {
-        let array = Self::array(source)?;
-        if array.is_null(row) {
+        self.prepare_value(Self::array(source)?, row, row, allocator, work)
+    }
+
+    fn prepare_value(
+        &mut self,
+        array: &LargeBinaryArray,
+        index: usize,
+        row: usize,
+        allocator: &HostAggregateAllocator,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<u64, KernelFailure> {
+        if array.is_null(index) {
             // A collision with the SQL NULL bucket still checks nullness.
             return Ok(0);
         }
@@ -484,7 +527,7 @@ impl WindowJsonKeys {
             return Ok(key.hash);
         }
         work.flush()?;
-        let key = PreparedAggregateJsonKey::prepare(array.value(row), allocator, work.control())?;
+        let key = PreparedAggregateJsonKey::prepare(array.value(index), allocator, work.control())?;
         let hash = key.hash;
         allocator.try_reserve_operation("reserve ARRAY_AGG DISTINCT window JSON key", || {
             self.keys.try_reserve(1)
@@ -1277,6 +1320,22 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
 }
 
 impl Strategy for TrackedWindowOwner {
+    fn stream(
+        prepared: Arc<PreparedTrackedWindow<Self>>,
+        class: WindowClass,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        values::start(prepared, class, host, control)
+    }
+
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        match self {
+            Self::Utf8Extrema(_) => novarocks_functions::WindowAccess::Frame,
+            Self::Array(_) | Self::Listagg(_) => novarocks_functions::WindowAccess::Partition,
+        }
+    }
+
     type Saved = ();
     type Prefix = ();
     fn contract(&self) -> &Arc<AggregateCallContract> {
@@ -1309,3 +1368,8 @@ impl Strategy for TrackedWindowOwner {
 #[path = "aggregate_window_adapter_tracked/fold.rs"]
 mod fold;
 pub(crate) use fold::{FrameFold, prepare_fold};
+
+#[path = "aggregate_window_adapter_tracked/stream.rs"]
+mod stream;
+#[path = "aggregate_window_adapter_tracked/values.rs"]
+mod values;

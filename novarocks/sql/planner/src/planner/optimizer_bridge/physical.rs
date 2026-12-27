@@ -479,6 +479,7 @@ impl BridgeCtx<'_> {
                     ..op.planning.clone()
                 },
                 local: None,
+                owns_sort: op.owns_sort,
                 window_exprs: materialize_window_exprs(
                     self.scalars,
                     &op.window_exprs,

@@ -32,7 +32,8 @@ pub struct WindowFrameRows {
 }
 
 impl WindowFrameRows {
-    fn resolve(
+    /// Resolve a single already located row, without materializing future frames.
+    pub fn resolve(
         raw: WindowRowRange,
         peer: WindowRowRange,
         row: usize,
@@ -71,6 +72,23 @@ impl WindowFrameRows {
     /// True only when at least one original frame member was actually removed.
     pub fn has_exclusion(self) -> bool {
         self.removed.start < self.removed.end
+    }
+
+    /// Actual removed contributions, excluding the retained TIES row.
+    pub fn excluded(self) -> impl DoubleEndedIterator<Item = WindowRowRange> + Clone {
+        let end = self.keep.unwrap_or(self.removed.end);
+        [
+            WindowRowRange {
+                start: self.removed.start,
+                end,
+            },
+            WindowRowRange {
+                start: self.keep.map_or(self.removed.end, |p| p + 1),
+                end: self.removed.end,
+            },
+        ]
+        .into_iter()
+        .filter(|r| r.start < r.end)
     }
 
     pub fn segments(self) -> impl DoubleEndedIterator<Item = WindowRowRange> + Clone {
@@ -164,6 +182,11 @@ mod tests {
                         let actual: Vec<_> =
                             frame.segments().flat_map(|s| s.start..s.end).collect();
                         assert_eq!(actual, expected);
+                        let excluded: Vec<_> =
+                            frame.excluded().flat_map(|s| s.start..s.end).collect();
+                        let complement: Vec<_> =
+                            (start..end).filter(|p| !expected.contains(p)).collect();
+                        assert_eq!(excluded, complement);
                         assert_eq!(frame.raw(), raw);
                         assert_eq!(frame.has_exclusion(), actual.len() != end - start);
                     }

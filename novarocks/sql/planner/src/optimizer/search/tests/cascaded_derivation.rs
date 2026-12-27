@@ -177,6 +177,7 @@ fn memo_window_over_broadcast_join(keys: &[u32]) -> (Memo, GroupId, GroupId) {
     };
     let window = Operator::PhysicalWindow(WindowOp {
         planning: Default::default(),
+        owns_sort: false,
         window_exprs: intern_window_exprs(
             &mut memo.scalars,
             &[window_expr],

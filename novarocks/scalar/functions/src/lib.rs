@@ -170,6 +170,7 @@ pub mod unicode_decimal;
 pub mod variant_value;
 mod window_call;
 mod window_kernel;
+mod window_stream;
 
 pub use aggregate_call::*;
 pub use aggregate_erasure::*;
@@ -222,6 +223,7 @@ pub use table_call::*;
 pub use table_kernel::*;
 pub use window_call::*;
 pub use window_kernel::*;
+pub use window_stream::*;
 
 const FUNCTION_CATALOG_DIGEST_DOMAIN: &[u8] = b"novarocks.engine-function-catalog/v7\0";
 const RESOLVED_AGGREGATE_DIGEST_DOMAIN: &[u8] = b"novarocks.resolved-aggregate/v1\0";
@@ -3057,14 +3059,8 @@ pub use window_invocation_data::{
 mod window_result_carrier;
 pub use window_result_carrier::WindowResultCarrier;
 
-mod window_invocation_input;
-pub use window_invocation_input::{
-    FullWindowInvocationInput, WindowFrameOrigin, WindowInvocationInput,
-};
-mod window_evaluation_invocation;
-pub use window_evaluation_invocation::WindowEvaluationInvocation;
+pub use window_invocation_data::WindowFrameOrigin;
 mod window_invocation_scratch;
-pub use window_invocation_data::WindowInvocationScope;
 pub use window_invocation_scratch::WindowInvocationScratch;
 
 pub mod array_backing_geometry;

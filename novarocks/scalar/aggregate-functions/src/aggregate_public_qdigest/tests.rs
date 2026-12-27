@@ -328,6 +328,23 @@ impl KernelEvaluationControl for Clock {
     }
 }
 
+fn decaying_inputs(host: &Arc<Host>, clock: &Clock) -> (ArrayRef, ArrayRef) {
+    let mut payloads = Vec::new();
+    for number in [9, 2, 7] {
+        let mut slot = None;
+        PublicQDigest::update(&mut slot, number, 1, 0.1, host.clone(), clock).unwrap();
+        let mut bytes = slot.unwrap().serialize(clock).unwrap().to_vec();
+        bytes[9..17].copy_from_slice(&0.01_f64.to_le_bytes());
+        bytes[17..25].copy_from_slice(&100_i64.to_le_bytes());
+        payloads.push(bytes);
+    }
+    let input: ArrayRef = Arc::new(BinaryArray::from_iter_values(
+        payloads.iter().map(Vec::as_slice),
+    ));
+    let order: ArrayRef = Arc::new(StringArray::from(vec!["z", "a", "c"]));
+    (input, order)
+}
+
 #[test]
 fn ordered_decaying_window_reuses_measured_bytes_after_the_clock_advances() {
     let PreparedPureKernel::Window(window) = ordered(
@@ -341,19 +358,7 @@ fn ordered_decaying_window_reuses_measured_bytes_after_the_clock_advances() {
     let host = Arc::new(Host::default());
     let clock = Clock::default();
     clock.seconds.store(160, Ordering::SeqCst);
-    let mut payloads = Vec::new();
-    for number in [9, 2, 7] {
-        let mut slot = None;
-        PublicQDigest::update(&mut slot, number, 1, 0.1, host.clone(), &clock).unwrap();
-        let mut bytes = slot.unwrap().serialize(&clock).unwrap().to_vec();
-        bytes[9..17].copy_from_slice(&0.01_f64.to_le_bytes());
-        bytes[17..25].copy_from_slice(&100_i64.to_le_bytes());
-        payloads.push(bytes);
-    }
-    let input: ArrayRef = Arc::new(BinaryArray::from_iter_values(
-        payloads.iter().map(Vec::as_slice),
-    ));
-    let order: ArrayRef = Arc::new(StringArray::from(vec!["z", "a", "c"]));
+    let (input, order) = decaying_inputs(&host, &clock);
     let logical = [EvaluatedArgument::Column(&input)];
     let keys = [EvaluatedArgument::Column(&order)];
     let full =
@@ -539,4 +544,129 @@ fn qdigest_declared_float_order_selects_first_sample_and_first_decoder_error() {
             );
         }
     }
+}
+
+#[test]
+fn segmented_merge_reads_the_clock_only_for_real_joins_and_retains_each_snapshot() {
+    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
+    let PreparedPureKernel::Window(window) = ordered(
+        "merge",
+        &[digest(ValueLogicalType::QDigestBigint)],
+        false,
+        true,
+    ) else {
+        panic!("expected window")
+    };
+    let host = Arc::new(Host::default());
+    let clock = Clock::default();
+    clock.seconds.store(160, Ordering::SeqCst);
+    let (input, order) = decaying_inputs(&host, &clock);
+    let view = Segments::new(&[input], &[order], 1);
+    let mut cursor = window
+        .start_stream(
+            WindowInvocationContext::partition(0, 0),
+            WindowClass::Partition,
+            host.clone(),
+            &clock,
+        )
+        .unwrap();
+    let mut results = Vec::new();
+    for (i, (lower, end)) in [(0, 2), (0, 3), (1, 3)].into_iter().enumerate() {
+        let row = frame(i, lower, end, NoOthers);
+        let before = clock.reads.load(Ordering::SeqCst);
+        let WindowRowResult::Value(value) =
+            controlled_step(cursor.as_mut(), &view, row, &clock).unwrap()
+        else {
+            panic!("missing QDigest result")
+        };
+        let after = clock.reads.load(Ordering::SeqCst);
+        assert_eq!(after - before, end - lower - 1);
+        clock.seconds.store(230, Ordering::SeqCst);
+        let WindowRowResult::Value(replayed) =
+            controlled_step(cursor.as_mut(), &view, row, &clock).unwrap()
+        else {
+            panic!("missing cached QDigest")
+        };
+        assert!(Arc::ptr_eq(&value, &replayed));
+        assert_eq!(clock.reads.load(Ordering::SeqCst), after);
+        results.push(value);
+    }
+    drop(cursor);
+    for (array, expected) in results.iter().zip([160, 230, 230]) {
+        let bytes = binary(array).value(0);
+        assert_eq!(
+            i64::from_le_bytes(bytes[17..25].try_into().unwrap()),
+            expected
+        );
+    }
+    {
+        let ledger = host.ledger.lock().unwrap();
+        assert!(ledger.granted_bytes > ledger.released_bytes || !ledger.blocks.is_empty());
+    }
+    drop(results);
+    clean(&host);
+}
+
+#[test]
+fn segmented_qdigest_distinct_uses_the_retained_order_tuple() {
+    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
+    let input: ArrayRef = Arc::new(Int64Array::from(vec![2, 2, 9]));
+    let order: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
+    let ty = numeric(DataType::Int64);
+    let host = Arc::new(Host::default());
+    let clock = Clock::default();
+    for (prepared, expected) in [
+        (
+            ordered_with_key(
+                "qdigest_agg",
+                std::slice::from_ref(&ty),
+                true,
+                true,
+                ty.clone(),
+                AggregateOrderKey {
+                    ascending: false,
+                    nulls_first: false,
+                },
+            ),
+            2,
+        ),
+        (
+            prepare("qdigest_agg", std::slice::from_ref(&ty), true, true),
+            9,
+        ),
+    ] {
+        let PreparedPureKernel::Window(window) = prepared else {
+            panic!("expected window")
+        };
+        let mut cursor = window
+            .start_stream(
+                WindowInvocationContext::partition(0, 0),
+                WindowClass::Partition,
+                host.clone(),
+                &clock,
+            )
+            .unwrap();
+        let view = Segments::new(
+            std::slice::from_ref(&input),
+            std::slice::from_ref(&order),
+            2,
+        );
+        for i in 0..3 {
+            let WindowRowResult::Value(value) =
+                controlled_step(cursor.as_mut(), &view, frame(i, 0, i + 1, NoOthers), &clock)
+                    .unwrap()
+            else {
+                panic!("missing QDigest result")
+            };
+            let digest =
+                PublicQDigest::from_bytes(binary(&value).value(0), host.clone(), &clock).unwrap();
+            assert_eq!(
+                digest.value_at(0.5, &clock).unwrap(),
+                if i == 2 { expected } else { 2 }
+            );
+        }
+    }
+    clean(&host);
 }

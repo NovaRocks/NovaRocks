@@ -396,6 +396,7 @@ fn to_optimizer_expr_unchecked(
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
             let op = Operator::LogicalWindow(WindowOp {
                 planning: node.planning.clone(),
+                owns_sort: node.owns_sort,
                 window_exprs: intern_window_exprs(scalars, &node.window_exprs, control)?,
                 output_columns: node.output_columns.clone(),
             });
@@ -746,6 +747,7 @@ pub(crate) fn to_logical_plan(
             LogicalPlanKind::Window(PlanWindowNode {
                 planning: op.planning.clone(),
                 local: None,
+                owns_sort: op.owns_sort,
                 window_exprs,
                 output_columns: op.output_columns,
             })

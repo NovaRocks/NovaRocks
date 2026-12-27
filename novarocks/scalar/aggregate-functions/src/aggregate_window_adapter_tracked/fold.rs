@@ -21,6 +21,25 @@ use super::*;
 /// A frame receives only logical inputs after ordering and tuple DISTINCT.
 /// Each emitted Arrow array must be independent of the temporary frame states.
 pub(crate) trait FrameFold: PreparedAggregateKernel {
+    fn window_finalization(&self) -> WindowFinalization {
+        WindowFinalization::Reusable
+    }
+    fn window_add(
+        &self,
+        state: &mut Self::State,
+        logical: &[(&ArrayRef, usize)],
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure>;
+    /// Finalization may modify the accumulator but its returned value must
+    /// remain independently readable after the next update.
+    fn window_result(
+        &self,
+        state: &mut Self::State,
+        allocator: &HostAggregateAllocator,
+        host: &Arc<dyn AggregateStateAllocator>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure>;
+
     type Frame: Send + 'static;
     type Prefix: Send;
     fn prefix_bytes(&self, _: &Self::Prefix) -> usize {
@@ -90,7 +109,98 @@ impl FrameRows<'_> {
     }
 }
 
+struct Running<K: FrameFold> {
+    kernel: Arc<K>,
+    state: Option<K::State>,
+    allocator: HostAggregateAllocator,
+    host: Arc<dyn AggregateStateAllocator>,
+}
+impl<K: FrameFold> WindowAccumulator for Running<K> {
+    fn reset(
+        &mut self,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), WindowEvaluationFailure> {
+        self.state = None;
+        self.state = Some(
+            self.kernel
+                .create_state_with_allocator(Some(self.host.clone()), control)?,
+        );
+        Ok(())
+    }
+    fn add(
+        &mut self,
+        input: &dyn WindowInputView,
+        position: usize,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), WindowEvaluationFailure> {
+        observed(control, |work, _| {
+            let n = self
+                .kernel
+                .as_ref()
+                .contract()
+                .logical_argument_types()
+                .len();
+            let value = |i| input.value(WindowArgument::Logical(i), position);
+            let state = self.state.as_mut().expect("started fold");
+            // Installed sketches, MAPs and callbacks fit on the stack. Keep
+            // the arity generic for owners with longer logical tuples.
+            match n {
+                1 => self.kernel.window_add(state, &[value(0)?], work),
+                2 => self.kernel.window_add(state, &[value(0)?, value(1)?], work),
+                3 => self
+                    .kernel
+                    .window_add(state, &[value(0)?, value(1)?, value(2)?], work),
+                _ => {
+                    let mut logical = scratch(n, &self.allocator)?;
+                    for i in 0..n {
+                        work.step()?;
+                        logical.push(value(i)?);
+                    }
+                    self.kernel.window_add(state, &logical, work)
+                }
+            }
+        })?;
+        Ok(())
+    }
+    fn finish(
+        &mut self,
+        _: &dyn WindowInputView,
+        _: WindowRow,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<WindowRowResult, WindowEvaluationFailure> {
+        let value = observed(control, |work, _| {
+            self.kernel.window_result(
+                self.state.as_mut().expect("started fold"),
+                &self.allocator,
+                &self.host,
+                work,
+            )
+        })?;
+        Ok(WindowRowResult::Value(value))
+    }
+}
+
 impl<K: FrameFold> Strategy for Arc<K> {
+    fn finalization(&self) -> WindowFinalization {
+        self.window_finalization()
+    }
+
+    fn stream(
+        prepared: Arc<PreparedTrackedWindow<Self>>,
+        class: WindowClass,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        control.checkpoint(0)?;
+        let state = Running {
+            kernel: prepared.owner.clone(),
+            state: None,
+            allocator: HostAggregateAllocator::try_new(host.clone())?,
+            host: host.clone(),
+        };
+        stream::start(prepared, class, host, state)
+    }
+
     type Saved = K::Frame;
     type Prefix = K::Prefix;
     fn prefix_bytes(&self, state: &K::Prefix) -> usize {

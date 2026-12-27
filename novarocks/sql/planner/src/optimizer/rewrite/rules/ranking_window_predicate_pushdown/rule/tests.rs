@@ -264,6 +264,7 @@ fn window_opt(
     OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs,
             output_columns,
         }),

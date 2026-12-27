@@ -1073,6 +1073,7 @@ mod tests {
                         PhysicalPlanKind::Window(PlanWindowNode {
                             planning: Default::default(),
                             local: None,
+                            owns_sort: false,
                             window_exprs: Vec::new(),
                             output_columns: Vec::new(),
                         })

@@ -106,6 +106,7 @@ fn prune_window_keeps_required_window_expr_and_drops_unrequired_expr() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![
                 make_window_spec(id_rn1, "row_number"),
                 make_window_spec(id_rn2, "rank"),
@@ -154,6 +155,7 @@ fn prune_window_eliminates_node_when_no_window_expr_is_required() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![make_window_spec(id_rn, "row_number")],
             output_columns: vec![
                 make_output_column(id_a, "a"),
@@ -194,6 +196,7 @@ fn prune_window_errors_when_required_id_is_not_produced_by_window() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![make_window_spec(id_rn, "row_number")],
             output_columns: vec![
                 make_output_column(id_a, "a"),
@@ -225,6 +228,7 @@ fn prune_window_errors_when_required_child_id_is_missing_from_window_outputs() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![make_window_spec(id_rn, "row_number")],
             output_columns: vec![make_output_column(id_rn, "rn")],
         }),
@@ -250,6 +254,7 @@ fn prune_window_errors_when_expr_id_is_unset() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![make_window_spec(ColumnId::UNSET, "row_number")],
             output_columns: vec![make_output_column(id_a, "a")],
         }),
@@ -276,6 +281,7 @@ fn prune_window_errors_when_expr_id_is_missing_from_output_columns() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![make_window_spec(id_rn, "row_number")],
             output_columns: vec![make_output_column(id_a, "a")],
         }),
@@ -301,6 +307,7 @@ fn prune_window_errors_when_window_expr_ids_are_duplicate() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![
                 make_window_spec(id_rn, "row_number"),
                 make_window_spec(id_rn, "rank"),
@@ -327,6 +334,7 @@ fn prune_window_errors_when_output_columns_have_duplicate_window_id() {
     let mut expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![make_window_spec(id_rn, "row_number")],
             output_columns: vec![
                 make_output_column(id_rn, "rn_a"),
@@ -353,6 +361,7 @@ fn prune_window_noop_when_required_output_columns_is_none() {
     let expr = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: false,
             window_exprs: vec![make_window_spec(id_rn, "row_number")],
             output_columns: vec![
                 make_output_column(id_a, "a"),

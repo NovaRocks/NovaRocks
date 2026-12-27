@@ -260,6 +260,7 @@ fn apply_plan_inner(
     let window = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             planning: Default::default(),
+            owns_sort: true,
             window_exprs: vec![win_expr],
             output_columns: window_output,
         }),

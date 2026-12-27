@@ -83,6 +83,7 @@ fn window_op(scalars: &mut ScalarArena, exprs: Vec<WindowExpr>) -> WindowOp {
         intern_window_exprs(scalars, &exprs, crate::optimizer::test_optimizer_control()).unwrap();
     WindowOp {
         planning: Default::default(),
+        owns_sort: false,
         window_exprs,
         output_columns,
     }

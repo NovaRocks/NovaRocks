@@ -378,6 +378,7 @@ fn shared_logical_formatter_path_covers_scan_filter_project_and_window() {
         LogicalPlanKind::Window(PlanWindowNode {
             planning: Default::default(),
             local: None,
+            owns_sort: false,
             window_exprs: vec![WindowExpr {
                 name: "row_number".to_string(),
                 args: vec![],

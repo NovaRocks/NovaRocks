@@ -266,6 +266,9 @@ pub(crate) struct PlanRepeatNode {
 pub(crate) struct PlanWindowNode {
     pub planning: WindowPlanning,
     pub local: Option<Box<crate::planner::physical::LocalWindowPlan>>,
+    /// The immediate Sort was introduced for this group, not reused
+    /// from an independently ordered input.
+    pub owns_sort: bool,
     pub window_exprs: Vec<WindowExpr>,
     pub output_columns: Vec<OutputColumn>,
 }

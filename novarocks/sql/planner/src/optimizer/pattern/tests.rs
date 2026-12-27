@@ -91,6 +91,7 @@ fn op_kind_covers_rbo_logical_variants() {
         (
             Operator::LogicalWindow(WindowOp {
                 planning: Default::default(),
+                owns_sort: false,
                 window_exprs: vec![],
                 output_columns: vec![],
             }),
