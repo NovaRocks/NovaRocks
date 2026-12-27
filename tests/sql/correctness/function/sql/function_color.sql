@@ -94,10 +94,14 @@ SELECT render(NULL,color('red'));
 CREATE TABLE ${case_db}.color_samples (p INTEGER, name VARCHAR)
 WITH (format_version = 3, partitioning = ARRAY['p']);
 INSERT INTO ${case_db}.color_samples
-SELECT p, IF(p % 3 = 0, '#f00', 'RED') FROM (VALUES 1,2,3,4,5,6) t(p);
+SELECT p, IF(p % 3 = 0, '#f00', 'RED')
+FROM (VALUES 1,2,3,4,5,6) t(p)
+CROSS JOIN TABLE(sequence(1,2050)) samples(i);
 
 -- query 18
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @explain_contains=HASH EXCHANGE
 WITH palette AS (SELECT color(name) AS c FROM ${case_db}.color_samples)
 SELECT c AS shade, to_hex(to_utf8(render('x',c))) AS ansi, count(*) AS n

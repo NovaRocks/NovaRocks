@@ -2945,8 +2945,18 @@ fn color_family_publishes_eight_overloads_and_replays_nominal_values() {
         .iter()
         .find(|row| row.name == "color" && row.argument_types == "varchar(x)")
         .unwrap();
-    let input: ArrayRef = Arc::new(StringViewArray::from(vec![Some("red"), None, Some("#f00")]));
-    let output: ArrayRef = Arc::new(Int32Array::from(vec![Some(-2), None, Some(0xff0000)]));
+    let input: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("red"),
+        None,
+        Some("#f00"),
+        Some("blue"),
+    ]));
+    let output: ArrayRef = Arc::new(Int32Array::from(vec![
+        Some(-2),
+        None,
+        Some(0xff0000),
+        Some(-5),
+    ]));
     let result =
         FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
             .unwrap();
@@ -2955,7 +2965,12 @@ fn color_family_publishes_eight_overloads_and_replays_nominal_values() {
         constant: None,
     }];
     let runtime = [EvaluatedArgument::Column(&input)];
-    let expected = [ExpectedRow::Value, ExpectedRow::SqlNull, ExpectedRow::Value];
+    let expected = [
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+        ExpectedRow::Value,
+        ExpectedRow::Value,
+    ];
     for binding in [
         CallBinding::User("color"),
         CallBinding::Exact {

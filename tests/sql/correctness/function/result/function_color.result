@@ -36,13 +36,13 @@ colors	palettes	frequencies	signed_checksum
 -- query 18
 -- types	color	varchar	bigint
 shade	ansi	n
-#ff0000	1B5B33383B353B3139366D781B5B306D	2
-red	1B5B33383B353B316D781B5B306D	4
+#ff0000	1B5B33383B353B3139366D781B5B306D	4100
+red	1B5B33383B353B316D781B5B306D	8200
 
 -- query 19
 -- types	bigint	bigint	map(color, bigint)
 colors	palettes	frequencies
-2	2	{"#ff0000":2,"red":4}
+2	2	{"#ff0000":4100,"red":8200}
 
 -- query 20
 -- types	bigint	map(bigint, smallint)	boolean

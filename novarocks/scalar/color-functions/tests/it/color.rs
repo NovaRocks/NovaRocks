@@ -161,17 +161,39 @@ fn rgb_checks_channels_in_order_and_propagates_null() {
     check(
         "rgb",
         &[
-            bigint(vec![Some(255), Some(256), Some(0), Some(0), Some(-1)]),
-            bigint(vec![Some(0), Some(-1), Some(256), Some(255), None]),
-            bigint(vec![Some(128), Some(-1), Some(-1), Some(-1), Some(0)]),
+            bigint(vec![
+                Some(255),
+                Some(256),
+                Some(0),
+                Some(0),
+                Some(-1),
+                Some(0),
+            ]),
+            bigint(vec![
+                Some(0),
+                Some(-1),
+                Some(256),
+                Some(255),
+                None,
+                Some(255),
+            ]),
+            bigint(vec![
+                Some(128),
+                Some(-1),
+                Some(-1),
+                Some(-1),
+                Some(0),
+                Some(1),
+            ]),
         ],
-        colors(vec![0xff0080, 0, 0, 0, 0]),
+        colors(vec![0xff0080, 0, 0, 0, 0, 0x00ff01]),
         &[
             Value,
             invalid("red must be between 0 and 255"),
             invalid("green must be between 0 and 255"),
             invalid("blue must be between 0 and 255"),
             SqlNull,
+            Value,
         ],
     );
 }
@@ -223,8 +245,8 @@ fn render_preserves_utf8_and_uses_distinct_ansi_indexes() {
     check(
         "render",
         &[
-            text(1, vec![Some("你"), Some("x"), None, Some("")]),
-            colors(vec![0xff0000, -2, -1, 0]),
+            text(1, vec![Some("你"), Some("x"), None, Some(""), None]),
+            colors(vec![0xff0000, -2, -1, 0, -8]),
         ],
         text(
             16,
@@ -233,15 +255,22 @@ fn render_preserves_utf8_and_uses_distinct_ansi_indexes() {
                 Some("\x1b[38;5;1mx\x1b[0m"),
                 None,
                 Some("\x1b[38;5;16m\x1b[0m"),
+                None,
             ],
         ),
-        &[Value, Value, SqlNull, Value],
+        &[Value, Value, SqlNull, Value, SqlNull],
     );
     check(
         "render",
         &[(
             FunctionValueType::new(DataType::Boolean, true),
-            Arc::new(BooleanArray::from(vec![Some(true), Some(false), None])),
+            Arc::new(BooleanArray::from(vec![
+                Some(true),
+                Some(false),
+                None,
+                Some(true),
+                None,
+            ])),
         )],
         text(
             16,
@@ -249,9 +278,11 @@ fn render_preserves_utf8_and_uses_distinct_ansi_indexes() {
                 Some("\x1b[38;5;2m✓\x1b[0m"),
                 Some("\x1b[38;5;1m✗\x1b[0m"),
                 None,
+                Some("\x1b[38;5;2m✓\x1b[0m"),
+                None,
             ],
         ),
-        &[Value, Value, SqlNull],
+        &[Value, Value, SqlNull, Value, SqlNull],
     );
 }
 
@@ -260,8 +291,8 @@ fn render_formats_java_numbers() {
     check(
         "render",
         &[
-            bigint(vec![Some(i64::MIN), None, Some(0)]),
-            colors(vec![-2; 3]),
+            bigint(vec![Some(i64::MIN), None, Some(0), Some(i64::MAX)]),
+            colors(vec![-2; 4]),
         ],
         text(
             35,
@@ -269,9 +300,10 @@ fn render_formats_java_numbers() {
                 Some("\x1b[38;5;1m-9223372036854775808\x1b[0m"),
                 None,
                 Some("\x1b[38;5;1m0\x1b[0m"),
+                Some("\x1b[38;5;1m9223372036854775807\x1b[0m"),
             ],
         ),
-        &[Value, SqlNull, Value],
+        &[Value, SqlNull, Value, Value],
     );
     check(
         "render",
@@ -355,9 +387,9 @@ fn malformed_color_payloads_fail_only_when_read() {
     };
     let report = check(
         "render",
-        &[bigint(vec![Some(0); 3]), colors(vec![-2; 3])],
-        text(35, vec![Some("\x1b[38;5;1m0\x1b[0m"); 3]),
-        &[Value, Value, Value],
+        &[bigint(vec![Some(0); 4]), colors(vec![-2; 4])],
+        text(35, vec![Some("\x1b[38;5;1m0\x1b[0m"); 4]),
+        &[Value, Value, Value, Value],
     );
     let (_, values) = bigint(vec![Some(0); 3]);
     let (_, invalid) = colors(vec![-9, -2, 0x100_0000]);
