@@ -122,13 +122,20 @@ async fn parent_cpu_and_leaf_scan_must_both_recover_before_grant() {
     const MIB: u64 = 1024 * 1024;
     let q = open(
         r#"{
-        "cpuQuotaPeriod":"4s","physicalDataScanQuotaPeriod":"6s",
-        "rootGroups":[{"name":"g","hardConcurrencyLimit":4,"maxQueued":1,
-            "softCpuLimit":"2s","hardCpuLimit":"4s",
-            "subGroups":[{"name":"x","hardConcurrencyLimit":2,"maxQueued":1,
-                "hardPhysicalDataScanLimit":"12MB"}]}],
-        "selectors":[{"group":"g.x"}]
-    }"#,
+  "cpuQuotaPeriod": "4s",
+  "physicalDataScanQuotaPeriod": "6s",
+  "rootGroups": [{
+    "name": "global",
+    "hardConcurrencyLimit": 4, "maxQueued": 4,
+    "softCpuLimit": "2s", "hardCpuLimit": "4s",
+    "subGroups": [{
+      "name": "batch",
+      "hardConcurrencyLimit": 4, "maxQueued": 2,
+      "hardPhysicalDataScanLimit": "12MB"
+    }]
+  }],
+  "selectors": [{"group": "global.batch"}]
+}"#,
     );
     let first = submit(&q, "x").unwrap();
     first.set(4000, 12 * MIB);
