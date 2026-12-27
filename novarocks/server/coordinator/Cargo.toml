@@ -87,6 +87,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+novarocks-coordinator-rpc = {workspace = true, features = ["test-support"]}
 loom.workspace = true
 novarocks-coordination = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true, features = ["v4"] }

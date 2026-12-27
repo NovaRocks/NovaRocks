@@ -42,7 +42,6 @@ use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::completion::QueryAttemptReservation;
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, QueryCredentialLeases,
 };
@@ -58,6 +57,7 @@ use crate::task_execution::blocking_io::{
     ConnectorBlockingIoSupervisor,
 };
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
 use novarocks_query_results::ResultWindowAlias;
 

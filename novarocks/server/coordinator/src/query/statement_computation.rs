@@ -398,13 +398,13 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         >,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorRequestContext,
-        crate::query_execution::contract::DistributedQueryError,
+        novarocks_query::preparation::contract::DistributedQueryError,
     > {
         self.initial
             .as_ref()
             .ok_or_else(|| {
-                crate::query_execution::contract::DistributedQueryError::new(
-                    crate::query_execution::contract::DistributedQueryErrorKind::Rejected,
+                novarocks_query::preparation::contract::DistributedQueryError::new(
+                    novarocks_query::preparation::contract::DistributedQueryErrorKind::Rejected,
                     "computation preparation no longer owns its initial reservation",
                 )
             })?

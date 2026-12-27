@@ -18,11 +18,24 @@
 //! Immutable completed-plan and attempt handoff contracts.
 
 mod access;
+pub mod attempt_access;
+pub mod attempt_plan_facts;
+pub mod attempt_runtime_filter_facts;
 pub mod bindings;
+pub mod contract;
 mod description;
 mod fact_source;
 mod final_plan;
+pub mod fragment_metrics;
+pub mod fragment_scheduling;
+pub mod frozen;
+pub mod package_freeze;
+pub mod package_reads;
+pub mod package_writes;
+pub mod physical_encoding;
+mod post_compile;
 mod runtime_access;
+pub mod submission;
 
 pub use access::{CompilationAccess, ConnectorCreatorMode};
 pub use description::*;

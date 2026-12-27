@@ -37,7 +37,11 @@ fn scan() -> ScanNodeKey {
 }
 
 fn fetch_once(source: OwnedSource) -> SplitJobResult {
-    source.fetch(&SplitAssignmentStop::default(), Waker::noop())
+    source.fetch(
+        &novarocks_coordinator_rpc::split::SplitEncoding,
+        &SplitAssignmentStop::default(),
+        Waker::noop(),
+    )
 }
 
 #[test]
@@ -150,7 +154,11 @@ fn a_stopped_fetch_closes_its_source_without_asking_for_splits() {
     let stop = SplitAssignmentStop::default();
     stop.stop();
     assert!(matches!(
-        source.fetch(&stop, Waker::noop()),
+        source.fetch(
+            &novarocks_coordinator_rpc::split::SplitEncoding,
+            &stop,
+            Waker::noop()
+        ),
         SplitJobResult::Closed(SourceClosed { error: None, .. })
     ));
     assert_eq!(log.counts(), (0, 1, 1));

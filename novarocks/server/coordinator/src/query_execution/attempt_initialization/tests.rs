@@ -631,7 +631,7 @@ fn filtered_recipe(
     drop(target);
     assert!(access.requires_metadata_split_preparation());
     let entry =
-        crate::query_execution::preparation::ConnectorAttemptAccessEntry::for_initializer_test(
+        novarocks_query::preparation::attempt_access::ConnectorAttemptAccessEntry::for_initializer_test(
             properties, planning, access,
         );
     let filters = filters

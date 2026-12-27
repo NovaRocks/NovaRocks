@@ -48,7 +48,9 @@ impl ServerStaticPlan {
         self.compiled.backend_interpreter()
     }
 
-    pub fn coordinator_carrier(&self) -> novarocks_coordinator::CompiledPackageCarrier {
+    pub fn coordinator_carrier(
+        &self,
+    ) -> novarocks_query::preparation::package_freeze::CompiledPackageCarrier {
         self.compiled.coordinator_carrier()
     }
 

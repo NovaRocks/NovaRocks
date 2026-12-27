@@ -38,7 +38,7 @@ use crate::{
             CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope,
             install_coordinator_fact_source,
         },
-        connector_read_facts::{ConnectorReadError, FrozenConnectorReadAccess},
+        connector_read_facts::ConnectorReadError,
         kernels::QueryPreparationKernel,
         mv_write::PreparedMvWriteAssembly,
         planning::statistics::{QueryStatisticsContext, StatisticsSnapshotFailure},
@@ -46,6 +46,7 @@ use crate::{
     },
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
 use novarocks_query::statement_workers::WorkerRequirement;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
@@ -71,7 +72,7 @@ pub struct MvWritePreparationCustody {
     capacity: QueryResultCapacityBinding,
     kernel: QueryPreparationKernel,
     execution: QueryExecutionContext,
-    options: novarocks_rpc_codec::lifecycle::QueryOptions,
+    options: novarocks_execution_types::query_options::QueryOptions,
     context: ConnectorRequestContext,
     session: Arc<ConnectorWriteSession>,
     bindings: Option<Arc<QueryTableBindingStore>>,
@@ -99,7 +100,7 @@ impl MvWritePreparationCustody {
         mut turn: MvRefreshTurnCustody,
         owners: CompletionFactOwners,
         capacity: QueryResultCapacityBinding,
-        options: novarocks_rpc_codec::lifecycle::QueryOptions,
+        options: novarocks_execution_types::query_options::QueryOptions,
     ) -> Self {
         let kernel = input.kernel.clone();
         let execution = input.execution.clone();

@@ -132,7 +132,7 @@ impl RewriteCohortComputation {
         >,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorRequestContext,
-        crate::query_execution::contract::DistributedQueryError,
+        novarocks_query::preparation::contract::DistributedQueryError,
     > {
         self.computation.preparation_connector_context(
             original,

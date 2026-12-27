@@ -325,7 +325,7 @@ impl CoordinatorQueryCompiler {
             )
             .map_err(CoordinatorQueryCompilerError::Engine)?;
             Ok(novarocks_sql::compiler::SqlFinalPlanCompileRequest::new(
-                crate::query_execution::physical_encoding::mint_plan_version(),
+                novarocks_query::preparation::physical_encoding::mint_plan_version(),
                 execution.sql_statement_input(Box::new(query.clone()), true),
                 SqlCompileIntent::Explain {
                     level,
@@ -454,7 +454,7 @@ impl CoordinatorQueryCompiler {
                 Arc::clone(execution.session_property_inputs()),
             )
             .map_err(CoordinatorQueryCompilerError::Engine)?;
-            let version = crate::query_execution::physical_encoding::mint_plan_version();
+            let version = novarocks_query::preparation::physical_encoding::mint_plan_version();
             Ok((
                 novarocks_sql::compiler::SqlFinalPlanCompileRequest::new(
                     version,

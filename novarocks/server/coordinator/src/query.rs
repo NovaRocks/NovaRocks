@@ -46,7 +46,7 @@ use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_coordination::WorkerTopologyService;
-use novarocks_proto::novarocks;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
@@ -85,7 +85,6 @@ use novarocks_query::statement_kind::StatementKind;
 use novarocks_query::statement_workers::StatementWorkers;
 use novarocks_query_admission::{ResourceGroup, StatementScheduling};
 use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
 use novarocks_user_error::UserError;
@@ -687,7 +686,7 @@ fn routed_compiler_failure(
 /// The distributed coordinator owns domain, root-read and selected-input
 /// projection. Keep its rich compile-control sidecar on this routed handoff.
 fn routed_distributed_query_failure(
-    error: crate::query_execution::contract::DistributedQueryError,
+    error: novarocks_query::preparation::contract::DistributedQueryError,
 ) -> RoutedExecutionError {
     let compile_control = error.compile_control_error();
     RoutedExecutionError::Execution {
@@ -1827,31 +1826,32 @@ fn internal_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
 
-/// Coordinator's one-way projection from Query Application session state into
-/// the query-options DTO consumed at the execution boundary.
+/// Capture the effective session settings before physical submission.
 fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
-    QueryOptions::from_proto(novarocks::QueryOptions {
+    QueryOptions {
         query_memory_limit_per_node_bytes: settings.query_mem_limit_bytes(),
         query_max_run_time_ms: settings.query_max_run_time().map(|duration| {
             u64::try_from(duration.as_millis()).expect("Admitted query run time fits u64")
         }),
-        pipeline_dop: settings.pipeline_dop().unwrap_or_default(),
+        pipeline_dop: settings.pipeline_dop(),
         runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
         runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
-        enable_scan_datacache: settings.enable_scan_datacache(),
-        enable_populate_datacache: settings.enable_populate_datacache(),
+        cache: novarocks_execution_types::query_options::QueryCacheOptions {
+            enable_scan_datacache: settings.enable_scan_datacache(),
+            enable_populate_datacache: settings.enable_populate_datacache(),
+            ..Default::default()
+        },
         ..Default::default()
-    })
+    }
 }
 
 pub(crate) fn mv_write_query_options(
     query_memory_limit_per_node_bytes: Option<i64>,
 ) -> QueryOptions {
-    let options = novarocks_execution::runtime::query_options::QueryOptions {
+    QueryOptions {
         query_memory_limit_per_node_bytes,
         ..Default::default()
-    };
-    QueryOptions::from_proto(crate::rpc::fragment_encoder::instance::encode_query_options(&options))
+    }
 }
 
 #[cfg(test)]
@@ -1928,9 +1928,10 @@ mod tests {
                     &selected,
                 )
                 .unwrap();
-            let error = crate::query_execution::contract::DistributedQueryError::from_execution(
-                input.clone(),
-            );
+            let error =
+                novarocks_query::preparation::contract::DistributedQueryError::from_execution(
+                    input.clone(),
+                );
             let failure = crate::dml::error::DmlExecutionError::from(error).into_dml_error(None);
             let service =
                 routed_execution_service_error(dml_result::<()>(Err(failure)).unwrap_err());
@@ -2007,11 +2008,13 @@ mod tests {
     fn coordinator_projects_query_application_session_settings_to_options() {
         let mut settings = SessionExecutionSettings::default();
         assert_eq!(
-            query_options_from_session_settings(&settings)
-                .as_proto()
-                .query_memory_limit_per_node_bytes,
+            query_options_from_session_settings(&settings).query_memory_limit_per_node_bytes,
             None
         );
+        let defaults = query_options_from_session_settings(&settings);
+        let wire = novarocks_coordinator_rpc::query_options::encode_query_options(&defaults);
+        assert_eq!(wire.runtime_filter_scan_wait_time_ms, None);
+        assert_eq!(wire.runtime_filter_wait_timeout_ms, None);
         settings.set_query_mem_limit_bytes(23).unwrap();
         settings.set_query_max_run_time(Duration::from_secs(17));
         settings.set_pipeline_dop(4);
@@ -2026,12 +2029,12 @@ mod tests {
             permissions.set_enable_scan_datacache(read);
             permissions.set_enable_populate_datacache(fill);
             let options = query_options_from_session_settings(&permissions);
-            assert_eq!(options.as_proto().enable_scan_datacache, read);
-            assert_eq!(options.as_proto().enable_populate_datacache, fill);
+            assert_eq!(options.cache.enable_scan_datacache, read);
+            assert_eq!(options.cache.enable_populate_datacache, fill);
         }
 
         let options = query_options_from_session_settings(&settings);
-        let proto = options.as_proto();
+        let proto = novarocks_coordinator_rpc::query_options::encode_query_options(&options);
 
         assert_eq!(proto.query_max_run_time_ms, Some(17_000));
         assert_eq!(proto.query_memory_limit_per_node_bytes, Some(23));
@@ -2044,16 +2047,13 @@ mod tests {
 
     #[test]
     fn mv_write_preserves_session_node_limit() {
-        use crate::query_execution::contract::ResolvedQueryOptions;
-        use crate::rpc::fragment_encoder::instance::encode_query_options;
+        use novarocks_coordinator_rpc::query_options::encode_query_options;
+        use novarocks_query::preparation::contract::ResolvedQueryOptions;
 
         for expected in [None, Some(7), Some(0), Some(i64::MAX)] {
             let frozen = mv_write_query_options(expected);
             let prepared = ResolvedQueryOptions::from_upstream(Some(frozen.clone()));
-            assert_eq!(
-                frozen.as_proto().query_memory_limit_per_node_bytes,
-                expected
-            );
+            assert_eq!(frozen.query_memory_limit_per_node_bytes, expected);
             for _ in 0..2 {
                 let wire = encode_query_options(prepared.runtime_options());
                 assert_eq!(wire.query_memory_limit_per_node_bytes, expected);
@@ -2067,7 +2067,6 @@ mod tests {
 
     #[test]
     fn prepared_distributed_failure_route_keeps_selected_task_and_root_input() {
-        use crate::query_execution::contract::DistributedQueryError;
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_execution_types::{SafeDetail, TaskFailurePhase, TaskIdentity};
         use novarocks_execution_types::{StageId, TaskId};
@@ -2075,6 +2074,7 @@ mod tests {
         use novarocks_query::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
+        use novarocks_query::preparation::contract::DistributedQueryError;
 
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 8), AttemptId::new(1).unwrap()).unwrap(),
@@ -2125,10 +2125,12 @@ mod tests {
 
     #[test]
     fn prepared_distributed_failure_route_uses_original_domain_and_control_projection() {
-        use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
+        use novarocks_query::preparation::contract::{
+            DistributedQueryError, DistributedQueryErrorKind,
+        };
         use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 
         let source =
@@ -2292,7 +2294,9 @@ mod tests {
         let terminal = attempt.terminal().unwrap().clone();
         let control = novarocks_scalar_types::CompileControlError::ResourceExhausted;
         let error = crate::dml::error::DmlExecutionError::from_distributed(
-            crate::query_execution::contract::DistributedQueryError::from_execution(input.clone()),
+            novarocks_query::preparation::contract::DistributedQueryError::from_execution(
+                input.clone(),
+            ),
         )
         .into_dml_error(None)
         .with_publication_terminal(terminal.clone())

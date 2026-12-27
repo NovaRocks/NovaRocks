@@ -31,7 +31,6 @@ use crate::{
     query_execution::{
         artifact::{ScheduleBoundDistributedQuery, TaskManifestBinding},
         attempt_initialization::AttemptReady,
-        contract::ResolvedQueryOptions,
         split_assignment_round::RoundSplitAssignmentPlan,
     },
     rpc::data_runtime::CoordinatorDataRuntime,
@@ -53,6 +52,7 @@ use novarocks_execution_types::{
     AttemptId, CatalogManagementMode, OperationEnvelope, OperationKind, OperationWaitCaps,
     QueryExecutionId, QueryId, failure::FailureProjection,
 };
+use novarocks_query::preparation::contract::ResolvedQueryOptions;
 use novarocks_query::{
     api::AttemptActivationFailure, cpu::DispatchExecutorOwner, execution_error::QueryFailureReason,
 };
@@ -156,12 +156,10 @@ fn work(
         catalog_mode: CatalogManagementMode::Static,
         manifest,
         options: Arc::new(ResolvedQueryOptions::from_upstream(Some(
-            novarocks_rpc_codec::lifecycle::QueryOptions::from_proto(
-                novarocks_proto::novarocks::QueryOptions {
-                    pipeline_dop: 1,
-                    ..Default::default()
-                },
-            ),
+            novarocks_execution_types::query_options::QueryOptions {
+                pipeline_dop: Some(1),
+                ..Default::default()
+            },
         ))),
         identity: novarocks_connector_types::testkit::statement_operation_identity(),
         descriptors: Vec::new(),

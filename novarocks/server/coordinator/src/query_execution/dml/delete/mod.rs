@@ -26,8 +26,8 @@ pub(crate) use absorption::{DeletePath, select_delete_path};
 use std::sync::Arc;
 
 use crate::query_execution::kernels::DmlExecutionKernel;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 
 /// The authored WHERE and target facts retained by the original DELETE action.
 #[derive(Clone, Debug)]

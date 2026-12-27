@@ -46,7 +46,6 @@ mod dml;
 pub(crate) mod metrics;
 mod mv;
 mod rpc;
-pub use query_execution::package_freeze::CompiledPackageCarrier;
 
 #[cfg(novarocks_dev_controls)]
 mod preparation_diagnostics;

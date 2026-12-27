@@ -17,30 +17,72 @@
 
 //! Resolved execution options and typed Coordinator execution failures.
 
+use novarocks_physical_plan::PipelineDopDomain;
 use std::fmt;
+/// Calculate pipeline degree-of-parallelism (DOP) for a fragment instance.
+///
+/// StarRocks behavior:
+/// - If `pipeline_dop > 0`, use it as-is (from FE session variable).
+/// - Otherwise, default to half of configured executor threads.
+fn calc_pipeline_dop(pipeline_dop: i32) -> i32 {
+    if pipeline_dop > 0 {
+        return pipeline_dop;
+    }
 
-use novarocks_execution::runtime::query_options::{
-    QueryCacheOptions, QueryOptions as RuntimeQueryOptions,
-};
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+    // Auto mode: use half of configured executor threads
+    ((std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        / 2)
+    .max(1)) as i32
+}
+
+/// Choose the largest allowed task width no greater than the query's requested
+/// width. A whole-relation fragment can require one driver even when another
+/// fragment in the same query is allowed to use the full query width.
+pub fn select_fragment_pipeline_dop(
+    domain: PipelineDopDomain,
+    requested: i32,
+) -> Result<i32, String> {
+    let requested = u32::try_from(requested)
+        .ok()
+        .filter(|dop| *dop > 0)
+        .ok_or_else(|| {
+            "query pipeline DOP must be positive before fragment submission".to_owned()
+        })?;
+    if domain.min == 0 || domain.max < domain.min {
+        return Err("fragment pipeline DOP domain is invalid".to_owned());
+    }
+    let capped = requested.min(domain.max);
+    let selected = if domain.requires_power_of_two {
+        1_u32 << capped.ilog2()
+    } else {
+        capped
+    };
+    if selected < domain.min {
+        return Err(format!(
+            "fragment pipeline DOP domain {}..={} cannot satisfy requested DOP {requested}",
+            domain.min, domain.max
+        ));
+    }
+    i32::try_from(selected)
+        .map_err(|_| "selected fragment pipeline DOP exceeds wire width".to_owned())
+}
+
+use novarocks_execution_types::query_options::QueryOptions;
 
 /// Query options resolved by core before ownership crosses into coordinator.
 ///
 /// The runtime representation stays private; coordinator only receives stable
 /// scalar views needed to schedule, submit, and time out work.
 pub struct ResolvedQueryOptions {
-    runtime: RuntimeQueryOptions,
+    runtime: QueryOptions,
 }
 
 impl ResolvedQueryOptions {
-    pub(crate) fn from_upstream(options: Option<QueryOptions>) -> Self {
-        let mut runtime = options
-            .as_ref()
-            .map(reconstruct_runtime_query_options)
-            .unwrap_or_default();
-        let pipeline_dop = novarocks_execution::runtime::exec_env::calc_pipeline_dop(
-            runtime.pipeline_dop.unwrap_or_default(),
-        );
+    pub fn from_upstream(options: Option<QueryOptions>) -> Self {
+        let mut runtime = options.unwrap_or_default();
+        let pipeline_dop = calc_pipeline_dop(runtime.pipeline_dop.unwrap_or_default());
         debug_assert!(pipeline_dop > 0, "resolved pipeline DOP must be positive");
         runtime.pipeline_dop = Some(pipeline_dop);
         Self { runtime }
@@ -58,24 +100,20 @@ impl ResolvedQueryOptions {
     /// Frozen execution options exposed to the Coordinator only for its
     /// role-owned RPC wire projection.  This does not provide lifecycle
     /// construction or a mutable execution handle.
-    pub fn runtime_options(&self) -> &RuntimeQueryOptions {
+    pub fn runtime_options(&self) -> &QueryOptions {
         &self.runtime
     }
 }
 
 /// Supply the runtime defaults for synthetic executions.
-pub(crate) fn synthetic_query_options() -> QueryOptions {
-    QueryOptions::from_proto(
-        crate::rpc::fragment_encoder::instance::encode_query_options(
-            &RuntimeQueryOptions::default(),
-        ),
-    )
+pub fn synthetic_query_options() -> QueryOptions {
+    QueryOptions::default()
 }
 
 /// Freeze a completed plan's per-instance driver range from the same resolved
 /// query DOP that its eventual RPC request will use. Backend count controls
 /// placement, not the number of drivers inside one placed fragment instance.
-pub(crate) fn completed_plan_dop_domain(
+pub fn completed_plan_dop_domain(
     options: Option<&QueryOptions>,
 ) -> Result<novarocks_physical_plan::PipelineDopDomain, String> {
     let resolved = ResolvedQueryOptions::from_upstream(options.cloned())
@@ -90,43 +128,6 @@ pub(crate) fn completed_plan_dop_domain(
         max,
         requires_power_of_two: false,
     })
-}
-
-/// Reconstructs the Coordinator-local execution view from the protocol value
-/// without creating a second wire representation or decoder.
-fn reconstruct_runtime_query_options(options: &QueryOptions) -> RuntimeQueryOptions {
-    let src = options.as_proto();
-    RuntimeQueryOptions {
-        query_max_run_time_ms: src.query_max_run_time_ms,
-        query_deadline: None,
-        enable_profile: src.enable_profile,
-        runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
-            .then_some(src.runtime_profile_report_interval),
-        pipeline_dop: (src.pipeline_dop > 0).then_some(src.pipeline_dop),
-        query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
-        orc_use_column_names: src.orc_use_column_names,
-        enable_file_metacache: src.enable_file_metacache,
-        enable_file_pagecache: src.enable_file_pagecache,
-        runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
-        runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
-
-        enable_join_runtime_bitset_filter: src.enable_join_runtime_bitset_filter,
-        global_runtime_filter_build_max_size: (src.global_runtime_filter_build_max_size > 0)
-            .then_some(src.global_runtime_filter_build_max_size),
-        cache: QueryCacheOptions {
-            enable_scan_datacache: src.enable_scan_datacache,
-            enable_populate_datacache: src.enable_populate_datacache,
-            enable_datacache_async_populate_mode: src.enable_datacache_async_populate_mode,
-            enable_datacache_io_adaptor: src.enable_datacache_io_adaptor,
-            enable_cache_select: src.enable_cache_select,
-            datacache_evict_probability: src.datacache_evict_probability,
-            datacache_priority: (src.datacache_priority != 0).then_some(src.datacache_priority),
-            datacache_ttl_seconds: (src.datacache_ttl_seconds > 0)
-                .then_some(src.datacache_ttl_seconds),
-            datacache_sharing_work_period: (src.datacache_sharing_work_period > 0)
-                .then_some(src.datacache_sharing_work_period),
-        },
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,7 +154,7 @@ pub enum DistributedQueryErrorKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum DistributedQueryErrorBody {
     Coordinator(String),
-    Execution(Box<novarocks_query::execution_error::ExecutionFailureInput>),
+    Execution(Box<crate::execution_error::ExecutionFailureInput>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -166,9 +167,7 @@ pub struct DistributedQueryError {
 
 impl DistributedQueryError {
     /// An already selected execution input cannot become preparation text.
-    pub(crate) fn from_execution(
-        input: novarocks_query::execution_error::ExecutionFailureInput,
-    ) -> Self {
+    pub fn from_execution(input: crate::execution_error::ExecutionFailureInput) -> Self {
         Self {
             domain_source: None,
             kind: DistributedQueryErrorKind::Failed,
@@ -177,9 +176,7 @@ impl DistributedQueryError {
         }
     }
 
-    pub(crate) fn execution_failure(
-        &self,
-    ) -> Option<&novarocks_query::execution_error::ExecutionFailureInput> {
+    pub fn execution_failure(&self) -> Option<&crate::execution_error::ExecutionFailureInput> {
         match &self.body {
             DistributedQueryErrorBody::Execution(input) => Some(input),
             DistributedQueryErrorBody::Coordinator(_) => None,
@@ -195,18 +192,18 @@ impl DistributedQueryError {
         }
     }
 
-    pub(crate) fn from_source(
+    pub fn from_source(
         kind: DistributedQueryErrorKind,
         source: novarocks_execution_types::failure::SharedFailureCause,
     ) -> Self {
         use novarocks_failure_types::FailureProjection;
-        let input = novarocks_query::execution_error::ExecutionFailureInput::new(
+        let input = crate::execution_error::ExecutionFailureInput::new(
             source.failure_fact(),
             novarocks_execution_types::SafeDetail::truncating_display(format_args!(
                 "attempt initialization failed in its owning domain (reason {})",
                 source.failure_fact().reason(),
             )),
-            novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
+            crate::execution_error::ExecutionFailureSite::Coordinator,
         );
         let mut error = Self::from_execution(input);
         error.kind = kind;
@@ -214,7 +211,7 @@ impl DistributedQueryError {
         error
     }
 
-    pub(crate) fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
+    pub fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
         use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
         match error {
@@ -254,7 +251,7 @@ impl DistributedQueryError {
             }
         }
     }
-    pub(crate) fn from_encode(error: novarocks_plan_codec::PhysicalEncodeError) -> Self {
+    pub fn from_encode(error: novarocks_plan_codec::PhysicalEncodeError) -> Self {
         match error {
             novarocks_plan_codec::PhysicalEncodeError::Control(error) => {
                 Self::from_compile_control(error)
@@ -285,13 +282,11 @@ impl DistributedQueryError {
     /// The coordinator consumes its own closed state. Foreign domain facts and
     /// already selected root-read input are forwarded without reclassification;
     /// text-only coordinator failures explicitly select this owner's reason.
-    pub(crate) fn into_execution_failure_input(
-        self,
-    ) -> novarocks_query::execution_error::ExecutionFailureInput {
-        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-        use novarocks_query::execution_error::{
+    pub fn into_execution_failure_input(self) -> crate::execution_error::ExecutionFailureInput {
+        use crate::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         let message = match self.body {
             DistributedQueryErrorBody::Execution(input) => return *input,
             DistributedQueryErrorBody::Coordinator(message) => message,
@@ -328,7 +323,7 @@ impl DistributedQueryError {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn kind(&self) -> DistributedQueryErrorKind {
         self.kind
     }
@@ -361,13 +356,13 @@ mod tests;
 #[cfg(test)]
 mod typed_compile_source_tests {
     use super::*;
+    use crate::api::ExecutionFailurePresentation;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection, SharedFailureCause};
-    use novarocks_query::api::ExecutionFailurePresentation;
     use std::error::Error;
     #[test]
     fn source_safe_detail_keeps_distinct_dependency_reasons_without_rendering_private_source() {
+        use crate::execution_error::ExecutionFailureSite;
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-        use novarocks_query::execution_error::ExecutionFailureSite;
 
         // Identical private text (including a misleading reason) cannot decide
         // which source-authored fact reaches the public boundary.
@@ -439,8 +434,8 @@ mod typed_compile_source_tests {
 #[cfg(test)]
 mod selected_execution_carrier_tests {
     use super::*;
+    use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
 
     #[test]
     fn selected_execution_carrier_preserves_its_original_input() {

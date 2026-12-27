@@ -27,10 +27,10 @@ use crate::query_execution::completion_facts::CompletionFactOwners;
 use crate::query_execution::kernels::QueryPreparationKernel;
 use crate::query_execution::planning::sql_compile_control_from_execution;
 use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorPlanningContext};
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::api::StatementBackendHealthFailure;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileError, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
@@ -404,18 +404,16 @@ impl CoordinatorQueryCompiler {
     fn pipeline_dop_domain(
         options: Option<&QueryOptions>,
     ) -> Result<PipelineDopDomain, CoordinatorQueryCompilerError> {
-        crate::query_execution::contract::completed_plan_dop_domain(options)
+        novarocks_query::preparation::contract::completed_plan_dop_domain(options)
             .map_err(CoordinatorQueryCompilerError::Engine)
     }
 }
 
 fn query_options_for_explain_analyze(query_options: Option<QueryOptions>) -> QueryOptions {
-    let mut raw = query_options
-        .as_ref()
-        .map(|options| *options.as_proto())
-        .unwrap_or_default();
-    raw.enable_profile = true;
-    QueryOptions::from_proto(raw)
+    QueryOptions {
+        enable_profile: true,
+        ..query_options.unwrap_or_default()
+    }
 }
 
 pub(crate) fn explain_detail_mode(

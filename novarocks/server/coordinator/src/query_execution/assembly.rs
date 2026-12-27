@@ -29,12 +29,12 @@ use arrow::datatypes::{DataType, Schema};
 use arrow::record_batch::RecordBatch;
 
 use crate::query_execution::artifact::FragmentId;
-#[cfg(test)]
-use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
 use crate::query_execution::schedule::SchedulingPlan;
-use crate::query_execution::static_fragment::FragmentAttachment;
 #[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
+#[cfg(test)]
+use novarocks_query::preparation::attempt_plan_facts::PlanOutputColumn;
+use novarocks_query::preparation::frozen::FragmentAttachment;
 
 #[cfg(test)]
 pub(crate) fn align_fetch_chunks_to_output_columns(
@@ -229,23 +229,6 @@ fn same_unit_timestamp_metadata_mismatch(expected: &DataType, actual: &DataType)
     )
 }
 
-/// Validate the submitted fragment owns a supported static sink.
-pub fn ensure_fragment_sink_supported(
-    fragment_id: FragmentId,
-    is_root: bool,
-    has_stream_edge: bool,
-) -> Result<(), String> {
-    if is_root || has_stream_edge {
-        return Ok(());
-    }
-
-    let dynamic_sink = "unowned fragment sink";
-    Err(format!(
-        "submission cannot encode {dynamic_sink} for fragment {fragment_id}; \
-         the completed plan must declare a supported static sink"
-    ))
-}
-
 pub(crate) fn validate_artifact_fragment_sets(
     expected: &BTreeSet<FragmentId>,
     bundle: &FragmentAttachment,
@@ -327,16 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn validates_sink_and_output_roles() {
-        ensure_fragment_sink_supported(7, false, true).expect("stream sink is supported");
-        assert!(
-            ensure_fragment_sink_supported(10, false, false)
-                .expect_err("unowned dynamic sink must be rejected")
-                .contains("unowned fragment sink")
-        );
-    }
-
-    #[test]
     fn rejects_invalid_scheduling_placements_before_assembly() {
         let empty = SchedulingPlan {
             root_fragment_id: 7,
@@ -382,7 +355,7 @@ mod tests {
             vec![chunk],
             &[PlanOutputColumn {
                 name: "col1".to_string(),
-                ty: crate::query_execution::attempt_plan_facts::declared_test_value(
+                ty: novarocks_query::preparation::attempt_plan_facts::declared_test_value(
                     DataType::Int32,
                     true,
                     novarocks_physical_plan::ResultValueDomain::Plain,
@@ -412,7 +385,7 @@ mod tests {
                 vec![chunk],
                 &[PlanOutputColumn {
                     name: "price".to_string(),
-                    ty: crate::query_execution::attempt_plan_facts::declared_test_value(
+                    ty: novarocks_query::preparation::attempt_plan_facts::declared_test_value(
                         DataType::Decimal128(20, 2),
                         false,
                         novarocks_physical_plan::ResultValueDomain::Plain
@@ -431,7 +404,7 @@ mod tests {
         use novarocks_execution::exec::chunk::ChunkSlotSchema;
         use novarocks_physical_plan::ResultValueDomain as D;
         use novarocks_scalar_types::ValueTypeStorageLifetime as S;
-        let ty = super::super::attempt_plan_facts::declared_test_value(
+        let ty = novarocks_query::preparation::attempt_plan_facts::declared_test_value(
             DataType::Binary,
             false,
             D::Percentile,
@@ -464,7 +437,7 @@ mod tests {
         for domain in [D::Object, D::Plain] {
             let output = PlanOutputColumn {
                 name: "declared".into(),
-                ty: super::super::attempt_plan_facts::declared_test_value(
+                ty: novarocks_query::preparation::attempt_plan_facts::declared_test_value(
                     DataType::Binary,
                     false,
                     domain,

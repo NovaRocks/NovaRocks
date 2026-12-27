@@ -41,12 +41,12 @@ use super::attempt_handoff::{
 use crate::{
     query_execution::{
         artifact::PreparedDistributedAttemptTemplate,
-        contract::ResolvedQueryOptions,
         lifecycle_plan::AttemptCredentialStorage,
         logical_execution::{ComputationDiagnostics, PreparedLogicalComputation},
     },
     task_execution::profile_diagnostics::{ProfileDiagnosticObserver, ProfileDiagnosticSnapshot},
 };
+use novarocks_query::preparation::contract::ResolvedQueryOptions;
 
 /// Absence of diagnostics never changes an already accepted computation cut.
 /// Per-Task missing reasons remain authored by the original TE collector.

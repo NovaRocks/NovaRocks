@@ -18,14 +18,10 @@
 //! Exercise private request binding, send progress and failure projection.
 
 use super::*;
-use crate::task_execution::tests::start;
-use crate::{
-    query_execution::lifecycle_plan::QueryCredentialLeases,
-    rpc::{
-        data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
-    },
-    task_execution::sources::AttemptCreationHeaderFacts,
+use crate::rpc::{
+    data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
 };
+use crate::task_execution::tests::start;
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core,
     effect::{DispatchBatch, EffectBody, OperationIntent as ProtocolIntent, Publication},
@@ -41,6 +37,7 @@ use novarocks_coordination::send::{
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, MonotonicClock, MonotonicInstant,
 };
+use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
 use novarocks_execution_types::{
     MaxWait, NodeExecutionRef, OperationEnvelope, OperationKind, OperationWaitCaps,
 };
@@ -260,7 +257,6 @@ fn header_material(
         Default::default(),
         [(node.worker_process_id(), Default::default())],
         Default::default(),
-        &QueryCredentialLeases::empty(),
     )
     .unwrap();
     let mut header =

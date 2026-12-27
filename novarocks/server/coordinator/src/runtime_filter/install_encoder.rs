@@ -1,14 +1,14 @@
 //! Coordinator-owned runtime-filter lifecycle contribution encoder.
 
-pub(crate) use crate::query_execution::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
+pub(crate) use novarocks_query::preparation::attempt_runtime_filter_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_proto::novarocks as service;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 use super::model::{
     CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant, transport_options,

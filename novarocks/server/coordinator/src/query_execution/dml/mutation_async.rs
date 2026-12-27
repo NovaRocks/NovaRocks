@@ -30,7 +30,7 @@ use novarocks_connector_api::connector::{
     ConnectorRowMutationStrategy,
 };
 use novarocks_connector_types::ConnectorWriteOperationId;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_sql::column_value_type::ColumnValueType;
 
 type DmlError = crate::dml::error::DmlExecutionError;
@@ -448,12 +448,13 @@ pub(crate) async fn compile_routed_mutation_write(
         let access = sink
             .try_into_access()
             .map_err(|(error, _)| error.to_string())?;
-        let options =
-            Some(options.unwrap_or_else(crate::query_execution::contract::synthetic_query_options));
+        let options = Some(
+            options.unwrap_or_else(novarocks_query::preparation::contract::synthetic_query_options),
+        );
         let state = state.clone();
         let session = Arc::clone(session);
         let capacity =
-            crate::query_execution::physical_encoding::encoding_capacity(execution)?.clone();
+            novarocks_query::preparation::physical_encoding::encoding_capacity(execution)?.clone();
         cpu.encode(connector, move |control| {
             finish_change_stream_write(
                 &state, completion, facts, access, &session, options, &control, &capacity,

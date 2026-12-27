@@ -23,7 +23,6 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::FragmentId;
-use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_types::CatalogHandle;
@@ -33,9 +32,10 @@ use novarocks_coordination::PlanScanIdentity;
 use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::{QueryExecutionId, StageId};
+use novarocks_query::preparation::attempt_plan_facts::AttemptPartitionKind;
 
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 use super::{PreparedDistributedTemplate, RequestBoundTemplate};
 
@@ -53,7 +53,7 @@ pub(crate) struct BoundWriterCohort {
     task: TaskIdentity,
     task_key: UniqueId,
     fragment: FragmentId,
-    writer: crate::rpc::fragment_encoder::frozen::StaticTableWriter,
+    writer: novarocks_query::preparation::frozen::StaticTableWriter,
 }
 impl BoundWriterCohort {
     pub(crate) const fn plan(self) -> novarocks_coordination::PlanSeal {
@@ -69,7 +69,7 @@ impl BoundWriterCohort {
     pub(crate) const fn fragment(self) -> FragmentId {
         self.fragment
     }
-    pub(crate) const fn writer(self) -> crate::rpc::fragment_encoder::frozen::StaticTableWriter {
+    pub(crate) const fn writer(self) -> novarocks_query::preparation::frozen::StaticTableWriter {
         self.writer
     }
 }
@@ -275,11 +275,11 @@ impl TaskManifestBinding {
         execution: QueryExecutionId,
         coordinator: novarocks_cluster_types::CoordinatorProcessId,
         schedule: &crate::query_execution::schedule::SchedulingPlan,
-        edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+        edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
         >,
     ) -> Result<Self, DistributedQueryError> {
         let (template, scheduled, topology) = protocol_fixture_inputs(
@@ -301,11 +301,11 @@ impl TaskManifestBinding {
         execution: QueryExecutionId,
         coordinator: novarocks_cluster_types::CoordinatorProcessId,
         schedule: &crate::query_execution::schedule::SchedulingPlan,
-        edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+        edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
         >,
         descriptors: &BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>,
     ) -> Result<Self, DistributedQueryError> {
@@ -329,11 +329,11 @@ impl TaskManifestBinding {
         actual: &AttemptSchedule,
         plan: novarocks_coordination::PlanSeal,
         placements: &crate::query_execution::schedule::SchedulingPlan,
-        edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+        edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
         >,
         descriptors: &BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>,
     ) -> Result<Self, DistributedQueryError> {
@@ -357,11 +357,11 @@ impl TaskManifestBinding {
         execution: QueryExecutionId,
         coordinator: novarocks_cluster_types::CoordinatorProcessId,
         schedule: &crate::query_execution::schedule::SchedulingPlan,
-        edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+        edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
         >,
         missing: usize,
     ) -> Result<Self, DistributedQueryError> {
@@ -686,7 +686,7 @@ impl TaskManifestBinding {
     pub(crate) fn validate_submission_fragment(
         &self,
         execution: QueryExecutionId,
-        fragment: &std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+        fragment: &std::sync::Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
     ) -> Result<(), DistributedQueryError> {
         validate_schedule_execution(self.execution, execution)?;
         let id = fragment.facts().fragment_id();
@@ -806,7 +806,7 @@ fn select_remote_writer_sender(
 
 fn bound_summary_sources<'a>(
     tasks: &'a [BoundManifestTask],
-    fragments: &'a crate::query_execution::static_fragment::FragmentAttachment,
+    fragments: &'a novarocks_query::preparation::frozen::FragmentAttachment,
 ) -> impl Iterator<
     Item = (
         novarocks_physical_plan::SummaryKind,
@@ -828,7 +828,7 @@ fn bound_summary_sources<'a>(
 fn bound_writer_cohorts<'a>(
     plan: novarocks_coordination::PlanSeal,
     tasks: &'a [BoundManifestTask],
-    fragments: &'a crate::query_execution::static_fragment::FragmentAttachment,
+    fragments: &'a novarocks_query::preparation::frozen::FragmentAttachment,
 ) -> impl Iterator<Item = BoundWriterCohort> + 'a {
     tasks.iter().flat_map(move |task| {
         fragments
@@ -1315,11 +1315,11 @@ fn protocol_fixture_inputs(
     execution: QueryExecutionId,
     coordinator: novarocks_cluster_types::CoordinatorProcessId,
     schedule: &crate::query_execution::schedule::SchedulingPlan,
-    edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
     processes: &BTreeMap<usize, WorkerProcessId>,
     fragments: BTreeMap<
         FragmentId,
-        std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+        std::sync::Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
     >,
     descriptors: Option<&BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>>,
 ) -> Result<(RequestBoundTemplate, AttemptSchedule, FrozenAttemptTopology), DistributedQueryError> {
@@ -1375,18 +1375,20 @@ fn protocol_fixture_material(
     execution: QueryExecutionId,
     seal: novarocks_coordination::PlanSeal,
     schedule: &crate::query_execution::schedule::SchedulingPlan,
-    edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
     processes: &BTreeMap<usize, WorkerProcessId>,
     fragments: BTreeMap<
         FragmentId,
-        std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+        std::sync::Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
     >,
     descriptors: Option<&BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>>,
 ) -> Result<(RequestBoundTemplate, FrozenAttemptTopology), DistributedQueryError> {
-    use super::submission::{SubmissionFragmentFacts, SubmissionFragmentRole, SubmissionPlanFacts};
-    use crate::query_execution::fragment_scheduling::{
+    use novarocks_query::preparation::fragment_scheduling::{
         FragmentSchedulingFacts, SchedulingEdgeFacts, SchedulingFragmentFacts, SchedulingScanFacts,
         SchedulingStreamKind,
+    };
+    use novarocks_query::preparation::submission::{
+        SubmissionFragmentFacts, SubmissionFragmentRole, SubmissionPlanFacts,
     };
     use std::sync::Arc;
     if let Some(descriptors) = descriptors
@@ -1460,12 +1462,12 @@ fn protocol_fixture_material(
             .collect(),
     };
     let compiled_fragments =
-        crate::query_execution::static_fragment::FragmentAttachment::for_completed_plan(
+        novarocks_query::preparation::frozen::FragmentAttachment::for_completed_plan(
             fragments,
             schedule.root_fragment_id,
         )
         .map_err(contract_error)?;
-    let facts = crate::query_execution::attempt_plan_facts::AttemptPlanFacts::from_completed(
+    let facts = novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts::from_completed(
         scheduling,
         edges.to_vec(),
         Vec::new(),
@@ -1689,7 +1691,7 @@ mod tests {
         struct NoFacts;
         #[async_trait::async_trait]
         impl SqlCompletionFactSource for NoFacts {
-            type Access = crate::query_execution::connector_read_facts::FrozenConnectorReadAccess;
+            type Access = novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
 
             async fn resolve(
                 &self,
@@ -1778,19 +1780,23 @@ mod tests {
         let paired = paired
             .freeze_root_output(output)
             .unwrap_or_else(|(error, _access)| panic!("freeze the original root purpose: {error}"));
-        let encoded = crate::query_execution::physical_encoding::encode_completed_plan_for_test(
-            paired,
-            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
-            None,
-            &novarocks_sql::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("production physical-to encoding");
+        let encoded =
+            novarocks_query::preparation::physical_encoding::encode_completed_plan_for_test(
+                paired,
+                &novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
+                None,
+                &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+            )
+            .expect("production physical-to encoding");
         assert_eq!(encoded.compiled_fragments.fragment_ids().count(), 2);
         assert_eq!(encoded.access.iter().count(), 0);
         assert!(encoded.plan_facts.scans().is_empty());
         assert_eq!(encoded.plan_facts.edges().len(), 1);
         assert_eq!(encoded.plan_facts.scheduling().anchor, root_fragment);
-        let template = encoded.into_attempt_template(version);
+        let template =
+            crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+                encoded, version,
+            );
         let scheduling = template
             .attempt_scheduling_facts()
             .expect("original scheduling facts");

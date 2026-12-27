@@ -380,10 +380,10 @@ fn finish_change_stream_write(
     completion: novarocks_sql::planning::dml::DmlChangeStreamCompletion,
     facts: Vec<novarocks_sql::compiler::ConnectorReadFact>,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+        novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
     >,
     write_session: &Arc<ConnectorWriteSession>,
-    query_options: Option<novarocks_rpc_codec::lifecycle::QueryOptions>,
+    query_options: Option<novarocks_execution_types::query_options::QueryOptions>,
     completion_control: &novarocks_sql::compiler::SqlCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<
@@ -405,9 +405,9 @@ fn finish_change_stream_write(
             .collect::<Result<Vec<_>, String>>()?,
     )?;
     let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?;
-    let version = crate::query_execution::physical_encoding::mint_plan_version();
+    let version = novarocks_query::preparation::physical_encoding::mint_plan_version();
     let dop_domain =
-        crate::query_execution::contract::completed_plan_dop_domain(query_options.as_ref())?;
+        novarocks_query::preparation::contract::completed_plan_dop_domain(query_options.as_ref())?;
     let finalized = completion.finish(
         novarocks_sql::planning::dml::DmlFinalWritePlanContext::new(
             novarocks_sql::planning::dml::DmlFinalPlanContext::new(version, dop_domain, reads),
@@ -428,11 +428,11 @@ fn finish_change_stream_write(
     .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
     let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(candidate, access)
         .map_err(|(error, _returned)| error.to_string())?;
-    let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
+    let encoded = novarocks_query::preparation::physical_encoding::encode_completed_plan(
         paired,
         state.static_plan_carrier(),
         Some(
-            &crate::query_execution::physical_encoding::WriteTargetFacts {
+            &novarocks_query::preparation::physical_encoding::WriteTargetFacts {
                 session: write_session.as_ref(),
             },
         ),

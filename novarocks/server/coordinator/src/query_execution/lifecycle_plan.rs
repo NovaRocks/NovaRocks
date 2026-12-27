@@ -19,9 +19,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::query_execution::contract::{
-    DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions,
-};
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
     CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
@@ -34,9 +31,12 @@ use novarocks_connector_types::{
     StorageCredentialScopePrefix,
 };
 use novarocks_coordination::LiveWorkerTarget;
-use novarocks_execution::runtime::query_options::QueryOptions;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::query_options::QueryOptions;
+use novarocks_query::preparation::contract::{
+    DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions,
+};
 use novarocks_rpc_codec::catalog::CatalogSet;
-use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryOptions as ProtocolQueryOptions};
 use sha2::{Digest, Sha256};
 
 const ATTEMPT_CREDENTIAL_LEASE_ID_DOMAIN: &[u8] = b"novarocks.attempt-credential-lease-id.v1";
@@ -1021,10 +1021,8 @@ fn vended_storage_access_denied() -> ConnectorError {
 
 pub struct QueryInitOptions {
     execution_id: QueryExecutionId,
-    /// Execution-owned options retained solely for sealed fragment
-    /// submission. They are not the lifecycle wire carrier.
+    /// The same settings drive submission and the creation header.
     submission_options: QueryOptions,
-    query_options: ProtocolQueryOptions,
     catalog_set: CatalogSet,
 }
 
@@ -1033,7 +1031,6 @@ impl QueryInitOptions {
         execution_id: QueryExecutionId,
         live_backends: Vec<LiveWorkerTarget>,
         submission_options: &ResolvedQueryOptions,
-        query_options: ProtocolQueryOptions,
     ) -> Result<Self, DistributedQueryError> {
         if live_backends.is_empty() {
             return Err(contract_error(
@@ -1065,7 +1062,6 @@ impl QueryInitOptions {
         Ok(Self {
             execution_id,
             submission_options: submission_options.runtime_options().clone(),
-            query_options,
             catalog_set: CatalogSet::new([]).expect("the empty catalog set is valid"),
         })
     }
@@ -1079,12 +1075,6 @@ impl QueryInitOptions {
     /// reacquire lifecycle or topology state.
     pub fn submission_options(&self) -> &QueryOptions {
         &self.submission_options
-    }
-
-    /// The exact validated protocol options frozen into every participant
-    /// manifest. Core does not project execution options into this carrier.
-    pub const fn query_options(&self) -> &ProtocolQueryOptions {
-        &self.query_options
     }
 
     /// Freezes the query-wide catalog contribution that is copied unchanged

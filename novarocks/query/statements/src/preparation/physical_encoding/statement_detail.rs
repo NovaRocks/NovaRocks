@@ -18,14 +18,14 @@
 //! Project only redacted graph identities from the original physical plan.
 
 use super::{FrozenReadEncoding, wire_node_id};
-use crate::query_execution::attempt_plan_facts::StatementDetailNodes;
+use crate::preparation::attempt_plan_facts::StatementDetailNodes;
+use crate::query_control::{
+    StatementDetailPlanInput, StatementDetailPlanNode, StatementDetailPlanNodeKind as Kind,
+};
 use novarocks_execution_types::PlanNodeId;
 use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, FragmentSink, JoinDistribution, NodeId, NodeKind, PhysicalNode,
     PhysicalPlan,
-};
-use novarocks_query::query_control::{
-    StatementDetailPlanInput, StatementDetailPlanNode, StatementDetailPlanNodeKind as Kind,
 };
 use std::collections::BTreeMap;
 

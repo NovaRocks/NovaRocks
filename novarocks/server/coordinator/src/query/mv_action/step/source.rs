@@ -1536,7 +1536,7 @@ fn write_error(source: &StepSource, error: MvWritePreparationFailure) -> MvPhase
 }
 
 fn distributed_error(
-    error: crate::query_execution::contract::DistributedQueryError,
+    error: novarocks_query::preparation::contract::DistributedQueryError,
 ) -> QueryServiceError {
     if let Some(cause) = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())

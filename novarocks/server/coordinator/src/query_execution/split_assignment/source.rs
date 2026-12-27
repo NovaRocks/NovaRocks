@@ -133,11 +133,16 @@ impl OwnedSource {
 
     /// Asks for one batch and measures it. The last batch is handed over only
     /// after its source closed.
-    pub(crate) fn fetch(mut self, stop: &SplitAssignmentStop, waker: &Waker) -> SplitJobResult {
+    pub(crate) fn fetch(
+        mut self,
+        codec: &dyn novarocks_coordination::split::SplitCodec,
+        stop: &SplitAssignmentStop,
+        waker: &Waker,
+    ) -> SplitJobResult {
         if stop.is_stopped() {
             return SplitJobResult::Closed(self.close());
         }
-        let batch = match self.next_batch(waker) {
+        let batch = match self.next_batch(codec, waker) {
             Poll::Pending => return SplitJobResult::NotReady(self),
             Poll::Ready(Err(error)) => {
                 return SplitJobResult::Failed {
@@ -174,6 +179,7 @@ impl OwnedSource {
 
     fn next_batch(
         &mut self,
+        codec: &dyn novarocks_coordination::split::SplitCodec,
         waker: &Waker,
     ) -> Poll<Result<ConnectorSplitBatch<MeasuredSplit>, SplitAssignmentSchedulerError>> {
         let scan = self.scan;
@@ -198,7 +204,7 @@ impl OwnedSource {
                             ),
                         }
                     })?;
-                    measure(batch, &*self.encoder)
+                    measure(batch, &*self.encoder, codec)
                 })
         }))
         .unwrap_or_else(|panic| {
@@ -277,12 +283,13 @@ impl OwnedSource {
 fn measure(
     batch: ConnectorSplitBatch<ConnectorReadSplit>,
     encoder: &dyn ConnectorReadWireEncoder,
+    codec: &dyn novarocks_coordination::split::SplitCodec,
 ) -> Result<ConnectorSplitBatch<MeasuredSplit>, SplitAssignmentSchedulerError> {
     let no_more_splits = batch.no_more_splits();
     let splits = batch
         .into_splits()
         .into_iter()
-        .map(|split| novarocks_coordinator_rpc::split::measure(split, encoder))
+        .map(|split| codec.measure(split, encoder))
         .collect::<Result<_, _>>()
         .map_err(SplitAssignmentSchedulerError::Codec)?;
     Ok(ConnectorSplitBatch::new(splits, no_more_splits))
@@ -343,24 +350,26 @@ impl RetiredSource {
 pub(crate) async fn fetch(
     blocking_io: ConnectorBlockingIoSupervisor,
     source: OwnedSource,
+    codec: &'static dyn novarocks_coordination::split::SplitCodec,
     stop: SplitAssignmentStop,
     waker: Waker,
 ) -> SplitJobResult {
     let exit = source.work.as_ref().map(|work| work.join_pin());
     let mut input = Some(source);
-    let result = match blocking_io.start(&mut input, move |source| source.fetch(&stop, &waker)) {
-        Ok(mut job) => job
-            .finish()
-            .await
-            .unwrap_or_else(|failure| SplitJobResult::Failed {
-                source: None,
-                error: executor(failure),
-            }),
-        Err(refused) => SplitJobResult::Failed {
-            source: input.map(RetiredSource::Opened),
-            error: executor(refused),
-        },
-    };
+    let result =
+        match blocking_io.start(&mut input, move |source| source.fetch(codec, &stop, &waker)) {
+            Ok(mut job) => job
+                .finish()
+                .await
+                .unwrap_or_else(|failure| SplitJobResult::Failed {
+                    source: None,
+                    error: executor(failure),
+                }),
+            Err(refused) => SplitJobResult::Failed {
+                source: input.map(RetiredSource::Opened),
+                error: executor(refused),
+            },
+        };
     if let Some(exit) = exit {
         exit.joined();
     }
@@ -481,10 +490,11 @@ impl supply::SourceJobs for ConnectorBlockingIoSupervisor {
     fn fetch(
         &self,
         source: OwnedSource,
+        codec: &'static dyn novarocks_coordination::split::SplitCodec,
         stop: SplitAssignmentStop,
         waker: Waker,
     ) -> impl Future<Output = SplitJobResult> + Send + 'static {
-        fetch(self.clone(), source, stop, waker)
+        fetch(self.clone(), source, codec, stop, waker)
     }
     fn close(
         &self,

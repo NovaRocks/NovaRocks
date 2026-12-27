@@ -34,6 +34,7 @@ pub mod identity;
 pub mod local_memory;
 pub mod membership;
 pub mod operation;
+pub mod query_options;
 pub mod result_support;
 pub mod root_lifetime;
 pub mod status;

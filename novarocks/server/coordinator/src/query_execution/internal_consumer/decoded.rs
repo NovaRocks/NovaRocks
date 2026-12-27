@@ -314,7 +314,7 @@ pub(crate) fn statistics_computation_consumer(
 pub(crate) fn prepare_statistics_computation(
     description: FrozenExecutionDescription,
     template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
-    options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
+    options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     program: &StatisticsCollectionProgram,
     runtime: DecodedConsumerRuntime,
 ) -> Result<

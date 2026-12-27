@@ -43,9 +43,9 @@ use novarocks_user_error::UserError;
 use super::planning_cpu::WritePlanningCpu;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql_parser::ast::Query;
 
@@ -1232,7 +1232,7 @@ async fn prepare_planned_ctas_connector_write_async(
             },
             query_options,
             session,
-            crate::query_execution::physical_encoding::encoding_capacity(execution)?.clone(),
+            novarocks_query::preparation::physical_encoding::encoding_capacity(execution)?.clone(),
         )
         .await
     };

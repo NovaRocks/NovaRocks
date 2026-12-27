@@ -24,7 +24,7 @@
 //! rest of query assembly.
 
 use novarocks_connector_api::connector::ConnectorWriteReceipt;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+use novarocks_execution_types::query_options::QueryOptions;
 
 use novarocks_mv::publication::{MvRefreshCommittedFacts, MvRefreshPublicationIntent};
 
@@ -77,7 +77,7 @@ impl crate::query::statement_computation::StatementComputationAssembly for Prepa
             self.description,
             self.template,
             std::sync::Arc::new(
-                crate::query_execution::contract::ResolvedQueryOptions::from_upstream(
+                novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(
                     self.query_options,
                 ),
             ),
@@ -91,14 +91,14 @@ impl crate::query::statement_computation::StatementComputationAssembly for Prepa
 /// Validate every static-plan check while the actual read capability set is
 /// still held by the original activation Source. The final bind only moves it.
 pub(crate) struct PreparedMvWriteParts {
-    encoded: crate::query_execution::physical_encoding::PreparedStaticPlan,
+    encoded: novarocks_query::preparation::physical_encoding::PreparedStaticPlan,
     description: novarocks_query::preparation::FrozenExecutionDescription,
     version: novarocks_physical_plan::PlanVersionId,
     query_options: Option<QueryOptions>,
 }
 impl PreparedMvWriteParts {
     pub(crate) fn try_new(
-        encoded: crate::query_execution::physical_encoding::PreparedStaticPlan,
+        encoded: novarocks_query::preparation::physical_encoding::PreparedStaticPlan,
         version: novarocks_physical_plan::PlanVersionId,
         query_options: Option<QueryOptions>,
     ) -> Result<Self, String> {
@@ -121,14 +121,15 @@ impl PreparedMvWriteParts {
     pub(crate) fn bind_access(
         self,
         access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-            crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+            novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
         >,
         session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     ) -> PreparedMvWriteAssembly {
-        let template = self
-            .encoded
-            .bind_access(access)
-            .into_attempt_template(self.version);
+        let template =
+            crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+                self.encoded.bind_access(access),
+                self.version,
+            );
         PreparedMvWriteAssembly {
             description: self.description,
             template,

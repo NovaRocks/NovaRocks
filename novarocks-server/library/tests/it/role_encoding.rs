@@ -234,7 +234,7 @@ fn round_trip(rows: usize, padding_bytes: usize) {
     )
     .unwrap();
 
-    let carrier = novarocks_coordinator::CompiledPackageCarrier::new(
+    let carrier = novarocks_query::preparation::package_freeze::CompiledPackageCarrier::new(
         Arc::new(
             novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(
                 &control,

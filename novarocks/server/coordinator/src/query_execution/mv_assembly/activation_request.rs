@@ -47,7 +47,7 @@ pub struct OriginalMvWritePreparationRequest {
     pub(crate) target: MvTargetBinding,
     pub(crate) planning: ConnectorControlPlanningPin,
     pub(crate) execution: QueryExecutionContext,
-    pub(crate) options: novarocks_rpc_codec::lifecycle::QueryOptions,
+    pub(crate) options: novarocks_execution_types::query_options::QueryOptions,
     pub(crate) context: ConnectorRequestContext,
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) io: Arc<MvRefreshPreparationIo>,

@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::artifact::RuntimeFilterScheduledView;
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::preparation::runtime_filter_view::{
     RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation,
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
@@ -15,6 +14,7 @@ use crate::query_execution::preparation::runtime_filter_view::{
 };
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_proto::{common, filter, plan};
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use sha2::{Digest, Sha256};
 
 use super::install_encoder::{
@@ -25,10 +25,10 @@ use super::install_encoder::{
 };
 use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 use super::semantic_encoder;
-use crate::query_execution::attempt_runtime_filter_facts::{
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_query::preparation::attempt_runtime_filter_facts::{
     RuntimeFilterProducerWait, feedback_value_type_supported,
 };
-use novarocks_coordination::split::ScanNodeKey;
 
 fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
@@ -2040,7 +2040,6 @@ mod tests {
 
     #[test]
     fn a_completed_plan_deploys_its_partitioned_and_broadcast_filters() {
-        use crate::query_execution::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
         use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
         use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
         use novarocks_physical_plan::{
@@ -2050,6 +2049,7 @@ mod tests {
                 PARTITIONED_FILTER, PARTITIONED_PRODUCER_FRAGMENT, numbered_plan,
             },
         };
+        use novarocks_query::preparation::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
         use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
         use novarocks_sql::compiler::SqlCompileControl;
 

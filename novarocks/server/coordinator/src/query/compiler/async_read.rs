@@ -213,7 +213,7 @@ impl CoordinatorQueryCompiler {
             Ok(dop) => dop,
             Err(error) => return Ok(Err(error)),
         };
-        let version = crate::query_execution::physical_encoding::mint_plan_version();
+        let version = novarocks_query::preparation::physical_encoding::mint_plan_version();
         let request = novarocks_sql::compiler::SqlFinalPlanCompileRequest::new(
             version,
             statement,

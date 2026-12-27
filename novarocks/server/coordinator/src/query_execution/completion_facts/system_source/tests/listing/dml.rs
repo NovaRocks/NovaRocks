@@ -263,7 +263,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                     novarocks_physical_plan::NodeKind::TableWriter { .. }
                 ))
         );
-        let packages = crate::query_execution::package_freeze::extract_checked_packages(
+        let packages = novarocks_query::preparation::package_freeze::extract_checked_packages(
             &candidate,
             &BTreeMap::new(),
             &BTreeMap::from([(ordinal, recipe)]),

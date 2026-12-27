@@ -4,7 +4,6 @@
 //! Runtime-filter plan-contract construction used by both fragment
 //! bindings and participant deployment/install contributions.
 
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::preparation::runtime_filter_view::{
     RuntimeFilterLogicalDomainFacts, RuntimeFilterNullOrder, RuntimeFilterNullSemantics,
     RuntimeFilterSortDirection,
@@ -19,6 +18,7 @@ use novarocks_plan_codec::execution_type_table::{
     ExecutionTypeTableLimits,
 };
 use novarocks_proto::{common, plan};
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use sha2::{Digest, Sha256};

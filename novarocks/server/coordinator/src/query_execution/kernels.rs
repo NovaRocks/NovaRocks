@@ -26,12 +26,12 @@ use std::sync::Arc;
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::connector::unified_statistics::UnifiedStatisticsResolver;
 use crate::query_execution::maintenance::TableMaintenanceService;
-use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_connector_api::connector::ConnectorControlRegistry;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_coordination::WorkerTopologyService;
+use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::catalog::SessionCatalogPort;
 use novarocks_query::system_tables::SystemTableRegistry;
@@ -49,7 +49,6 @@ pub struct QueryPreparationKernel {
     static_plan_carrier: CompiledPackageCarrier,
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-    connector_control_host: Arc<ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     worker_topology: WorkerTopologyService,
 }
@@ -59,7 +58,6 @@ impl QueryPreparationKernel {
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-        connector_control_host: Arc<ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         worker_topology: WorkerTopologyService,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -73,7 +71,6 @@ impl QueryPreparationKernel {
             static_plan_carrier,
             catalog_service,
             catalog_application,
-            connector_control_host,
             unified_statistics,
             worker_topology,
         }
@@ -98,9 +95,6 @@ impl QueryPreparationKernel {
 
     /// The connector controls this statement may resolve, frozen with
     /// the composition root's one registry.
-    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
-        &self.connector_control_host
-    }
 
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
         &self.catalog_service
@@ -284,7 +278,7 @@ impl DmlExecutionKernel {
 
     pub(crate) fn connector_request_context_for_execution(
         &self,
-        query_options: Option<&novarocks_rpc_codec::lifecycle::QueryOptions>,
+        query_options: Option<&novarocks_execution_types::query_options::QueryOptions>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
         crate::connector::connector_request_context_for_execution(query_options, execution)

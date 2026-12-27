@@ -105,6 +105,7 @@ mod coordinator_selected_origin_tests {
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
 pub mod apply;
+pub mod creation_header;
 pub mod data_runtime;
 pub mod membership;
 pub mod pricing;
@@ -124,4 +125,5 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
         ],
     )
 }
+pub mod query_options;
 pub mod split;

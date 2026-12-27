@@ -294,7 +294,7 @@ impl PreparedIcebergWrite {
     pub(crate) async fn prepare_assembly_for_execution_async(
         &self,
         connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
-        query_options: Option<novarocks_rpc_codec::lifecycle::QueryOptions>,
+        query_options: Option<novarocks_execution_types::query_options::QueryOptions>,
     ) -> Result<
         crate::query_execution::compiler::PreparedDmlWriteAssembly,
         crate::dml::error::DmlExecutionError,

@@ -15,7 +15,4 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub(crate) mod attempt_access;
 pub(crate) mod runtime_filter_view;
-
-pub(crate) use attempt_access::{ConnectorAttemptAccessEntry, ConnectorAttemptAccessPlan};

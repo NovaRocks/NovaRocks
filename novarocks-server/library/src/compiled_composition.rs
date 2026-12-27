@@ -69,8 +69,10 @@ impl CompiledPackage {
     }
 
     /// The coordinator freezes packages under the receiver's own admission.
-    pub(crate) fn coordinator_carrier(&self) -> novarocks_coordinator::CompiledPackageCarrier {
-        novarocks_coordinator::CompiledPackageCarrier::new(
+    pub(crate) fn coordinator_carrier(
+        &self,
+    ) -> novarocks_query::preparation::package_freeze::CompiledPackageCarrier {
+        novarocks_query::preparation::package_freeze::CompiledPackageCarrier::new(
             Arc::clone(&self.decode_model),
             self.decode_limits.wire,
         )

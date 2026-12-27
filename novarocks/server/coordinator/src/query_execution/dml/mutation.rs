@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_sql::planning::dml::IcebergRefSuffix;
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql_parser::ast::ObjectName as ParsedObjectName;

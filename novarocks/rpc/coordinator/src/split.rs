@@ -33,18 +33,19 @@ use std::collections::VecDeque;
 
 pub struct SplitEncoding;
 
-pub fn measure(
-    split: ConnectorReadSplit,
-    encoder: &dyn ConnectorReadWireEncoder,
-) -> Result<MeasuredSplit, SharedFailureCause> {
-    let len = encoder
-        .encode_split(&split)
-        .map_err(SharedFailureCause::new)?
-        .encoded_len();
-    Ok(MeasuredSplit::new(split, len))
-}
-
 impl SplitCodec for SplitEncoding {
+    fn measure(
+        &self,
+        split: ConnectorReadSplit,
+        encoder: &dyn ConnectorReadWireEncoder,
+    ) -> Result<MeasuredSplit, SharedFailureCause> {
+        let len = encoder
+            .encode_split(&split)
+            .map_err(SharedFailureCause::new)?
+            .encoded_len();
+        Ok(MeasuredSplit::new(split, len))
+    }
+
     fn window_bytes(&self) -> u64 {
         connector_read::SPLIT_QUEUE_WINDOW_BYTES
     }

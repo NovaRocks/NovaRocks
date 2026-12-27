@@ -25,13 +25,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::{FragmentId, RootFetchMetadata, ValidatedSubmission};
-use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::schedule::SchedulingPlan;
-use crate::query_execution::static_fragment::FragmentAttachment;
-use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution::runtime::query_options::QueryOptions;
+use novarocks_execution_types::query_options::QueryOptions;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_query::preparation::frozen::FragmentArtifact;
+use novarocks_query::preparation::frozen::FragmentAttachment;
+use novarocks_query::preparation::submission::SubmissionPlanFacts;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 fn contract_error(message: impl Into<String>) -> DistributedQueryError {
@@ -134,7 +134,7 @@ impl<'a> SubmissionEncodingView<'a> {
     }
 
     pub fn topological_fragment_order(&self) -> &[FragmentId] {
-        &self.plan.order
+        self.plan.order()
     }
 
     pub fn seal(
@@ -199,98 +199,6 @@ fn validate_keys(keys: &[SubmissionKey], root: SubmissionKey) -> Result<(), Dist
         ));
     }
     Ok(())
-}
-
-/// One fragment, as submission encoding reads it.
-#[derive(Clone)]
-pub(crate) struct SubmissionFragmentFacts {
-    fragment_id: FragmentId,
-    role: SubmissionFragmentRole,
-    /// What this fragment delivers. Only the root's is read -- to tell the
-    /// fetch path what shape to expect -- but which fragment is the root is
-    /// the schedule's answer, not the plan's, so every fragment carries its
-    /// own rather than the plan guessing which one will be asked.
-    output_columns: Vec<PlanOutputColumn>,
-}
-
-impl SubmissionFragmentFacts {
-    /// One fragment of a completed plan.
-    pub(crate) const fn for_completed_plan(
-        fragment_id: FragmentId,
-        role: SubmissionFragmentRole,
-        output_columns: Vec<PlanOutputColumn>,
-    ) -> Self {
-        Self {
-            fragment_id,
-            role,
-            output_columns,
-        }
-    }
-
-    pub(crate) const fn role(&self) -> SubmissionFragmentRole {
-        self.role
-    }
-
-    pub(crate) fn output_columns(&self) -> &[PlanOutputColumn] {
-        &self.output_columns
-    }
-}
-
-/// What submission encoding reads about a plan, as values.
-///
-/// A stream edge is read only for whether it exists, so submission carries
-/// the set of fragments that have one beside their result role and columns.
-#[derive(Clone)]
-pub(crate) struct SubmissionPlanFacts {
-    order: Vec<FragmentId>,
-    fragments: Vec<SubmissionFragmentFacts>,
-    stream_edge_sources: std::collections::BTreeSet<FragmentId>,
-}
-
-impl SubmissionPlanFacts {
-    /// The completed plan supplies exact fragment roles and stream ownership.
-    pub(crate) fn for_completed_plan(
-        order: Vec<FragmentId>,
-        fragments: Vec<SubmissionFragmentFacts>,
-        stream_edge_sources: std::collections::BTreeSet<FragmentId>,
-    ) -> Self {
-        Self {
-            order,
-            fragments,
-            stream_edge_sources,
-        }
-    }
-
-    /// The fragments this plan has, as the set every other artifact is
-    /// checked against.
-    pub(crate) fn fragment_ids(&self) -> std::collections::BTreeSet<FragmentId> {
-        self.fragments
-            .iter()
-            .map(|fragment| fragment.fragment_id)
-            .collect()
-    }
-
-    pub(crate) fn fragment(&self, fragment_id: FragmentId) -> Option<&SubmissionFragmentFacts> {
-        self.fragments
-            .iter()
-            .find(|fragment| fragment.fragment_id == fragment_id)
-    }
-
-    pub(crate) fn has_stream_edge_from(&self, fragment_id: FragmentId) -> bool {
-        self.stream_edge_sources.contains(&fragment_id)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SubmissionFragmentRole {
-    Result,
-    NonTerminal,
-}
-
-impl SubmissionFragmentRole {
-    pub const fn uses_result_buffer(self) -> bool {
-        matches!(self, Self::Result)
-    }
 }
 
 /// Consuming, artifact-bound submission payload.  Core validates this

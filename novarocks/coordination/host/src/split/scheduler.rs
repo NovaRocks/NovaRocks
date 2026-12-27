@@ -364,6 +364,11 @@ pub struct SplitAssignmentScheduler {
 }
 
 impl SplitAssignmentScheduler {
+    /// The source and scheduler must use the same wire size model.
+    pub(super) fn codec(&self) -> &'static dyn SplitCodec {
+        self.codec
+    }
+
     pub fn new(
         codec: &'static dyn SplitCodec,
         execution_id: QueryExecutionId,

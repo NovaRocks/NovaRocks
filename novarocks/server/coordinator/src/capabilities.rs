@@ -34,10 +34,10 @@ use crate::query_execution::dml::{add_files, ctas, delete, insert, mutation, tru
 use crate::query_execution::kernels as domain;
 use crate::query_execution::maintenance::TableMaintenanceService;
 use crate::query_execution::maintenance::command as maintenance_command;
-use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_coordination::WorkerTopologyService;
+use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::ViewService;
 
@@ -123,7 +123,6 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         Arc::clone(&ports.functions),
         Arc::clone(&ports.catalog_service),
         ports.catalog_application.clone(),
-        Arc::clone(&ports.connector_control_host),
         Arc::clone(&ports.unified_statistics),
         ports.worker_topology.clone(),
         ports.constant_policy,
@@ -666,7 +665,6 @@ pub(crate) fn mv_refresh_connector_activation(
         Arc::clone(&ports.functions),
         Arc::clone(&ports.catalog_service),
         Some(Arc::clone(&ports.catalog_application)),
-        Arc::clone(&ports.connector_control_host),
         ports.unified_statistics,
         ports.worker_topology,
         ports.constant_policy,

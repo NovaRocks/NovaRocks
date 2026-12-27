@@ -355,7 +355,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         .find(|summary| summary.kind() == novarocks_physical_plan::SummaryKind::WriteCounts)
         .unwrap();
     let sink_facts =
-        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        novarocks_query::preparation::frozen::test_support::sink_targets_for_completed_fragment(
             router,
             physical.edges(),
         )
@@ -395,7 +395,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     wrong_role.get_mut(&summary.edge).unwrap().role =
         novarocks_physical_plan::OutputRole::WriterResults;
     assert!(
-        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        novarocks_query::preparation::frozen::test_support::sink_targets_for_completed_fragment(
             router,
             &wrong_role
         )
@@ -405,7 +405,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     wrong_port.get_mut(&summary.edge).unwrap().source.port =
         novarocks_physical_plan::FragmentOutputPort::Root;
     assert!(
-        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        novarocks_query::preparation::frozen::test_support::sink_targets_for_completed_fragment(
             router,
             &wrong_port
         )
@@ -414,7 +414,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     let mut missing_summary = physical.edges().clone();
     missing_summary.remove(&summary.edge);
     assert!(
-        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        novarocks_query::preparation::frozen::test_support::sink_targets_for_completed_fragment(
             router,
             &missing_summary
         )
@@ -455,19 +455,19 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         ))
         .unwrap();
     let sink = ReadAccessSink::<
-        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+        novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
     >::new();
     let access = sink
         .try_into_access()
         .unwrap_or_else(|(error, _)| panic!("empty access: {error}"));
     let paired = CompletedPlanWithAccess::try_pair(candidate, access)
         .unwrap_or_else(|(error, _)| panic!("pair original completed plan: {error}"));
-    let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
-    let encoded = crate::query_execution::physical_encoding::encode_completed_plan_for_test(
+    let freezes = novarocks_query::preparation::frozen::test_support::freezes_on_this_thread();
+    let encoded = novarocks_query::preparation::physical_encoding::encode_completed_plan_for_test(
         paired,
-        &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
+        &novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
         Some(
-            &crate::query_execution::physical_encoding::WriteTargetFacts {
+            &novarocks_query::preparation::physical_encoding::WriteTargetFacts {
                 session: &sealed_recipes,
             },
         ),
@@ -475,7 +475,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     )
     .expect("the normal encoder freezes this complete Router with its original sealed recipes");
     assert_eq!(
-        crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
+        novarocks_query::preparation::frozen::test_support::freezes_on_this_thread() - freezes,
         expected_fragments.len(),
         "each real completed fragment freezes once",
     );
@@ -807,7 +807,7 @@ impl MergeSealedRecipes {
         self.payloads[ordinal as usize].clone()
     }
 }
-impl crate::query_execution::package_writes::WriteRecipeSession for MergeSealedRecipes {
+impl novarocks_query::preparation::package_writes::WriteRecipeSession for MergeSealedRecipes {
     fn write_targets(
         &self,
     ) -> &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan] {

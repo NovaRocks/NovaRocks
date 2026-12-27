@@ -37,7 +37,7 @@ mod completed_router_placement_fixture {
         /// This exercises manifest custody and role projection, not the
         /// scheduler policy evaluator, Task activation or connector execution.
         pub(crate) fn assert_completed_router_placements_for_test(
-            encoded: crate::query_execution::physical_encoding::EncodedCompletedPlan,
+            encoded: novarocks_query::preparation::physical_encoding::EncodedCompletedPlan,
             source_fragment: crate::query_execution::artifact::FragmentId,
             summary: novarocks_coordination::graph::StaticSinkTarget,
             writers: &[(
@@ -49,7 +49,10 @@ mod completed_router_placement_fixture {
             let version = encoded.semantic_candidate.plan().version();
             let original_source =
                 Arc::clone(encoded.compiled_fragments.get(source_fragment).unwrap());
-            let template = encoded.into_attempt_template(version);
+            let template =
+                crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+                    encoded, version,
+                );
             assert_eq!(
                 writers.len(),
                 2,

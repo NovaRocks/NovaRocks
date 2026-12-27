@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::query_execution::contract::ResolvedQueryOptions;
-use crate::rpc::fragment_encoder::{frozen::FragmentArtifact, instance::encode_query_options};
+use novarocks_coordinator_rpc::query_options::encode_query_options;
+use novarocks_query::preparation::contract::ResolvedQueryOptions;
+use novarocks_query::preparation::frozen::FragmentArtifact;
 
 pub fn mv_write_options_for_test(limit: Option<i64>) -> novarocks_proto::novarocks::QueryOptions {
     let frozen = crate::query::mv_write_query_options(limit);
@@ -26,7 +27,7 @@ pub fn mv_write_options_for_test(limit: Option<i64>) -> novarocks_proto::novaroc
 
 pub fn freeze_fragment_for_test(
     package: &novarocks_physical_plan::FragmentPackage,
-    carrier: &crate::CompiledPackageCarrier,
+    carrier: &novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> bytes::Bytes {
     let artifact = FragmentArtifact::freeze_package(package, &Default::default(), carrier, control)

@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_sql_parser::ast::Query;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
@@ -870,12 +870,10 @@ pub(crate) fn connector_session(
 
 #[cfg(test)]
 fn query_options_for_explain_analyze(query_options: Option<QueryOptions>) -> QueryOptions {
-    let mut raw = query_options
-        .as_ref()
-        .map(|options| *options.as_proto())
-        .unwrap_or_default();
-    raw.enable_profile = true;
-    QueryOptions::from_proto(raw)
+    QueryOptions {
+        enable_profile: true,
+        ..query_options.unwrap_or_default()
+    }
 }
 
 #[allow(
@@ -911,8 +909,9 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     system_table_sources: crate::query_execution::completion_facts::SystemTableSourcePolicy,
 ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
-    let query_opts =
-        Some(query_opts.unwrap_or_else(crate::query_execution::contract::synthetic_query_options));
+    let query_opts = Some(
+        query_opts.unwrap_or_else(novarocks_query::preparation::contract::synthetic_query_options),
+    );
     let capacity = execution
         .result_capacity()
         .cloned()
@@ -1038,12 +1037,12 @@ pub(crate) struct PreparedDmlWriteAssembly {
 
 impl PreparedDmlWriteAssembly {
     pub(crate) fn new(
-        encoded: crate::query_execution::physical_encoding::EncodedCompletedPlan,
+        encoded: novarocks_query::preparation::physical_encoding::EncodedCompletedPlan,
         version: novarocks_physical_plan::PlanVersionId,
         query_options: Option<QueryOptions>,
         write_session: std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     ) -> Result<Self, String> {
-        let (template, candidate) = encoded.into_attempt_template_with_candidate(version);
+        let (template, candidate) = crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding_with_candidate(encoded,version);
         let description =
             novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
                 novarocks_query::api::QueryExecutionKind::Write,
@@ -1091,7 +1090,7 @@ impl PreparedDmlWriteAssembly {
             self.description,
             self.template,
             Arc::new(
-                crate::query_execution::contract::ResolvedQueryOptions::from_upstream(
+                novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(
                     self.query_options,
                 ),
             ),
@@ -1159,7 +1158,7 @@ fn finish_prepared_iceberg_write_assembly(
     completion: novarocks_sql::planning::dml::DmlWriteCompletion,
     facts: Vec<novarocks_sql::compiler::ConnectorReadFact>,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+        novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
     >,
     target: novarocks_sql::planning::dml::DmlFinalizedWriteTarget,
     query_opts: Option<QueryOptions>,
@@ -1167,12 +1166,12 @@ fn finish_prepared_iceberg_write_assembly(
     completion_control: &novarocks_sql::compiler::SqlCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
-    let write_target_facts = crate::query_execution::physical_encoding::WriteTargetFacts {
+    let write_target_facts = novarocks_query::preparation::physical_encoding::WriteTargetFacts {
         session: write_session.as_ref(),
     };
     let plan = completion.finish(
-        crate::query_execution::physical_encoding::mint_plan_version(),
-        crate::query_execution::contract::completed_plan_dop_domain(query_opts.as_ref())?,
+        novarocks_query::preparation::physical_encoding::mint_plan_version(),
+        novarocks_query::preparation::contract::completed_plan_dop_domain(query_opts.as_ref())?,
         novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?,
         novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([target])?,
         completion_control,
@@ -1190,7 +1189,7 @@ fn finish_prepared_iceberg_write_assembly(
     .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
     let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(candidate, access)
         .map_err(|(error, _returned)| error.to_string())?;
-    let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
+    let encoded = novarocks_query::preparation::physical_encoding::encode_completed_plan(
         paired,
         state.static_plan_carrier(),
         Some(&write_target_facts),
@@ -1233,27 +1232,26 @@ pub(crate) fn install_all_in_one_loopback_backend_for_test() -> StandaloneLoopba
 
 #[cfg(test)]
 mod tests {
-    use novarocks_proto::novarocks;
-    use novarocks_rpc_codec::lifecycle::QueryOptions;
+    use novarocks_execution_types::query_options::QueryOptions;
 
     #[test]
     fn explain_analyze_query_options_only_enable_profile() {
         assert_eq!(
             super::query_options_for_explain_analyze(None),
-            QueryOptions::from_proto(novarocks::QueryOptions {
+            QueryOptions {
                 enable_profile: true,
                 ..Default::default()
-            })
+            }
         );
 
-        let options = QueryOptions::from_proto(novarocks::QueryOptions {
-            pipeline_dop: 3,
+        let options = QueryOptions {
+            pipeline_dop: Some(3),
             query_max_run_time_ms: Some(90_000),
             ..Default::default()
-        });
-        let mut expected_raw = *options.as_proto();
+        };
+        let mut expected_raw = options.clone();
         expected_raw.enable_profile = true;
-        let expected = QueryOptions::from_proto(expected_raw);
+        let expected = expected_raw;
 
         assert_eq!(
             super::query_options_for_explain_analyze(Some(options)),

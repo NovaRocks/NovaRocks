@@ -172,8 +172,12 @@ impl Splits {
     }
 
     pub(crate) fn measured(&self, weight: u64, bytes: u64) -> MeasuredSplit {
-        novarocks_coordinator_rpc::split::measure(self.split(weight, bytes), &*self.encoder)
-            .unwrap()
+        novarocks_coordination::split::SplitCodec::measure(
+            &novarocks_coordinator_rpc::split::SplitEncoding,
+            self.split(weight, bytes),
+            &*self.encoder,
+        )
+        .unwrap()
     }
 
     pub(crate) fn encoder(&self) -> Arc<dyn ConnectorReadWireEncoder> {

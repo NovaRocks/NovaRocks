@@ -71,12 +71,12 @@ impl PreparedDistributedRewriteCohort {
         ),
         novarocks_query::api::QueryExecutionError,
     > {
-        let options = crate::query_execution::contract::synthetic_query_options();
+        let options = novarocks_query::preparation::contract::synthetic_query_options();
         crate::query_execution::internal_consumer::write::prepare_write_computation(
             self.description,
             self.template,
             Arc::new(
-                crate::query_execution::contract::ResolvedQueryOptions::from_upstream(Some(
+                novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(Some(
                     options,
                 )),
             ),
@@ -447,7 +447,7 @@ pub(super) struct RewriteCohortRecipe {
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
 }
 struct RewriteCohortPlanParts {
-    encoded: crate::query_execution::physical_encoding::PreparedStaticPlan,
+    encoded: novarocks_query::preparation::physical_encoding::PreparedStaticPlan,
     description: novarocks_query::preparation::FrozenExecutionDescription,
     version: novarocks_physical_plan::PlanVersionId,
 }
@@ -539,11 +539,11 @@ fn freeze_rewrite_cohort_recipe(
     recipe: &RewriteCohortRecipe,
     read_fact: novarocks_sql::compiler::ConnectorReadFact,
     access: &novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+        novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
     >,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    static_plan_carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
+    static_plan_carrier: &novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &novarocks_sql::compiler::SqlCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -563,7 +563,7 @@ fn freeze_rewrite_cohort_recipe(
     // The plan names each written field by the token the connector issued, and
     // the connector matches its own schema by name, so the names travel beside
     // the sealed handle -- from the very bindings the tokens came from.
-    let write_target_facts = crate::query_execution::physical_encoding::WriteTargetFacts {
+    let write_target_facts = novarocks_query::preparation::physical_encoding::WriteTargetFacts {
         session: write_session.as_ref(),
     };
 
@@ -577,8 +577,8 @@ fn freeze_rewrite_cohort_recipe(
         &optimizer_settings,
         novarocks_sql::planning::dml::DmlFinalWritePlanContext::new(
             novarocks_sql::planning::dml::DmlFinalPlanContext::new(
-                crate::query_execution::physical_encoding::mint_plan_version(),
-                crate::query_execution::contract::completed_plan_dop_domain(None)?,
+                novarocks_query::preparation::physical_encoding::mint_plan_version(),
+                novarocks_query::preparation::contract::completed_plan_dop_domain(None)?,
                 novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new([read_fact])?,
             ),
             novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([
@@ -605,15 +605,16 @@ fn freeze_rewrite_cohort_recipe(
         ))
     })
     .map_err(|error| error.to_string())?;
-    let encoded = crate::query_execution::physical_encoding::encode_completed_write_plan_borrowed(
-        candidate,
-        access,
-        static_plan_carrier,
-        &write_target_facts,
-        control,
-        capacity,
-    )
-    .map_err(crate::query_execution::mv_write::encode_compile_error)?;
+    let encoded =
+        novarocks_query::preparation::physical_encoding::encode_completed_write_plan_borrowed(
+            candidate,
+            access,
+            static_plan_carrier,
+            &write_target_facts,
+            control,
+            capacity,
+        )
+        .map_err(crate::query_execution::mv_write::encode_compile_error)?;
     // Every fallible pairing/description check still borrows the unique access
     // held in the original CPU Source. The final receiving step only moves it.
     let encoded = encoded
@@ -649,14 +650,15 @@ fn finish_rewrite_cohort_recipe(
     recipe: &RewriteCohortRecipe,
     parts: RewriteCohortPlanParts,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+        novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
     >,
 ) -> Result<PreparedDistributedRewriteCohort, novarocks_sql::compiler::SqlCompileError> {
     // Same access was already checked by prepare_access; bind is infallible.
-    let template = parts
-        .encoded
-        .bind_access(access)
-        .into_attempt_template(parts.version);
+    let template =
+        crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+            parts.encoded.bind_access(access),
+            parts.version,
+        );
     Ok(PreparedDistributedRewriteCohort {
         description: parts.description,
         template,

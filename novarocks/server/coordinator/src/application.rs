@@ -590,7 +590,7 @@ pub struct CoordinatorApplicationHost {
     statement_clock: StatementClock,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
-    static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
+    static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
     required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
 }
@@ -773,7 +773,7 @@ pub struct CoordinatorExecutionConfig {
     /// The one static carrier every completed plan of this process is frozen
     /// into. It travels with the function catalog to every owner that
     /// encodes a plan, and is never chosen per statement.
-    static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
+    static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
     required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     /// Cost budget frozen from `[runtime]` and handed to statement admission.
@@ -823,7 +823,7 @@ impl CoordinatorExecutionConfig {
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
         constant_policy: novarocks_functions::ConstantValidation,
-        static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
+        static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
         required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     ) -> Self {
@@ -882,7 +882,7 @@ impl CoordinatorExecutionConfig {
             function_catalog,
             CoordinatorLogicalExecutionRuntimeConfig::for_test(),
             constant_policy,
-            crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
+            novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
             Arc::new(
                 crate::query_execution::required_constant_eval::test_required_constant_interpreter(
                 ),
@@ -1698,7 +1698,7 @@ impl CoordinatorApplicationHost {
     /// beside the function catalog.
     pub(crate) fn static_plan_carrier(
         &self,
-    ) -> crate::query_execution::package_freeze::CompiledPackageCarrier {
+    ) -> novarocks_query::preparation::package_freeze::CompiledPackageCarrier {
         self.static_plan_carrier.clone()
     }
 

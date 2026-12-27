@@ -20,22 +20,47 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::query_execution::artifact::FragmentId;
+use super::package_reads::FrozenReadEncoding;
+use novarocks_coordination::manifest::FragmentId;
+/// What this role keeps for one frozen read.
+///
+/// A freeze leaves two things behind that the plan itself must not carry, and
+/// they are kept together because they are accounted for together: each belongs
+/// to exactly one scan occurrence, each is useless without the plan, and the
+/// pairing that proves every scan has a capability proves every scan has its
+/// encoding too.
+///
+/// They are spent differently. The capability is released when the attempt
+/// ends. The encoding is read once, when the plan is put on the wire, and dies
+/// with the plan version.
+pub struct FrozenConnectorReadAccess {
+    pub content_target: bool,
+    #[cfg(novarocks_dev_controls)]
+    pub scan_table: novarocks_connector_api::connector::read_stack::SchemaTableName,
+    pub access: ConnectorReadAttemptAccess,
+    /// The generation this read was frozen against, held open for as long as
+    /// the plan may run. Releasing it earlier would let the connector retire a
+    /// generation a frozen read still names.
+    pub generation: ConnectorControlPlanningPin,
+    pub catalog: CatalogProperties,
+    pub encoding: FrozenReadEncoding,
+}
+
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorReadAttemptAccess};
 use novarocks_connector_types::CatalogProperties;
 
 /// Owns access to the immutable scans of one logical execution. Request
 /// credentials, identity and open split sources are acquired during preparation.
-pub(crate) struct LogicalExecutionAccessScope {
+pub struct LogicalExecutionAccessScope {
     entries: BTreeMap<(FragmentId, i32), Arc<ConnectorAttemptAccessEntry>>,
 }
 
-pub(crate) type ConnectorAttemptAccessPlan = LogicalExecutionAccessScope;
+pub type ConnectorAttemptAccessPlan = LogicalExecutionAccessScope;
 
-pub(crate) struct ConnectorAttemptAccessEntry {
-    pub(crate) content_target: bool,
+pub struct ConnectorAttemptAccessEntry {
+    pub content_target: bool,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) scan_table: Option<novarocks_connector_api::connector::read_stack::SchemaTableName>,
+    pub scan_table: Option<novarocks_connector_api::connector::read_stack::SchemaTableName>,
     catalog_properties: CatalogProperties,
     planning_pin: ConnectorControlPlanningPin,
     access: ConnectorReadAttemptAccess,
@@ -49,25 +74,25 @@ pub(crate) struct ConnectorAttemptAccessEntry {
 /// frozen read - the pairing the plan was published with says so - and the
 /// physical fragment and node identities are the ones the wire carries, so the
 /// key is a translation rather than a lookup that could miss.
-pub(crate) struct FrozenReadCapability {
-    pub(crate) binding: novarocks_sql::binding::SqlTableBindingId,
-    pub(crate) access: ConnectorReadAttemptAccess,
-    pub(crate) generation: ConnectorControlPlanningPin,
-    pub(crate) catalog: CatalogProperties,
-    pub(crate) content_target: bool,
+pub struct FrozenReadCapability {
+    pub binding: novarocks_sql::binding::SqlTableBindingId,
+    pub access: ConnectorReadAttemptAccess,
+    pub generation: ConnectorControlPlanningPin,
+    pub catalog: CatalogProperties,
+    pub content_target: bool,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) scan_table: novarocks_connector_api::connector::read_stack::SchemaTableName,
+    pub scan_table: novarocks_connector_api::connector::read_stack::SchemaTableName,
 }
 
 /// Proof of the immutable static plan's complete placement validation. The
 /// temporary scan indexes leave on the CPU; no extra mapping graph is retained.
-pub(crate) struct PreparedAttemptAccess {
+pub struct PreparedAttemptAccess {
     _checked: (),
 }
 impl PreparedAttemptAccess {
-    pub(crate) fn prepare<A>(
+    pub fn prepare<A>(
         plan: &novarocks_physical_plan::PhysicalPlan,
-        reads: &novarocks_query::preparation::FinalPlanRuntimeAccess<A>,
+        reads: &crate::preparation::FinalPlanRuntimeAccess<A>,
     ) -> Result<Self, String> {
         let mut occurrences = std::collections::BTreeSet::new();
         let mut destinations = std::collections::BTreeSet::new();
@@ -100,7 +125,7 @@ impl PreparedAttemptAccess {
     /// The sealed static-plan caller retains the exact immutable plan and
     /// unchanged access used by prepare. No original capability is moved
     /// until the entire mapping has passed validation.
-    pub(crate) fn bind(
+    pub fn bind(
         self,
         plan: &novarocks_physical_plan::PhysicalPlan,
         mut reads: BTreeMap<
@@ -147,7 +172,7 @@ impl PreparedAttemptAccess {
     }
 }
 
-pub(crate) fn attempt_access_for_completed_plan(
+pub fn attempt_access_for_completed_plan(
     plan: &novarocks_physical_plan::PhysicalPlan,
     mut reads: BTreeMap<novarocks_physical_plan::ConnectorReadOccurrenceId, FrozenReadCapability>,
 ) -> Result<ConnectorAttemptAccessPlan, String> {
@@ -203,7 +228,7 @@ pub(crate) fn attempt_access_for_completed_plan(
 }
 
 impl LogicalExecutionAccessScope {
-    pub(crate) fn rewritten_target_fact(
+    pub fn rewritten_target_fact(
         &self,
     ) -> Result<
         Option<
@@ -227,7 +252,7 @@ impl LogicalExecutionAccessScope {
         Ok(Some(fact))
     }
 
-    pub(crate) fn share(
+    pub fn share(
         &self,
         fragment_id: FragmentId,
         node_id: i32,
@@ -235,9 +260,7 @@ impl LogicalExecutionAccessScope {
         self.entries.get(&(fragment_id, node_id)).cloned()
     }
 
-    pub(crate) fn iter(
-        &self,
-    ) -> impl Iterator<Item = (FragmentId, i32, &ConnectorAttemptAccessEntry)> {
+    pub fn iter(&self) -> impl Iterator<Item = (FragmentId, i32, &ConnectorAttemptAccessEntry)> {
         self.entries
             .iter()
             .map(|(&(fragment_id, node_id), entry)| (fragment_id, node_id, entry.as_ref()))
@@ -245,8 +268,8 @@ impl LogicalExecutionAccessScope {
 }
 
 impl ConnectorAttemptAccessEntry {
-    #[cfg(test)]
-    pub(crate) fn for_initializer_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_initializer_test(
         catalog_properties: CatalogProperties,
         planning_pin: ConnectorControlPlanningPin,
         access: ConnectorReadAttemptAccess,
@@ -270,15 +293,15 @@ impl ConnectorAttemptAccessEntry {
         })
     }
 
-    pub(crate) const fn access(&self) -> &ConnectorReadAttemptAccess {
+    pub const fn access(&self) -> &ConnectorReadAttemptAccess {
         &self.access
     }
 
-    pub(crate) const fn catalog_properties(&self) -> &CatalogProperties {
+    pub const fn catalog_properties(&self) -> &CatalogProperties {
         &self.catalog_properties
     }
 
-    pub(crate) const fn planning_pin(&self) -> &ConnectorControlPlanningPin {
+    pub const fn planning_pin(&self) -> &ConnectorControlPlanningPin {
         &self.planning_pin
     }
 }

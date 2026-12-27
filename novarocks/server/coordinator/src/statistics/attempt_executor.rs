@@ -46,7 +46,7 @@ use novarocks_connector_types::StatisticsColumnSelection;
 #[derive(Clone)]
 pub struct StatisticsAttemptExecutorPorts {
     constant_policy: novarocks_functions::ConstantValidation,
-    static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
+    static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     completion: CompletionFactOwners,
     execution_runtime: (
@@ -69,7 +69,7 @@ impl StatisticsAttemptExecutorPorts {
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         runtime: tokio::runtime::Handle,
         constant_policy: novarocks_functions::ConstantValidation,
-        static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
+        static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
@@ -888,7 +888,7 @@ async fn prepare_plan(
                     outcome,
                 },
             ),
-            crate::query_execution::contract::DistributedQueryError::from_compile,
+            novarocks_query::preparation::contract::DistributedQueryError::from_compile,
         )
         .await;
     match result {

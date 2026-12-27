@@ -88,7 +88,7 @@ impl From<crate::catalog_application::resolver::TargetResolutionError> for DmlEr
 
 impl DmlExecutionError {
     pub(crate) fn from_distributed(
-        error: crate::query_execution::contract::DistributedQueryError,
+        error: novarocks_query::preparation::contract::DistributedQueryError,
     ) -> Self {
         if let Some(input) = error.execution_failure() {
             return Self::Execution(input.clone());
@@ -185,8 +185,8 @@ impl From<novarocks_plan_codec::PhysicalEncodeError> for DmlExecutionError {
     }
 }
 
-impl From<crate::query_execution::contract::DistributedQueryError> for DmlExecutionError {
-    fn from(error: crate::query_execution::contract::DistributedQueryError) -> Self {
+impl From<novarocks_query::preparation::contract::DistributedQueryError> for DmlExecutionError {
+    fn from(error: novarocks_query::preparation::contract::DistributedQueryError) -> Self {
         Self::from_distributed(error)
     }
 }

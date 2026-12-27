@@ -29,7 +29,7 @@ pub(crate) mod window;
 use novarocks_coordination::split::{ScanNodeKey, SplitAssignmentSchedulerError};
 pub(crate) fn open_failure(
     scan: ScanNodeKey,
-    cause: super::contract::DistributedQueryError,
+    cause: novarocks_query::preparation::contract::DistributedQueryError,
 ) -> SplitAssignmentSchedulerError {
     SplitAssignmentSchedulerError::DeferredOpen {
         scan,

@@ -17,8 +17,8 @@
 
 //! Borrow-only runtime-filter facts for the Coordinator semantic encoder.
 
-use crate::query_execution::attempt_runtime_filter_facts as attempt_facts;
 use crate::query_execution::schedule::SchedulingPlan;
+use novarocks_query::preparation::attempt_runtime_filter_facts as attempt_facts;
 
 pub enum RuntimeFilterLogicalDomainFacts {
     Membership {
@@ -158,7 +158,7 @@ impl RuntimeFilterNullOrder {
 #[derive(Clone, Copy)]
 pub struct RuntimeFilterDeploymentFactsView<'a> {
     runtime_filters:
-        &'a crate::query_execution::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts,
+        &'a novarocks_query::preparation::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts,
     schedule: &'a SchedulingPlan,
 }
 
@@ -169,7 +169,7 @@ impl<'a> RuntimeFilterDeploymentFactsView<'a> {
     /// the execution -- the same reason scheduling reads
     /// `FragmentSchedulingFacts` instead of a plan representation.
     pub(crate) const fn new(
-        runtime_filters: &'a crate::query_execution::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts,
+        runtime_filters: &'a novarocks_query::preparation::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts,
         schedule: &'a SchedulingPlan,
     ) -> Self {
         Self {

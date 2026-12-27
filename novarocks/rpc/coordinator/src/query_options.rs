@@ -15,55 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Task-local creation facts the RPC encoder derives per placement.
-//!
-//! A task's per-instance facts no longer travel as a copy of the execution
-//! kernel's instance parameters. The descriptor owns identity, kernel key,
-//! parallelism and topology, the established context owns query-wide
-//! options, and the task assignment owns what neither can know. This module
-//! keeps only the two derivations the coordinator owns: a fragment's task width
-//! and the query-wide options an establish carries.
-
-use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_physical_plan::PipelineDopDomain;
+//! Project resolved execution settings once at the RPC boundary.
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_proto::novarocks as wire;
-
-/// Choose the largest allowed task width no greater than the query's requested
-/// width. A whole-relation fragment can require one driver even when another
-/// fragment in the same query is allowed to use the full query width.
-pub(crate) fn select_fragment_pipeline_dop(
-    domain: PipelineDopDomain,
-    requested: i32,
-) -> Result<i32, String> {
-    let requested = u32::try_from(requested)
-        .ok()
-        .filter(|dop| *dop > 0)
-        .ok_or_else(|| {
-            "query pipeline DOP must be positive before fragment submission".to_owned()
-        })?;
-    if domain.min == 0 || domain.max < domain.min {
-        return Err("fragment pipeline DOP domain is invalid".to_owned());
-    }
-    let capped = requested.min(domain.max);
-    let selected = if domain.requires_power_of_two {
-        1_u32 << capped.ilog2()
-    } else {
-        capped
-    };
-    if selected < domain.min {
-        return Err(format!(
-            "fragment pipeline DOP domain {}..={} cannot satisfy requested DOP {requested}",
-            domain.min, domain.max
-        ));
-    }
-    i32::try_from(selected)
-        .map_err(|_| "selected fragment pipeline DOP exceeds wire width".to_owned())
-}
-
 /// FE-owned execution settings are projected into the generated RPC
 /// carrier at the fragment submission boundary. The protocol representation
 /// deliberately does not own runtime defaults or execution types.
-pub(crate) fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
+pub fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
     wire::QueryOptions {
         query_max_run_time_ms: src.query_max_run_time_ms,
         enable_profile: src.enable_profile,
@@ -89,5 +47,50 @@ pub(crate) fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
         orc_use_column_names: src.orc_use_column_names,
         enable_file_metacache: src.enable_file_metacache,
         enable_file_pagecache: src.enable_file_pagecache,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Query-wide options travel once, in the establish that creates a context;
+    /// a task carries only its own width. The projection must keep every option
+    /// the RPC runtime consumes.
+    #[test]
+    fn query_options_encoder_maps_every_query_wide_option() {
+        let query_options = novarocks_execution_types::query_options::QueryOptions {
+            query_max_run_time_ms: Some(60_000),
+            enable_profile: true,
+            runtime_profile_report_interval: Some(7),
+            pipeline_dop: Some(8),
+            query_memory_limit_per_node_bytes: Some(1 << 20),
+            runtime_filter_scan_wait_time_ms: Some(250),
+            runtime_filter_wait_timeout_ms: Some(5_000),
+
+            enable_join_runtime_bitset_filter: Some(false),
+            global_runtime_filter_build_max_size: Some(1 << 19),
+            cache: novarocks_execution_types::query_options::QueryCacheOptions {
+                enable_scan_datacache: true,
+                enable_populate_datacache: true,
+                enable_datacache_async_populate_mode: true,
+                enable_datacache_io_adaptor: true,
+                enable_cache_select: true,
+                datacache_evict_probability: Some(75),
+                datacache_priority: Some(2),
+                datacache_ttl_seconds: Some(3600),
+                datacache_sharing_work_period: Some(10),
+            },
+            ..Default::default()
+        };
+        let opts = super::encode_query_options(&query_options);
+        assert_eq!(opts.query_max_run_time_ms, Some(60_000));
+        assert_eq!(opts.runtime_profile_report_interval, 7);
+        assert_eq!(opts.pipeline_dop, 8);
+        assert_eq!(opts.query_memory_limit_per_node_bytes, Some(1 << 20));
+        assert_eq!(opts.runtime_filter_wait_timeout_ms, Some(5_000));
+        assert!(opts.enable_scan_datacache);
+        assert_eq!(opts.datacache_evict_probability, Some(75));
+        assert_eq!(opts.datacache_sharing_work_period, 10);
+        assert_eq!(opts.enable_join_runtime_bitset_filter, Some(false));
+        assert_eq!(opts.global_runtime_filter_build_max_size, 1 << 19);
     }
 }

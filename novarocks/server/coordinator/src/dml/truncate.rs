@@ -25,7 +25,7 @@ use novarocks_connector_types::{
     LakePublicationFamily, LakePublicationId, LakePublicationStatementTag, LakePublicationTarget,
     LakePublicationTerminal,
 };
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+use novarocks_execution_types::query_options::QueryOptions;
 
 use crate::dml::attempt::{
     DmlPublicationAdjudication, DmlPublicationAdjudicationOutcome, DmlPublicationAttempt,

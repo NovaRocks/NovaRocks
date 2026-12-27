@@ -21,7 +21,6 @@ use novarocks_execution::runtime::profile::{
 };
 use std::collections::HashMap;
 
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::outcome::FragmentProfileSet;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
@@ -31,6 +30,7 @@ use novarocks_coordination::diagnostics::rollup::{
 use novarocks_execution::task_execution::FinalTaskInfo;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -1172,7 +1172,7 @@ mod tests {
         builder: &mut ProfileTerminalBuilder,
         worker_process_seed: u64,
         telemetry: &QueryTerminalProfileContributionTelemetry,
-    ) -> Result<(), crate::query_execution::contract::DistributedQueryError> {
+    ) -> Result<(), novarocks_query::preparation::contract::DistributedQueryError> {
         builder.apply_runtime_filter_contribution(
             fixture_execution_id(),
             test_worker_process_id_value(worker_process_seed),

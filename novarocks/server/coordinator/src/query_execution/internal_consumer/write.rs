@@ -313,7 +313,7 @@ pub(crate) fn write_computation_consumer(
 pub(crate) fn prepare_write_computation(
     description: FrozenExecutionDescription,
     template: PreparedDistributedAttemptTemplate,
-    options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
+    options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     session: Arc<ConnectorWriteSession>,
     initial: InitialComputationReservation,
     runtime: DecodedConsumerRuntime,

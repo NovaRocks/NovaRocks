@@ -48,7 +48,7 @@ impl QueryAttemptReservation {
     pub(crate) fn retry(
         query_id: QueryId,
         attempt: u32,
-    ) -> Result<Self, crate::query_execution::contract::DistributedQueryError> {
+    ) -> Result<Self, novarocks_query::preparation::contract::DistributedQueryError> {
         Self::for_round(query_id, attempt)
     }
 
@@ -56,19 +56,19 @@ impl QueryAttemptReservation {
     fn for_round(
         query_id: QueryId,
         attempt: u32,
-    ) -> Result<Self, crate::query_execution::contract::DistributedQueryError> {
+    ) -> Result<Self, novarocks_query::preparation::contract::DistributedQueryError> {
         let execution_id = QueryExecutionId::new(
             query_id,
             AttemptId::new(u64::from(attempt)).map_err(|error| {
-                crate::query_execution::contract::DistributedQueryError::new(
-                    crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation,
+                novarocks_query::preparation::contract::DistributedQueryError::new(
+                    novarocks_query::preparation::contract::DistributedQueryErrorKind::ContractViolation,
                     error.to_string(),
                 )
             })?,
         )
         .map_err(|error| {
-            crate::query_execution::contract::DistributedQueryError::new(
-                crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation,
+            novarocks_query::preparation::contract::DistributedQueryError::new(
+                novarocks_query::preparation::contract::DistributedQueryErrorKind::ContractViolation,
                 error.to_string(),
             )
         })?;
@@ -79,12 +79,12 @@ impl QueryAttemptReservation {
     /// The original move-only token still has to pass QA's issuer check at start.
     pub(super) fn from_reserved(
         reserved: &novarocks_query::api::ReservedExecutionIdentity,
-    ) -> Result<Self, crate::query_execution::contract::DistributedQueryError> {
+    ) -> Result<Self, novarocks_query::preparation::contract::DistributedQueryError> {
         let execution_id = reserved.execution();
         if execution_id.attempt_id().get() != 1 {
             return Err(
-                crate::query_execution::contract::DistributedQueryError::new(
-                    crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation,
+                novarocks_query::preparation::contract::DistributedQueryError::new(
+                    novarocks_query::preparation::contract::DistributedQueryErrorKind::ContractViolation,
                     "initial computation reservation must name the original first attempt",
                 ),
             );
@@ -107,7 +107,7 @@ impl QueryAttemptReservation {
 
     pub(super) fn seal_for_terminal(
         &self,
-    ) -> Result<(), crate::query_execution::contract::DistributedQueryError> {
+    ) -> Result<(), novarocks_query::preparation::contract::DistributedQueryError> {
         self.credential_collector.seal_for_terminal().map(|_| ())
     }
 
@@ -162,7 +162,7 @@ impl QueryAttemptReservation {
     /// drain. The reservation continues to anchor terminal material.
     pub(crate) fn drain_credential_leases(
         &self,
-    ) -> Result<QueryCredentialLeases, crate::query_execution::contract::DistributedQueryError>
+    ) -> Result<QueryCredentialLeases, novarocks_query::preparation::contract::DistributedQueryError>
     {
         self.credential_collector.drain_credential_leases()
     }
@@ -192,14 +192,14 @@ pub enum PreparedQueryOperation {
 pub struct PreparedLogicalRead {
     description: novarocks_query::preparation::FrozenExecutionDescription,
     attempt_template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
-    options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
+    options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
 }
 
 impl PreparedLogicalRead {
     pub(crate) fn new(
         description: novarocks_query::preparation::FrozenExecutionDescription,
         attempt_template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
-        options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
+        options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     ) -> Self {
         Self {
             description,
@@ -232,7 +232,7 @@ impl PreparedLogicalRead {
     ) -> (
         novarocks_query::preparation::FrozenExecutionDescription,
         crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
-        Arc<crate::query_execution::contract::ResolvedQueryOptions>,
+        Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     ) {
         (self.description, self.attempt_template, self.options)
     }

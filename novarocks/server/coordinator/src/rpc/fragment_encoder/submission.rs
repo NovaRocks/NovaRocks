@@ -15,95 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Coordinator-owned RPC submission mapping.
-//!
-//! A fragment's static plan is a property of the plan alone, so it is frozen
-//! once per completed plan by [`freeze_completed_package`], before anything is placed:
-//! every placement of every attempt of that plan -- a recovery included -- is
-//! created from those same bytes.
-//!
-//! Placement and per-instance facts become available only after Init,
-//! ControlReady and connector-install acknowledgement. The per-attempt mapper
-//! consumes those frozen facts without reacquiring planning, topology, or
-//! control state, and contributes only each placement's own task-local facts;
-//! nothing about a placement is written into the shared plan.
+//! Attach the already frozen plan to each placement after activation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use crate::query_execution::artifact::{
+    SubmissionAttachment, SubmissionEncodingView, ValidatedSubmission,
+};
+use novarocks_query::preparation::contract::select_fragment_pipeline_dop;
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-
-use crate::query_execution::package_freeze::CompiledPackageCarrier;
-use novarocks_physical_plan::{FragmentPackage, PhysicalPlan};
-use novarocks_plan_codec::PhysicalEncodeError;
-use novarocks_scalar_types::PureCompileControl;
-
-use crate::query_execution::artifact::FragmentId;
-use crate::query_execution::artifact::submission::SubmissionPlanFacts;
-use crate::query_execution::artifact::{
-    SubmissionAttachment, SubmissionEncodingView, SubmissionFragmentRole, ValidatedSubmission,
-};
-use crate::query_execution::assembly;
-
-use super::frozen::FragmentArtifact;
-use super::instance::select_fragment_pipeline_dop;
-
-/// Validate the local sink against submission facts and freeze this target.
-pub(crate) fn freeze_completed_package(
-    package: &FragmentPackage,
-    physical: &PhysicalPlan,
-    plan: &SubmissionPlanFacts,
-    root_fragment_id: FragmentId,
-    carrier: &CompiledPackageCarrier,
-    control: &dyn PureCompileControl,
-    author: crate::query_execution::physical_encoding::EncodingAuthor<'_>,
-) -> Result<Arc<FragmentArtifact>, PhysicalEncodeError> {
-    let fragment_id = package.fragment().id().get();
-    let facts = plan
-        .fragment(fragment_id)
-        .ok_or_else(|| format!("packaged fragment {fragment_id} is absent from the plan"))?;
-    let is_root = fragment_id == root_fragment_id;
-    let has_stream_edge = plan.has_stream_edge_from(fragment_id);
-    validate_fragment_output_kind(fragment_id, is_root, has_stream_edge, facts.role())?;
-    assembly::ensure_fragment_sink_supported(fragment_id, is_root, has_stream_edge)?;
-    let artifact = match author {
-        crate::query_execution::physical_encoding::EncodingAuthor::Statement(root) => {
-            FragmentArtifact::freeze_statement_package(
-                root,
-                package,
-                physical.edges(),
-                carrier,
-                control,
-            )?
-        }
-        #[cfg(test)]
-        crate::query_execution::physical_encoding::EncodingAuthor::SemanticFixture => {
-            FragmentArtifact::freeze_package(package, physical.edges(), carrier, control)?
-        }
-    };
-    Ok(artifact)
-}
-
-/// Publish metrics only for a complete set of successfully frozen targets.
-pub(crate) fn finish_frozen_packages(
-    plan: &SubmissionPlanFacts,
-    frozen: BTreeMap<FragmentId, Arc<FragmentArtifact>>,
-) -> Result<BTreeMap<FragmentId, Arc<FragmentArtifact>>, PhysicalEncodeError> {
-    let expected = plan.fragment_ids();
-    let actual = frozen.keys().copied().collect::<BTreeSet<_>>();
-    if actual != expected {
-        let missing = expected.difference(&actual).copied().collect::<Vec<_>>();
-        let unknown = actual.difference(&expected).copied().collect::<Vec<_>>();
-        return Err(format!(
-            "completed plan packaged fragments {actual:?} for plan fragments {expected:?}: \
-             missing={missing:?} unknown={unknown:?}"
-        )
-        .into());
-    }
-    crate::metrics::task_creation::statement_static_fragments_frozen(
-        frozen.values().map(|artifact| artifact.content().len()),
-    );
-    Ok(frozen)
-}
 
 /// Maps one attempt's placements onto the plan's frozen fragments.
 ///
@@ -161,26 +81,4 @@ pub(crate) fn encode_rpc_submission(
     }
     view.seal(submissions)
         .map_err(|error| error.message().to_string())
-}
-
-fn validate_fragment_output_kind(
-    fragment_id: FragmentId,
-    is_root: bool,
-    is_producer: bool,
-    role: SubmissionFragmentRole,
-) -> Result<(), String> {
-    if is_root {
-        return match role {
-            SubmissionFragmentRole::Result => Ok(()),
-            SubmissionFragmentRole::NonTerminal => Err(format!(
-                "root fragment {fragment_id} must have Result output kind"
-            )),
-        };
-    }
-    if is_producer && role != SubmissionFragmentRole::NonTerminal {
-        return Err(format!(
-            "producer fragment {fragment_id} must have NonTerminal output kind, got {role:?}"
-        ));
-    }
-    Ok(())
 }

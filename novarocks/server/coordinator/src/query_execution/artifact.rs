@@ -32,21 +32,16 @@ pub(crate) use task_manifest_binding::{
     BoundWriterCohort, FrozenAttemptTopology, TaskManifestBinding,
 };
 
-pub use submission::{
-    SubmissionAttachment, SubmissionEncodingView, SubmissionFragmentRole, SubmissionKey,
-};
+pub use submission::{SubmissionAttachment, SubmissionEncodingView, SubmissionKey};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_connector_types::{CatalogHandle, CatalogProperties};
 
-use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::lifecycle_plan::{QueryCatalogPin, QueryInitOptions};
 use crate::query_execution::preparation::runtime_filter_view::RuntimeFilterDeploymentFactsView;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
-use crate::query_execution::static_fragment::FragmentAttachment;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 #[cfg(test)]
 use novarocks_coordination::delivery::ResultField as QueryResultColumn;
@@ -59,6 +54,9 @@ use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
 #[cfg(test)]
 use novarocks_query::api::QueryResult;
+use novarocks_query::preparation::attempt_plan_facts::PlanOutputColumn;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_query::preparation::frozen::FragmentAttachment;
 use novarocks_rpc_codec::catalog::CatalogSet;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
@@ -93,7 +91,7 @@ impl RuntimeFilterDeploymentAttachment {
 /// execution. It owns no Connector access capability or planning pin.
 pub(crate) struct PreparedDistributedTemplate {
     identity: PreparedDistributedTemplateIdentity,
-    plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
+    plan_facts: Arc<novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts>,
     compiled_template: Arc<FragmentAttachment>,
 }
 
@@ -148,7 +146,7 @@ impl PreparedDistributedTemplate {
 
     pub(crate) fn plan_facts(
         &self,
-    ) -> &crate::query_execution::attempt_plan_facts::AttemptPlanFacts {
+    ) -> &novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts {
         &self.plan_facts
     }
 
@@ -213,7 +211,7 @@ pub(crate) struct PreparedDistributedAttemptAccessOwner {
     execution: QueryExecutionId,
     template_identity: PreparedDistributedTemplateIdentity,
     affinity: Arc<PreparedDistributedAttemptAffinity>,
-    attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
+    attempt_access: Arc<novarocks_query::preparation::attempt_access::ConnectorAttemptAccessPlan>,
 }
 
 impl PreparedDistributedAttemptAccessOwner {
@@ -235,7 +233,7 @@ impl PreparedDistributedAttemptAccessOwner {
 /// no request ticket, execution identity, manifest or activation authority.
 fn project_static_attempt(
     distributed_template: &PreparedDistributedTemplate,
-    attempt_access: &Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
+    attempt_access: &Arc<novarocks_query::preparation::attempt_access::ConnectorAttemptAccessPlan>,
 ) -> PreparedDistributedQuery {
     PreparedDistributedQuery {
         handoff_id: distributed_template.identity.handoff_id,
@@ -475,7 +473,7 @@ fn validate_request_match(matches: bool) -> Result<(), DistributedQueryError> {
 /// catalog control leases or becoming a resource owner.
 pub(crate) struct PreparedDistributedAttemptAccessFactory {
     identity: PreparedDistributedTemplateIdentity,
-    attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
+    attempt_access: Arc<novarocks_query::preparation::attempt_access::ConnectorAttemptAccessPlan>,
 }
 
 impl PreparedDistributedAttemptAccessFactory {
@@ -495,6 +493,38 @@ pub(crate) struct PreparedDistributedAttemptTemplate {
 }
 
 impl PreparedDistributedAttemptTemplate {
+    pub(crate) fn from_encoding_with_candidate(
+        encoded: novarocks_query::preparation::physical_encoding::EncodedCompletedPlan,
+        version: novarocks_physical_plan::PlanVersionId,
+    ) -> (
+        Self,
+        novarocks_query::preparation::CompletedPhysicalPlanCandidate,
+    ) {
+        let candidate = encoded.semantic_candidate.clone();
+        (Self::from_encoding(encoded, version), candidate)
+    }
+
+    /// Hand this encoding to the owner that runs attempts of it.
+    ///
+    /// Everything an attempt reads is already here and already keyed to this
+    /// encoding; the template is where the plan facts, the encoded fragments
+    /// and the read capabilities stop being separate values. Opening a read
+    /// takes both, and the round that opens it asks the template for the
+    /// pair, exactly as it does for a sealed plan.
+    pub(crate) fn from_encoding(
+        encoded: novarocks_query::preparation::physical_encoding::EncodedCompletedPlan,
+        plan: novarocks_physical_plan::PlanVersionId,
+    ) -> Self {
+        Self::for_completed_plan(
+            novarocks_coordination::PlanSeal::Version(plan),
+            encoded.plan_facts,
+            encoded.compiled_fragments,
+            encoded.access,
+        )
+    }
+}
+
+impl PreparedDistributedAttemptTemplate {
     /// The same template, for a plan that was completed rather than sealed.
     ///
     /// The encoding produces the fragments and scheduling facts
@@ -502,9 +532,9 @@ impl PreparedDistributedAttemptTemplate {
     /// and the single completed-plan owner moves both products here.
     pub(crate) fn for_completed_plan(
         plan: novarocks_coordination::PlanSeal,
-        plan_facts: crate::query_execution::attempt_plan_facts::AttemptPlanFacts,
+        plan_facts: novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts,
         compiled_template: FragmentAttachment,
-        attempt_access: crate::query_execution::preparation::ConnectorAttemptAccessPlan,
+        attempt_access: novarocks_query::preparation::attempt_access::ConnectorAttemptAccessPlan,
     ) -> Self {
         let identity =
             PreparedDistributedTemplateIdentity::new(plan_facts.scheduling().handoff_id, plan);
@@ -576,9 +606,9 @@ impl PreparedDistributedAttemptTemplate {
 /// static plans the completed plan froze and never a copy of them.
 pub struct PreparedDistributedQuery {
     handoff_id: u64,
-    plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
+    plan_facts: Arc<novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts>,
     bundle: Arc<FragmentAttachment>,
-    attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
+    attempt_access: Arc<novarocks_query::preparation::attempt_access::ConnectorAttemptAccessPlan>,
 }
 
 impl PreparedDistributedQuery {
@@ -590,7 +620,7 @@ impl PreparedDistributedQuery {
 
     pub(crate) fn statement_detail_nodes(
         &self,
-    ) -> Option<Arc<crate::query_execution::attempt_plan_facts::StatementDetailNodes>> {
+    ) -> Option<Arc<novarocks_query::preparation::attempt_plan_facts::StatementDetailNodes>> {
         self.plan_facts.detail_nodes()
     }
 
@@ -638,7 +668,7 @@ impl PreparedDistributedQuery {
         &self,
         fragment_id: FragmentId,
         node_id: i32,
-    ) -> Option<&crate::query_execution::attempt_plan_facts::AttemptScanFacts> {
+    ) -> Option<&novarocks_query::preparation::attempt_plan_facts::AttemptScanFacts> {
         self.plan_facts.scan(fragment_id, node_id)
     }
 
@@ -657,7 +687,8 @@ impl PreparedDistributedQuery {
         &self,
         fragment_id: FragmentId,
         node_id: i32,
-    ) -> Option<Arc<crate::query_execution::preparation::ConnectorAttemptAccessEntry>> {
+    ) -> Option<Arc<novarocks_query::preparation::attempt_access::ConnectorAttemptAccessEntry>>
+    {
         self.attempt_access.share(fragment_id, node_id)
     }
 
@@ -790,7 +821,7 @@ pub struct ScheduleBoundDistributedQuery {
     handoff_id: u64,
     /// Carried only so the submission encoder at the end of this
     /// chain can read it; nothing in between reads the plan through it.
-    plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
+    plan_facts: Arc<novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts>,
     bundle: Arc<FragmentAttachment>,
     schedule: ValidatedFragmentSchedule,
     read_catalogs: Vec<CatalogProperties>,
@@ -1007,7 +1038,7 @@ pub struct RuntimeFilterDeploymentReadyDistributedQuery {
     handoff_id: u64,
     /// Carried only so the submission encoder at the end of this
     /// chain can read it; nothing in between reads the plan through it.
-    plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
+    plan_facts: Arc<novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts>,
     bundle: Arc<FragmentAttachment>,
     schedule: ValidatedFragmentSchedule,
     runtime_filter_contributions:
@@ -1069,7 +1100,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
 /// barrier between the two for it to sit behind.
 pub struct TaskExecutionPreparedQuery {
     handoff_id: u64,
-    plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
+    plan_facts: Arc<novarocks_query::preparation::attempt_plan_facts::AttemptPlanFacts>,
     bundle: Arc<FragmentAttachment>,
     schedule: ValidatedFragmentSchedule,
     options: QueryInitOptions,
@@ -1280,7 +1311,7 @@ pub struct ValidatedSubmission {
     worker_index: usize,
     task_key: UniqueId,
     execution_id: QueryExecutionId,
-    fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+    fragment: Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
     pipeline_dop: std::num::NonZeroUsize,
 }
 
@@ -1289,7 +1320,7 @@ impl ValidatedSubmission {
         worker_index: usize,
         submission_task_key: UniqueId,
         execution_id: QueryExecutionId,
-        fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+        fragment: Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
         pipeline_dop: std::num::NonZeroUsize,
     ) -> Self {
         Self {
@@ -1321,7 +1352,7 @@ impl ValidatedSubmission {
     pub(crate) fn into_creation_parts(
         self,
     ) -> (
-        Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+        Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
         std::num::NonZeroUsize,
     ) {
         (self.fragment, self.pipeline_dop)
@@ -1390,10 +1421,10 @@ impl ExpectedOutputSchema {
 fn submission_encoding_view<'a>(
     handoff_id: u64,
     execution_id: QueryExecutionId,
-    plan: &'a crate::query_execution::artifact::submission::SubmissionPlanFacts,
+    plan: &'a novarocks_query::preparation::submission::SubmissionPlanFacts,
     bundle: &'a FragmentAttachment,
     schedule: &'a SchedulingPlan,
-    options: &'a novarocks_execution::runtime::query_options::QueryOptions,
+    options: &'a novarocks_execution_types::query_options::QueryOptions,
 ) -> Result<SubmissionEncodingView<'a>, DistributedQueryError> {
     crate::query_execution::assembly::validate_artifact_fragment_sets(
         &plan.fragment_ids(),
@@ -2045,10 +2076,12 @@ mod tests {
 
     #[test]
     fn completed_scalar_bindings_survive_ipc_alias_and_client_metadata_projection() {
-        use crate::query_execution::attempt_plan_facts::{PlanOutputColumn, declared_test_value};
         use arrow::array::{ArrayRef, BinaryArray, LargeBinaryArray, StringArray};
         use arrow::datatypes::DataType;
         use novarocks_physical_plan::ResultValueDomain as D;
+        use novarocks_query::preparation::attempt_plan_facts::{
+            PlanOutputColumn, declared_test_value,
+        };
         for (domain, carrier) in [
             (D::Object, DataType::Binary),
             (D::HyperLogLog, DataType::Binary),
@@ -2124,7 +2157,7 @@ mod tests {
         use novarocks_physical_plan::ResultValueDomain as D;
         for domain in [D::Json, D::Variant, D::Object, D::Percentile] {
             assert!(
-                crate::query_execution::attempt_plan_facts::declared_test_value(
+                novarocks_query::preparation::attempt_plan_facts::declared_test_value(
                     DataType::Int32,
                     false,
                     domain
@@ -2136,12 +2169,14 @@ mod tests {
 
     #[test]
     fn root_ipc_preserves_selected_nulls_payload_and_full_binding() {
-        use crate::query_execution::attempt_plan_facts::{PlanOutputColumn, declared_test_value};
         use arrow::array::{
             ArrayRef, DictionaryArray, Int32Array, LargeBinaryArray, LargeStringArray, StringArray,
         };
         use arrow::datatypes::{DataType, Int32Type};
         use novarocks_physical_plan::ResultValueDomain as D;
+        use novarocks_query::preparation::attempt_plan_facts::{
+            PlanOutputColumn, declared_test_value,
+        };
         for (domain, carrier) in [
             (D::Plain, DataType::Utf8),
             (D::Plain, DataType::LargeUtf8),
@@ -2190,12 +2225,12 @@ mod tests {
 
     mod complete_nested_outputs {
         use super::*;
-        use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
         use arrow::array::{
             Array, ArrayRef, BinaryArray, ListArray, MapArray, StringArray, StructArray,
         };
         use arrow::buffer::{OffsetBuffer, ScalarBuffer};
         use arrow::datatypes::{DataType, Field};
+        use novarocks_query::preparation::attempt_plan_facts::PlanOutputColumn;
         use novarocks_scalar_types::{
             FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L,
             ValueTypeRef, ValueTypeStorageLifetime as S,

@@ -23,8 +23,8 @@ use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
 
 use crate::query_execution::attempt_initialization::AttemptScopePresence;
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_coordination::split::supply::ScopePresence;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 use super::TaskFeedbackOutcome;
 

@@ -64,16 +64,14 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorControlReadBinding, ConnectorOperationControl,
-    ConnectorPlanningContext, ConnectorReadAttemptAccess, ConnectorReadWireEncoder,
-    ConnectorRequestContext,
+    ConnectorPlanningContext, ConnectorReadWireEncoder, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
-    CatalogProperties, ConnectorError, ConnectorExpression, ConnectorReadDistribution,
-    ConnectorReadMetadataKind, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
-    ConnectorReadNullOrdering, ConnectorReadProperties, ConnectorReadSelector,
-    ConnectorReadSortDirection, ConnectorReadStaticFacts, ConnectorValueType, Constraint, Domain,
-    LocalConnectorBindingKey, Range, TupleDomain, ValueSet,
+    ConnectorError, ConnectorExpression, ConnectorReadDistribution, ConnectorReadMetadataKind,
+    ConnectorReadMetadataRequest, ConnectorReadMetadataVersion, ConnectorReadNullOrdering,
+    ConnectorReadProperties, ConnectorReadSelector, ConnectorReadSortDirection, ConnectorValueType,
+    Constraint, Domain, LocalConnectorBindingKey, Range, TupleDomain, ValueSet,
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_physical_plan::{
@@ -110,75 +108,8 @@ use novarocks_query::preparation::bindings::QueryFrozenReadInput;
 /// request's own dense ordinals, not about anything the query calls a column.
 const READ_VARIABLE_PREFIX: &str = "r";
 
-/// What this role keeps for one frozen read.
-///
-/// A freeze leaves two things behind that the plan itself must not carry, and
-/// they are kept together because they are accounted for together: each belongs
-/// to exactly one scan occurrence, each is useless without the plan, and the
-/// pairing that proves every scan has a capability proves every scan has its
-/// encoding too.
-///
-/// They are spent differently. The capability is released when the attempt
-/// ends. The encoding is read once, when the plan is put on the wire, and dies
-/// with the plan version.
-pub(crate) struct FrozenConnectorReadAccess {
-    pub(crate) content_target: bool,
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) scan_table: SchemaTableName,
-    pub(crate) access: ConnectorReadAttemptAccess,
-    /// The generation this read was frozen against, held open for as long as
-    /// the plan may run. Releasing it earlier would let the connector retire a
-    /// generation a frozen read still names.
-    pub(crate) generation: ConnectorControlPlanningPin,
-    pub(crate) catalog: CatalogProperties,
-    pub(crate) encoding: FrozenReadEncoding,
-}
-
-/// The connector-side half of one scan's wire form.
-///
-/// These values exist only while a read is being negotiated: the assignments
-/// name connector columns, and the two domains are what the connector said it
-/// would and would not enforce. Nothing downstream can recover them from the
-/// plan, so they are kept from the moment the read stops being negotiable.
-#[derive(Clone)]
-pub(crate) struct FrozenReadEncoding {
-    /// Qualified display identity of the original admitted relation or table function.
-    pub(crate) detail_relation: Option<Box<str>>,
-    /// Each connector column this read projects, paired with how the request
-    /// named it. The plan addresses these columns by connector reference; what
-    /// a column is *called* is SQL-local and survives only here, so the pairing
-    /// is kept rather than the two halves separately - matching them again by
-    /// position later is how a rename becomes a mislabelled column.
-    pub(crate) columns: Box<[(ConnectorColumnReference, ConnectorReadColumnNeed)]>,
-    pub(crate) assignments: Vec<ConnectorReadAssignment>,
-    /// The constraint the connector was offered.
-    ///
-    /// Splits are enumerated against what was offered, not against what the
-    /// connector took on: a connector that declined still prunes by whatever it
-    /// can, and handing it less than it was asked about would enumerate more
-    /// work than the query needs.
-    pub(crate) offered_constraint: ConnectorReadConstraint,
-    /// What the connector guarantees. The engine may stop evaluating it.
-    pub(crate) enforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
-    /// What the reader must still apply itself.
-    pub(crate) unenforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
-    pub(crate) remaining_expression: Option<ConnectorExpression>,
-    pub(crate) placement: RuntimeSplitPlacement,
-    /// The connector's own static facts, exactly as it froze them.
-    ///
-    /// The physical contract and compiled program retain the connector's own
-    /// distribution. Work-unit hints remain separate coordinator scheduling facts.
-    pub(crate) static_facts: ConnectorReadStaticFacts<ConnectorReadColumnHandle>,
-    /// The public fields of the assignment columns, one per assignment in
-    /// assignment order, as the connector that owns them published them; or
-    /// why it would not.
-    ///
-    /// Only a compiled program carries these fields, and a connector may
-    /// decline to publish them for a relation family it does not program.
-    /// The refusal is kept rather than raised here so the compiled-package
-    /// owner reports the connector's own reason.
-    pub(crate) public_schema: Result<ConnectorReadPublicSchema, ConnectorError>,
-}
+use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
+use novarocks_query::preparation::package_reads::FrozenReadEncoding;
 
 use novarocks_query::preparation::ConnectorCreatorMode;
 pub(crate) struct CoordinatorConnectorReadFacts {

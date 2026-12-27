@@ -388,6 +388,7 @@ code-anchors:
 ### distributed-query-lifecycle
 
 - [ADR-0410](ADR-0410-select-statement-groups-before-applying-session-overrides.md) — 原提交、准备后的类别与本句属性分别在何时决定选组和入队（active）
+- [ADR-0418](ADR-0418-freeze-static-plans-before-placing-tasks.md) — 放置前冻结共享计划，按实际实例分配核对发送大小（active，部分替代 ADR-0144 第 3 条）
 - [ADR-0417](ADR-0417-separate-coordination-from-statements-and-worker-execution.md) — 一次执行的登记、交付和退出如何衔接原语句与节点（active，部分替代 ADR-0144）
 - [ADR-0406](ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md) — HTTP 取页、原语句首因与命令退出怎样衔接，清理何时交接或保管（active，部分替代写者 ADR-0370 裁决 1 的激活计算位置）
 - [ADR-0412](ADR-0412-publish-development-catalogs-after-materialization.md) — 开发目录何时公开，删除和重建如何影响正在绑定与已绑定的读者（active，部分替代 ADR-0343 第 2 条与 ADR-0130 的首次装载回执）
@@ -930,6 +931,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### crate-boundary
 
+- [ADR-0418](ADR-0418-freeze-static-plans-before-placing-tasks.md) — 语句准备为何只能经计划编码库间接依赖静态协议（active，部分替代 ADR-0144 第 3 条）
 - [ADR-0417](ADR-0417-separate-coordination-from-statements-and-worker-execution.md) — 语句、执行协调、Worker 与执行宿主的依赖方向（active，部分替代 ADR-0144）
 - [ADR-0366](ADR-0366-settle-retained-storage-from-public-capacities.md) — 资源估计为何只用公开请求，交付时如何结算留存差额，依赖身份由谁管理（active，部分替代 ADR-0342、ADR-0190、ADR-0170）
 - [ADR-0343](ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md) — FE 如何脱离通用存储并从湖上恢复 MV（active，开发目录的发布顺序见 ADR-0412）
@@ -959,7 +961,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0138 — Paimon 0.3.0 为何仅为有界授权读取接缝而维护可追溯 vendor patch（active；暂停期间保留 vendor 的裁决由 ADR-0204 部分替代，恢复时的授权读取边界保留）
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
 - ADR-0094 — 空 catalog crate 为何在真实 owner 收敛后删除，而不保留 facade（active）
-- ADR-0144 — 应用领域为何沿稳定 owner 接缝物理化，依赖为何指向政策而移动接缝留在模块内（active，FE 执行协调的位置由 ADR-0417 替代）
+- ADR-0144 — 应用领域为何沿稳定 owner 接缝物理化，依赖为何指向政策而移动接缝留在模块内（active，FE 执行协调的位置由 ADR-0417 替代，静态计划编码依赖由 ADR-0418 部分替代，保留其他依赖规则）
 - ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0310 部分替代）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
 - ADR-0142 — NovaRocks 自有 packages 为何共享一个 Cargo workspace、resolver 与 lock authority（active）

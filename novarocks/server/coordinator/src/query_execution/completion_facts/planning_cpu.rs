@@ -17,12 +17,12 @@
 
 //! Concrete pure planning turns retained by the original statement Source.
 use crate::query::compiler::{CoordinatorQueryCompilerError, CoordinatorQueryPurpose};
-use crate::query_execution::{
-    connector_read_facts::FrozenConnectorReadAccess, package_freeze::CompiledPackageCarrier,
-    physical_encoding::PreparedStaticPlan,
-};
+use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
+use novarocks_query::preparation::physical_encoding::PreparedStaticPlan;
+
 use crate::task_execution::blocking_io::{ConnectorBlockingIoError, ConnectorOperationJob};
 use async_trait::async_trait;
+use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     preparation::{
@@ -98,7 +98,7 @@ pub(crate) struct ReadEncodingInput {
     pub(crate) capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) purpose: ReadEncodingPurpose,
     pub(crate) version: novarocks_physical_plan::PlanVersionId,
-    pub(crate) options: Option<novarocks_rpc_codec::lifecycle::QueryOptions>,
+    pub(crate) options: Option<novarocks_execution_types::query_options::QueryOptions>,
     pub(crate) family: Option<novarocks_result_types::ClientPresentationFamily>,
     pub(crate) carrier: CompiledPackageCarrier,
     pub(crate) control: SqlCompileControl,
@@ -127,7 +127,7 @@ pub(crate) enum CompletedReadCpuInput {
 enum ReadPreparedKind {
     Read {
         description: novarocks_query::preparation::FrozenExecutionDescription,
-        options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
+        options: Arc<novarocks_query::preparation::contract::ResolvedQueryOptions>,
     },
     Profile {
         level: ExplainLevel,
@@ -454,7 +454,7 @@ struct PlanningCpuBody {
     capabilities: Option<
         std::collections::BTreeMap<
             novarocks_physical_plan::ConnectorReadOccurrenceId,
-            crate::query_execution::preparation::attempt_access::FrozenReadCapability,
+            novarocks_query::preparation::attempt_access::FrozenReadCapability,
         >,
     >,
     started: bool,
@@ -659,7 +659,7 @@ impl PlanningCpuOriginal {
             // real capability map and good result are stable before the first
             // opaque column/encoding destructor, still on this CPU turn.
             let (encodings, capabilities) =
-                crate::query_execution::physical_encoding::split_frozen_reads(
+                novarocks_query::preparation::physical_encoding::split_frozen_reads(
                     body.access
                         .take()
                         .expect("same original encoded read access"),
@@ -710,20 +710,21 @@ impl PlanningCpuOriginal {
             .access
             .as_ref()
             .expect("original read access remains outside CPU call input");
-        let encoded = crate::query_execution::physical_encoding::encode_completed_plan_borrowed(
-            candidate,
-            access,
-            &input.carrier,
-            &input.control,
-            &input.capacity,
-        )
-        .map_err(CoordinatorQueryCompilerError::from_encode)?;
+        let encoded =
+            novarocks_query::preparation::physical_encoding::encode_completed_plan_borrowed(
+                candidate,
+                access,
+                &input.carrier,
+                &input.control,
+                &input.capacity,
+            )
+            .map_err(CoordinatorQueryCompilerError::from_encode)?;
         let prepared = encoded
             .prepare_access(access)
             .map_err(CoordinatorQueryCompilerError::from_encode)?;
         #[cfg(novarocks_dev_controls)]
         if let Some(observation) = &input.statement_observation {
-            crate::query_execution::physical_encoding::observe_frozen_limits(
+            novarocks_query::preparation::physical_encoding::observe_frozen_limits(
                 prepared.candidate().plan(),
                 &observation.statement_run_token,
             );
@@ -765,7 +766,9 @@ impl PlanningCpuOriginal {
                 .map_err(CoordinatorQueryCompilerError::Engine)?;
         }
         let options = Arc::new(
-            crate::query_execution::contract::ResolvedQueryOptions::from_upstream(input.options),
+            novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(
+                input.options,
+            ),
         );
         let kind = match input.purpose {
             ReadEncodingPurpose::Read(_) => ReadPreparedKind::Read {
@@ -1160,7 +1163,7 @@ impl CoordinatorPlanningCpuSource {
                         .take()
                         .expect("same original access after actual CPU exit"),
                 );
-                let template = encoded.into_attempt_template(parts.version);
+                let template = crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(encoded,parts.version);
                 body.ready_read = Some(
                     crate::query_execution::completion::PreparedQueryOperation::LogicalRead(
                         crate::query_execution::completion::PreparedLogicalRead::new(
@@ -1237,7 +1240,7 @@ impl CoordinatorPlanningCpuSource {
                         .take()
                         .expect("same original Profile access after actual CPU exit"),
                 );
-                body.template = Some(encoded.into_attempt_template(parts.version));
+                body.template = Some(crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(encoded,parts.version));
                 match crate::query_execution::internal_consumer::profile::PreparedProfileComputationParts::move_in(
                     &mut body.profile_parts, &mut body.template, &mut body.profile_received,
                 ) {

@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -160,9 +160,7 @@ pub fn connector_request_context_for_execution(
         .or_else(|| execution.cancellation().deadline())
     {
         Some(deadline) => deadline,
-        None if query_options
-            .is_some_and(|options| options.as_proto().query_max_run_time_ms.is_some()) =>
-        {
+        None if query_options.is_some_and(|options| options.query_max_run_time_ms.is_some()) => {
             return Err("configured query run time has no admitted deadline".into());
         }
         None => ungoverned_connector_deadline(),

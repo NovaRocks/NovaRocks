@@ -20,14 +20,11 @@ pub mod artifact;
 /// Coordinator-owned submission mapper.
 pub mod assembly;
 pub(crate) mod attempt_initialization;
-pub(crate) mod attempt_plan_facts;
-pub(crate) mod attempt_runtime_filter_facts;
 pub(crate) mod backend_execution_adapter;
 pub mod completion;
 pub(crate) mod completion_facts;
 
 pub(crate) mod connector_read_facts;
-pub mod contract;
 pub(crate) mod ddl_properties;
 #[cfg(test)]
 mod dependency_artifact_records;
@@ -35,7 +32,6 @@ mod dependency_artifact_records;
 mod dependency_artifact_storage;
 pub mod distributed_rewrite;
 pub mod dml;
-pub mod fragment_scheduling;
 pub(crate) mod internal_consumer;
 pub(crate) mod internal_result_cpu;
 pub mod kernels;
@@ -51,13 +47,16 @@ pub(crate) mod metadata_capture;
 pub mod mv_assembly;
 pub mod mv_write;
 pub(crate) mod outcome;
+#[cfg(test)]
 pub(crate) mod package_freeze;
+#[cfg(test)]
 pub(crate) mod package_reads;
 pub(crate) mod package_writes;
+#[cfg(test)]
 pub(crate) mod physical_encoding;
 pub(crate) mod pinned_connector_read;
 pub mod planning;
-pub mod post_compile;
+
 /// Completed read access and runtime-filter deployment facts.
 pub mod preparation;
 pub(crate) mod profile;
@@ -66,7 +65,8 @@ pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_ter
 pub(crate) mod schedule;
 pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;
-pub mod static_fragment;
+#[cfg(test)]
+pub(crate) mod static_fragment;
 pub mod statistics;
 pub(crate) mod table_exists_source;
 pub(crate) mod write_result;

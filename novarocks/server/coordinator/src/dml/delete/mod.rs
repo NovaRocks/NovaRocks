@@ -45,9 +45,9 @@ pub(crate) fn prepare_trino_delete_shape(
 #[cfg(test)]
 mod execution_error_tests {
     use crate::dml::error::DmlExecutionError;
-    use crate::query_execution::contract::DistributedQueryError;
     use novarocks_failure_types::FailureProjection;
     use novarocks_plan_codec::PhysicalEncodeError;
+    use novarocks_query::preparation::contract::DistributedQueryError;
     #[test]
     fn delete_governed_error_projection_preserves_typed_runtime_identity() {
         for source in [

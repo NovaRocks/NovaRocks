@@ -64,7 +64,6 @@ use crate::query_execution::attempt_initialization::{
     AttemptInitializing, AttemptReady, RoundCredentialLeaseSource,
 };
 use crate::query_execution::completion::PreparedLogicalRead;
-use crate::query_execution::contract::{DistributedQueryError, ResolvedQueryOptions};
 use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffProducer, AttemptHandoffReserveView, AttemptHandoffResources,
 };
@@ -84,6 +83,7 @@ use crate::task_execution::profile_diagnostics::{
 };
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_coordination::{WorkerProcessObservationService, WorkerTopologyService};
+use novarocks_query::preparation::contract::{DistributedQueryError, ResolvedQueryOptions};
 
 /// Stateless process adapter which consumes the exact Backend seed already
 /// sealed into an executable Query Application request.
@@ -1221,7 +1221,7 @@ impl ProductionManifestAttemptProjection {
             .schedule_from_manifest(manifest)
             .map_err(projection_failure)?;
         let feedback = Arc::new(RuntimeFilterFeedbackState::empty(execution));
-        let timeout_ms = self.options.runtime_options().query_max_run_time_ms();
+        let timeout_ms = self.options.runtime_options().query_max_run_time_ms;
         let deadline = match cancellation.deadline() {
             Some(deadline) => deadline.into_std(),
             None if timeout_ms.is_some() => {

@@ -21,20 +21,20 @@
 
 use super::*;
 use crate::query_execution::artifact::ScheduleBoundDistributedQuery;
-use crate::query_execution::attempt_plan_facts::StatementDetailNodes;
 use crate::query_execution::lifecycle_plan::QueryInitOptions;
-use crate::rpc::fragment_encoder::instance::encode_query_options;
 use crate::rpc::fragment_encoder::submission::encode_rpc_submission;
 use crate::runtime_filter::compiler::compile_scheduled_runtime_filter_deployment;
 use crate::runtime_filter::feedback::PreparedFeedback;
 use crate::task_execution::manifest_projection::ManifestAttemptInputs;
-use crate::task_execution::sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans};
+use crate::task_execution::sources::SubmissionTaskPlans;
 use novarocks_connector_api::connector::CredentialLeaseDescriptor;
 use novarocks_connector_types::{CatalogProperties, OperationIdentity};
+use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
+use novarocks_coordinator_rpc::query_options::encode_query_options;
 use novarocks_execution_types::{OperationKind, OperationWaitCaps};
 use novarocks_query::cancellation::QueryCancellationView;
 use novarocks_query::cpu::ExecutorRunError;
-use novarocks_rpc_codec::lifecycle::QueryOptions as ProtocolQueryOptions;
+use novarocks_query::preparation::attempt_plan_facts::StatementDetailNodes;
 
 pub(super) struct ActivationWork {
     pub(super) scheduled: ScheduleBoundDistributedQuery,
@@ -171,13 +171,8 @@ impl ActivationWork {
             .iter()
             .map(|node_execution| node_execution.backend().target().clone())
             .collect::<Vec<_>>();
-        let options = QueryInitOptions::new(
-            execution,
-            live_backends,
-            &self.options,
-            ProtocolQueryOptions::from_proto(encode_query_options(self.options.runtime_options())),
-        )
-        .map_err(projection_failure)?;
+        let options = QueryInitOptions::new(execution, live_backends, &self.options)
+            .map_err(projection_failure)?;
         // The frozen writer handle must resolve against the same generation
         // as its original session, including writes with no connector reads.
         let catalog_mode = self.catalog_mode;
@@ -228,7 +223,7 @@ impl ActivationWork {
             };
             runtime_filters.push((backend.process_id(), contribution));
         }
-        let query_options = *task_prepared.init_options().query_options().as_proto();
+        let query_options = encode_query_options(task_prepared.init_options().submission_options());
         let creation_header = AttemptCreationHeaderFacts::freeze_managed(
             catalog_mode,
             manifest.node_execution_catalogs(),

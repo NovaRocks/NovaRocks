@@ -23,7 +23,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 /// Placement uses only the bindings present in this checked package.
 /// A layout-key sender may consume a writer catalog with no writer node.
-pub(super) fn required_catalogs(
+pub fn required_catalogs(
     package: &FragmentPackage,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<BTreeSet<CatalogHandle>, CompileControlError> {

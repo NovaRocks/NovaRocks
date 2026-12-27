@@ -24,7 +24,6 @@ use crate::query_execution::{
     artifact::PreparedDistributedAttemptTemplate,
     attempt_initialization::RoundCredentialLeaseSource,
     completion::QueryAttemptReservation,
-    contract::{DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions},
     lifecycle_plan::{AttemptCredentialStorage, AttemptTerminalCredentialResolver},
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
@@ -34,6 +33,9 @@ use novarocks_query::api::{
     ReservedExecutionIdentity,
 };
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::preparation::contract::{
+    DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions,
+};
 use novarocks_query::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 use std::sync::{Arc, Mutex};
 

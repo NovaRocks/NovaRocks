@@ -24,13 +24,13 @@ use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_ref
     AggregateScopedRepairKind, AppendOnlyAggregateKind,
 };
 use crate::query_execution::{
-    connector_read_facts::FrozenConnectorReadAccess,
     mv_write::{PreparedMvWriteAssembly, PreparedMvWriteParts},
-    package_freeze::CompiledPackageCarrier,
     write_session::ConnectorWriteSession,
 };
 use novarocks_connector_api::connector::StatisticsRequiredAggregation;
 use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
+use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
 use novarocks_sql::{
     compiler::{
@@ -503,7 +503,7 @@ pub(crate) struct MvWriteFinishInput {
     pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) carrier: CompiledPackageCarrier,
-    pub(crate) options: novarocks_rpc_codec::lifecycle::QueryOptions,
+    pub(crate) options: novarocks_execution_types::query_options::QueryOptions,
     pub(crate) control: SqlCompileControl,
 }
 fn finalized_write_targets(
@@ -530,8 +530,8 @@ impl MvWriteFinishInput {
     fn finish(&mut self) -> Result<PreparedMvWriteParts, MvApplicationError> {
         use novarocks_sql::planning::dml::*;
         let targets = finalized_write_targets(&self.session)?;
-        let version = crate::query_execution::physical_encoding::mint_plan_version();
-        let dop = crate::query_execution::contract::completed_plan_dop_domain(None)
+        let version = novarocks_query::preparation::physical_encoding::mint_plan_version();
+        let dop = novarocks_query::preparation::contract::completed_plan_dop_domain(None)
             .map_err(contract_error)?;
         let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(
             self.facts.take().expect("original read facts"),
@@ -583,11 +583,11 @@ impl MvWriteFinishInput {
         // No Connector generation or read Source moves onto the worker stack.
         let access = self.access.as_ref().expect("original MV read access");
         let encoded =
-            crate::query_execution::physical_encoding::encode_completed_write_plan_borrowed(
+            novarocks_query::preparation::physical_encoding::encode_completed_write_plan_borrowed(
                 candidate,
                 access,
                 &self.carrier,
-                &crate::query_execution::physical_encoding::WriteTargetFacts {
+                &novarocks_query::preparation::physical_encoding::WriteTargetFacts {
                     session: self.session.as_ref(),
                 },
                 &self.control,

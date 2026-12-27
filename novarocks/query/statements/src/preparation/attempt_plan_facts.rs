@@ -17,11 +17,11 @@
 
 //! The plan facts one attempt reads while it runs.
 
-use super::artifact::FragmentId;
-use novarocks_query::query_control::StatementDetailPlanNode;
+use crate::query_control::StatementDetailPlanNode;
+use novarocks_coordination::manifest::FragmentId;
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(crate) type StatementDetailNodes = BTreeMap<FragmentId, Box<[StatementDetailPlanNode]>>;
+pub type StatementDetailNodes = BTreeMap<FragmentId, Box<[StatementDetailPlanNode]>>;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadConstraint, runtime::ConnectorReadAssignment,
 };
@@ -33,30 +33,30 @@ use super::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
 /// This owner remains independent of the completed plan and keeps its creation
 /// lifetime when the plan representation has been released.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PlanOutputColumn {
-    pub(crate) name: String,
-    pub(crate) ty: novarocks_scalar_types::FunctionValueType,
+pub struct PlanOutputColumn {
+    pub name: String,
+    pub ty: novarocks_scalar_types::FunctionValueType,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl PlanOutputColumn {
-    pub(crate) fn data_type(&self) -> &arrow::datatypes::DataType {
+    pub fn data_type(&self) -> &arrow::datatypes::DataType {
         self.ty.data_type()
     }
 
-    pub(crate) fn nullable(&self) -> bool {
+    pub fn nullable(&self) -> bool {
         self.ty.nullable()
     }
 
-    pub(crate) fn logical_type(&self) -> novarocks_scalar_types::ValueLogicalType {
+    pub fn logical_type(&self) -> novarocks_scalar_types::ValueLogicalType {
         self.ty.logical_type()
     }
 }
 
 /// Test authors declare their intended root domain explicitly. This constructor
 /// never reads a Field annotation and refuses impossible carrier declarations.
-#[cfg(test)]
-pub(crate) fn declared_test_value(
+#[cfg(any(test, feature = "test-support"))]
+pub fn declared_test_value(
     data_type: arrow::datatypes::DataType,
     nullable: bool,
     domain: novarocks_physical_plan::ResultValueDomain,
@@ -94,15 +94,15 @@ pub(crate) fn declared_test_value(
 /// Everything here is a plan fact. The capability that performs the read is
 /// not: it belongs to the attempt and is joined to these facts when the split
 /// source is opened.
-pub(crate) struct AttemptScanFacts {
-    pub(crate) fragment_id: FragmentId,
-    pub(crate) plan_node_id: i32,
+pub struct AttemptScanFacts {
+    pub fragment_id: FragmentId,
+    pub plan_node_id: i32,
     /// The connector columns this scan reads, in the order it produces them.
-    pub(crate) assignments: Vec<ConnectorReadAssignment>,
+    pub assignments: Vec<ConnectorReadAssignment>,
     /// Which runtime filter constrains which connector column, already
     /// resolved against the assignments.
-    pub(crate) dynamic_filters: Vec<(u32, ConnectorReadColumnHandle)>,
-    pub(crate) constraint: ConnectorReadConstraint,
+    pub dynamic_filters: Vec<(u32, ConnectorReadColumnHandle)>,
+    pub constraint: ConnectorReadConstraint,
 }
 
 /// One exchange edge, as the pieces that place and connect tasks read it.
@@ -115,30 +115,30 @@ pub(crate) struct AttemptScanFacts {
 /// by expression, so carrying them would put something in the contract that
 /// only one of the two representations can fill.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AttemptEdgeFacts {
-    pub(crate) source_fragment_id: FragmentId,
-    pub(crate) target_fragment_id: FragmentId,
-    pub(crate) target_exchange_node_id: i32,
-    pub(crate) partition_kind: AttemptPartitionKind,
-    pub(crate) delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
+pub struct AttemptEdgeFacts {
+    pub source_fragment_id: FragmentId,
+    pub target_fragment_id: FragmentId,
+    pub target_exchange_node_id: i32,
+    pub partition_kind: AttemptPartitionKind,
+    pub delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 }
 
 /// The transport topology choice needed by Task placement for one edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AttemptPartitionKind {
+pub enum AttemptPartitionKind {
     Unpartitioned,
     Random,
     Hash,
 }
 
-pub(crate) struct WriteRootFacts {
+pub struct WriteRootFacts {
     targets: Box<[WriteTargetOrdinal]>,
     summary_kinds: novarocks_result_types::PerKind<()>,
 }
 
 impl WriteRootFacts {
     /// Both facts come from the same completed publication-owning TableFinish.
-    pub(crate) fn new(
+    pub fn new(
         targets: Box<[WriteTargetOrdinal]>,
         summary_kinds: novarocks_result_types::PerKind<()>,
     ) -> Self {
@@ -147,31 +147,31 @@ impl WriteRootFacts {
             summary_kinds,
         }
     }
-    pub(crate) fn targets(&self) -> &[WriteTargetOrdinal] {
+    pub fn targets(&self) -> &[WriteTargetOrdinal] {
         &self.targets
     }
-    pub(crate) const fn summary_kinds(&self) -> &novarocks_result_types::PerKind<()> {
+    pub const fn summary_kinds(&self) -> &novarocks_result_types::PerKind<()> {
         &self.summary_kinds
     }
 }
 
-pub(crate) struct AttemptPlanFacts {
+pub struct AttemptPlanFacts {
     scheduling: super::fragment_scheduling::FragmentSchedulingFacts,
     edges: Box<[AttemptEdgeFacts]>,
     scans: Box<[AttemptScanFacts]>,
     runtime_filters: AttemptRuntimeFilterFacts,
-    submission: super::artifact::submission::SubmissionPlanFacts,
+    submission: super::submission::SubmissionPlanFacts,
     write_root: Option<WriteRootFacts>,
     detail_nodes: Option<Arc<StatementDetailNodes>>,
 }
 
 impl AttemptPlanFacts {
     /// The same facts, for a plan that was completed rather than sealed.
-    pub(crate) fn from_completed(
+    pub fn from_completed(
         scheduling: super::fragment_scheduling::FragmentSchedulingFacts,
         edges: Vec<AttemptEdgeFacts>,
         scans: Vec<AttemptScanFacts>,
-        submission: super::artifact::submission::SubmissionPlanFacts,
+        submission: super::submission::SubmissionPlanFacts,
         runtime_filters: AttemptRuntimeFilterFacts,
         write_root: Option<WriteRootFacts>,
     ) -> Self {
@@ -186,57 +186,53 @@ impl AttemptPlanFacts {
         }
     }
 
-    pub(crate) fn with_detail_nodes(mut self, nodes: Option<StatementDetailNodes>) -> Self {
+    pub fn with_detail_nodes(mut self, nodes: Option<StatementDetailNodes>) -> Self {
         self.detail_nodes = nodes.map(Arc::new);
         self
     }
 
-    pub(crate) fn detail_nodes(&self) -> Option<Arc<StatementDetailNodes>> {
+    pub fn detail_nodes(&self) -> Option<Arc<StatementDetailNodes>> {
         self.detail_nodes.clone()
     }
 
     /// The facts scheduling reads, projected once from whichever
     /// representation built this execution.
-    pub(crate) const fn scheduling(&self) -> &super::fragment_scheduling::FragmentSchedulingFacts {
+    pub const fn scheduling(&self) -> &super::fragment_scheduling::FragmentSchedulingFacts {
         &self.scheduling
     }
 
     /// Every connector read this plan performs, in plan order.
-    pub(crate) const fn scans(&self) -> &[AttemptScanFacts] {
+    pub const fn scans(&self) -> &[AttemptScanFacts] {
         &self.scans
     }
 
-    pub(crate) fn scan(
-        &self,
-        fragment_id: FragmentId,
-        plan_node_id: i32,
-    ) -> Option<&AttemptScanFacts> {
+    pub fn scan(&self, fragment_id: FragmentId, plan_node_id: i32) -> Option<&AttemptScanFacts> {
         self.scans
             .iter()
             .find(|scan| scan.fragment_id == fragment_id && scan.plan_node_id == plan_node_id)
     }
 
     /// The exchange edges of this plan, in the planner's own order.
-    pub(crate) const fn edges(&self) -> &[AttemptEdgeFacts] {
+    pub const fn edges(&self) -> &[AttemptEdgeFacts] {
         &self.edges
     }
 
-    pub(crate) const fn runtime_filters(&self) -> &AttemptRuntimeFilterFacts {
+    pub const fn runtime_filters(&self) -> &AttemptRuntimeFilterFacts {
         &self.runtime_filters
     }
 
     /// What putting this plan's fragments on the wire reads about it.
-    pub(crate) const fn submission(&self) -> &super::artifact::submission::SubmissionPlanFacts {
+    pub const fn submission(&self) -> &super::submission::SubmissionPlanFacts {
         &self.submission
     }
 
-    pub(crate) fn write_root_targets(&self) -> Option<&[WriteTargetOrdinal]> {
+    pub fn write_root_targets(&self) -> Option<&[WriteTargetOrdinal]> {
         self.write_root.as_ref().map(WriteRootFacts::targets)
     }
 
     /// Declared kinds from the same original TableFinish as its target set.
     /// No observed record, task status or receive order can mint this fact.
-    pub(crate) fn write_root_summary_kinds(&self) -> Option<&novarocks_result_types::PerKind<()>> {
+    pub fn write_root_summary_kinds(&self) -> Option<&novarocks_result_types::PerKind<()>> {
         self.write_root.as_ref().map(WriteRootFacts::summary_kinds)
     }
 }

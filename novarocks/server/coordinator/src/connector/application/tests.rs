@@ -114,10 +114,10 @@ async fn connector_context_preserves_admitted_deadline_and_cancellation() {
         )),
     ));
 
-    let configured = super::QueryOptions::from_proto(novarocks_proto::novarocks::QueryOptions {
+    let configured = super::QueryOptions {
         query_max_run_time_ms: Some(50),
         ..Default::default()
-    });
+    };
     let connector =
         connector_request_context_for_execution(Some(&configured), request.execution()).unwrap();
     assert_eq!(
@@ -175,10 +175,10 @@ async fn connector_context_without_admitted_deadline_uses_bounded_fallback() {
     assert!(connector.deadline() > before);
     assert!(!connector.stop().is_stopped());
 
-    let configured = super::QueryOptions::from_proto(novarocks_proto::novarocks::QueryOptions {
+    let configured = super::QueryOptions {
         query_max_run_time_ms: Some(50),
         ..Default::default()
-    });
+    };
     let missing = connector_request_context_for_execution(Some(&configured), request.execution())
         .err()
         .expect("an explicit query run time needs the admitted deadline");

@@ -46,6 +46,9 @@ use novarocks_scalar_types::{
 use novarocks_sql::compiler::SqlCompileControl;
 
 use super::*;
+use novarocks_connector_types::ConnectorWriteRecipeDraft;
+use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
+use novarocks_query::preparation::package_writes::author_frozen_writes;
 
 /// A connector that owns nothing but a marker recipe.
 struct MarkerConnector {
@@ -581,7 +584,7 @@ fn extract(
 /// This component fixture installs no connector runtime or application workload.
 pub(crate) fn frozen_write_fragments() -> (
     p::PhysicalPlan,
-    crate::query_execution::static_fragment::FragmentAttachment,
+    novarocks_query::preparation::frozen::FragmentAttachment,
 ) {
     let (plan, session) = insert_values_plan();
     let control = SqlCompileControl::unbounded();
@@ -590,24 +593,23 @@ pub(crate) fn frozen_write_fragments() -> (
     let fragments = packages
         .into_iter()
         .map(|(id, package)| {
-            let artifact = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
+            let artifact = novarocks_query::preparation::frozen::FragmentArtifact::freeze_package(
                 &package,
                 plan.edges(),
-                &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
+                &novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
                 &control,
             )
             .expect("production frozen writer facts");
             (id.get(), artifact)
         })
         .collect();
-    let root = crate::query_execution::physical_encoding::completed_plan_topology(&plan)
+    let root = novarocks_query::preparation::physical_encoding::completed_plan_topology(&plan)
         .unwrap()
         .anchor;
-    let attachment =
-        crate::query_execution::static_fragment::FragmentAttachment::for_completed_plan(
-            fragments, root,
-        )
-        .unwrap();
+    let attachment = novarocks_query::preparation::frozen::FragmentAttachment::for_completed_plan(
+        fragments, root,
+    )
+    .unwrap();
     (plan, attachment)
 }
 
@@ -661,10 +663,10 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
             BTreeMap::new()
         };
         assert_eq!(package.writes(), &expected, "fragment {id:?}");
-        let frozen = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
+        let frozen = novarocks_query::preparation::frozen::FragmentArtifact::freeze_package(
             package,
             plan.edges(),
-            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
+            &novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
             &control,
         )
         .expect("freeze the same checked write package");

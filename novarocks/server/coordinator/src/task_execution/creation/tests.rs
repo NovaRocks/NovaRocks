@@ -16,7 +16,6 @@
 // under the License.
 
 //! Exercise admitted creation and custody with an actual frozen fragment.
-use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 use novarocks_coordination::creation::{
     TaskCreationSeed,
     testing::{Fixture, fixture},
@@ -24,6 +23,7 @@ use novarocks_coordination::creation::{
 use novarocks_execution_types::{OperationEnvelope, OperationKind};
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto::novarocks as proto;
+use novarocks_query::preparation::frozen::FragmentArtifact;
 use novarocks_rpc_codec::operation::encode_create_task;
 use prost::Message;
 use std::{cell::Cell, sync::Arc};
@@ -59,7 +59,7 @@ pub(crate) fn deployment_freezes_on_this_thread() -> usize {
 }
 
 fn producer_artifact() -> Arc<FragmentArtifact> {
-    crate::rpc::fragment_encoder::frozen::tests::frozen_package(
+    crate::fixtures::static_fragments::frozen_package(
         1,
         0,
         [5; 16],

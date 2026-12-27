@@ -24,15 +24,15 @@ use super::{
 use crate::query_execution::{
     artifact::PreparedDistributedAttemptTemplate,
     completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
-    connector_read_facts::FrozenConnectorReadAccess,
-    contract::{DistributedQueryError, DistributedQueryErrorKind},
     internal_consumer::decoded::{DecodedConsumerRuntime, StatisticsComputationOutput},
     logical_execution::{InitialComputationReservation, PreparedLogicalComputation},
-    package_freeze::CompiledPackageCarrier,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
@@ -116,7 +116,7 @@ pub(crate) enum StatisticsPreparationFailure {
 pub(crate) struct PreparedStatisticsComputationAssembly {
     description: FrozenExecutionDescription,
     template: PreparedDistributedAttemptTemplate,
-    options: novarocks_rpc_codec::lifecycle::QueryOptions,
+    options: novarocks_execution_types::query_options::QueryOptions,
     program: StatisticsCollectionProgram,
 }
 impl PreparedStatisticsComputationAssembly {
@@ -137,9 +137,9 @@ impl PreparedStatisticsComputationAssembly {
                 self.description,
                 self.template,
                 Arc::new(
-                    crate::query_execution::contract::ResolvedQueryOptions::from_upstream(Some(
-                        self.options,
-                    )),
+                    novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(
+                        Some(self.options),
+                    ),
                 ),
                 &self.program,
                 runtime,
@@ -487,9 +487,9 @@ pub(super) fn prepare_statistics_scan(
 }
 
 struct StatisticsPlanParts {
-    encoded: crate::query_execution::physical_encoding::PreparedStaticPlan,
+    encoded: novarocks_query::preparation::physical_encoding::PreparedStaticPlan,
     description: FrozenExecutionDescription,
-    options: novarocks_rpc_codec::lifecycle::QueryOptions,
+    options: novarocks_execution_types::query_options::QueryOptions,
     version: novarocks_physical_plan::PlanVersionId,
 }
 fn build_statistics_plan_parts(
@@ -512,8 +512,8 @@ fn build_statistics_plan_parts(
         sealed_functions,
         execution.optimizer_settings(),
         novarocks_sql::planning::dml::DmlFinalPlanContext::new(
-            crate::query_execution::physical_encoding::mint_plan_version(),
-            crate::query_execution::contract::completed_plan_dop_domain(None)
+            novarocks_query::preparation::physical_encoding::mint_plan_version(),
+            novarocks_query::preparation::contract::completed_plan_dop_domain(None)
                 .map_err(contract_violation)?,
             novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new([fact])
                 .map_err(contract_violation)?,
@@ -539,12 +539,12 @@ fn build_statistics_plan_parts(
         &candidate,
     )
     .map_err(contract_violation)?;
-    let encoded = crate::query_execution::physical_encoding::encode_completed_plan_borrowed(
+    let encoded = novarocks_query::preparation::physical_encoding::encode_completed_plan_borrowed(
         candidate,
         access,
         static_plan_carrier,
         &completion_control,
-        crate::query_execution::physical_encoding::encoding_capacity(execution)
+        novarocks_query::preparation::physical_encoding::encoding_capacity(execution)
             .map_err(DistributedQueryError::from_encode)?,
     )
     .map_err(DistributedQueryError::from_encode)?;
@@ -576,7 +576,7 @@ fn build_statistics_plan_parts(
         ),
     )
     .map_err(contract_violation)?;
-    let options = crate::query_execution::contract::synthetic_query_options();
+    let options = novarocks_query::preparation::contract::synthetic_query_options();
     Ok(StatisticsPlanParts {
         encoded,
         description,
@@ -597,7 +597,11 @@ fn finish_statistics_assembly(
     } = parts;
     // The exact pairing was validated while borrowing this same access. No
     // fallible validation or Connector callback follows its one ownership move.
-    let template = encoded.bind_access(access).into_attempt_template(version);
+    let template =
+        crate::query_execution::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+            encoded.bind_access(access),
+            version,
+        );
     PreparedStatisticsComputationAssembly {
         description,
         template,

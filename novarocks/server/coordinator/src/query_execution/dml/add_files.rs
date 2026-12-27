@@ -41,8 +41,8 @@ use crate::connector::data_mutation::{
     KnownUncommittedDataMutation, ResolvedDataMutation,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
+use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AddFilesArguments {

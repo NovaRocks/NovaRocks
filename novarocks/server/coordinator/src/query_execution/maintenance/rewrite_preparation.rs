@@ -17,15 +17,15 @@
 
 //! Closed Rewrite recipe/freeze inputs borrowed by the existing CPU factory.
 use super::*;
-use crate::query_execution::{
-    completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
-    connector_read_facts::FrozenConnectorReadAccess,
+use crate::query_execution::completion_facts::{
+    CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope,
 };
 use novarocks_connector_api::connector::{
     ConnectorRequestContext, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
     SharedConnectorDistributedRewrite,
 };
 use novarocks_connector_types::{CatalogConnectorBinding, LocalConnectorBindingEpoch};
+use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     preparation::{FinalPlanRuntimeAccess, ReadAccessSink},
@@ -64,7 +64,7 @@ enum OriginalInput {
         access: Option<Access>,
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-        carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
+        carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
         constant_policy: novarocks_functions::ConstantValidation,
     },
 }

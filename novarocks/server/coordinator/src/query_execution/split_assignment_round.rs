@@ -82,7 +82,7 @@ pub(crate) struct RoundSplitSourceRecipe {
     /// for a rename to go wrong.
     dynamic_filters: FilterBindings,
     constraint: novarocks_connector_api::connector::read_stack::ConnectorReadConstraint,
-    access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessEntry>,
+    access: Arc<novarocks_query::preparation::attempt_access::ConnectorAttemptAccessEntry>,
 }
 
 impl RoundSplitSourceRecipe {
@@ -91,7 +91,7 @@ impl RoundSplitSourceRecipe {
         fragment_id: FragmentId,
         plan_node_id: i32,
         dynamic_filters: FilterBindings,
-        access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessEntry>,
+        access: Arc<novarocks_query::preparation::attempt_access::ConnectorAttemptAccessEntry>,
     ) -> Self {
         Self {
             fragment_id,

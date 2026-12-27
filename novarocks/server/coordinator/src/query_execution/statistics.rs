@@ -42,7 +42,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorReadSelector};
 
-use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 /// Rejection from the original statistics decoder. Typed producers retain
 /// their concrete source; local contract diagnostics have no invented fact.

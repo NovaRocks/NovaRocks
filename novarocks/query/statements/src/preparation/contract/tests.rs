@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{completed_plan_dop_domain, reconstruct_runtime_query_options};
-use novarocks_proto::novarocks;
-use novarocks_rpc_codec::lifecycle::QueryOptions;
+use super::{ResolvedQueryOptions, completed_plan_dop_domain};
+
+use novarocks_execution_types::query_options::QueryOptions;
 
 #[test]
 fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_inference() {
@@ -52,8 +52,7 @@ fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_infe
             ),
         );
         let input =
-            novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected)
-                .unwrap();
+            crate::execution_error::ExecutionFailureInput::from_selected_task(&selected).unwrap();
         let error = super::DistributedQueryError::from_execution(input.clone());
         assert_eq!(error.clone().into_execution_failure_input(), input);
         let observed =
@@ -144,45 +143,47 @@ fn encode_capability_refusal_is_not_a_contract_violation() {
 
 #[test]
 fn completed_plan_dop_domain_uses_resolved_driver_width_not_backend_count() {
-    let explicit = QueryOptions::from_proto(novarocks::QueryOptions {
-        pipeline_dop: 5,
+    let explicit = QueryOptions {
+        pipeline_dop: Some(5),
         ..Default::default()
-    });
+    };
     assert_eq!(completed_plan_dop_domain(Some(&explicit)).unwrap().max, 5);
     assert_eq!(
         completed_plan_dop_domain(None).unwrap().max as i32,
-        novarocks_execution::runtime::exec_env::calc_pipeline_dop(0)
+        super::calc_pipeline_dop(0)
     );
 }
 
 #[test]
-fn reconstructed_runtime_options_preserve_protocol_scalars() {
-    let protocol = QueryOptions::from_proto(novarocks::QueryOptions {
+fn resolution_preserves_explicit_execution_settings() {
+    let options = QueryOptions {
         query_max_run_time_ms: Some(60_000),
         enable_profile: true,
-        runtime_profile_report_interval: 7,
-        pipeline_dop: 8,
+        runtime_profile_report_interval: Some(7),
+        pipeline_dop: Some(8),
         query_memory_limit_per_node_bytes: Some(1 << 20),
         runtime_filter_scan_wait_time_ms: Some(250),
         runtime_filter_wait_timeout_ms: Some(5000),
 
         enable_join_runtime_bitset_filter: Some(false),
-        global_runtime_filter_build_max_size: 1 << 19,
+        global_runtime_filter_build_max_size: Some(1 << 19),
         orc_use_column_names: true,
         enable_file_metacache: true,
         enable_file_pagecache: true,
-        enable_scan_datacache: true,
-        enable_populate_datacache: true,
-        enable_datacache_async_populate_mode: true,
-        enable_datacache_io_adaptor: true,
-        enable_cache_select: true,
-        datacache_evict_probability: Some(75),
-        datacache_priority: 2,
-        datacache_ttl_seconds: 3600,
-        datacache_sharing_work_period: 10,
-    });
-
-    let runtime = reconstruct_runtime_query_options(&protocol);
+        cache: novarocks_execution_types::query_options::QueryCacheOptions {
+            enable_scan_datacache: true,
+            enable_populate_datacache: true,
+            enable_datacache_async_populate_mode: true,
+            enable_datacache_io_adaptor: true,
+            enable_cache_select: true,
+            datacache_evict_probability: Some(75),
+            datacache_priority: Some(2),
+            datacache_ttl_seconds: Some(3600),
+            datacache_sharing_work_period: Some(10),
+        },
+    };
+    let resolved = ResolvedQueryOptions::from_upstream(Some(options));
+    let runtime = resolved.runtime_options();
 
     assert_eq!(runtime.query_max_run_time_ms, Some(60_000));
     assert!(runtime.enable_profile);
@@ -201,4 +202,36 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
     assert_eq!(runtime.cache.datacache_priority, Some(2));
     assert_eq!(runtime.cache.datacache_ttl_seconds, Some(3600));
     assert_eq!(runtime.cache.datacache_sharing_work_period, Some(10));
+}
+#[test]
+fn fragment_pipeline_dop_obeys_the_frozen_domain_without_changing_query_options() {
+    use novarocks_physical_plan::PipelineDopDomain;
+
+    let single_reader = PipelineDopDomain {
+        min: 1,
+        max: 1,
+        requires_power_of_two: false,
+    };
+    assert_eq!(
+        super::select_fragment_pipeline_dop(single_reader, 8).expect("single reader"),
+        1
+    );
+    let wider_fragment = PipelineDopDomain {
+        min: 1,
+        max: 6,
+        requires_power_of_two: false,
+    };
+    assert_eq!(
+        super::select_fragment_pipeline_dop(wider_fragment, 8).expect("bounded width"),
+        6
+    );
+    let power_of_two = PipelineDopDomain {
+        requires_power_of_two: true,
+        ..wider_fragment
+    };
+    assert_eq!(
+        super::select_fragment_pipeline_dop(power_of_two, 8).expect("power-of-two width"),
+        4
+    );
+    assert!(super::select_fragment_pipeline_dop(single_reader, 0).is_err());
 }

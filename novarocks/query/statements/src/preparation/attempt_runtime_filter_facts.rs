@@ -32,7 +32,7 @@ use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 #[derive(Clone, Debug)]
-pub(crate) enum AttemptRuntimeFilterLogicalDomainFacts {
+pub enum AttemptRuntimeFilterLogicalDomainFacts {
     Membership {
         value_type: novarocks_physical_plan::ValueType,
         null_semantics: AttemptRuntimeFilterNullSemantics,
@@ -44,28 +44,28 @@ pub(crate) enum AttemptRuntimeFilterLogicalDomainFacts {
     },
 }
 #[derive(Clone, Debug)]
-pub(crate) struct AttemptRuntimeFilterOrderKeyFacts {
+pub struct AttemptRuntimeFilterOrderKeyFacts {
     pub value_type: novarocks_physical_plan::ValueType,
     pub direction: AttemptRuntimeFilterSortDirection,
     pub null_order: AttemptRuntimeFilterNullOrder,
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterNullSemantics {
+pub enum AttemptRuntimeFilterNullSemantics {
     NeverMatches,
     NullSafeEqual,
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterSortDirection {
+pub enum AttemptRuntimeFilterSortDirection {
     Ascending,
     Descending,
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterNullOrder {
+pub enum AttemptRuntimeFilterNullOrder {
     First,
     Last,
 }
 #[derive(Clone, Debug)]
-pub(crate) enum AttemptRuntimeFilterBindingRoleFacts {
+pub enum AttemptRuntimeFilterBindingRoleFacts {
     Producer,
     Consumer {
         capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
@@ -76,18 +76,18 @@ pub(crate) enum AttemptRuntimeFilterBindingRoleFacts {
     },
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterArtifactCapability {
+pub enum AttemptRuntimeFilterArtifactCapability {
     Membership,
     OrderedRange,
     EmptyDomain,
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterConsumerActivation {
+pub enum AttemptRuntimeFilterConsumerActivation {
     BlockingSnapshot,
     NonBlockingLive(AttemptRuntimeFilterLateApplyGranularity),
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterLateApplyGranularity {
+pub enum AttemptRuntimeFilterLateApplyGranularity {
     Row,
     Batch,
     RowGroup,
@@ -96,13 +96,13 @@ pub(crate) enum AttemptRuntimeFilterLateApplyGranularity {
 }
 #[cfg(test)]
 #[derive(Clone, Debug)]
-pub(crate) enum AttemptRuntimeFilterConsumerTarget {
+pub enum AttemptRuntimeFilterConsumerTarget {
     DirectInput { input_ordinal: u32 },
     SourceBoundary,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct AttemptRuntimeFilterChannelFacts {
+pub struct AttemptRuntimeFilterChannelFacts {
     pub channel_id: u32,
     pub logical_domain: AttemptRuntimeFilterLogicalDomainFacts,
     pub producer_wait: RuntimeFilterProducerWait,
@@ -111,7 +111,7 @@ pub(crate) struct AttemptRuntimeFilterChannelFacts {
 }
 /// How many of the filter's producer tasks one complete result needs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RuntimeFilterProducerWait {
+pub enum RuntimeFilterProducerWait {
     /// Every participant that hosts a producer task sees the whole build, so
     /// each one completes the filter on its own.
     AnyReplica,
@@ -119,12 +119,12 @@ pub(crate) enum RuntimeFilterProducerWait {
     AllTasks,
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AttemptRuntimeFilterPolicyFacts {
+pub struct AttemptRuntimeFilterPolicyFacts {
     pub max_contribution_bytes: u64,
     pub max_artifact_bytes: u64,
 }
 #[derive(Clone, Debug)]
-pub(crate) struct AttemptRuntimeFilterDeploymentBindingFacts {
+pub struct AttemptRuntimeFilterDeploymentBindingFacts {
     pub binding_id: u32,
     pub channel_id: u32,
     pub fragment_id: u32,
@@ -135,14 +135,14 @@ pub(crate) struct AttemptRuntimeFilterDeploymentBindingFacts {
     pub required_scope: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum CoordinatorRuntimeFilterFeedbackWaitEligibility {
+pub enum CoordinatorRuntimeFilterFeedbackWaitEligibility {
     Eligible,
     IneligibleCycle { witness: Arc<CycleWitness> },
 }
 
 /// One plan's runtime filters, as the attempt that deploys them reads them.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct AttemptRuntimeFilterFacts {
+pub struct AttemptRuntimeFilterFacts {
     channels: Vec<AttemptRuntimeFilterChannelFacts>,
     deployment_bindings: Vec<AttemptRuntimeFilterDeploymentBindingFacts>,
 }
@@ -152,7 +152,7 @@ impl AttemptRuntimeFilterFacts {
     ///
     /// The package projection also returns the original indices needed to
     /// deploy the numbered endpoints without walking the attachments again.
-    pub(crate) fn from_completed(
+    pub fn from_completed(
         plan: &PhysicalPlan,
         bindings: &[novarocks_physical_plan::RuntimeFilterBinding],
         control: &dyn PureCompileControl,
@@ -236,15 +236,15 @@ impl AttemptRuntimeFilterFacts {
         })
     }
 
-    pub(crate) fn channels(&self) -> &[AttemptRuntimeFilterChannelFacts] {
+    pub fn channels(&self) -> &[AttemptRuntimeFilterChannelFacts] {
         &self.channels
     }
 
-    pub(crate) fn deployment_bindings(&self) -> &[AttemptRuntimeFilterDeploymentBindingFacts] {
+    pub fn deployment_bindings(&self) -> &[AttemptRuntimeFilterDeploymentBindingFacts] {
         &self.deployment_bindings
     }
 
-    pub(crate) fn has_channels(&self) -> bool {
+    pub fn has_channels(&self) -> bool {
         !self.channels.is_empty()
     }
 }
@@ -604,7 +604,7 @@ fn wait_graph_error(error: WaitGraphError) -> PhysicalEncodeError {
     }
 }
 
-pub(crate) fn feedback_value_type_supported(value: &arrow::datatypes::DataType) -> bool {
+pub fn feedback_value_type_supported(value: &arrow::datatypes::DataType) -> bool {
     use arrow::datatypes::DataType;
 
     matches!(

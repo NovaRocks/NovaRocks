@@ -25,9 +25,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::query_execution::artifact::FragmentId;
 use novarocks_connector_types::CatalogHandle;
 use novarocks_coordination::RuntimeSplitPlacement;
+use novarocks_coordination::manifest::FragmentId;
 use novarocks_coordination::{
     ExecutionSchedulingFacts, FragmentSchedulingFacts as QueryApplicationFragmentSchedulingFacts,
     PlanScanIdentity, PlanSeal, ScanSchedulingFacts,
@@ -93,7 +93,7 @@ impl FragmentSchedulingFacts {
     }
 
     /// Project the exact plan membership and the connector's placement hints.
-    pub(crate) fn attempt_scheduling_facts(
+    pub fn attempt_scheduling_facts(
         &self,
         plan: PlanSeal,
     ) -> Result<ExecutionSchedulingFacts, String> {
@@ -143,7 +143,7 @@ impl FragmentSchedulingFacts {
 }
 
 impl SchedulingFragmentFacts {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_scans(&self) -> bool {
         !self.scans.is_empty()
     }

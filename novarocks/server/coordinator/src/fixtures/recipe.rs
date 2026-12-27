@@ -23,15 +23,16 @@ use novarocks_coordination::{
     activation::{AttemptActivationInputs, AttemptPlanPolicy},
     header::CreationHeaderMaterialPreparation,
 };
+use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
 pub(crate) mod split;
 
 use super::CoordinatorFixture;
 #[cfg(novarocks_dev_controls)]
 use super::drive_until_with_original_clock;
 use crate::coordination::install::Process;
+use crate::fixtures::static_fragments::frozen_package;
 use crate::query_execution::{
     artifact::{TaskManifestBinding, ValidatedSubmission},
-    lifecycle_plan::QueryCredentialLeases,
     schedule::{SchedulingPlan, TaskPlacement},
 };
 use crate::query_execution::{
@@ -40,13 +41,10 @@ use crate::query_execution::{
 };
 use crate::rpc::{
     data_runtime::CoordinatorDataRuntime,
-    fragment_encoder::frozen::tests::frozen_package,
     task_result_transport::{RpcTaskResultTransport, TaskReadGrace},
 };
 use crate::task_execution::{
-    clock::ManualClock,
-    manifest_projection::ManifestAttemptInputs,
-    sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans},
+    clock::ManualClock, manifest_projection::ManifestAttemptInputs, sources::SubmissionTaskPlans,
 };
 use novarocks_attempt::ids::IdSeed;
 use novarocks_cluster_types::WorkerProcessId;
@@ -256,7 +254,7 @@ pub(crate) enum RecipeRoot {
 }
 #[derive(Debug)]
 pub(crate) struct EncodedRecipeRoot {
-    fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+    fragment: Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
     kind: RootOutputKind,
     plan: PlanSeal,
 }
@@ -266,8 +264,8 @@ pub(crate) struct ProtocolChainRecipe {
     predecessors: [u32; 2],
     plan: PlanSeal,
     kind: RootOutputKind,
-    fragments: BTreeMap<u32, Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>>,
-    edges: Vec<crate::query_execution::attempt_plan_facts::AttemptEdgeFacts>,
+    fragments: BTreeMap<u32, Arc<novarocks_query::preparation::frozen::FragmentArtifact>>,
+    edges: Vec<novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts>,
     write_roles: Option<RecipeWriteProtocolRoles>,
 }
 
@@ -287,7 +285,7 @@ impl RecipeRoot {
     pub(crate) fn from_structural_component(
         candidate: &novarocks_query::preparation::CompletedPhysicalPlanCandidate,
         seal: PlanSeal,
-        carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
+        carrier: &novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, novarocks_plan_codec::physical_package_v2::PackageFreezeError> {
         use novarocks_physical_plan as p;
@@ -385,7 +383,7 @@ impl RecipeRoot {
                 "pure component package extraction lost its original fragment".into(),
             )
         })?;
-        let artifact = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
+        let artifact = novarocks_query::preparation::frozen::FragmentArtifact::freeze_package(
             &package,
             plan.edges(),
             carrier,
@@ -416,7 +414,7 @@ impl RecipeRoot {
     fn fragment(
         &self,
         plan: PlanSeal,
-    ) -> Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact> {
+    ) -> Arc<novarocks_query::preparation::frozen::FragmentArtifact> {
         match self {
             Self::EmptyCountOnly | Self::EmptyClientRows => frozen_package(
                 1,
@@ -502,20 +500,20 @@ impl RecipeRoot {
             0,
         );
         let edges = vec![
-            crate::query_execution::attempt_plan_facts::AttemptEdgeFacts {
+            novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts {
                 source_fragment_id: leaf,
                 target_fragment_id: middle,
                 target_exchange_node_id: middle_node,
                 partition_kind:
-                    crate::query_execution::attempt_plan_facts::AttemptPartitionKind::Hash,
+                    novarocks_query::preparation::attempt_plan_facts::AttemptPartitionKind::Hash,
                 delivery,
             },
-            crate::query_execution::attempt_plan_facts::AttemptEdgeFacts {
+            novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts {
                 source_fragment_id: middle,
                 target_fragment_id: root,
                 target_exchange_node_id: root_node,
                 partition_kind:
-                    crate::query_execution::attempt_plan_facts::AttemptPartitionKind::Hash,
+                    novarocks_query::preparation::attempt_plan_facts::AttemptPartitionKind::Hash,
                 delivery,
             },
         ];
@@ -594,7 +592,7 @@ impl RecipeRoot {
     fn fragments_for_protocol(
         &self,
         plan: PlanSeal,
-    ) -> BTreeMap<u32, Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>> {
+    ) -> BTreeMap<u32, Arc<novarocks_query::preparation::frozen::FragmentArtifact>> {
         match self {
             Self::ProtocolChain(original) => {
                 assert_eq!(original.plan, plan);
@@ -603,7 +601,9 @@ impl RecipeRoot {
             _ => [(self.fragment_id(), self.fragment(plan))].into(),
         }
     }
-    fn protocol_edges(&self) -> Vec<crate::query_execution::attempt_plan_facts::AttemptEdgeFacts> {
+    fn protocol_edges(
+        &self,
+    ) -> Vec<novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts> {
         match self {
             Self::ProtocolChain(original) => original.edges.clone(),
             _ => Vec::new(),
@@ -968,7 +968,6 @@ impl DormantAttemptOwner for RecipeDormant {
                 CatalogSet::default(),
                 [(self.eligible[0], RuntimeFilterContribution::default())],
                 QueryOptions::default(),
-                &QueryCredentialLeases::empty(),
             )
             .unwrap();
             let split_observation = { self.observation.split.lock().unwrap().take() };

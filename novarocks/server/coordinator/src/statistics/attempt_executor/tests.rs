@@ -562,8 +562,10 @@ async fn publication_survives_connector_close_failure_and_cpu_exit() {
 
 #[test]
 fn preparation_cpu_and_domain_failures_keep_the_original_selected_input() {
-    use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
     use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
+    use novarocks_query::preparation::contract::{
+        DistributedQueryError, DistributedQueryErrorKind,
+    };
     let input = ExecutionFailureInput::new(
         StatementError::Capacity("original statistics capacity").failure_fact(),
         novarocks_execution_types::SafeDetail::truncating("original selected statistics failure"),

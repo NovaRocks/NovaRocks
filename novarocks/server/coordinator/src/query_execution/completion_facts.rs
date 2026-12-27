@@ -78,12 +78,11 @@ use crate::catalog_application::query_materializer::{
 };
 use crate::connector::UnifiedStatisticsResolver;
 use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async;
-use crate::query_execution::connector_read_facts::{
-    CoordinatorConnectorReadFacts, FrozenConnectorReadAccess,
-};
+use crate::query_execution::connector_read_facts::CoordinatorConnectorReadFacts;
 use crate::query_execution::planning::statistics::resolve_statistics_need_async;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_mv::rewrite_index::RewriteIndex;
+use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
 use novarocks_query::preparation::bindings::{CatalogResolutionError, CatalogResolutionResult};
 
 /// Only the FE's ordinary Apply envelope is known before placement. The actual

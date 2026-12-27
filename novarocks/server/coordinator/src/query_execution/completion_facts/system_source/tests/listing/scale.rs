@@ -74,14 +74,14 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
     .unwrap()
     .unwrap();
     assert!(taken.into_taken().is_empty());
-    let packages = crate::query_execution::package_freeze::extract_checked_packages(
+    let packages = novarocks_query::preparation::package_freeze::extract_checked_packages(
         &completed,
         &BTreeMap::new(),
         &BTreeMap::new(),
         &control,
     )
     .unwrap();
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
+    let carrier = novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test();
     let mut producers = 0;
     for package in packages.values() {
         let Some(source_batches) = package
@@ -108,7 +108,7 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
         let window = source.scope.access.capacity().window_alias();
         let before = window.retained_payload_bytes();
         let artifact =
-            crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_statement_package(
+            novarocks_query::preparation::frozen::FragmentArtifact::freeze_statement_package(
                 source.scope.access.capacity().root_scope(),
                 package,
                 completed.plan().edges(),

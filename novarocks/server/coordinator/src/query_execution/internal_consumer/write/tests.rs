@@ -1193,7 +1193,7 @@ async fn run_write_roles(
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
+    let carrier = novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test();
     let compile = novarocks_sql::compiler::SqlCompileControl::unbounded();
     let (description, plan, root_recipe) = crate::query_execution::internal_consumer::test_fixture::internal_write_encoded_description(
         &carrier, &compile).unwrap();

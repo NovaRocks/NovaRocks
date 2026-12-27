@@ -56,7 +56,7 @@ pub(crate) fn statement_stages(
 
 pub(crate) fn statement_detail_plan(
     graph: &TaskGraph,
-    nodes: &crate::query_execution::attempt_plan_facts::StatementDetailNodes,
+    nodes: &novarocks_query::preparation::attempt_plan_facts::StatementDetailNodes,
 ) -> Option<novarocks_query::query_control::StatementDetailPlan> {
     use novarocks_query::query_control::{
         StatementDetailEdge, StatementDetailPlan, StatementDetailStagePlan,
