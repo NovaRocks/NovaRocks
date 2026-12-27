@@ -19,11 +19,10 @@
 
 pub mod refresh_property;
 
-use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_sql::planning::mv::{
     SqlMvOutputColumnFacts, SqlResolvedMvRefreshInput, strip_catalog_from_three_part_names,
 };
-use novarocks_sql::semantic::{ObjectName, TableColumnDef};
+use novarocks_sql::semantic::TableColumnDef;
 use novarocks_sql_parser::ast::{Ident, Query, Relation, SetExpr};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,38 +325,6 @@ fn qualify_current_catalog_refs_in_factor(
     }
 }
 
-pub(crate) fn resolve_mv_name(
-    name: &ObjectName,
-    current_database: &str,
-) -> Result<(String, String), String> {
-    match name.parts.as_slice() {
-        [table] => Ok((
-            normalize_identifier(current_database)?,
-            normalize_identifier(table)?,
-        )),
-        [database, table] => Ok((
-            normalize_identifier(database)?,
-            normalize_identifier(table)?,
-        )),
-        [catalog, database, table] => {
-            let catalog = normalize_catalog_name(catalog)?;
-            if catalog != "default_catalog" {
-                return Err(format!(
-                    "materialized view name catalog must be `default_catalog`, got `{catalog}`"
-                ));
-            }
-            Ok((
-                normalize_identifier(database)?,
-                normalize_identifier(table)?,
-            ))
-        }
-        _ => Err(format!(
-            "materialized view name must be `<name>`, `<db>.<name>`, or `default_catalog.<db>.<name>`; got `{}`",
-            name.parts.join(".")
-        )),
-    }
-}
-
 fn collect_table_refs_from_query(
     query: &Query,
     current_catalog: Option<&str>,
@@ -586,54 +553,6 @@ mod tests {
         assert!(
             analysis_sql.contains("other.sales.second"),
             "{analysis_sql}"
-        );
-    }
-
-    #[test]
-    fn resolve_mv_name_accepts_supported_forms_and_rejects_non_default_catalog() {
-        assert_eq!(
-            resolve_mv_name(
-                &novarocks_sql::semantic::ObjectName {
-                    parts: vec!["Orders".to_string()],
-                },
-                "Sales",
-            ),
-            Ok(("sales".to_string(), "orders".to_string()))
-        );
-        assert_eq!(
-            resolve_mv_name(
-                &novarocks_sql::semantic::ObjectName {
-                    parts: vec!["Marketing".to_string(), "Orders".to_string()],
-                },
-                "Sales",
-            ),
-            Ok(("marketing".to_string(), "orders".to_string()))
-        );
-        assert_eq!(
-            resolve_mv_name(
-                &novarocks_sql::semantic::ObjectName {
-                    parts: vec![
-                        "default_catalog".to_string(),
-                        "Marketing".to_string(),
-                        "Orders".to_string(),
-                    ],
-                },
-                "Sales",
-            ),
-            Ok(("marketing".to_string(), "orders".to_string()))
-        );
-        assert_eq!(
-            resolve_mv_name(
-                &novarocks_sql::semantic::ObjectName {
-                    parts: vec![
-                        "ice".to_string(),
-                        "Marketing".to_string(),
-                        "Orders".to_string(),
-                    ],
-                },
-                "Sales",
-            ),
-            Err("materialized view name catalog must be `default_catalog`, got `ice`".to_string())
         );
     }
 

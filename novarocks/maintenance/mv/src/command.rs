@@ -22,9 +22,6 @@ mod trino;
 pub use trino::create_query_source;
 pub use trino::{TrinoMvPropertyPreparation, resolve_trino_target};
 
-pub const CROSS_CATALOG_MV_RENAME: &str =
-    "Materialized View rename across catalogs is not supported";
-
 use crate::domain::application::{
     MvAlterAction, MvAlterStatement, MvCreateStatement, MvDropStatement, MvRefreshRequest,
     MvRepartitionFields,
@@ -35,6 +32,7 @@ use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_query::api::{CommandContext, CommandError, CommandErrorKind};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::sql::PreparedMaintenanceCall;
+pub use novarocks_query::sql::materialized_view::CROSS_CATALOG_MV_RENAME;
 use novarocks_sql_parser::ast::ObjectName;
 
 use super::CoordinatorMvProductAdapter;
@@ -452,19 +450,6 @@ impl MvCommandExecutor {
             context.execution().clone(),
             command_context.connector_context().clone(),
         )
-    }
-
-    pub fn owns_typed_call(_name: &novarocks_sql_parser::ast::ObjectName) -> bool {
-        #[cfg(novarocks_dev_controls)]
-        {
-            crate::domain::document_expiry::is_document_expiry(_name)
-                || _name.parts.last().is_some_and(|part| {
-                    part.value
-                        .eq_ignore_ascii_case(crate::domain::stateless_rebuild::PROCEDURE_NAME)
-                })
-        }
-        #[cfg(not(novarocks_dev_controls))]
-        false
     }
 
     #[cfg(novarocks_dev_controls)]

@@ -17,7 +17,6 @@
 
 #[cfg(novarocks_dev_controls)]
 use super::*;
-pub(crate) use novarocks_query::service::read_action::*;
 #[cfg(novarocks_dev_controls)]
 impl CoordinatorQuerySession {
     pub(super) fn finish_observed_read_handoff<'session>(

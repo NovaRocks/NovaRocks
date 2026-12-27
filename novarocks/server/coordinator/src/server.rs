@@ -612,6 +612,12 @@ fn build_coordinator_query_session_factory_from_role_products(
         role,
         topology,
         Arc::clone(&products.dml_service),
+        Arc::new(novarocks_table_write::description::DescriptionEngines {
+            insert_engine: dml_engines.insert.clone(),
+            delete_engine: dml_engines.delete.clone(),
+            mutation_engine: dml_engines.mutation.clone(),
+            ctas_engine: dml_engines.ctas.clone(),
+        }),
         dml_engines.insert,
         dml_engines.delete,
         dml_engines.mutation,

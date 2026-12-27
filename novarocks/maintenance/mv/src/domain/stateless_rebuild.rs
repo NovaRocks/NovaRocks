@@ -41,7 +41,7 @@ use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::PreparedMaintenanceCall;
 use novarocks_sql_parser::ast::LiteralKind;
 
-pub const PROCEDURE_NAME: &str = "novarocks_imv_stateless_rebuild";
+pub use novarocks_query::sql::materialized_view::STATELESS_REBUILD as PROCEDURE_NAME;
 
 /// Fidelity level a stateless rebuild is expected to reconstruct. Mirrors the
 /// sql-test runner's `ImvStatelessLevel`, but is a separate type because the

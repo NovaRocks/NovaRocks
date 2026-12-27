@@ -7,13 +7,15 @@ pub(crate) mod prepared_description;
 use super::*;
 
 mod kill_query;
-mod operation_access;
+use novarocks_query::service::{
+    CommandContextInput, CommandPlan, operation_access, preparation_plan, product_plan,
+};
 #[cfg(test)]
 pub(super) mod tests;
 use crate::query_execution::dml::truncate::{TruncateCommand, TruncateTarget};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
-    session::{QuerySessionStatement, StatementAdmission, StatementOutputShape},
+    session::{QuerySessionStatement, StatementOutputShape},
     session_control::{GovernedQueryStatementOwner, StatementCompletionProjection},
     sql::trino_admission::{
         AdmittedTrinoStatement, TrinoQueryAction, TrinoStatementAction, TrinoStatementPreparation,
@@ -21,43 +23,6 @@ use novarocks_query::{
     },
     statement_kind::StatementKind,
 };
-
-struct CommandPlan {
-    admission: StatementAdmission,
-    window_class: ResultWindowClass,
-}
-
-impl CommandPlan {
-    fn local(kind: StatementKind, shape: StatementOutputShape) -> Self {
-        Self {
-            admission: StatementAdmission { kind, shape },
-            window_class: ResultWindowClass::Local,
-        }
-    }
-
-    fn write(kind: StatementKind) -> Self {
-        Self {
-            admission: StatementAdmission {
-                kind,
-                shape: StatementOutputShape::Rows,
-            },
-            window_class: ResultWindowClass::Internal,
-        }
-    }
-}
-
-struct CommandContextInput {
-    request: RequestContext,
-    command: CommandContext,
-    statement_started_at: std::time::SystemTime,
-    options: QueryOptions,
-    explain_detail: novarocks_query::sql::session::ExplainDetail,
-    explain_family: Option<novarocks_result_types::ClientPresentationFamily>,
-    cancellation: QueryCancellationView,
-    deadline: Option<Instant>,
-    #[cfg(novarocks_dev_controls)]
-    observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
-}
 
 struct CommandEntry {
     statement: GovernedQueryStatementOwner,
@@ -400,170 +365,6 @@ impl CoordinatorQuerySession {
                 self.governed_typed_error(error, statement),
             ))),
         }
-    }
-}
-
-fn preparation_plan(
-    preparation: &TrinoStatementPreparation,
-) -> Result<CommandPlan, QueryServiceError> {
-    use StatementKind::*;
-    use StatementOutputShape::{Empty, ResultSet, UndeterminedCall};
-    use TrinoStatementPreparation as Prep;
-    use novarocks_query::sql::table_procedure::{
-        TableProcedureKind as Procedure, declared_table_procedure_kind,
-    };
-
-    let local = |kind| CommandPlan::local(kind, Empty);
-    let result = match preparation {
-        Prep::CreateCatalog(_) => local(CreateCatalog),
-        Prep::CreateSchema(_) => local(CreateDatabase),
-        Prep::DropSchemaCascade(_) => local(DropDatabase),
-        Prep::RenameSchema(_) => local(CreateDatabase),
-        Prep::CreateTable(_) => local(CreateTable),
-        Prep::CreateTableAsSelect(_) => CommandPlan::write(CreateTable),
-        Prep::RenameTable(_) => local(CreateTable),
-        Prep::AddColumn(_) => local(AddColumn),
-        Prep::RenameColumn(_) => local(RenameColumn),
-        Prep::DropColumn(_) => local(DropColumn),
-        Prep::SetColumnType(_) => local(AlterColumnType),
-        Prep::DropNotNullConstraint(_) => local(DropColumnNotNull),
-        Prep::SetTableProperties { .. } => local(SetTableProperties),
-        Prep::CommentTable(_) => local(CommentTable),
-        Prep::CommentColumn(_) => local(CommentColumn),
-        Prep::MaterializedViewExecute(node) => CommandPlan {
-            admission: StatementAdmission {
-                kind: MaterializedViewExecute,
-                shape: ResultSet,
-            },
-            window_class: if declared_table_procedure_kind(&node.procedure_name)
-                == Some(Procedure::Optimize)
-            {
-                ResultWindowClass::Internal
-            } else {
-                ResultWindowClass::Local
-            },
-        },
-        Prep::TableExecute(node) => match declared_table_procedure_kind(&node.procedure_name) {
-            Some(Procedure::Optimize) => CommandPlan {
-                admission: StatementAdmission {
-                    kind: Optimize,
-                    shape: ResultSet,
-                },
-                window_class: ResultWindowClass::Internal,
-            },
-            Some(Procedure::OptimizeManifests) => CommandPlan::local(RewriteManifests, ResultSet),
-            Some(Procedure::ExpireSnapshots) => CommandPlan::local(ExpireSnapshots, ResultSet),
-            Some(Procedure::RemoveOrphanFiles) => CommandPlan::local(RemoveOrphanFiles, ResultSet),
-            Some(Procedure::AddFiles) => CommandPlan::local(AddFiles, ResultSet),
-            Some(Procedure::MoveColumn) => local(ReorderColumn),
-            Some(Procedure::SetColumnNotNull) => local(SetColumnNotNull),
-            Some(Procedure::UnsetExtraProperties) => local(UnsetTableProperties),
-            Some(Procedure::CreateTag) => local(CreateTag),
-            Some(Procedure::DropTag) => local(DropTag),
-            #[cfg(novarocks_dev_controls)]
-            Some(Procedure::AddEqualityDelete) => CommandPlan {
-                admission: StatementAdmission {
-                    kind: AddEqualityDelete,
-                    shape: Empty,
-                },
-                ..CommandPlan::write(AddEqualityDelete)
-            },
-            None => CommandPlan::local(Call, UndeterminedCall),
-        },
-        Prep::Analyze(_) => CommandPlan::write(Analyze),
-        Prep::CreateBranch(_) => local(CreateBranch),
-        Prep::DropBranch(_) => local(DropBranch),
-        Prep::FastForwardBranch(_) | Prep::ShowBranches(_) => local(Call),
-        Prep::Insert(_) => CommandPlan::write(Insert),
-        Prep::Delete(node) if node.predicate.is_none() => {
-            CommandPlan::local(Delete, StatementOutputShape::Rows)
-        }
-        Prep::Delete(_) => CommandPlan::write(Delete),
-        Prep::DeleteEntireBranch { .. } => CommandPlan::local(Delete, StatementOutputShape::Rows),
-        Prep::Update(_) => CommandPlan::write(Update),
-        Prep::Merge(_) => CommandPlan::write(Merge),
-        #[cfg(novarocks_dev_controls)]
-        Prep::Call(node) if crate::mv::domain::document_expiry::is_document_expiry(&node.name) => {
-            CommandPlan {
-                // Applied expiry uses the original internal window for
-                // metadata CPU while settling its Current projection.
-                window_class: ResultWindowClass::Internal,
-                ..local(Call)
-            }
-        }
-        Prep::Call(_) => CommandPlan::local(Call, UndeterminedCall),
-        Prep::KillQuery(_) => CommandPlan::local(Call, Empty),
-        Prep::SetViewAuthorization(_) => local(SetViewAuthorization),
-        Prep::SetMaterializedViewAuthorization(_) => local(SetMaterializedViewAuthorization),
-        Prep::CreateView(_) => local(CreateView),
-        Prep::DropView(_) => local(DropView),
-        Prep::ShowCreateView(_) => CommandPlan::local(ShowCreateView, ResultSet),
-        Prep::ShowCreateMaterializedView(_) => {
-            CommandPlan::local(ShowCreateMaterializedView, ResultSet)
-        }
-        Prep::CreateMaterializedView { .. } => local(CreateMaterializedView),
-        Prep::DropMaterializedView(_) => local(DropMaterializedView),
-        Prep::RenameMaterializedView(_) => local(RenameMaterializedView),
-        Prep::CommentMaterializedView(_) => local(CommentMaterializedView),
-        Prep::RefreshMaterializedView(_) => CommandPlan {
-            admission: StatementAdmission {
-                kind: RefreshMaterializedView,
-                shape: StatementOutputShape::Rows,
-            },
-            window_class: ResultWindowClass::Internal,
-        },
-        Prep::ExplainRefreshMaterializedView(..) => {
-            CommandPlan::local(ExplainMaterializedViewRefresh, ResultSet)
-        }
-        Prep::ExplainDelete(_) => CommandPlan {
-            admission: StatementAdmission {
-                kind: Explain,
-                shape: ResultSet,
-            },
-            window_class: ResultWindowClass::Local,
-        },
-        Prep::SetMaterializedViewProperties { properties, .. } => {
-            let mut plan = local(AlterMaterializedViewProperties);
-            if properties
-                .iter()
-                .any(|property| property.name.value.eq_ignore_ascii_case("partitioning"))
-            {
-                plan.window_class = ResultWindowClass::Internal;
-            }
-            plan
-        }
-    };
-    Ok(result)
-}
-
-fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QueryServiceError> {
-    use StatementKind::*;
-    use StatementOutputShape::{Empty, ResultSet};
-    use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
-    match command {
-        ProductSqlCommand::Catalog(command) => {
-            let plan = match command.as_ref() {
-                CatalogSqlCommand::DropCatalog { .. } => CommandPlan::local(DropCatalog, Empty),
-                CatalogSqlCommand::DropDatabase { .. } => CommandPlan::local(DropDatabase, Empty),
-                CatalogSqlCommand::DropTable { .. } => CommandPlan::local(DropTable, Empty),
-                CatalogSqlCommand::TruncateTable { .. } => CommandPlan::local(TruncateTable, Empty),
-                CatalogSqlCommand::ShowCreateTable { .. } => {
-                    CommandPlan::local(ShowCreateTable, ResultSet)
-                }
-                _ => {
-                    return Err(internal_error(
-                        "Product admission returned an unclassified catalog command",
-                    ));
-                }
-            };
-            Ok(plan)
-        }
-        ProductSqlCommand::Statistics(StatisticsSqlCommand::ShowStats { .. }) => {
-            Ok(CommandPlan::local(ShowStats, ResultSet))
-        }
-        _ => Err(internal_error(
-            "Product admission returned an unclassified command",
-        )),
     }
 }
 
@@ -1657,7 +1458,7 @@ impl CoordinatorQuerySession {
             mut statement,
             input,
         } = entry;
-        if !crate::mv::command::MvCommandExecutor::owns_typed_call(&syntax.name) {
+        if !novarocks_query::sql::materialized_view::owns_typed_call(&syntax.name) {
             let error =
                 novarocks_query::sql::trino_admission::procedure_not_registered(&syntax.name);
             return Ok(self.governed_typed_error(error, statement));
@@ -2055,7 +1856,6 @@ mod branch_delete_tests {
 #[cfg(test)]
 mod call_routing_tests {
     use super::*;
-    use crate::mv::command::MvCommandExecutor;
     use novarocks_query::sql::trino_admission::procedure_not_registered;
 
     fn name(sql: &str) -> ast::ObjectName {
@@ -2109,7 +1909,7 @@ mod call_routing_tests {
             "novarocks_imv_stateless_rebuild",
         ] {
             assert_eq!(
-                MvCommandExecutor::owns_typed_call(&name(&format!(
+                novarocks_query::sql::materialized_view::owns_typed_call(&name(&format!(
                     "CALL ice.system.{procedure}()"
                 ))),
                 cfg!(novarocks_dev_controls)
@@ -2120,7 +1920,9 @@ mod call_routing_tests {
     #[test]
     fn unknown_procedure_reports_its_normalized_name() {
         let name = name("CALL ice.system.UNKNOWN_PROC()");
-        assert!(!MvCommandExecutor::owns_typed_call(&name));
+        assert!(!novarocks_query::sql::materialized_view::owns_typed_call(
+            &name
+        ));
         let error = procedure_not_registered(&name);
         let user_error = error.user_error().expect("typed user error");
         assert_eq!(user_error.code().as_str(), "sql.admit.procedure_not_found");

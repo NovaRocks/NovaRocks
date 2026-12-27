@@ -6,12 +6,12 @@ use super::{
     CommandContextInput, ProductSqlCommand, QueryServiceError, QueryServiceErrorKind,
     TrinoStatementPreparation as Prep, ast, cancellation_error,
 };
-use crate::mv::command::{CROSS_CATALOG_MV_RENAME, resolve_trino_target};
+use crate::sql::materialized_view::{CROSS_CATALOG_MV_RENAME, resolve_trino_target};
+use crate::sql::{lower_object_name, table_procedure::declared_table_procedure_kind};
 use novarocks_access_control::{CatalogAction as Action, StatementAccess, SystemAction, TableName};
 use novarocks_catalog_types::naming::{
     normalize_catalog_name, resolve_catalog_namespace_name, resolve_catalog_table_name,
 };
-use novarocks_query::sql::{lower_object_name, table_procedure::declared_table_procedure_kind};
 use novarocks_sql::semantic::{
     CatalogSqlCommand as Catalog,
     command::{
@@ -20,10 +20,10 @@ use novarocks_sql::semantic::{
     },
 };
 
-pub(super) struct CommandAccess<'a> {
-    pub(super) access: &'a StatementAccess,
-    pub(super) catalog: Option<&'a str>,
-    pub(super) database: &'a str,
+pub struct CommandAccess<'a> {
+    pub access: &'a StatementAccess,
+    pub catalog: Option<&'a str>,
+    pub database: &'a str,
 }
 
 fn invalid(error: String) -> QueryServiceError {
@@ -31,7 +31,7 @@ fn invalid(error: String) -> QueryServiceError {
 }
 
 impl<'a> CommandAccess<'a> {
-    pub(super) fn new(access: &'a StatementAccess, input: &'a CommandContextInput) -> Self {
+    pub fn new(access: &'a StatementAccess, input: &'a CommandContextInput) -> Self {
         let session = input.request.session();
         Self {
             access,
@@ -70,7 +70,9 @@ impl<'a> CommandAccess<'a> {
     ) -> Result<(), QueryServiceError> {
         let session = Self {
             access: self.access,
-            catalog: self.catalog.or(Some(super::DEFAULT_CATALOG)),
+            catalog: self
+                .catalog
+                .or(Some(novarocks_catalog_types::naming::DEFAULT_CATALOG)),
             database: self.database,
         };
         session.object(name, action).await
@@ -94,19 +96,19 @@ impl<'a> CommandAccess<'a> {
         parts: &[String],
         action: impl FnOnce(String) -> Action,
     ) -> Result<(), QueryServiceError> {
-        let target =
-            resolve_catalog_namespace_name(parts, self.catalog.or(Some(super::DEFAULT_CATALOG)))
-                .map_err(invalid)?;
+        let target = resolve_catalog_namespace_name(
+            parts,
+            self.catalog
+                .or(Some(novarocks_catalog_types::naming::DEFAULT_CATALOG)),
+        )
+        .map_err(invalid)?;
         self.access
             .check_catalog(&target.catalog, action(target.namespace))
             .await?;
         Ok(())
     }
 
-    pub(super) async fn product(
-        &self,
-        command: &ProductSqlCommand,
-    ) -> Result<(), QueryServiceError> {
+    pub async fn product(&self, command: &ProductSqlCommand) -> Result<(), QueryServiceError> {
         let ProductSqlCommand::Catalog(command) = command else {
             return Ok(());
         };
@@ -186,11 +188,7 @@ impl<'a> CommandAccess<'a> {
         }
     }
 
-    pub(super) async fn preparation(
-        &self,
-        source: &str,
-        command: &Prep,
-    ) -> Result<(), QueryServiceError> {
+    pub async fn preparation(&self, source: &str, command: &Prep) -> Result<(), QueryServiceError> {
         let branch = |table: &ast::Table| table.branch.as_ref().map(|value| value.value.clone());
         match command {
             Prep::CreateCatalog(node) => self
@@ -212,9 +210,7 @@ impl<'a> CommandAccess<'a> {
             }
             Prep::CreateTableAsSelect(node) => self.object(&node.name, Action::CreateTable).await,
             Prep::CreateBranch(node) => {
-                novarocks_query::sql::trino_table_command::validate_trino_create_branch(
-                    source, node,
-                )?;
+                crate::sql::trino_table_command::validate_trino_create_branch(source, node)?;
                 self.object(&node.table_name, |table| Action::CreateBranch {
                     table,
                     branch: node.branch_name.value.clone(),
@@ -295,7 +291,7 @@ impl<'a> CommandAccess<'a> {
                 {
                     let (_, target) =
                         resolve_trino_target(&node.table.name, self.catalog, self.database)?;
-                    novarocks_query::sql::table_operation::check_mv_procedure(
+                    crate::sql::table_operation::check_mv_procedure(
                         self.access,
                         &target.catalog,
                         TableName::new(target.namespace, target.table),
@@ -310,7 +306,7 @@ impl<'a> CommandAccess<'a> {
                     return Ok(());
                 };
                 let (catalog, table) = self.target(&lower_object_name(&node.table.name).parts)?;
-                novarocks_query::sql::table_operation::check_table_procedure(
+                crate::sql::table_operation::check_table_procedure(
                     self.access,
                     &catalog,
                     table,
@@ -320,9 +316,7 @@ impl<'a> CommandAccess<'a> {
                 .await?;
                 Ok(())
             }
-            Prep::Call(node)
-                if crate::mv::command::MvCommandExecutor::owns_typed_call(&node.name) =>
-            {
+            Prep::Call(node) if crate::sql::materialized_view::owns_typed_call(&node.name) => {
                 if let [catalog, schema, name] = node.name.parts.as_slice() {
                     self.access
                         .check_catalog(
@@ -412,7 +406,7 @@ impl<'a> CommandAccess<'a> {
     }
 }
 
-pub(super) async fn while_active(
+pub async fn while_active(
     input: &CommandContextInput,
     check: impl Future<Output = Result<(), QueryServiceError>>,
 ) -> Result<(), QueryServiceError> {

@@ -22,7 +22,8 @@ use novarocks_scalar_types::PureCompileControl;
 use novarocks_sql_parser::ast::{ObjectName, StatementProperty, TrinoCreateMaterializedView};
 
 use crate::domain::application::MvCreateStorage;
-use crate::domain::refresh::target::{IcebergMvTarget, resolve_refresh_target};
+use crate::domain::refresh::target::IcebergMvTarget;
+pub use novarocks_query::sql::materialized_view::resolve_trino_target;
 
 pub struct TrinoMvPropertyPreparation<'a> {
     pub source: &'a str,
@@ -165,27 +166,6 @@ pub fn create_query_source<'a>(
         .ok_or_else(|| {
             invariant("Materialized view definition span does not belong to its SQL source")
         })
-}
-
-pub fn resolve_trino_target(
-    name: &ObjectName,
-    current_catalog: Option<&str>,
-    current_database: &str,
-) -> Result<(Vec<String>, IcebergMvTarget), QueryServiceError> {
-    if name.parts.is_empty() {
-        return Err(QueryServiceError::new(
-            QueryServiceErrorKind::InvalidValue,
-            "materialized view name must not be empty",
-        ));
-    }
-    let parts: Vec<_> = name.parts.iter().map(|part| part.value.clone()).collect();
-    let (catalog, local_parts) = match parts.as_slice() {
-        [catalog, _, _] => (Some(catalog.as_str()), &parts[1..]),
-        _ => (current_catalog, parts.as_slice()),
-    };
-    let target = resolve_refresh_target(catalog, current_database, local_parts)
-        .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::InvalidValue, error))?;
-    Ok((parts, target))
 }
 
 fn frozen_storage_changes(

@@ -7,10 +7,11 @@
 
 use novarocks_connector_api::connector::KeyedSnapshotObservation;
 use novarocks_query::sql::PreparedMaintenanceCall;
-use novarocks_sql_parser::ast::{LiteralKind, ObjectName};
+use novarocks_sql_parser::ast::LiteralKind;
 use std::collections::{BTreeMap, BTreeSet};
 
-const PROCEDURE: &str = "novarocks_mv_document_expiry";
+use novarocks_query::sql::materialized_view::DOCUMENT_EXPIRY as PROCEDURE;
+pub use novarocks_query::sql::materialized_view::is_document_expiry;
 const MAX_ARGUMENT_BYTES: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,12 +21,6 @@ pub(crate) struct ExpiryCall {
     pub(crate) mv: String,
     pub(crate) keep_last: usize,
     pub(crate) token: String,
-}
-
-pub fn is_document_expiry(name: &ObjectName) -> bool {
-    name.parts
-        .last()
-        .is_some_and(|part| part.value.eq_ignore_ascii_case(PROCEDURE))
 }
 
 pub(crate) fn decode_call(call: &PreparedMaintenanceCall) -> Result<Option<ExpiryCall>, String> {

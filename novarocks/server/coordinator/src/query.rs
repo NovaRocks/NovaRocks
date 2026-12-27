@@ -19,7 +19,6 @@
 
 use std::{
     future::Future,
-    pin::Pin,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -44,7 +43,6 @@ use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_coordination::WorkerTopologyService;
-use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
@@ -99,7 +97,9 @@ use novarocks_sql_parser::ast;
 pub(crate) use novarocks_statistics::analyze_property_computation;
 mod catalog_action;
 pub(crate) mod catalog_property_computation;
-pub(crate) use novarocks_query::service::{compiler, routed_compiler_failure};
+pub(crate) use novarocks_query::service::compiler;
+#[cfg(test)]
+use novarocks_query::service::routed_compiler_failure;
 pub(crate) use novarocks_table_write::actions::ctas_action;
 
 pub(crate) use explain_action::prepare_delete_explain;
@@ -643,6 +643,7 @@ pub struct CoordinatorQueryService {
     role: ClusterRole,
     topology: WorkerTopologyService,
     dml: Arc<DmlService>,
+    write_descriptions: Arc<dyn novarocks_query::service::prepared_description::WriteDescriptions>,
     insert_engine: Arc<dyn InsertEngine>,
     delete_engine: Arc<dyn DeleteEngine>,
     mutation_engine: Arc<dyn MutationEngine>,
@@ -702,6 +703,9 @@ impl CoordinatorQueryService {
         role: ClusterRole,
         topology: WorkerTopologyService,
         dml: Arc<DmlService>,
+        write_descriptions: Arc<
+            dyn novarocks_query::service::prepared_description::WriteDescriptions,
+        >,
         insert_engine: Arc<dyn InsertEngine>,
         delete_engine: Arc<dyn DeleteEngine>,
         mutation_engine: Arc<dyn MutationEngine>,
@@ -740,6 +744,7 @@ impl CoordinatorQueryService {
             role,
             topology,
             dml,
+            write_descriptions,
             insert_engine,
             delete_engine,
             mutation_engine,

@@ -21,7 +21,7 @@ mod artifact;
 mod assembly;
 pub(crate) mod attempt_initialization;
 pub(crate) mod backend_execution_adapter;
-pub use novarocks_query::completion;
+
 pub(crate) mod completion_facts;
 
 pub(crate) mod connector_read_facts;

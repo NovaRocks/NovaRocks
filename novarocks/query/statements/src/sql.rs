@@ -614,3 +614,5 @@ SELECT 'a;b' AS \"label;part\" /* trailing ; comment */",
         );
     }
 }
+
+pub mod materialized_view;

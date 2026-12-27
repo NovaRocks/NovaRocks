@@ -24,9 +24,7 @@ mod system_source;
 #[cfg(test)]
 use novarocks_query::preparation::SystemTableSourcePolicy;
 
-pub(crate) use planning_cpu::{
-    CoordinatorPlanningCpuSource, TableChangesPreparationInput, TableChangesPreparationTarget,
-};
+pub(crate) use planning_cpu::CoordinatorPlanningCpuSource;
 
 pub(crate) use novarocks_query::completion_custody::CoordinatorCompletionCustody;
 

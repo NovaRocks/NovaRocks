@@ -17,53 +17,13 @@
 
 //! Iceberg MV target identity and statement-name resolution.
 
-use crate::domain::analysis::resolve_mv_name;
 use crate::domain::refresh::target_binding::MvTargetBinding;
 use crate::persistence::keyed_documents::MvKeyedDocumentProjection;
-use novarocks_catalog_types::naming::{TableIdentity, normalize_catalog_name};
-use novarocks_sql::semantic::ObjectName;
-
-/// A normalized Iceberg MV target identity.  Refresh planning and the domain
-/// persistence paths share this value without acquiring query assembly state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IcebergMvTarget {
-    pub catalog: String,
-    pub namespace: String,
-    pub table: String,
-}
-
-impl From<&TableIdentity> for IcebergMvTarget {
-    fn from(target: &TableIdentity) -> Self {
-        Self {
-            catalog: target.catalog.clone(),
-            namespace: target.namespace.clone(),
-            table: target.table.clone(),
-        }
-    }
-}
-
-/// Resolves the SQL-level MV name to its normalized Iceberg target identity.
-pub fn resolve_refresh_target(
-    current_catalog: Option<&str>,
-    current_database: &str,
-    name_parts: &[String],
-) -> Result<IcebergMvTarget, String> {
-    let catalog = current_catalog.ok_or_else(|| {
-        "REFRESH MATERIALIZED VIEW for an Iceberg MV requires current Iceberg catalog context"
-            .to_string()
-    })?;
-    let (namespace, table) = resolve_mv_name(
-        &ObjectName {
-            parts: name_parts.to_vec(),
-        },
-        current_database,
-    )?;
-    Ok(IcebergMvTarget {
-        catalog: normalize_catalog_name(catalog)?,
-        namespace,
-        table,
-    })
-}
+#[cfg(test)]
+use novarocks_catalog_types::naming::TableIdentity;
+pub use novarocks_query::sql::materialized_view::{
+    MaterializedViewTarget as IcebergMvTarget, resolve_refresh_target,
+};
 
 /// Validate the original target fence using an already observed exact Current.
 /// This pure author is shared by synchronous and asynchronous observation.
