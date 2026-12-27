@@ -29,6 +29,9 @@ use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffClaimPort, attempt_handoff_mailbox,
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
+use novarocks_coordination::delivery::{
+    ComputationReadyToken, InternalConsumerActivation, InternalResultDelivery,
+};
 use novarocks_coordination_types::ExecutionFailureSite;
 use novarocks_execution_types::{
     SafeDetail,
@@ -39,8 +42,7 @@ use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
-        ComputationReadyToken, ExecutionOutputObligation, InternalComputationConsumer,
-        InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
+        ExecutionOutputObligation, InternalComputationConsumer, InternalConsumerFuture,
         QueryExecutionError, StatementBackendHealthFailure,
     },
     execution_error::ExecutionFailureInput,
@@ -60,7 +62,7 @@ struct CountSignals {
     accepted: AtomicBool,
     frame_dropped: AtomicBool,
     ready: Mutex<Option<ComputationReadyToken>>,
-    plan: Mutex<Option<novarocks_query::api::PlanSeal>>,
+    plan: Mutex<Option<novarocks_coordination::PlanSeal>>,
     returned: Mutex<Option<Result<(), QueryExecutionError>>>,
     release: tokio::sync::Notify,
 }
@@ -235,11 +237,11 @@ async fn run(domain_error: bool, streamed: bool) {
     let (description, plan) = count_description();
     let process = bootstrap.process.clone();
     let (logical, ()) = install_writer_recipe(
+        None,
         OriginalRecipeContext {
             fixture: &mut bootstrap.fixture,
             process: &bootstrap.process,
             data,
-            clock: &bootstrap.clock,
             descriptor: bootstrap.descriptor.clone(),
             client: bootstrap.client.clone(),
         },

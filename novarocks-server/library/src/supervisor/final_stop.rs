@@ -297,7 +297,9 @@ mod tests {
             };
             let termination = Termination::coordinator(Duration::from_secs(60));
             let activity = WorkerLocalActivity::with_clock(
-                Termination::worker(Duration::from_secs(60)),
+                novarocks_worker_execution::task_execution_observation::WorkerTerminationObserver(
+                    Termination::worker(Duration::from_secs(60)),
+                ),
                 std::sync::Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
             );
             if coordinator_first {

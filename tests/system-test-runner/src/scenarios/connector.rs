@@ -6540,12 +6540,9 @@ fn assert_no_appended_marker(
 
 /// No Backend built a runtime for `catalog` in this window.
 ///
-/// Scoped to the one catalog rather than to the marker alone, because the
-/// marker is process-wide: another catalog's runtime being built says nothing
-/// about this one. The marker itself is the live, protocol-neutral emitter in
-/// `ConnectorExecutionRoleBindingFactorySet::bind`, and this scenario observes
-/// it appearing in its own later phases -- so an absence here is a fact about
-/// this window and not about a marker nothing emits.
+/// Scope the process-wide marker to this catalog. The Worker execution host
+/// emits it in `install_catalogs` after a successful binding. Later phases
+/// observe the same marker to confirm the probe was live.
 fn assert_no_appended_catalog_runtime(
     context: &mut ScenarioContext,
     before: &[String],
@@ -6799,7 +6796,7 @@ pub(super) fn observed_reader_catalog_versions(
 ///
 /// This is deliberately a monotonic fact rather than the instantaneous
 /// `opens > closes`. One unit reader belongs to one scheduled split and is
-/// closed before the next split's is opened (`novarocks/worker/src/
+/// closed before the next split's is opened (`novarocks/coordination/worker/src/
 /// connector_scan_source.rs`), so "a reader is open right now" is a
 /// per-split window that a poll can miss entirely, on any one of the
 /// Backends. "Opened one since this phase began" is true forever once it

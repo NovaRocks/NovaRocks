@@ -19,19 +19,18 @@
 
 use super::*;
 use crate::task_execution::{
-    protocol_facts::AttemptProtocolFactsReceiver,
     send::tests::action,
     statement::tests::fixtures::{with_retained_attempt, with_statement, with_statement_owner},
     tests::{start, unstarted_chain_graph, unstarted_multicast_graph},
 };
 use novarocks_attempt::publication::{ProtocolPublication, ProtocolTaskChange};
+use novarocks_coordination::PlanSeal;
 use novarocks_coordination_types::{AttemptComputationCut, CounterObservation, MonotonicInstant};
 use novarocks_execution_types::{
     TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
     TaskStatusVersion, TaskStopVersion, root_result::RootResultEnd,
 };
 use novarocks_physical_plan::PlanVersionId;
-use novarocks_query::api::PlanSeal;
 
 fn fixture() -> (
     Publications,
@@ -43,7 +42,7 @@ fn fixture() -> (
 }
 
 fn fixture_for(
-    graph: &crate::task_execution::graph::TaskGraph,
+    graph: &novarocks_coordination::graph::TaskGraph,
 ) -> (
     Publications,
     AttemptProtocolFactsReceiver,
@@ -64,6 +63,8 @@ fn fixture_for(
     let publications = Publications::new(
         OriginalAttemptObservation::new(activation),
         ManifestPublications {
+            #[cfg(novarocks_dev_controls)]
+            usage_observation: None,
             protocol,
             protocol_facts: None,
             unobserved_statement: None,
@@ -279,7 +280,10 @@ fn stopped_counters_reach_the_statement_and_only_the_original_cut_registers() {
 fn unobserved_attempt_is_recorded_only_when_started() {
     let (mut record, _, root, _) = fixture();
     let snapshot = with_statement(root, |writer| {
-        super::super::statement::close_unstarted(root.query_execution_id(), writer);
+        novarocks_coordination::runtime::statement::close_unstarted(
+            root.query_execution_id(),
+            writer,
+        );
         record.unobserved = Some((writer.clone(), true));
         record.note_unobserved_attempt();
         record.note_unobserved_attempt();
@@ -288,6 +292,7 @@ fn unobserved_attempt_is_recorded_only_when_started() {
     assert_eq!(snapshot.nodes, None);
 }
 
+use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;
 fn counters(cpu: u64, input: u64) -> TaskExecutionCounters {
     TaskExecutionCounters {
         cpu_time_nanos: Some(cpu),
@@ -423,7 +428,7 @@ fn usage_without_details_keeps_missing_values_until_the_original_stop() {
 fn saturation_keeps_the_shared_stage_slots_monotonic_and_the_batch_atomic() {
     let graph = unstarted_multicast_graph();
     let (mut record, mut receiver, root, plan) = fixture_for(&graph);
-    let stages = graph.statement_stages();
+    let stages = crate::task_execution::statement_plan::statement_stages(&graph);
     let [a, b] = *stages.iter().find(|stage| stage.table_scan).unwrap().tasks else {
         panic!("two Tasks in the shared leaf stage");
     };
@@ -492,7 +497,7 @@ fn saturation_keeps_the_shared_stage_slots_monotonic_and_the_batch_atomic() {
 fn saturating_stops_reach_details_and_close_the_original_slots() {
     let graph = unstarted_multicast_graph();
     let (mut record, _, root, _) = fixture_for(&graph);
-    let stages = graph.statement_stages();
+    let stages = crate::task_execution::statement_plan::statement_stages(&graph);
     let [a, b] = *stages.iter().find(|stage| stage.table_scan).unwrap().tasks else {
         panic!("two Tasks in the shared leaf stage");
     };

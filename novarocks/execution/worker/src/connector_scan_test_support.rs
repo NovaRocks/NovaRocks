@@ -23,12 +23,12 @@
 /// decoder tests assert what the decoder does with exactly that carrier.
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_support {
+    use crate::read_attempt::TaskReadBindingRegistry;
     use novarocks_connector_api::connector::ConnectorExecutionReadBinding;
     use novarocks_connector_types::ConnectorValueType;
     use novarocks_proto::connector_read as dto;
     use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
     use novarocks_rpc_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
-    use novarocks_worker::read_attempt::TaskReadBindingRegistry;
 
     pub(super) struct FixtureControl;
 
@@ -447,7 +447,7 @@ pub mod test_support {
 
     /// The runtime bundle a connector scan decode needs, wired to the same binding
     /// generation `catalog_table_handle` names.
-    pub fn connector_scan_runtime() -> novarocks_worker::ConnectorScanRuntime {
+    pub fn connector_scan_runtime() -> crate::ConnectorScanRuntime {
         struct NoVendedStorageResolver;
 
         impl novarocks_connector_api::connector::ConnectorStorageResolver for NoVendedStorageResolver {
@@ -493,25 +493,21 @@ pub mod test_support {
             std::time::SystemTime::UNIX_EPOCH,
         )
         .expect("session");
-        novarocks_worker::ConnectorScanRuntime::new(
+        crate::ConnectorScanRuntime::new(
             execution_id,
             std::sync::Arc::new(move |handle| {
                 if handle == &catalog_handle {
                     Ok(execution.clone())
                 } else {
-                    Err(
-                        novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
-                            catalog: handle.clone(),
-                        },
-                    )
+                    Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+                        catalog: handle.clone(),
+                    })
                 }
             }),
             std::sync::Arc::new(|handle| {
-                Err(
-                    novarocks_worker::CatalogExecutionAccessError::WriteUnavailable {
-                        catalog: handle.clone(),
-                    },
-                )
+                Err(crate::CatalogExecutionAccessError::WriteUnavailable {
+                    catalog: handle.clone(),
+                })
             }),
             queues,
             session,
@@ -566,6 +562,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, SystemTime};
 
+    use crate::connector_page_source::flush_page_source_file_metrics;
     use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_api::connector::read_stack::{
         CompleteAllDynamicFilter, ConnectorSession, PageSourceFileMetrics,
@@ -573,9 +570,13 @@ mod tests {
     use novarocks_execution::connector::SplitQueues;
     use novarocks_execution::exec::node::scan::{ScanOp, ScanSource};
     use novarocks_execution::runtime::profile::RuntimeProfile;
-    use novarocks_worker::connector_page_source::flush_page_source_file_metrics;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use crate::ConnectorReadDescriptor;
+    use crate::RuntimeFilterSessionResolver;
+    use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
+    use crate::connector_scan_source::ConnectorScanSource;
+    use crate::read_attempt::ReceivedReadSplit;
     use arrow::array::{ArrayRef, Int64Array};
     use novarocks_cluster_types::UniqueId;
     use novarocks_connector_api::connector::read_stack::{
@@ -594,11 +595,6 @@ mod tests {
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::connector_read::ConnectorReadDecoder;
     use novarocks_rpc_codec::connector_read::ConnectorTableScanSource;
-    use novarocks_worker::ConnectorReadDescriptor;
-    use novarocks_worker::RuntimeFilterSessionResolver;
-    use novarocks_worker::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
-    use novarocks_worker::connector_scan_source::ConnectorScanSource;
-    use novarocks_worker::read_attempt::ReceivedReadSplit;
 
     use super::*;
 

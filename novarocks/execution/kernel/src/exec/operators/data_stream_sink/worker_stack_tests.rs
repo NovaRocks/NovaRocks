@@ -33,11 +33,10 @@ use crate::exec::pipeline::{
 use crate::runtime::execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
 use arrow::array::{Int64Array, ListArray, MapArray, StructArray};
 use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
-use novarocks_execution_types::{
-    CancelReason, TaskConclusion, TaskConclusionPort, TaskConclusionProposal, TerminationDetail,
-};
+use novarocks_execution_types::{CancelReason, TaskConclusion, TerminationDetail};
 use novarocks_failure_types::FailureProjection;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::ptr::NonNull;

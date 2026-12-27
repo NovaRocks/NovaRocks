@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use novarocks_execution_types::exchange_stream::ExchangeUnitSequence;
 use novarocks_execution_types::failure::FailureProjection;
-use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
 use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
 use tracing::debug;
 

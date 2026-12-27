@@ -387,6 +387,7 @@ code-anchors:
 ### distributed-query-lifecycle
 
 - [ADR-0410](ADR-0410-select-statement-groups-before-applying-session-overrides.md) — 原提交、准备后的类别与本句属性分别在何时决定选组和入队（active）
+- [ADR-0417](ADR-0417-separate-coordination-from-statements-and-worker-execution.md) — 一次执行的登记、交付和退出如何衔接原语句与节点（active，部分替代 ADR-0144）
 - [ADR-0406](ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md) — HTTP 取页、原语句首因与命令退出怎样衔接，清理何时交接或保管（active，部分替代写者 ADR-0370 裁决 1 的激活计算位置）
 - [ADR-0412](ADR-0412-publish-development-catalogs-after-materialization.md) — 开发目录何时公开，删除和重建如何影响正在绑定与已绑定的读者（active，部分替代 ADR-0343 第 2 条与 ADR-0130 的首次装载回执）
 - [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) — 查询停止后谁去各台 Worker 取最终统计，取不到时结果、EXPLAIN ANALYZE 和资源释放各等多久（active，部分替代 ADR-0312 裁决 2 的诊断期限和 ADR-0350 裁决 6 的诊断窗口与单次读取）
@@ -632,6 +633,7 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 ### runtime-role
 
 - [ADR-0407](ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md) — 刷新物化视图从谁的权限开始，经过嵌套视图时检查到哪一层（active，部分替代 ADR-0398）
+- [ADR-0417](ADR-0417-separate-coordination-from-statements-and-worker-execution.md) — 排空期间如何保留原语句的执行入口和首次终页交付（active，部分替代 ADR-0144）
 - [ADR-0406](ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md) — HTTP 取页、原语句首因与命令退出怎样衔接，清理何时交接或保管（active，部分替代写者 ADR-0370 裁决 1 的激活计算位置）
 - [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) — Root 读取短暂失败时怎样恢复，查询在哪一刻算成功，关闭节点要不要先等结果读取停下（active，部分替代 ADR-0350 第 5 条的读取封口）
 - [ADR-0398](ADR-0398-compute-materialized-views-as-their-owners.md) — 物化视图如何授权创建、读取、转让、私有表和改写（active，部分替代 ADR-0362 和 ADR-0369，裁决 1 的刷新身份与裁决 2 由 ADR-0407 替代）
@@ -926,6 +928,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### crate-boundary
 
+- [ADR-0417](ADR-0417-separate-coordination-from-statements-and-worker-execution.md) — 语句、执行协调、Worker 与执行宿主的依赖方向（active，部分替代 ADR-0144）
 - [ADR-0366](ADR-0366-settle-retained-storage-from-public-capacities.md) — 资源估计为何只用公开请求，交付时如何结算留存差额，依赖身份由谁管理（active，部分替代 ADR-0342、ADR-0190、ADR-0170）
 - [ADR-0343](ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md) — FE 如何脱离通用存储并从湖上恢复 MV（active，开发目录的发布顺序见 ADR-0412）
 - [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何由两个纯核心决定，如何区分结果交付和实际退出（active，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代裁决 5 至 9 的 FE 宿主机制，保留纯决定和交付责任。替换轮次的决定和宿主职责由 ADR-0329 部分替代；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）（ADR-0335 部分替代，保留纯决定与原宿主职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，允许移交 FE 本地清理，保留纯决定与原工作凭证）
@@ -954,7 +957,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0138 — Paimon 0.3.0 为何仅为有界授权读取接缝而维护可追溯 vendor patch（active；暂停期间保留 vendor 的裁决由 ADR-0204 部分替代，恢复时的授权读取边界保留）
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
 - ADR-0094 — 空 catalog crate 为何在真实 owner 收敛后删除，而不保留 facade（active）
-- ADR-0144 — 应用领域为何沿稳定 owner 接缝物理化，依赖为何指向政策而移动接缝留在模块内（active）
+- ADR-0144 — 应用领域为何沿稳定 owner 接缝物理化，依赖为何指向政策而移动接缝留在模块内（active，FE 执行协调的位置由 ADR-0417 替代）
 - ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0310 部分替代）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
 - ADR-0142 — NovaRocks 自有 packages 为何共享一个 Cargo workspace、resolver 与 lock authority（active）

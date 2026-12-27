@@ -21,6 +21,7 @@ use super::{
     CompiledTaskProgram,
     project_materialization::{CompiledProjectMetadataHost, ProjectMetadataJournal},
 };
+use crate::PreparationControlLoan;
 use novarocks_execution::{
     exec::{chunk::ChunkSchemaRef, operators::ProjectOperatorFactory},
     runtime::{
@@ -34,7 +35,6 @@ use novarocks_execution::{
 };
 use novarocks_local_program::LocalProgram;
 use novarocks_scalar_types::{MetadataRequestError, PureCompileControl};
-use novarocks_worker::PreparationControlLoan;
 use std::sync::Arc;
 
 pub struct PreparedProjectMetadataForTest {

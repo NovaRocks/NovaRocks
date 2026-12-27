@@ -56,6 +56,7 @@ pub use execution_host::ordinary_preparation_test_support::{
     WorkerPreparationMemoryObservation, observe_original_worker_preparation,
 };
 pub use execution_host::{TaskNodeExecutionFacts, WorkerTaskExecutionHost};
+pub(crate) use node_execution_host::NodeSlot;
 pub use node_execution_host::{
     CatalogReachabilityAuthority, QueryExecutionResourceSnapshot, WorkerNodeExecutionHost,
 };

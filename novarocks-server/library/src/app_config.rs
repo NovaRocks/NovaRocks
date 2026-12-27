@@ -528,7 +528,7 @@ fn default_shutdown_grace_period_ms() -> u64 {
     120_000
 }
 fn default_task_termination_timeout_ms() -> u64 {
-    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT.as_millis() as u64
+    novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT.as_millis() as u64
 }
 
 fn default_exchange_receive_window_bytes() -> usize {
@@ -827,7 +827,7 @@ fn default_prefetch_progress_bucket_ms() -> u64 {
 }
 
 fn validate_scan_io_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker::ScanPreparationConfig::try_new(
+    novarocks_worker_execution::ScanPreparationConfig::try_new(
         runtime.prefetch_input_bytes_per_stream,
         runtime.prefetch_max_candidates,
         std::time::Duration::from_millis(runtime.prefetch_pause_release_ms),

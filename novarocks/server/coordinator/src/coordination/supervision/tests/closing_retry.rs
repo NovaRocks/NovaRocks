@@ -32,15 +32,14 @@ async fn selected_release_is_reused_instead_of_switching_to_abort() {
 /// The data runtime is never polled while the coordinator waits for a retry.
 #[test]
 fn abort_retries_on_control_after_the_statement_wait_expires() {
-    use crate::task_execution::{
-        closing::resend::{NodeResult, run},
-        send::{
-            FrozenSendRequests, PreparedSendBatch, SendPayloads,
-            report::SendFailures,
-            tests::{action, batch, bind, env, roster, shutdown},
-        },
-    };
+    use crate::task_execution::send::tests::{action, batch, bind, env, roster, shutdown};
     use novarocks_attempt::effect::OperationIntent;
+    use novarocks_coordination::closing::resend::NodeResult;
+    use novarocks_coordination::closing::resend::run;
+    use novarocks_coordination::send::FrozenSendRequests;
+    use novarocks_coordination::send::PreparedSendBatch;
+    use novarocks_coordination::send::SendPayloads;
+    use novarocks_coordination::send::report::SendFailures;
     use novarocks_execution_types::{AbortCause, AbortNodeExecution, testkit::task_operation_id};
     use tokio::runtime::Builder;
     let data = Builder::new_current_thread().enable_all().build().unwrap();

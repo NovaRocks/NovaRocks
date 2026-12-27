@@ -22,7 +22,7 @@ pub(super) fn description(
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
 ) -> (
     novarocks_query::preparation::FrozenExecutionDescription,
-    novarocks_query::api::PlanSeal,
+    novarocks_coordination::PlanSeal,
     crate::query_execution::physical_encoding::EncodedCompletedPlan,
 ) {
     use novarocks_physical_plan as p;
@@ -170,7 +170,7 @@ pub(super) fn description(
             paired, carrier, &control,
         )
         .unwrap();
-    let seal = novarocks_query::api::PlanSeal::Version(version);
+    let seal = novarocks_coordination::PlanSeal::Version(version);
     assert!(description.matches_plan_seal(seal));
     (description, seal, encoded)
 }

@@ -216,7 +216,10 @@ impl crate::api::BackendInstalledAttemptPort for TestExecutions {
     fn resources_exited(
         &self,
         _: novarocks_coordination_types::AttemptActivationIdentity,
-    ) -> crate::api::LogicalFuture<'_, Result<(), StatementBackendHealthFailure>> {
+    ) -> novarocks_coordination::logical_source::LogicalFuture<
+        '_,
+        Result<(), StatementBackendHealthFailure>,
+    > {
         unreachable!("these executions end before installation")
     }
 }

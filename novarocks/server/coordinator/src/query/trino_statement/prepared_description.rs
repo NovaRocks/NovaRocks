@@ -20,10 +20,11 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
+use novarocks_coordination::delivery::ResultField;
 use novarocks_query::{
     api::{
         LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, QueryResult,
-        ResultField, StatementBackendHealthFailure,
+        StatementBackendHealthFailure,
     },
     session_control::{GovernedActionContext, GovernedStatementAction, StatementActionValue},
     sql::trino_admission::{TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource},

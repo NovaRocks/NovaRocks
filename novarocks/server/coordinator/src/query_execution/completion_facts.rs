@@ -93,7 +93,7 @@ pub(crate) fn read_apply_operations_bytes(
 ) -> Result<usize, &'static str> {
     crate::rpc::transport::apply_operations_max_bytes(
         limits,
-        crate::rpc::task_transport::wire::apply_method(false),
+        novarocks_coordinator_rpc::wire::apply_method(false),
     )
     .ok_or("Apply request limit cannot hold its response limit field")
 }

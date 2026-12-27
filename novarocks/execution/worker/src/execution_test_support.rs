@@ -64,13 +64,13 @@ pub fn test_local_memory() -> Arc<novarocks_memory::LocalMemoryManager> {
 
 /// A process-owned timer observation for fixtures that do not install a query runtime.
 #[cfg(any(test, novarocks_dev_controls))]
-pub fn test_scan_stream_host() -> novarocks_worker::ScanStreamHost {
+pub fn test_scan_stream_host() -> crate::ScanStreamHost {
     static MEMORY: std::sync::OnceLock<novarocks_memory::LocalMemoryManager> =
         std::sync::OnceLock::new();
     let memory =
         MEMORY.get_or_init(|| novarocks_memory::LocalMemoryManager::for_coordinator(64 << 20));
-    novarocks_worker::ScanStreamHost::for_test(
-        novarocks_worker::ScanPreparationConfig::default(),
+    crate::ScanStreamHost::for_test(
+        crate::ScanPreparationConfig::default(),
         test_scan_stream_runtime(),
         memory.create_service_observation(),
     )

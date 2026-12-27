@@ -220,7 +220,7 @@ fn worker_config_with_ports(
         preparation_limits: novarocks_worker::TaskPreparationLimits::default(),
         execution_runtime_config: execution_runtime_config(),
         exchange_flow_limits: super::ExchangeFlowLimits::default(),
-        scan_preparation_config: novarocks_worker::ScanPreparationConfig::try_new(
+        scan_preparation_config: novarocks_worker_execution::ScanPreparationConfig::try_new(
             64 * 1024 * 1024,
             4,
             Duration::from_millis(500),
@@ -263,17 +263,21 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, CredentialDomainId, CredentialEpoch,
     };
+    use novarocks_execution_types::{
+        NodeExecutionCreationHeader, OperationOutcome, ReleaseNodeExecution,
+        testkit::task_operation_id,
+    };
     use novarocks_proto::filter;
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment;
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
-    use novarocks_worker::SharedFactsRequest;
-    use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
-    use novarocks_worker::{FilterSenders, NodeExecutionMaterializationControl, SharedHostFactory};
+    use novarocks_worker::WorkerControlReplyBody;
+    use novarocks_worker_execution::runtime_filter::domain::BackendEnvelopeKind;
     use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
     use novarocks_worker_execution::runtime_filter_test_support::{
         delivery_envelope_for_test, participant_execution_id,
     };
+    use novarocks_worker_execution::worker_task_execution::node_test_support::await_original;
 
     let exchange_flow_limits = super::ExchangeFlowLimits::try_new(
         4 * 1024,
@@ -299,8 +303,8 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         Duration::from_secs(30),
         Duration::from_secs(60),
         novarocks_worker::TaskPreparationLimits::default(),
-        novarocks_worker::ScanStreamHost::for_test(
-            novarocks_worker::ScanPreparationConfig::try_new(
+        novarocks_worker_execution::ScanStreamHost::for_test(
+            novarocks_worker_execution::ScanPreparationConfig::try_new(
                 64 * 1024 * 1024,
                 4,
                 Duration::from_millis(500),
@@ -333,7 +337,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     let node_execution = NodeExecutionRef::new(
         participant_execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
-        novarocks_cluster_types::testkit::worker_process_id(),
+        services.worker_process_id,
     );
     let catalogs: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
         novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
@@ -363,47 +367,38 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
                 .expect("an empty rotation is legal"),
         ),
     );
-    let senders = FilterSenders::for_test();
-    let instance = services
-        .node_execution_host
-        .clone()
-        .create(node_execution, senders.clone())
-        .expect("the original NodeExecution grants its instance Work");
-    struct Active;
-    impl NodeExecutionMaterializationControl for Active {
-        fn is_stopped(&self) -> bool {
-            false
-        }
-    }
-    let established = instance.materialize(
-        SharedFactsRequest::new(
+    assert!(services.worker_node.publish_ready());
+    let control = &services.task_control;
+    let established = await_original(control.establish(
+        NodeExecutionCreationHeader::new(
+            task_operation_id(),
             node_execution,
-            &catalogs,
-            &filter,
-            &options,
-            &credential,
-            &novarocks_worker_execution::connector_scan_test_support::test_support::operation_identity(),
+            catalogs, filter, options, credential,
+            novarocks_worker_execution::connector_scan_test_support::test_support::operation_identity(),
         ),
-        &Active,
+        control.now().saturating_add(Duration::from_secs(10)),
+    )).expect("original node delivery");
+    assert!(
+        matches!(established.body(), WorkerControlReplyBody::NodeExecution(ack) if ack.outcome == OperationOutcome::Accepted)
     );
-
+    drop(established);
     let authority: Arc<dyn novarocks_worker_execution::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority> =
         services.node_execution_host.clone();
     let ingress = rpc_runtime_filter_envelope_ingress(authority);
-    let reason = established.map(|()| {
-        ingress
-            .accept(envelope)
-            .rejection_reason()
-            .map(str::to_string)
-    });
-    test_data_runtime().handle().block_on(senders.join());
-    let _released = instance.release();
+    let reason = ingress
+        .accept(envelope)
+        .rejection_reason()
+        .map(str::to_string);
     drop(ingress);
-    drop(instance);
-
-    let reason = reason
-        .expect("establishing a node execution with a participant is legal")
-        .expect("a channel-less participant refuses this delivery itself");
+    await_original(control.release(
+        ReleaseNodeExecution::new(task_operation_id(), node_execution),
+        control.now().saturating_add(Duration::from_secs(10)),
+    ))
+    .expect("original release delivery");
+    services.worker_node.begin_drain().expect("stop admission");
+    super::shutdown_worker(services.worker_node, &services.execution_runtime, None)
+        .expect("join the original Worker");
+    let reason = reason.expect("a channel-less participant refuses this delivery itself");
     // Reaching the participant is the whole claim: it refuses the delivery
     // on its own route authority, which no composition refusal can say.
     assert!(
@@ -908,8 +903,8 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         Duration::from_secs(30),
         Duration::from_secs(60),
         novarocks_worker::TaskPreparationLimits::default(),
-        novarocks_worker::ScanStreamHost::for_test(
-            novarocks_worker::ScanPreparationConfig::try_new(
+        novarocks_worker_execution::ScanStreamHost::for_test(
+            novarocks_worker_execution::ScanPreparationConfig::try_new(
                 64 * 1024 * 1024,
                 4,
                 Duration::from_millis(500),

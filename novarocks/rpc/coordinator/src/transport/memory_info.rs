@@ -17,12 +17,12 @@
 
 //! One authenticated read with a single deadline from queueing through trailers.
 
-use std::{fmt, num::NonZeroUsize, time::Instant};
+use std::{num::NonZeroUsize, time::Instant};
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_rpc_codec::{
-    memory_info::{MemoryInfo, MemoryInfoRequest},
+    memory_info::MemoryInfoRequest,
     rpc::{RpcEndpointDomain, RpcMethod},
 };
 use tokio::time::{Instant as Clock, timeout_at};
@@ -30,26 +30,19 @@ use tonic::{Code, Request};
 
 use super::{Client, RpcChannelAttempt, WorkerCalls, is_observed_connection_loss};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MemoryInfoError {
-    Timeout,
-    Rejected(String),
-    Transport(String),
-    Invalid(String),
-}
+pub use novarocks_coordination::cluster_memory::MemoryInfoError;
+use novarocks_coordination::cluster_memory::{MemoryInfo, MemoryReader};
 
-impl fmt::Display for MemoryInfoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Timeout => f.write_str("worker memory request reached its original deadline"),
-            Self::Rejected(reason) => write!(f, "worker memory request rejected: {reason}"),
-            Self::Transport(reason) => write!(f, "worker memory transport failed: {reason}"),
-            Self::Invalid(reason) => write!(f, "invalid worker memory report: {reason}"),
-        }
+impl MemoryReader for WorkerCalls {
+    async fn read(
+        &self,
+        endpoint: &RuntimeEndpoint,
+        process_id: WorkerProcessId,
+        deadline: Instant,
+    ) -> Result<MemoryInfo, MemoryInfoError> {
+        get_memory_info(self, endpoint, process_id, deadline).await
     }
 }
-
-impl std::error::Error for MemoryInfoError {}
 
 pub async fn get_memory_info(
     runtime: &WorkerCalls,
@@ -110,6 +103,13 @@ pub async fn get_memory_info(
         attempt.rpc_completed();
         request
             .decode(response.into_inner())
+            .map(|report| MemoryInfo {
+                process_id: report.process_id,
+                capacity_bytes: report.capacity_bytes,
+                accounted_bytes: report.accounted_bytes,
+                residual_bytes: report.residual_bytes,
+                balances: report.balances,
+            })
             .map_err(|error| MemoryInfoError::Invalid(error.to_string()))
     })
     .await;

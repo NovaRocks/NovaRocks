@@ -36,6 +36,8 @@ use novarocks_execution::runtime::task::ExecutionFailure;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::ConnectorScanRuntime;
+use crate::connector_write_runtime::ObservedConnectorWriteExecution;
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipe;
 use novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter;
@@ -48,8 +50,6 @@ use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 use novarocks_resource_api::stop::StopToken;
-use novarocks_worker::ConnectorScanRuntime;
-use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 
 #[cfg(novarocks_dev_controls)]
 use crate::connector_write_data_plane::QueryScopedTableWriteAggregateFaultHook;

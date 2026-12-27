@@ -191,7 +191,7 @@ fn a_failure_stopped_input_projects_only_correlated_stop_observations() {
             following_wire_lengths: Vec::new(),
         }),
         codec::ExchangeDemandOperation::TerminalEnd(
-            novarocks_execution_types::ordered_retained_stream::exchange::ExchangeEnd {
+            novarocks_execution_types::exchange_stream::ExchangeEnd {
                 sequence: ExchangeUnitSequence::FIRST,
                 end_offset: 0,
             },

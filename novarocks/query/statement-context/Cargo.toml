@@ -1,0 +1,24 @@
+[package]
+name = "novarocks-statement-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures.workspace = true
+novarocks-failure-types.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-query-results.workspace = true
+novarocks-resource-api.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "test-util"] }
+
+[package.metadata.novarocks.test]
+ignored = []
+runtime-inputs = []
+env-inputs = []

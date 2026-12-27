@@ -48,16 +48,16 @@ use novarocks_query::{
 };
 use tokio::sync::oneshot;
 
-use super::{ScanNodeKey, SplitAssignmentSchedulerError, SplitAssignmentStop};
 use crate::{
-    query_execution::{
-        attempt_initialization::{DeferredRoundSplitSource, DeferredSourceProgress},
-        connector_domain::MeasuredSplit,
-    },
+    query_execution::attempt_initialization::{DeferredRoundSplitSource, DeferredSourceProgress},
     runtime_filter::{feedback::RuntimeFilterFeedbackState, scan_inquiry::ScanInquiry},
     task_execution::blocking_io::{
         ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor,
     },
+};
+use novarocks_coordination::split::MeasuredSplit;
+use novarocks_coordination::split::{
+    ScanNodeKey, SplitAssignmentSchedulerError, SplitAssignmentStop,
 };
 
 /// How many splits one batch pulls from a source.
@@ -282,51 +282,16 @@ fn measure(
     let splits = batch
         .into_splits()
         .into_iter()
-        .map(|split| MeasuredSplit::measure(split, encoder))
+        .map(|split| novarocks_coordinator_rpc::split::measure(split, encoder))
         .collect::<Result<_, _>>()
         .map_err(SplitAssignmentSchedulerError::Codec)?;
     Ok(ConnectorSplitBatch::new(splits, no_more_splits))
 }
 
-/// What one job hands back. A source is in here whenever it is still open.
-pub(crate) enum SplitJobResult {
-    /// The connector will use the waker it was given.
-    NotReady(OwnedSource),
-    Batch {
-        source: OwnedSource,
-        splits: Vec<MeasuredSplit>,
-    },
-    /// The source is exhausted and its close succeeded.
-    Last {
-        splits: Vec<MeasuredSplit>,
-        profile: SplitSourceProfile,
-    },
-    Opened(OwnedSource),
-    /// Stopped before the connector was asked to open it.
-    Unopened(Box<DeferredRoundSplitSource>),
-    Failed {
-        source: Option<RetiredSource>,
-        error: SplitAssignmentSchedulerError,
-    },
-    Closed(SourceClosed),
-    /// No thread was available to close it.
-    Unclosed {
-        source: Option<RetiredSource>,
-        error: ElasticPublishRefusal,
-    },
-}
-
-#[derive(Default)]
-pub(crate) struct SourceClosed {
-    pub(crate) profile: SplitSourceProfile,
-    pub(crate) error: Option<SourceCloseFailure>,
-}
-
-pub(crate) struct SourceCloseFailure {
-    pub(crate) error: SplitAssignmentSchedulerError,
-    pub(crate) cause: SourceCloseCause,
-}
-
+use novarocks_coordination::split::supply;
+pub(crate) type SplitJobResult = supply::SplitJobResult<ConnectorBlockingIoSupervisor>;
+pub(crate) type SourceClosed = supply::SourceClosed<SourceCloseCause>;
+type SourceCloseFailure = supply::SourceCloseFailure<SourceCloseCause>;
 pub(crate) enum SourceCloseCause {
     Connector(ConnectorError),
     Panic(ExecutorJobFailure),
@@ -452,7 +417,7 @@ pub(crate) async fn open(
     };
     SplitJobResult::Failed {
         source: Some(RetiredSource::Unopened(source)),
-        error: SplitAssignmentSchedulerError::DeferredOpen { scan, cause },
+        error: crate::query_execution::split_assignment::open_failure(scan, cause),
     }
 }
 
@@ -461,32 +426,6 @@ where
     E: std::error::Error + FailureProjection + Send + Sync + 'static,
 {
     SplitAssignmentSchedulerError::Executor(SharedFailureCause::new(error))
-}
-
-pub(crate) fn add_profile(total: &mut SplitSourceProfile, profile: SplitSourceProfile) {
-    let SplitSourceProfile {
-        manifests_selected,
-        manifests_pruned_static,
-        manifests_pruned_dynamic,
-        files_considered,
-        files_pruned,
-        files_expanded,
-        splits_emitted,
-    } = profile;
-    for (total, count) in [
-        (&mut total.manifests_selected, manifests_selected),
-        (&mut total.manifests_pruned_static, manifests_pruned_static),
-        (
-            &mut total.manifests_pruned_dynamic,
-            manifests_pruned_dynamic,
-        ),
-        (&mut total.files_considered, files_considered),
-        (&mut total.files_pruned, files_pruned),
-        (&mut total.files_expanded, files_expanded),
-        (&mut total.splits_emitted, splits_emitted),
-    ] {
-        *total = total.saturating_add(count);
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -513,3 +452,44 @@ impl FailureProjection for SourceClosePanic {
 
 #[cfg(test)]
 mod tests;
+impl supply::SourceJobs for ConnectorBlockingIoSupervisor {
+    type Opened = OwnedSource;
+    type Deferred = Box<DeferredRoundSplitSource>;
+    type Retired = RetiredSource;
+    type Inquiry = ScanInquiry;
+    type CloseCause = SourceCloseCause;
+    type Refusal = ElasticPublishRefusal;
+    fn retire_opened(source: OwnedSource) -> RetiredSource {
+        RetiredSource::Opened(source)
+    }
+    fn retire_deferred(source: Self::Deferred) -> RetiredSource {
+        RetiredSource::Unopened(source)
+    }
+    fn first_wait(source: &OwnedSource) -> Duration {
+        source.first_wait()
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn observe_first_wait(source: &OwnedSource, outcome: &'static str) {
+        source.observe_first_wait(outcome)
+    }
+    fn open(
+        source: Self::Deferred,
+        wanted: oneshot::Receiver<()>,
+    ) -> impl Future<Output = SplitJobResult> + Send + 'static {
+        open(source, wanted)
+    }
+    fn fetch(
+        &self,
+        source: OwnedSource,
+        stop: SplitAssignmentStop,
+        waker: Waker,
+    ) -> impl Future<Output = SplitJobResult> + Send + 'static {
+        fetch(self.clone(), source, stop, waker)
+    }
+    fn close(
+        &self,
+        source: RetiredSource,
+    ) -> impl Future<Output = SplitJobResult> + Send + 'static {
+        close(self.clone(), source)
+    }
+}

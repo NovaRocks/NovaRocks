@@ -16,8 +16,8 @@
 // under the License.
 
 //! Borrow the original Worker stop loan through Execution's neutral port.
+use crate::PreparationControlLoan;
 use novarocks_execution::runtime::preparation_memory::SynchronousPreparationControl;
-use novarocks_worker::PreparationControlLoan;
 
 pub(crate) struct WorkerPreparationMemoryControl<'a> {
     pub(crate) preparation: &'a PreparationControlLoan<'a>,

@@ -291,7 +291,9 @@ struct LifecycleShared {
         std::sync::Weak<novarocks_query::query_control::QueryApplicationControl>,
     >,
     delivery: std::sync::OnceLock<novarocks_trino_http::TrinoProtocolObservation>,
-    running: std::sync::OnceLock<crate::coordination::running::Running>,
+    running: std::sync::OnceLock<
+        novarocks_coordination::runtime::running::Running<crate::coordination::Coordinator>,
+    >,
     cancelled: std::sync::atomic::AtomicU64,
     inner: Mutex<Inner>,
 }
@@ -321,7 +323,9 @@ impl CoordinatorServingLifecycle {
     pub(crate) fn install_business(
         &self,
         queries: &Arc<novarocks_query::query_control::QueryApplicationControl>,
-        running: crate::coordination::running::Running,
+        running: novarocks_coordination::runtime::running::Running<
+            crate::coordination::Coordinator,
+        >,
     ) {
         assert!(self.shared.business.set(Arc::downgrade(queries)).is_ok());
         assert!(self.shared.running.set(running).is_ok());

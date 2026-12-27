@@ -18,22 +18,19 @@
 //! Observe actual source closure and retained captures across job unwinds.
 
 use super::*;
+use crate::fixtures::{
+    recipe::HoldGate,
+    splits::{ScriptedSource, Splits, owned_source},
+};
 use crate::query_execution::{
     attempt_initialization::AttemptReady, lifecycle_plan::QueryCredentialLeases,
     split_assignment_round::RoundSplitAssignmentPlan,
 };
-use crate::{
-    coordination::writer::splits::SplitSupply,
-    fixtures::{
-        recipe::HoldGate,
-        splits::{ScriptedSource, Splits, owned_source},
-    },
-    query_execution::split_assignment::ScanNodeKey,
-};
+use novarocks_coordination::split::ScanNodeKey;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::StatementBackendHealthFailure;
 use release::Release;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
 fn execution() -> QueryExecutionId {
@@ -94,7 +91,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
     let mut source = ScriptedSource::new([]);
     source.close_gate = Some(gate.clone());
     let log = source.log();
-    let split = SplitSupply::prepare(
+    let split = crate::coordination::writer::splits::prepare(
         execution(),
         plan(source, &data),
         Default::default(),
@@ -106,7 +103,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
     let mut inputs = ReleaseInputs::default();
     inputs.originals.credentials = Some(credentials);
     let inputs = Arc::new(AsyncMutex::new(inputs));
-    let exit = ResourceExit::new();
+    let exit = ResourceExit::default();
     let mut progress = Release::default();
     assert!(progress.begin());
     let job = tokio::spawn(ReleaseInputs::run(inputs.clone(), Some(split)));
@@ -139,7 +136,7 @@ async fn release_panic_leaves_remaining_originals_after_the_exit_error() {
     let mut inputs = ReleaseInputs::default();
     inputs.originals.credentials = Some(credentials);
     let slot = Arc::new(AsyncMutex::new(inputs));
-    let exit = ResourceExit::new();
+    let exit = ResourceExit::default();
     let mut progress = Release::default();
     assert!(progress.begin());
     let job = tokio::spawn(ReleaseInputs::release_with(slot.clone(), |originals| {
@@ -174,9 +171,9 @@ fn declining_detail_retention_preserves_the_original_usage_binding() {
         manifest_projection::ManifestAttemptInputs,
         statement::tests::fixtures::with_statement_owner, tests::unstarted_chain_graph,
     };
+    use novarocks_coordination::PlanSeal;
     use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
     use novarocks_physical_plan::PlanVersionId;
-    use novarocks_query::api::PlanSeal;
 
     let graph = unstarted_chain_graph();
     let root = graph.root_identity();

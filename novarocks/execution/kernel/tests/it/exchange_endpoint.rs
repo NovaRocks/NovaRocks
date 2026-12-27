@@ -27,11 +27,11 @@ use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeUnitReceiverFrame,
 };
 use novarocks_execution_testkit::exchange::endpoint;
-use novarocks_execution_types::failure::FailureProjection;
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeEnd, ExchangeStreamFacts,
     ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
+use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::{
     AttemptId, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, QueryExecutionId, QueryId,
     StageId, TaskId, TaskIdentity,

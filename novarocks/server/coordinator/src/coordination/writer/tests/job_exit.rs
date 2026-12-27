@@ -45,7 +45,7 @@ fn result_alone_joined_result_and_missing_result_are_distinct() {
         let held = script.core.facts().outstanding_actions();
         if exit {
             if !job.reported {
-                script.result(logical::missing(job.kind, script.activation));
+                script.result(missing(job.kind, script.activation));
             }
             script.apply(LogicalInput::ActionExited {
                 action: script.action,
