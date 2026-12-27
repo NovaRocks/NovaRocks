@@ -147,6 +147,19 @@ impl Scenario for Expiration {
                 &dir,
             )?);
         }
+        if matches!(self.case, Case::Disabled) {
+            let dir = root.join("expiry-disabled");
+            fs::create_dir_all(&dir)?;
+            grants.push(control_plan::recovery(
+                "expiry-disabled",
+                CATALOG,
+                "ns",
+                "disabled_mv",
+                "aggregate-state-observed",
+                "expiry-disabled",
+                &dir,
+            )?);
+        }
         control_plan::plan(size, deadline, vec![FeLaunchIntent::MvActions(grants)]).map(Some)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -443,7 +456,10 @@ fn complete(requests: &[Request], id: u64) -> Result<()> {
 
 impl Trace {
     fn commits(&self, table: &str, kind: RetainedMvCommit) -> Vec<&Request> {
-        self.entry.iter().filter(|r|target(r,table,CatalogWireAction::CommitTable)&&matches!(&r.event,Event::Received{mv_commit:Some(commit),..} if commit.kinds.contains(&kind))).collect()
+        self.entry.iter().filter(|r| {
+            target(r, table, CatalogWireAction::CommitTable)
+                && matches!(&r.event,Event::Received{mv_commit:Some(commit),..} if commit.kinds.contains(&kind))
+        }).collect()
     }
     fn reads(&self, table: &str) -> Result<Vec<(u64, bool)>> {
         let path = format!("/v1/namespaces/ns/tables/{table}");

@@ -251,6 +251,29 @@ impl Scenario for Documents {
         control_plan::plan(cluster_size, deadline, vec![launch]).map(Some)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        if matches!(self.kind, Kind::Consistent) {
+            control_plan::before_first_scan(context, "document-consistent", |context| {
+                self.run_documents(context)
+            })
+        } else {
+            self.run_documents(context)
+        }
+    }
+    fn teardown(&self) -> Result<()> {
+        if let Some(mut fixture) = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV document fixture lock poisoned"))?
+            .take()
+        {
+            fixture.shutdown()?;
+        }
+        Ok(())
+    }
+}
+
+impl Documents {
+    fn run_documents(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let (rest, spark) = {
             let fixture = self
@@ -297,25 +320,10 @@ impl Scenario for Documents {
                 let (workspace, env) = spark.context("missing Spark inputs")?;
                 run_expiry(context, &mut conn, catalog, &rest, &workspace, &env)?;
             }
-            Kind::Consistent => {
-                control_plan::before_first_scan(context, "document-consistent", |context| {
-                    self.run_consistent(context, &mut conn, catalog, &rest)
-                })?
-            }
+            Kind::Consistent => self.run_consistent(context, &mut conn, catalog, &rest)?,
             Kind::Keyed => run_keyed(context, &mut conn, &rest)?,
         }
         drop(conn);
-        Ok(())
-    }
-    fn teardown(&self) -> Result<()> {
-        if let Some(mut fixture) = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("document fixture lock poisoned"))?
-            .take()
-        {
-            fixture.shutdown()?;
-        }
         Ok(())
     }
 }

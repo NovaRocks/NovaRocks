@@ -24,6 +24,9 @@ pub(super) fn run(c: &mut ScenarioContext, conn: &mut SqlSession, lake: &Lake<'_
     let sql = refresh_sql("disabled");
     terminal(&conn.execute(&sql)?, 2)?;
     let [s, t] = lake.pair(c, "disabled_mv")?;
+    // Capture the exact preparation boundary on the first replacement, then
+    // require the same T reads up to each later state commit.
+    let mut initial_reads = None;
     for round in 1..=3 {
         append(conn, "disabled")?;
         let before = [
@@ -31,7 +34,41 @@ pub(super) fn run(c: &mut ScenarioContext, conn: &mut SqlSession, lake: &Lake<'_
             History::capture(c, lake, &t)?,
         ];
         let start = lake.relays.offset()?;
-        let result = conn.execute(&sql)?;
+        let result = if round == 1 {
+            let gate = FileTrigger::create(
+                &c.scenario_root()
+                    .join("expiry-disabled/mv-refresh-at-aggregate-state-observed.trigger"),
+                "token=expiry-disabled\n",
+            )?;
+            let original = Original::submit(c, conn, sql.clone());
+            let prepared = (|| {
+                wait_for_fe_marker(
+                    c,
+                    &original.actor,
+                    &format!(
+                        "{} phase=aggregate-state-observed token=expiry-disabled",
+                        novarocks_observation_markers::MV_RECOVERY_PHASE
+                    ),
+                    "observe T preparation before any state write",
+                )?;
+                let trace = lake.relays.trace(start)?;
+                let reads = trace.reads(&t)?;
+                save(c, "disabled-preparation", &json!(trace))?;
+                ensure!(
+                    reads.iter().filter(|(_, all)| *all).count() == 1
+                        && trace
+                            .commits(&t, RetainedMvCommit::AggregateState)
+                            .is_empty(),
+                    "expected one T preparation All before T write: {reads:?}"
+                );
+                Ok(())
+            })();
+            let released = with_cleanup(prepared, gate.remove());
+            let result = original.finish(c);
+            with_cleanup(result, released)?
+        } else {
+            conn.execute(&sql)?
+        };
         let trace = lake.relays.trace(start)?;
         let after = [
             History::capture(c, lake, &s)?,
@@ -58,14 +95,15 @@ pub(super) fn run(c: &mut ScenarioContext, conn: &mut SqlSession, lake: &Lake<'_
         complete(&trace.entry, s_write.request_id)?;
         complete(&trace.entry, t_write.request_id)?;
         ensure!(t_write.request_id < s_write.request_id);
-        let reads = trace.reads(&t)?;
+        let reads = trace
+            .reads(&t)?
+            .into_iter()
+            .filter_map(|(id, all)| (id < t_write.request_id).then_some(all))
+            .collect::<Vec<_>>();
+        let expected = initial_reads.get_or_insert_with(|| reads.clone());
         ensure!(
-            reads
-                .iter()
-                .filter(|(id, all)| *id < t_write.request_id && *all)
-                .count()
-                == 1,
-            "expected one T preparation All before T write: {reads:?}"
+            reads == *expected,
+            "unexpected T loads before write: {reads:?}, expected {expected:?}"
         );
         for (index, table) in [&s, &t].into_iter().enumerate() {
             let old = &before[index].metadata;

@@ -45,57 +45,13 @@ impl Fault {
 pub(super) fn run(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> Result<()> {
     a.execute("SET SESSION novarocks_enable_materialized_view_rewrite=false")?;
     full(a, true)?;
-    lake.with_peer(c,PEER,0,|_,_|Ok(()),|c,b,_,_|{
-        full(b,true)?;
-        history(b,"backlog","",4)?;
-        let [s,t]=lake.pair(c,"backlog_mv")?;
-        for name in [&s,&t]{
-            let metadata=lake.load(c,name)?;
-            ensure!(ids(&metadata)?.len()>3&&metadata["properties"][DELETE]=="true"&&metadata["properties"][MAX].is_null());
-            let error=a.execute(format!("ALTER TABLE {name} EXECUTE expire_snapshots(retention_threshold => '7d')")).expect_err("direct private maintenance must be rejected");
-            ensure!(mv_public_error(&error)?.message.to_ascii_lowercase().contains("materialized view"),"wrong private table rejection: {error:?}");
-            ensure!(lake.load(c,name)?==metadata);
-        }
-        // Each full replacement adds two S snapshots and one T snapshot.
-        // Every old snapshot is eligible. The last round leaves just this publication.
-        let rounds=ids(&lake.load(c,&s)?)?.len();
-        for _ in 0..rounds{
-            let counts=round(c,a,lake,"backlog",Fault::None,[true,true])?;
-            if counts==[2,1]{break;}
-        }
-        ensure!(ids(&lake.load(c,&s)?)?.len()==2&&ids(&lake.load(c,&t)?)?.len()==1);
-        no_change(c,a,lake,"backlog")?;
-        for (name,switches) in [("storage_off",[false,true]),("state_off",[true,false]),("both_off",[false,false])]{
-            let properties=if switches[0]{""}else{"WITH (maintenance_enabled=false)"};
-            history(b,name,properties,2)?;
-            let [s,t]=lake.pair(c,&format!("{name}_mv"))?;
-            if !switches[1]{
-                set_state(c,lake,&t,json!({"action":"set-properties","updates":{(ENABLE):"false"}}))?;
-            }
-            round(c,a,lake,name,Fault::None,switches)?;
-            if !switches[0]{
-                a.execute(format!("ALTER MATERIALIZED VIEW {name}_mv SET PROPERTIES maintenance_enabled=DEFAULT"))?;
-                ensure!(lake.load(c,&s)?["properties"][ENABLE].is_null());
-            }
-            if !switches[1]{
-                set_state(c,lake,&t,json!({"action":"remove-properties","removals":[ENABLE]}))?;
-            }
-            no_change(c,a,lake,name)?;
-            round(c,a,lake,name,Fault::None,[true,true])?;
-        }
-        for (name,fault) in [("get_failure",Fault::Get),("denied",Fault::Forbidden),("lost",Fault::Lost)]{
-            history(b,name,"",2)?;
-            round(c,a,lake,name,fault,[true,true])?;
-            if fault==Fault::Forbidden{round(c,a,lake,name,Fault::None,[true,true])?;}
-        }
-        history(b,"repeated","WITH (partitioning=ARRAY['region'])",2)?;
-        for fault in [Fault::Hidden,Fault::Batch,Fault::Hidden,Fault::Batch,Fault::None]{
-            round(c,a,lake,"repeated",fault,[true,true])?;
-        }
-        history(b,"delegated","",2)?;
-        progress(c,a,b,lake)?;
-        Ok(())
-    })?;
+    lake.with_peer(
+        c,
+        PEER,
+        0,
+        |_, _| Ok(()),
+        |c, b, _, _| histories(c, a, b, lake),
+    )?;
     manual_batch(c, a, lake)?;
     authorization(c, a, lake)?;
     missing_carrier(c, a, lake, "fail_case", "FAIL")?;
@@ -103,6 +59,111 @@ pub(super) fn run(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) 
     log_policy(c, a, lake)?;
     rotation(c, a, lake, "retained_metadata", false)?;
     rotation(c, a, lake, "rotated_metadata", true)
+}
+
+fn histories(
+    c: &mut ScenarioContext,
+    a: &mut SqlSession,
+    b: &mut SqlSession,
+    lake: &Lake<'_>,
+) -> Result<()> {
+    full(b, true)?;
+    history(b, "backlog", "", 4)?;
+    let [s, t] = lake.pair(c, "backlog_mv")?;
+    for name in [&s, &t] {
+        let metadata = lake.load(c, name)?;
+        ensure!(
+            ids(&metadata)?.len() > 3
+                && metadata["properties"][DELETE] == "true"
+                && metadata["properties"][MAX].is_null()
+        );
+        let error = a
+            .execute(format!(
+                "ALTER TABLE {name} EXECUTE expire_snapshots(retention_threshold => '7d')"
+            ))
+            .expect_err("direct private maintenance must be rejected");
+        ensure!(
+            mv_public_error(&error)?
+                .message
+                .to_ascii_lowercase()
+                .contains("materialized view"),
+            "wrong private table rejection: {error:?}"
+        );
+        ensure!(lake.load(c, name)? == metadata);
+    }
+    // Each full replacement adds two S snapshots and one T snapshot.
+    // Every old snapshot is eligible. The last round leaves just this publication.
+    let rounds = ids(&lake.load(c, &s)?)?.len();
+    for _ in 0..rounds {
+        let counts = round(c, a, lake, "backlog", Fault::None, [true, true])?;
+        if counts == [2, 1] {
+            break;
+        }
+    }
+    ensure!(ids(&lake.load(c, &s)?)?.len() == 2 && ids(&lake.load(c, &t)?)?.len() == 1);
+    no_change(c, a, lake, "backlog")?;
+    for (name, switches) in [
+        ("storage_off", [false, true]),
+        ("state_off", [true, false]),
+        ("both_off", [false, false]),
+    ] {
+        let properties = if switches[0] {
+            ""
+        } else {
+            "WITH (maintenance_enabled=false)"
+        };
+        history(b, name, properties, 2)?;
+        let [s, t] = lake.pair(c, &format!("{name}_mv"))?;
+        if !switches[1] {
+            set_state(
+                c,
+                lake,
+                &t,
+                json!({"action":"set-properties","updates":{(ENABLE):"false"}}),
+            )?;
+        }
+        round(c, a, lake, name, Fault::None, switches)?;
+        if !switches[0] {
+            a.execute(format!(
+                "ALTER MATERIALIZED VIEW {name}_mv SET PROPERTIES maintenance_enabled=DEFAULT"
+            ))?;
+            ensure!(lake.load(c, &s)?["properties"][ENABLE].is_null());
+        }
+        if !switches[1] {
+            set_state(
+                c,
+                lake,
+                &t,
+                json!({"action":"remove-properties","removals":[ENABLE]}),
+            )?;
+        }
+        no_change(c, a, lake, name)?;
+        round(c, a, lake, name, Fault::None, [true, true])?;
+    }
+    for (name, fault) in [
+        ("get_failure", Fault::Get),
+        ("denied", Fault::Forbidden),
+        ("lost", Fault::Lost),
+    ] {
+        history(b, name, "", 2)?;
+        round(c, a, lake, name, fault, [true, true])?;
+        if fault == Fault::Forbidden {
+            round(c, a, lake, name, Fault::None, [true, true])?;
+        }
+    }
+    history(b, "repeated", "WITH (partitioning=ARRAY['region'])", 2)?;
+    for fault in [
+        Fault::Hidden,
+        Fault::Batch,
+        Fault::Hidden,
+        Fault::Batch,
+        Fault::None,
+    ] {
+        round(c, a, lake, "repeated", fault, [true, true])?;
+    }
+    history(b, "delegated", "", 2)?;
+    progress(c, a, b, lake)?;
+    Ok(())
 }
 
 fn history(conn: &mut SqlSession, name: &str, properties: &str, rounds: usize) -> Result<()> {
@@ -134,8 +195,10 @@ fn no_change(
     let before = [lake.load(c, &s)?, lake.load(c, &t)?];
     let start = lake.relays.offset()?;
     let sql = refresh_sql(name);
-    let plan = a.execute(format!("EXPLAIN {sql}"))?;
-    let result = require_no_change_refresh(c, a, &sql)?;
+    let mut incremental = a.clone();
+    full(&mut incremental, false)?;
+    let plan = incremental.execute(format!("EXPLAIN {sql}"))?;
+    let result = require_no_change_refresh(c, &mut incremental, &sql)?;
     let log = c.handle().fe_log_contents()?;
     ensure!(
         outcomes(&log, &plan.query_id)?.is_empty() && outcomes(&log, &result.query_id)?.is_empty()
@@ -281,7 +344,10 @@ fn round(
         &json!({"case":name,"fault":format!("{fault:?}"),"before":before,"after":after,"trace":trace,"results":results}),
     )?;
     ensure!(
-        results.len() == 2 && results[0]["role"] == "storage" && results[1]["role"] == "state",
+        results.len() == 2
+            && results[0]["role"] == "storage"
+            && results[1]["role"] == "state"
+            && results[0]["cutoff_ms"] == results[1]["cutoff_ms"],
         "missing ordered outcomes: {results:?}"
     );
     ensure!(
@@ -520,13 +586,22 @@ fn verify_requests(
                         .iter()
                         .any(|r| matches!(r, Event::Forwarded)))
             );
+            let location = new.metadata["location"]
+                .as_str()
+                .context("missing storage location")?;
+            let directory = format!("{}/", location.trim_end_matches('/'));
+            let path = directory
+                .strip_prefix("s3:")
+                .context("missing object bucket")?
+                .trim_start_matches('/');
             ensure!(
-                !trace
-                    .objects
-                    .iter()
-                    .any(|r| r.operation == S3Operation::DeleteObjects
-                        && r.delete_objects.iter().any(|s| s
-                            .starts_with(new.metadata["location"].as_str().unwrap_or_default())))
+                !trace.objects.iter().any(|r| match r.operation {
+                    S3Operation::Delete => r.object_path.trim_start_matches('/').starts_with(path),
+                    S3Operation::DeleteObjects =>
+                        r.delete_objects.iter().any(|s| s.starts_with(&directory)),
+                    _ => false,
+                }),
+                "unknown S outcome issued an object deletion"
             );
         } else {
             complete(&trace.entry, verification.0)?;
@@ -990,16 +1065,49 @@ fn log_policy(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> R
     let previous = lake.load(c, &t)?;
     a.execute("EXPLAIN REFRESH MATERIALIZED VIEW policy_mv")?;
     ensure!(lake.load(c, &s)? == reset && previous == lake.load(c, &t)?);
+    // Restore only S's physical schema, leaving the current public definition
+    // and its result binding in place. REFRESH must reset S before publishing.
+    ensure!(reset["current-schema-id"] != original["current-schema-id"]);
+    let drift = commit_updates(
+        c,
+        lake.rest(),
+        "ns",
+        &s,
+        &reset,
+        vec![json!({"action":"set-current-schema","schema-id":original["current-schema-id"]})],
+        "restore-prior-physical-schema",
+    )?;
+    ensure!(
+        drift["current-schema-id"] == original["current-schema-id"]
+            && drift["current-snapshot-id"] == reset["current-snapshot-id"]
+            && drift["properties"][DELETE] == "false"
+            && drift["properties"][MAX] == "2"
+    );
+    let start = lake.relays.offset()?;
     a.execute(refresh_sql("policy"))?;
+    let trace = lake.relays.trace(start)?;
     let current = lake.load(c, &s)?;
     let changed = lake.load(c, &t)?;
     save(
         c,
         "log-policy",
-        &json!({"original":original,"edited":edited,"altered":altered,"reset":reset,"before":previous,"result":current,"state":changed}),
+        &json!({"original":original,"edited":edited,"altered":altered,"reset":reset,"before":previous,"drift":drift,"trace":trace,"result":current,"state":changed}),
     )?;
+    let resets = trace
+        .entry
+        .iter()
+        .filter(|r| target(r, &s, CatalogWireAction::ResetStorage))
+        .collect::<Vec<_>>();
+    let publications = trace.commits(&s, RetainedMvCommit::Publication);
+    let ([reset], [publication]) = (resets.as_slice(), publications.as_slice()) else {
+        bail!("missing the result reset or its subsequent publication")
+    };
+    ensure!(reset.request_id < publication.request_id);
+    complete(&trace.entry, reset.request_id)?;
+    complete(&trace.entry, publication.request_id)?;
     ensure!(
         current["table-uuid"] == original["table-uuid"]
+            && current["current-schema-id"] != drift["current-schema-id"]
             && current["properties"][DELETE] == "false"
             && current["properties"][MAX] == "2"
     );
