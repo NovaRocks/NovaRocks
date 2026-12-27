@@ -1282,11 +1282,11 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
     allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     work: &mut Work<'_, '_, R>,
 ) -> Result<SelectedValues<'a>, ExprEvaluationFailure<R>> {
-    let mut blocked = Vec::with_capacity(selection.len());
-    for _ in 0..selection.len() {
-        blocked.push(false);
-        work.step()?;
-    }
+    // Keep a dense exclusion bitmap only after a real row is excluded.
+    let mut blocked = None;
+    let mut exclude = |ordinal: usize| {
+        blocked.get_or_insert_with(|| vec![false; selection.len()])[ordinal] = true;
+    };
     let mut inherited = BTreeMap::<usize, RowDataError>::new();
     let effects = prepared.contract().effects();
     // Ordered arguments arrive on the leaf's already narrowed selection.
@@ -1295,15 +1295,17 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
     for (position, child) in children.iter().enumerate() {
         for error in child.errors() {
             let ordinal = error.selected_ordinal();
-            blocked[ordinal] = true;
+            exclude(ordinal);
             // Ordered required children give stable first-error precedence.
             inherited.entry(ordinal).or_insert_with(|| error.clone());
             work.step()?;
         }
         if !arguments_already_screened && effects.null_behavior.rejects_null_at(position) {
             if let Value::Mapped(value) = child.uncontinued() {
-                for (ordinal, blocked) in blocked.iter_mut().enumerate() {
-                    *blocked |= value.is_null(ordinal, work)?;
+                for ordinal in 0..selection.len() {
+                    if value.is_null(ordinal, work)? {
+                        exclude(ordinal);
+                    }
                 }
                 continue;
             }
@@ -1314,23 +1316,29 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
                 work.control,
                 |ordinal, _, is_null| {
                     if is_null {
-                        blocked[ordinal] = true;
+                        exclude(ordinal);
                     }
                     Ok(())
                 },
             )?;
         }
     }
-    let mut active_rows = Vec::new();
-    let mut active_ordinals = Vec::new();
-    for (ordinal, row) in selection.iter().enumerate() {
-        if !blocked[ordinal] {
-            active_rows.push(row);
-            active_ordinals.push(ordinal);
+    let mut survivors = Vec::new();
+    let active_ordinals = if let Some(blocked) = blocked {
+        survivors
+            .try_reserve_exact(selection.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        for (ordinal, excluded) in blocked.into_iter().enumerate() {
+            if !excluded {
+                survivors.push(ordinal);
+            }
+            work.step()?;
         }
-        work.step()?;
-    }
-    if active_rows.is_empty()
+        Selection::try_sparse_observed(selection.len(), &survivors, || work.step())?
+    } else {
+        Selection::all(selection.len())
+    };
+    if active_ordinals.is_empty()
         && !(prepared.is_invocation()
             && selection.is_empty()
             && activation == novarocks_functions::ScalarInvocationActivation::Activated)
@@ -1356,28 +1364,33 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
         .map_err(ExprEvaluationFailure::Kernel);
     }
     let replay = if parent_row.is_none() {
-        scalar_groups::EqualMappedRows::plan(prepared, children, &active_ordinals, allocator, work)?
+        scalar_groups::EqualMappedRows::plan(prepared, children, active_ordinals, allocator, work)?
     } else {
         None
     };
     let active_ordinals = if let Some(replay) = &replay {
-        active_rows.clear();
-        for &ordinal in replay.representatives() {
+        Selection::try_sparse_observed(selection.len(), replay.representatives(), || work.step())?
+    } else {
+        active_ordinals
+    };
+    let full_call = active_ordinals.is_all();
+    let mut active_rows = Vec::new();
+    let call_selection = if full_call {
+        selection
+    } else if selection.is_all() {
+        active_ordinals
+    } else {
+        active_rows
+            .try_reserve_exact(active_ordinals.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        for ordinal in active_ordinals.iter() {
             active_rows.push(
                 selection
                     .row(ordinal)
-                    .ok_or_else(|| internal("replayed scalar representative is outside demand"))?,
+                    .ok_or_else(|| internal("active scalar row is outside demand"))?,
             );
             work.step()?;
         }
-        replay.representatives()
-    } else {
-        &active_ordinals
-    };
-    let full_call = active_rows.len() == selection.len();
-    let call_selection = if full_call {
-        selection
-    } else {
         Selection::try_sparse_observed(selection.batch_rows(), &active_rows, || work.step())?
     };
     let groups = scalar_groups::Groups::plan(
@@ -1391,9 +1404,12 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
     )?;
     let mut narrowed = Vec::new();
     if groups.is_none() {
-        let mut indices = Vec::with_capacity(active_ordinals.len());
+        let mut indices = Vec::new();
         if !full_call {
-            for &ordinal in active_ordinals {
+            indices
+                .try_reserve_exact(active_ordinals.len())
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
+            for ordinal in active_ordinals.iter() {
                 indices.push(Some(
                     u64::try_from(ordinal).map_err(|_| KernelFailure::ResourceExhausted)?,
                 ));
@@ -1402,9 +1418,13 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
         }
         for child in children {
             let output = match child.uncontinued() {
-                Value::Mapped(value) => {
-                    Some(value.materialize(active_ordinals.iter().copied(), work)?)
-                }
+                Value::Mapped(value) => Some(
+                    value.materialize(
+                        (0..active_ordinals.len())
+                            .map(|i| active_ordinals.row(i).expect("active ordinal in range")),
+                        work,
+                    )?,
+                ),
                 Value::Selected(child_values) if !full_call => Some(gather_continued(
                     child_values.values(),
                     &indices,
@@ -1507,7 +1527,9 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
             mapped::take_rows(&array, indices.into_iter(), allocator, work)?
         } else {
             for error in own_errors {
-                let original = active_ordinals[error.selected_ordinal()];
+                let original = active_ordinals
+                    .row(error.selected_ordinal())
+                    .ok_or_else(|| internal("scalar error is outside the active demand"))?;
                 inherited.insert(original, error.with_selected_ordinal(original));
                 work.step()?;
             }
@@ -1519,7 +1541,7 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
                     indices.push(None);
                     work.step()?;
                 }
-                for (call_ordinal, &original) in active_ordinals.iter().enumerate() {
+                for (call_ordinal, original) in active_ordinals.iter().enumerate() {
                     indices[original] = Some(
                         u64::try_from(call_ordinal)
                             .map_err(|_| KernelFailure::ResourceExhausted)?,
