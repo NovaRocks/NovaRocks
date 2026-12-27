@@ -97,6 +97,7 @@ sql.analyze.internal	Analyze
 sql.analyze.invalid_analyze_property	Analyze
 sql.analyze.invalid_argument	Analyze
 sql.analyze.invalid_column_mask	Analyze
+sql.analyze.invalid_copartitioning	Analyze
 sql.analyze.invalid_function_argument	Analyze
 sql.analyze.invalid_grace_period	Analyze
 sql.analyze.invalid_json_path	Analyze
@@ -115,6 +116,7 @@ sql.analyze.missing_argument	Analyze
 sql.analyze.missing_column_name	Analyze
 sql.analyze.missing_order_by	Analyze
 sql.analyze.missing_over	Analyze
+sql.analyze.missing_schema_name	Analyze
 sql.analyze.nested_window	Analyze
 sql.analyze.null_treatment_not_allowed	Analyze
 sql.analyze.numeric_out_of_range	Analyze
