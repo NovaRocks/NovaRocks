@@ -603,9 +603,7 @@ impl CoordinatorQuerySession {
         preparation: TrinoStatementPreparation,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use super::{
-            mv_property_action::TrinoMvProperties, table_create_action::TablePropertyInput,
-        };
+        use super::mv_property_action::TrinoMvProperties;
         use TrinoStatementPreparation as Prep;
         use novarocks_query::sql::{
             lower_object_name, trino_admission::unsupported_statement, trino_table_command as table,
@@ -628,35 +626,34 @@ impl CoordinatorQuerySession {
         {
             return Ok(self.governed_typed_error(error, statement));
         }
+        use novarocks_query::service::catalog_properties::{PropertyStatement, TablePropertyInput};
+        let property_statement =
+            |source, input: CommandContextInput, cancellation| PropertyStatement {
+                source,
+                compiler: &self.service.query_compiler,
+                interpreter: self.service.required_constant_interpreter.clone(),
+                command: input.command,
+                context: input.request,
+                deadline: input.deadline,
+                cancellation,
+            };
         let catalog = |value| ProductSqlCommand::Catalog(Box::new(value));
         let explain_refresh = matches!(&preparation, Prep::ExplainRefreshMaterializedView(..));
         let command = match preparation {
             Prep::CreateCatalog(node) => {
-                return self
-                    .execute_observed_trino_catalog_create(
-                        source,
-                        node,
-                        input.request,
-                        input.command,
-                        input.deadline,
-                        statement,
-                    )
-                    .await;
+                let action = self.service.product_command_router.catalog.create_catalog(
+                    node,
+                    property_statement(source, input, statement.query_cancellation()),
+                );
+                return self.run_trino_action(statement, action).await;
             }
             Prep::CreateSchema(node) => {
-                let action = super::schema_create_action::prepare(
-                    &self.service.query_compiler,
-                    self.service.required_constant_interpreter.clone(),
-                    &self.service.product_command_router,
-                    super::schema_create_action::SchemaCreateInput {
-                        statement: node,
-                        source,
-                        context: input.request,
-                        command: input.command,
-                        deadline: input.deadline,
-                        cancellation: input.cancellation,
-                    },
-                );
+                let cancellation = input.cancellation.clone();
+                let action = self
+                    .service
+                    .product_command_router
+                    .catalog
+                    .create_schema(node, property_statement(source, input, cancellation));
                 return self.run_trino_action(statement, action).await;
             }
             Prep::DropSchemaCascade(node) => Ok(catalog(CatalogSqlCommand::DropDatabase {
@@ -670,30 +667,30 @@ impl CoordinatorQuerySession {
                 "ALTER SCHEMA RENAME",
             )),
             Prep::CreateTable(node) => {
-                return self
-                    .execute_observed_table_properties(
-                        source,
+                let action = self
+                    .service
+                    .product_command_router
+                    .catalog
+                    .table_properties(
                         TablePropertyInput::TrinoCreate(node),
-                        input.request,
-                        input.command,
-                        input.deadline,
-                        statement,
-                    )
-                    .await;
+                        self.access.clone(),
+                        property_statement(source, input, statement.query_cancellation()),
+                    );
+                return self.run_trino_action(statement, action).await;
             }
             Prep::SetTableProperties {
                 name, properties, ..
             } => {
-                return self
-                    .execute_observed_table_properties(
-                        source,
+                let action = self
+                    .service
+                    .product_command_router
+                    .catalog
+                    .table_properties(
                         TablePropertyInput::TrinoSet { name, properties },
-                        input.request,
-                        input.command,
-                        input.deadline,
-                        statement,
-                    )
-                    .await;
+                        self.access.clone(),
+                        property_statement(source, input, statement.query_cancellation()),
+                    );
+                return self.run_trino_action(statement, action).await;
             }
             Prep::CreateTableAsSelect(node) => {
                 return self

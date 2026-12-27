@@ -66,6 +66,7 @@ pub(crate) use novarocks_table_maintenance::statement as table_maintenance;
 pub(crate) mod task_execution;
 pub(crate) mod topology;
 
+#[cfg(test)]
 mod wake;
 mod worker_announce;
 

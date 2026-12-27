@@ -17,10 +17,10 @@
 
 //! Keep the original property CPU and its actual exit through command handoff.
 
-use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
-use novarocks_query::session_control::ResidualDisposition;
-use novarocks_query::statement_error::StatementError;
-use novarocks_query::{
+use crate::planning_cpu::CoordinatorPlanningCpuSource;
+use crate::session_control::ResidualDisposition;
+use crate::statement_error::StatementError;
+use crate::{
     api::StatementBackendHealthFailure,
     session_control::{GovernedStatementAction, GovernedStatementResidual},
     session_error::QueryServiceError,
@@ -38,16 +38,16 @@ type Preparation<T> = Pin<
             + Send,
     >,
 >;
-pub(super) struct PropertyActionTail<T> {
-    pub(super) cpu: Arc<CoordinatorPlanningCpuSource>,
-    pub(super) preparation: Option<Preparation<T>>,
-    pub(super) prepared: Option<Result<T, QueryServiceError>>,
-    pub(super) inner: Option<Box<dyn GovernedStatementAction>>,
-    pub(super) inner_residual: Option<Box<dyn GovernedStatementResidual>>,
-    pub(super) health: Option<StatementBackendHealthFailure>,
+pub struct PropertyActionTail<T> {
+    pub cpu: Arc<CoordinatorPlanningCpuSource>,
+    pub preparation: Option<Preparation<T>>,
+    pub prepared: Option<Result<T, QueryServiceError>>,
+    pub inner: Option<Box<dyn GovernedStatementAction>>,
+    pub inner_residual: Option<Box<dyn GovernedStatementResidual>>,
+    pub health: Option<StatementBackendHealthFailure>,
 }
 impl<T> PropertyActionTail<T> {
-    pub(super) fn new(cpu: Arc<CoordinatorPlanningCpuSource>) -> Self {
+    pub fn new(cpu: Arc<CoordinatorPlanningCpuSource>) -> Self {
         Self {
             cpu,
             preparation: None,
@@ -57,7 +57,7 @@ impl<T> PropertyActionTail<T> {
             health: None,
         }
     }
-    pub(super) fn local_health(&self) -> Option<StatementBackendHealthFailure> {
+    pub fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.cpu.local_health_failure())
@@ -67,7 +67,7 @@ impl<T> PropertyActionTail<T> {
                     .and_then(|action| action.local_health_failure())
             })
     }
-    pub(super) fn start_operation(
+    pub fn start_operation(
         &mut self,
         operation: impl Future<
             Output = Result<Result<T, QueryServiceError>, StatementBackendHealthFailure>,
@@ -78,7 +78,7 @@ impl<T> PropertyActionTail<T> {
         self.preparation = Some(Box::pin(operation));
     }
 
-    pub(super) fn handoff(
+    pub fn handoff(
         tail: &mut Option<Box<Self>>,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
     ) -> Result<(), StatementBackendHealthFailure>
@@ -100,7 +100,7 @@ impl<T> PropertyActionTail<T> {
         *target = Some(tail.take().expect("one property preparation residual"));
         Ok(())
     }
-    pub(super) fn poll_cpu_closed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn poll_cpu_closed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if let Some(future) = self.preparation.as_mut() {
             match future.as_mut().poll(cx) {
                 Poll::Pending => return Poll::Pending,

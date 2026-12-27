@@ -563,6 +563,32 @@ impl CatalogNamespacePropertyBinding {
 }
 
 pub trait CatalogCommandConsumer: Send + Sync + 'static {
+    fn create_catalog(
+        &self,
+        pending: novarocks_sql_parser::ast::TrinoCreateCatalog,
+        input: crate::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn crate::session_control::GovernedStatementAction>,
+        crate::session_error::QueryServiceError,
+    >;
+    fn create_schema(
+        &self,
+        statement: novarocks_sql_parser::ast::TrinoCreateSchema,
+        input: crate::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn crate::session_control::GovernedStatementAction>,
+        crate::session_error::QueryServiceError,
+    >;
+    fn table_properties(
+        &self,
+        pending: crate::service::catalog_properties::TablePropertyInput,
+        access: novarocks_access_control::StatementAccess,
+        input: crate::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn crate::session_control::GovernedStatementAction>,
+        crate::session_error::QueryServiceError,
+    >;
+
     fn create_branch(
         &self,
         source: std::sync::Arc<str>,

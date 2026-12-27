@@ -558,9 +558,6 @@ fn build_coordinator_query_session_factory_from_role_products(
         host.connector_blocking_io_supervisor(),
         connector_control_host.access_control(),
     );
-    let alter_mv_guard = crate::query::table_mutation_action::AlterTableMvGuard::new(Arc::clone(
-        &mv_storage_observation,
-    ));
     let dml_engines = core_capabilities::dml_engines(
         core_capabilities::DmlEnginePorts::new(
             function_catalog,
@@ -590,7 +587,6 @@ fn build_coordinator_query_session_factory_from_role_products(
         host.required_constant_interpreter(),
         query_compiler,
         product_command_router,
-        alter_mv_guard,
         novarocks_query::service::table_operation::TableProcedures {
             maintenance: Arc::new(maintenance_command_executor.clone()),
             catalog: Arc::new(procedure_catalog),

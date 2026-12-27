@@ -17,14 +17,13 @@
 
 //! Table property and LIKE declaration preparation on the original planning CPU.
 
-use super::{
-    property_cpu_context::PropertyCpuContext, table_mutation_action::PreparedTableMutationInput,
-};
+use super::table_mutation_action::PreparedTableMutationInput;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata,
 };
 use novarocks_connector_types::CreatePolicy;
 use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBindingKey};
+use novarocks_query::preparation::property_cpu_context::PropertyCpuContext;
 use novarocks_query::{
     api::{CatalogTablePropertyBinding, CommandContext},
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -106,10 +105,7 @@ impl TrinoTablePropertyCpuInput {
                         },
                     )));
                 }
-                let columns =
-                    crate::catalog_application::statement::lower_semantic_create_table_columns(
-                        &table.columns,
-                    )
+                let columns = crate::statement::lower_semantic_create_table_columns(&table.columns)
                     .map_err(column_lowering_error)?;
                 freeze_create(binding, command, table, columns)
                     .map(TrinoTablePropertyOutput::Mutation)
@@ -154,7 +150,7 @@ fn freeze_create(
 ) -> Result<PreparedTableMutationInput, QueryServiceError> {
     let columns = columns
         .iter()
-        .map(crate::catalog_application::statement::connector_column)
+        .map(crate::statement::connector_column)
         .collect::<Result<Vec<_>, _>>()
         .map_err(column_lowering_error)?;
     let operation = ConnectorCatalogMutationOperation::CreateTable {
@@ -191,7 +187,7 @@ fn freeze_mutation(
     };
     // Keep the execution copy on the actual planning CPU.
     PreparedTableMutationInput::try_new(binding, request)
-        .map_err(super::product_command_service_error)
+        .map_err(novarocks_query::command_result::product_command_service_error)
 }
 
 pub(crate) struct LikeColumnsCpuInput {
@@ -210,10 +206,8 @@ impl LikeColumnsCpuInput {
             self.control
                 .checkpoint(CompilePhase::Validate, 1)
                 .map_err(QueryServiceError::from_compile_control)?;
-            columns.push(
-                crate::catalog_application::command::create_like_column(column)
-                    .map_err(column_lowering_error)?,
-            );
+            columns
+                .push(crate::command::create_like_column(column).map_err(column_lowering_error)?);
         }
         Ok(columns)
     }
@@ -223,7 +217,7 @@ fn internal(message: &'static str) -> QueryServiceError {
 }
 fn column_lowering_error(error: String) -> QueryServiceError {
     // Preserve the old column/default author's actual command presentation.
-    super::product_command_service_error(error.into())
+    novarocks_query::command_result::product_command_service_error(error.into())
 }
 
 #[cfg(test)]
@@ -254,9 +248,7 @@ mod tests {
                 comment: None,
             },
         ];
-        let prepared =
-            crate::catalog_application::statement::lower_semantic_create_table_columns(&columns)
-                .unwrap();
+        let prepared = crate::statement::lower_semantic_create_table_columns(&columns).unwrap();
         assert_eq!(
             prepared,
             vec![
@@ -299,10 +291,9 @@ mod tests {
                 comment: None,
             },
         ];
-        let actual =
-            crate::catalog_application::statement::lower_semantic_create_table_columns(&columns)
-                .map_err(column_lowering_error)
-                .unwrap_err();
+        let actual = crate::statement::lower_semantic_create_table_columns(&columns)
+            .map_err(column_lowering_error)
+            .unwrap_err();
         assert_eq!(actual.kind(), QueryServiceErrorKind::Internal);
         assert!(
             actual

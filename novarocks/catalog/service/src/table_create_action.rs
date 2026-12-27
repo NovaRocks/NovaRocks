@@ -17,20 +17,13 @@
 
 //! Typed CREATE TABLE and SET PROPERTIES preparation under the admitted statement.
 
-use super::{
-    CoordinatorQuerySession, QueryCancellationView, QueryServiceError, StatementResult,
-    compiler::CoordinatorQueryCompiler,
-    governed_cancellation_error, internal_error, product_command_service_error,
+use crate::{like_source_read::LikeSourceRead, table_exists_source::TableExistsSource};
+use crate::{
     table_mutation_action::{self, AlterTableMvGuard, PreparedTableMutationInput},
     table_property_computation::{
         LikeColumnsCpuInput, PreparedTrinoTableLike, TrinoTablePropertyCpuInput,
         TrinoTablePropertyOutput, TrinoTablePropertySyntax,
     },
-};
-use crate::query_execution::{
-    completion_facts::CoordinatorPlanningCpuSource, internal_result_cpu::InternalResultCpu,
-    like_source_read::LikeSourceRead, maintenance::io_admission::MetadataIoAdmission,
-    table_exists_source::TableExistsSource,
 };
 use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
@@ -41,34 +34,44 @@ use novarocks_query::{
         StatementBackendHealthFailure, StatementExternalEffectDisposition,
     },
     session_control::{
-        GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
-        GovernedStatementResidual, StatementActionValue, StatementCommandCompletion,
+        GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
+        StatementActionValue, StatementCommandCompletion,
     },
     sql::{
-        ProductCommandRouter, dml_admission::DmlAdmissionError, lower_object_name,
-        trino_admission::unsupported_statement,
+        dml_admission::DmlAdmissionError, lower_object_name, trino_admission::unsupported_statement,
     },
+};
+use novarocks_query::{
+    cancellation::QueryCancellationView,
+    command_result::{internal_error, product_command_service_error},
+    service::{
+        catalog_properties::{PropertyStatement, TablePropertyInput},
+        compiler::CoordinatorQueryCompiler,
+    },
+    session_error::QueryServiceError,
+    session_outcome::{cancellation_error, governed_cancellation_error},
+};
+use novarocks_query::{
+    internal_result_cpu::InternalResultCpu, io_admission::MetadataIoAdmission,
+    planning_cpu::CoordinatorPlanningCpuSource,
 };
 use novarocks_sql::{
     compiler::SqlCompileControl,
     semantic::{ObjectName, TableColumnDef},
 };
-use novarocks_sql_parser::ast::{
-    AstVec, ObjectName as ParsedObjectName, StatementProperty, StatementSaveMode, TrinoCreateTable,
-};
+use novarocks_sql_parser::ast::{StatementSaveMode, TrinoCreateTable};
 use std::{
     future::Future,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Instant,
 };
 
 use novarocks_access_control::{AccessResult, CatalogAction, StatementAccess, TableName};
 use novarocks_connector_types::ConnectorTableIdentity;
 
 /// Resolve the target probe before opening any LIKE source or preparing a write.
-pub(super) fn should_create(
+pub fn should_create(
     source: &str,
     node: &TrinoCreateTable,
     table: &ConnectorTableIdentity,
@@ -94,7 +97,7 @@ pub(super) fn should_create(
     ))
 }
 
-pub(super) async fn authorize_create(
+pub async fn authorize_create(
     access: &StatementAccess,
     target: &ConnectorTableIdentity,
     like: Option<(&ConnectorTableIdentity, &arrow::datatypes::Schema)>,
@@ -220,14 +223,6 @@ impl GovernedStatementResidual for Tail {
     }
 }
 
-pub(super) enum TablePropertyInput {
-    TrinoCreate(TrinoCreateTable),
-    TrinoSet {
-        name: ParsedObjectName,
-        properties: AstVec<StatementProperty>,
-    },
-}
-
 enum Phase {
     Start,
     Probe,
@@ -248,7 +243,7 @@ struct Action {
     create_target: Option<ConnectorTableIdentity>,
     compiler: CoordinatorQueryCompiler,
     interpreter: Arc<RequiredConstantInterpreter>,
-    router: ProductCommandRouter,
+    catalog: crate::command::CatalogCommandExecutor,
     alter_mv_guard: AlterTableMvGuard,
     context: RequestContext,
     command: Option<CommandContext>,
@@ -308,7 +303,7 @@ impl Action {
             if let (Some(target), Ok(TrinoTablePropertyOutput::Mutation(_))) = (target, &output) {
                 let result = tokio::select! {
                     biased;
-                    reason = cancellation.cancelled() => Err(super::cancellation_error(reason)),
+                    reason = cancellation.cancelled() => Err(cancellation_error(reason)),
                     checked = authorize_create(&access, &target, None) => checked.map_err(QueryServiceError::from),
                 };
                 if let Err(error) = result {
@@ -323,7 +318,7 @@ impl Action {
 
     fn start_like(&mut self, source: &ObjectName) -> Result<(), QueryServiceError> {
         let binding = self
-            .router
+            .catalog
             .acquire_table_read_binding(source, &self.context)
             .map_err(product_command_service_error)?;
         let read = LikeSourceRead::try_new(
@@ -344,7 +339,7 @@ impl Action {
 
     fn start_probe(&mut self, name: ObjectName) -> Result<(), QueryServiceError> {
         let target = self
-            .router
+            .catalog
             .acquire_table_read_binding(&name, &self.context)
             .map_err(product_command_service_error)?;
         let source =
@@ -401,7 +396,7 @@ impl Action {
                     }
                     TablePropertyInput::TrinoSet { name, .. } => {
                         let binding = self
-                            .router
+                            .catalog
                             .acquire_table_property_binding(&lower_object_name(name), &self.context)
                             .map_err(product_command_service_error)?;
                         self.start_trino_properties(owner, binding)?;
@@ -460,7 +455,7 @@ impl Action {
                     tail.preparation = Some(Box::pin(async move {
                         let result = tokio::select! {
                             biased;
-                            reason = cancellation.cancelled() => Err(super::cancellation_error(reason)),
+                            reason = cancellation.cancelled() => Err(cancellation_error(reason)),
                             checked = authorize_create(
                                 &access,
                                 &target,
@@ -624,67 +619,63 @@ impl GovernedStatementAction for Action {
             .clone()))
     }
 }
-impl CoordinatorQuerySession {
-    pub(super) async fn execute_observed_table_properties(
-        &self,
-        source: Arc<str>,
-        pending: TablePropertyInput,
-        context: RequestContext,
-        command: CommandContext,
-        deadline: Option<Instant>,
-        statement: GovernedQueryStatementOwner,
-    ) -> Result<StatementResult, QueryServiceError> {
-        let cpu = match self.service.query_compiler.table_metadata_cpu() {
-            Ok(cpu) => cpu,
-            Err(error) => {
-                return Ok(self.governed_typed_error(
-                    QueryServiceError::from_failure_cause(
-                        novarocks_failure_types::SharedFailureCause::new(error),
-                    ),
-                    statement,
-                ));
-            }
-        };
-        let cancellation = statement.query_cancellation();
-        let action = Action {
-            source,
-            pending: Some(pending),
-            target: None,
-            exists: None,
-            continued_io: None,
-            trino_like: None,
-            access: self.access.clone(),
-            create_target: None,
-            compiler: self.service.query_compiler.clone(),
-            interpreter: self.service.required_constant_interpreter.clone(),
-            router: self.service.product_command_router.clone(),
-            alter_mv_guard: self.service.alter_mv_guard.clone(),
-            context,
-            command: Some(command),
-            control: SqlCompileControl::new(
-                deadline,
-                sql_cancellation_observation(cancellation.clone()),
-            ),
-            cpu,
-            cancellation,
-            phase: Phase::Start,
-            tail: Some(Box::new(Tail {
-                cpu: self.service.query_compiler.new_planning_cpu_source(),
-                preparation: None,
-                prepared: None,
-                read: None,
-                inner: None,
-                residual: None,
-                health: None,
-            })),
-            error: None,
-            delivered: false,
-        };
-        self.execute_observed_statement_action(statement, Box::new(action))
-            .await
-    }
-}
 
+pub(crate) fn prepare(
+    catalog: crate::command::CatalogCommandExecutor,
+    pending: TablePropertyInput,
+    access: StatementAccess,
+    input: PropertyStatement<'_>,
+) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
+    let PropertyStatement {
+        compiler,
+        interpreter,
+        source,
+        context,
+        command,
+        deadline,
+        cancellation,
+    } = input;
+    let cpu = compiler.table_metadata_cpu().map_err(|error| {
+        QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
+            error,
+        ))
+    })?;
+    let action = Action {
+        source,
+        pending: Some(pending),
+        target: None,
+        exists: None,
+        continued_io: None,
+        trino_like: None,
+        access: access,
+        create_target: None,
+        compiler: compiler.clone(),
+        interpreter: interpreter,
+        alter_mv_guard: AlterTableMvGuard::new(catalog.protection.clone()),
+        catalog,
+        context,
+        command: Some(command),
+        control: SqlCompileControl::new(
+            deadline,
+            sql_cancellation_observation(cancellation.clone()),
+        ),
+        cpu,
+        cancellation,
+        phase: Phase::Start,
+        tail: Some(Box::new(Tail {
+            cpu: compiler.new_planning_cpu_source(),
+            preparation: None,
+            prepared: None,
+            read: None,
+            inner: None,
+            residual: None,
+            health: None,
+        })),
+        error: None,
+        delivered: false,
+    };
+    Ok(Box::new(action))
+}
 use novarocks_query::preparation::planning::sql_cancellation_observation;
 
 use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;

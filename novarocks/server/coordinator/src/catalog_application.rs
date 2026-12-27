@@ -20,7 +20,7 @@
 #[cfg(test)]
 pub use novarocks_catalog::CatalogAdmissionObserver;
 pub use novarocks_catalog::CatalogRuntimeProjection;
-pub use novarocks_catalog::{command, iceberg_ref_command, statement};
+pub use novarocks_catalog::{command, iceberg_ref_command};
 #[cfg(test)]
 pub(crate) mod listing;
 
@@ -30,8 +30,6 @@ mod create_table_tests;
 pub mod query_bindings;
 pub mod query_catalog;
 pub mod query_materializer;
-
-pub use novarocks_catalog::resolver;
 
 #[cfg(all(test, novarocks_dev_controls))]
 #[path = "catalog_drop_reference_tests.rs"]

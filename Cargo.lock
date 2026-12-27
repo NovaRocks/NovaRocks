@@ -3321,8 +3321,10 @@ dependencies = [
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-iceberg",
+ "novarocks-mv",
  "novarocks-physical-plan",
  "novarocks-query",
+ "novarocks-query-admission",
  "novarocks-query-results",
  "novarocks-resource-api",
  "novarocks-scalar-types",
@@ -3335,6 +3337,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

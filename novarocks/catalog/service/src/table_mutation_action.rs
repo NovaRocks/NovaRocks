@@ -18,27 +18,17 @@
 //! CREATE TABLE and SET PROPERTIES retain the admitted generation through
 //! publication, one permitted observation, and actual Connector/CPU/I/O exit.
 
-use super::{
-    QueryCancellationView, QueryServiceError, governed_cancellation_error,
-    product_command_service_error,
-};
-use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::mutation::{
     CompletedCatalogMutation, MutationSendState, ResolvedCatalogMutation,
     command_error_from_connector, present_catalog_mutation_command_result,
 };
-use crate::mv::domain::iceberg_guard::{
-    IcebergMvUserMutation, reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async,
-};
-use crate::query_execution::{
-    internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
-};
+use crate::resolver::ResolvedTableTarget;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
     ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
     ConnectorCatalogMutationRequest, ConnectorMetadataCpuPort, ConnectorOperationControl,
     ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationOutcome, MvStorageObservationPort,
+    ExternalMutationOutcome,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::session_control::ResidualDisposition;
@@ -54,6 +44,11 @@ use novarocks_query::{
         StatementActionValue, StatementCommandCompletion,
     },
 };
+use novarocks_query::{
+    cancellation::QueryCancellationView, command_result::product_command_service_error,
+    session_error::QueryServiceError, session_outcome::governed_cancellation_error,
+};
+use novarocks_query::{internal_result_cpu::InternalResultCpu, io_admission::MetadataIoAdmission};
 use novarocks_query_results::ResultWindowAlias;
 use std::{
     future::Future,
@@ -74,12 +69,12 @@ enum CallResult {
 /// its own retained generation, I/O admission, control and metadata CPU.
 #[derive(Clone)]
 pub(crate) struct AlterTableMvGuard {
-    storage: Arc<dyn MvStorageObservationPort>,
+    protection: Arc<dyn crate::protection::TableProtection>,
 }
 
 impl AlterTableMvGuard {
-    pub(crate) fn new(storage: Arc<dyn MvStorageObservationPort>) -> Self {
-        Self { storage }
+    pub(crate) fn new(protection: Arc<dyn crate::protection::TableProtection>) -> Self {
+        Self { protection }
     }
 
     async fn check(
@@ -101,15 +96,9 @@ impl AlterTableMvGuard {
             namespace: identity.namespace.to_string(),
             table: identity.table.to_string(),
         };
-        reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
-            self.storage.as_ref(),
-            table.planning(),
-            &target,
-            IcebergMvUserMutation::AlterTable,
-            context.clone(),
-            cpu,
-        )
-        .await?;
+        self.protection
+            .check_governed_alter(table.planning(), &target, context.clone(), cpu)
+            .await?;
         // A cancellation can arrive while the original guard is awaiting
         // metadata. Observe it before installing the Connector mutation call.
         context
@@ -120,7 +109,7 @@ impl AlterTableMvGuard {
 
 #[derive(Debug, Default)]
 struct Wake(futures::task::AtomicWaker);
-impl crate::wake::StatusIntakeWake for Wake {
+impl novarocks_query::wake::StatusIntakeWake for Wake {
     fn wake(&self) {
         self.0.wake();
     }
@@ -1175,7 +1164,7 @@ mod recovery_tests {
             if !guard_view.load(Ordering::Acquire) {
                 return Poll::Pending;
             }
-            Poll::Ready(Err(crate::query::internal_error(
+            Poll::Ready(Err(novarocks_query::command_result::internal_error(
                 "original MV guard refused",
             )))
         })));

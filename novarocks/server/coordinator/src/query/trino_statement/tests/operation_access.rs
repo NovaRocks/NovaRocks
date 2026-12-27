@@ -282,10 +282,12 @@ async fn like_checks_every_observed_source_column_before_target_creation() {
         panic!("CREATE TABLE LIKE")
     };
     assert!(
-        !crate::query::table_create_action::should_create(sql, &create, &target, true).unwrap()
+        !novarocks_catalog::table_create_action::should_create(sql, &create, &target, true)
+            .unwrap()
     );
     assert!(
-        crate::query::table_create_action::should_create(sql, &create, &target, false).unwrap()
+        novarocks_catalog::table_create_action::should_create(sql, &create, &target, false)
+            .unwrap()
     );
     let source = identity("source", "s");
     let schema = Schema::new(vec![
@@ -324,7 +326,7 @@ async fn like_checks_every_observed_source_column_before_target_creation() {
                 Ok(())
             }
         });
-        let result = crate::query::table_create_action::authorize_create(
+        let result = novarocks_catalog::table_create_action::authorize_create(
             &access,
             &target,
             Some((&source, &schema)),

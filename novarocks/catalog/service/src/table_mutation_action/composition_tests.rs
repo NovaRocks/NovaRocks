@@ -18,18 +18,10 @@
 //! Real REST catalog, planning CPU, and governed metadata CPU/I/O composition.
 
 use super::*;
-use crate::query::{
-    property_cpu_context::PropertyCpuContext,
-    table_property_computation::{
-        TrinoTablePropertyCpuInput, TrinoTablePropertyOutput, TrinoTablePropertySyntax,
-    },
+use crate::table_property_computation::{
+    TrinoTablePropertyCpuInput, TrinoTablePropertyOutput, TrinoTablePropertySyntax,
 };
-use crate::query_execution::{
-    completion_facts::CoordinatorPlanningCpuSource, internal_consumer::domain_cpu::root_control,
-    internal_result_cpu::InternalResultCpuOwner,
-};
-use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, original_executors};
-use novarocks_catalog::{ConnectorControlHost, test_support};
+use crate::{ConnectorControlHost, test_support};
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogProperties, CatalogProperty, CatalogVersion,
@@ -45,7 +37,9 @@ use novarocks_iceberg::{
     resources::IcebergMetadataResources,
     testkit::rest_catalog::RestTestCatalog,
 };
+use novarocks_query::blocking_io::tests::{OriginalExecutorsFixture, original_executors};
 use novarocks_query::cancellation::deadlines::{StatementContext, StatementService};
+use novarocks_query::preparation::property_cpu_context::PropertyCpuContext;
 use novarocks_query::{
     api::CommandContext,
     cancellation::QueryCancellationView,
@@ -56,6 +50,10 @@ use novarocks_query::{
         QuerySessionLease, SessionIdentity,
     },
     session_error::QueryServiceErrorKind,
+};
+use novarocks_query::{
+    internal_consumer::domain_cpu::root_control, internal_result_cpu::InternalResultCpuOwner,
+    planning_cpu::CoordinatorPlanningCpuSource,
 };
 use novarocks_query_admission::CancellationReason;
 use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
@@ -84,6 +82,48 @@ impl SqlCancellationObservation for CpuWitness {
             .unwrap()
             .get_or_insert_with(|| std::thread::current().id());
         self.cancellation.is_cancelled()
+    }
+}
+
+struct OriginalAlterProtection;
+
+#[async_trait::async_trait]
+impl crate::protection::TableProtection for OriginalAlterProtection {
+    fn check_alter(
+        &self,
+        _: &ConnectorControlPlanningPin,
+        _: &ResolvedTableTarget,
+        _: ConnectorRequestContext,
+    ) -> Result<(), String> {
+        unreachable!("SET must use the original governed planning pin")
+    }
+    fn check_drop(
+        &self,
+        _: &ConnectorControlPlanningPin,
+        _: &ResolvedTableTarget,
+        _: ConnectorRequestContext,
+    ) -> Result<(), crate::protection::StorageGuardError> {
+        unreachable!("SET cannot drop a table")
+    }
+    async fn check_governed_alter(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        context: ConnectorRequestContext,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
+    ) -> Result<(), QueryServiceError> {
+        use novarocks_mv::domain::iceberg_guard::{
+            IcebergMvUserMutation, guarded_iceberg_table_object_with_cpu,
+        };
+        guarded_iceberg_table_object_with_cpu(
+            pin,
+            target,
+            IcebergMvUserMutation::AlterTable,
+            context,
+            cpu,
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -205,7 +245,7 @@ impl Fixture {
                         },
                         policy: CreatePolicy::FailIfExists,
                     },
-                    crate::connector::test_request_context(),
+                    crate::test_support::test_request_context(),
                 )
                 .unwrap();
             assert!(matches!(
@@ -326,7 +366,7 @@ impl Fixture {
             cancellation: self.query_cancellation.clone(),
             first_thread: Mutex::new(None),
         });
-        use crate::fixtures::functions::Collection;
+        use novarocks_collection_functions::CollectionFunctions as Collection;
         let (interpreter, functions) =
             novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &Collection,
@@ -340,7 +380,7 @@ impl Fixture {
             window: self.window.as_ref().unwrap().clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
             functions,
-            policy: crate::application::test_constant_policy(),
+            policy: novarocks_query::preparation::test_constant_policy(),
         };
         let source = self.planning.as_ref().unwrap().clone();
         let command = self.command.as_ref().unwrap().clone();
@@ -441,7 +481,7 @@ impl Fixture {
         let command = self.command.as_ref().unwrap().clone();
         let (interpreter, functions) =
             novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
-                &crate::fixtures::functions::Identity,
+                &novarocks_functions::testkit::TextIdentity,
             ]);
         let input = TrinoTablePropertyCpuInput {
             source: Arc::from(sql),
@@ -457,7 +497,7 @@ impl Fixture {
                 window: self.window.as_ref().unwrap().clone(),
                 catalog: Arc::new(RwLock::new(Default::default())),
                 functions,
-                policy: crate::application::test_constant_policy(),
+                policy: novarocks_query::preparation::test_constant_policy(),
             },
         };
         let source = self.planning.as_ref().unwrap();
@@ -475,7 +515,7 @@ impl Fixture {
         source.close().await.unwrap();
         let operation_id = prepared.original_request.operation_id;
         assert_eq!(prepared.original_request.target, self.key);
-        let guard = AlterTableMvGuard::new(Arc::new(UnavailableMvStorageObservationPort));
+        let guard = AlterTableMvGuard::new(Arc::new(OriginalAlterProtection));
         let action = prepare_owned(
             prepared,
             None,
@@ -797,7 +837,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
                     ],
                     policy: CreatePolicy::FailIfExists,
                 },
-                crate::connector::test_request_context(),
+                crate::test_support::test_request_context(),
             )
             .unwrap();
         assert!(matches!(

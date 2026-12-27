@@ -37,12 +37,10 @@ pub mod kernels;
 
 #[cfg(test)]
 mod lifecycle_plan;
-pub(crate) mod like_source_read;
 
 pub(crate) mod logical_execution;
 pub use novarocks_mv::execution as mv_assembly;
 pub use novarocks_mv::execution::write as mv_write;
-pub(crate) use novarocks_query::metadata_capture;
 #[cfg(test)]
 pub(crate) use novarocks_query::preparation::logical_execution_test_profile;
 pub use novarocks_table_maintenance::execution as maintenance;
@@ -65,7 +63,6 @@ pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;
 #[cfg(test)]
 pub(crate) mod static_fragment;
-pub(crate) use novarocks_catalog::table_exists_source;
 #[cfg(test)]
 pub use novarocks_statistics::collection as statistics;
 #[cfg(test)]

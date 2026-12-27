@@ -18,10 +18,10 @@
 //! Real Catalog property CPU ownership and close-before-result guards.
 
 use super::*;
-use crate::query::property_cpu_context::PropertyCpuContext;
-use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
-use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
+use novarocks_query::blocking_io::tests::OriginalExecutorsFixture;
 use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::planning_cpu::CoordinatorPlanningCpuSource;
+use novarocks_query::preparation::property_cpu_context::PropertyCpuContext;
 use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
@@ -94,10 +94,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let (executors, _supervisor) =
-            crate::task_execution::blocking_io::tests::original_executors(
-                tokio::runtime::Handle::current(),
-            );
+        let (executors, _supervisor) = novarocks_query::blocking_io::tests::original_executors(
+            tokio::runtime::Handle::current(),
+        );
         let cpu = CoordinatorPlanningCpuSource::new(executors.dispatcher());
         let workload =
             StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
@@ -120,7 +119,7 @@ impl Fixture {
         let frozen = novarocks_query::sql::session::SessionSqlState::default();
         let (interpreter, functions) =
             novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
-                &crate::fixtures::functions::Identity,
+                &novarocks_functions::testkit::TextIdentity,
             ]);
 
         CatalogPropertyCpuInput {
@@ -137,7 +136,7 @@ impl Fixture {
                     novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
                 )),
                 functions,
-                policy: crate::application::test_constant_policy(),
+                policy: novarocks_query::preparation::test_constant_policy(),
             },
         }
     }
@@ -174,7 +173,7 @@ async fn catalog_borrowed_wait_drop_preserves_actual_cpu_until_receive_and_close
     let gate = CheckpointGate::new();
     let release = ReleaseGate(gate.clone());
     let mut tail = fixture.tail();
-    tail.start(fixture.input(
+    start(&mut tail,fixture.input(
         "CREATE CATALOG IF NOT EXISTS Warehouse USING iceberg WITH (\"MixedKey\" = 'selected中')",
         SqlCompileControl::new(None, gate.clone()),
     ));
@@ -219,10 +218,13 @@ async fn catalog_cancelled_checkpoint_cannot_close_or_publish_before_actual_cpu_
     let gate = CheckpointGate::new();
     let release = ReleaseGate(gate.clone());
     let mut tail = fixture.tail();
-    tail.start(fixture.input(
-        "CREATE CATALOG Warehouse USING iceberg",
-        SqlCompileControl::new(None, gate.clone()),
-    ));
+    start(
+        &mut tail,
+        fixture.input(
+            "CREATE CATALOG Warehouse USING iceberg",
+            SqlCompileControl::new(None, gate.clone()),
+        ),
+    );
     let mut borrowed = Box::pin(std::future::poll_fn(|cx| tail.poll_cpu_closed(cx)));
     assert!(borrowed.as_mut().poll(&mut poll_context()).is_pending());
     drop(borrowed);
@@ -276,7 +278,7 @@ async fn catalog_duplicate_and_type_refusals_wait_for_real_close_without_partial
             property.value.as_ref().unwrap().span()
         };
         let expected_location = refused_span.to_user_error_location(source);
-        tail.start(input);
+        start(&mut tail, input);
         let mut borrowed = Box::pin(std::future::poll_fn(|cx| tail.poll_cpu_closed(cx)));
         assert!(borrowed.as_mut().poll(&mut poll_context()).is_pending());
         drop(borrowed);

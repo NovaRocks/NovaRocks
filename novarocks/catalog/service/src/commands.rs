@@ -47,6 +47,37 @@ pub struct CatalogCommands {
 }
 
 impl CatalogCommandConsumer for CatalogCommands {
+    fn create_catalog(
+        &self,
+        pending: novarocks_sql_parser::ast::TrinoCreateCatalog,
+        input: novarocks_query::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
+        novarocks_query::session_error::QueryServiceError,
+    > {
+        crate::catalog_action::prepare(self.catalog.clone(), pending, input)
+    }
+    fn create_schema(
+        &self,
+        statement: novarocks_sql_parser::ast::TrinoCreateSchema,
+        input: novarocks_query::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
+        novarocks_query::session_error::QueryServiceError,
+    > {
+        crate::schema_create_action::prepare(&self.catalog, statement, input)
+    }
+    fn table_properties(
+        &self,
+        pending: novarocks_query::service::catalog_properties::TablePropertyInput,
+        access: novarocks_access_control::StatementAccess,
+        input: novarocks_query::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
+        novarocks_query::session_error::QueryServiceError,
+    > {
+        crate::table_create_action::prepare(self.catalog.clone(), pending, access, input)
+    }
     fn create_branch(
         &self,
         source: std::sync::Arc<str>,

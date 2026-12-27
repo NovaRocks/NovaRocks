@@ -19,7 +19,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mv_create_uses_the_staged_iceberg_format_version_default() {
-    use crate::mv::command::TrinoMvPropertyPreparation;
+    use novarocks_mv::command::TrinoMvPropertyPreparation;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let mut fixture = Fixture::new_with_control_role(true, |_, _| {});
@@ -40,7 +40,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
         );
         let (interpreter, functions) =
             novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
-                &crate::fixtures::functions::Identity,
+                &novarocks_functions::testkit::TextIdentity,
             ]);
         let context = PropertyCpuContext {
             current_database: "atomic".into(),
@@ -57,7 +57,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
             window: fixture.window.as_ref().unwrap().clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
             functions,
-            policy: crate::application::test_constant_policy(),
+            policy: novarocks_query::preparation::test_constant_policy(),
         };
         for (source, expected) in [
             (

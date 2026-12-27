@@ -87,3 +87,10 @@ pub mod session_catalog;
 
 pub mod commands;
 mod drop_action;
+
+mod catalog_action;
+mod like_source_read;
+mod schema_create_action;
+pub mod table_create_action;
+mod table_mutation_action;
+mod table_property_computation;

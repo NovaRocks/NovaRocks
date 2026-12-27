@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub use novarocks_catalog::connector::mutation;
-
 #[cfg(test)]
 mod application;
 #[cfg(test)]
@@ -26,10 +24,6 @@ pub(crate) mod schema_creation;
 pub mod fixture;
 #[cfg(test)]
 pub mod scan_model;
-
-#[cfg(test)]
-pub use novarocks_catalog::connector::connector_write_default_at;
-pub(crate) use novarocks_catalog::connector::sql_columns_from_connector_metadata;
 
 #[cfg(test)]
 pub use application::{connector_request_context, test_request_context};

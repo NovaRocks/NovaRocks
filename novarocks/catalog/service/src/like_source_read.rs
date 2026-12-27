@@ -18,13 +18,7 @@
 //! One governed LIKE source read; column projection and target mutation are
 //! separate actual CPU/business stages owned by the caller.
 
-use super::{
-    internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
-    metadata_capture::MetadataCapture,
-};
-use crate::{
-    connector::mutation::command_error_from_connector, query::product_command_service_error,
-};
+use crate::connector::mutation::command_error_from_connector;
 use novarocks_connector_api::connector::{
     ConnectorMetadataCpuPort, ConnectorTableMetadata, ConnectorTableObjectBinding,
     ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
@@ -39,6 +33,10 @@ use novarocks_query::{
     session_error::QueryServiceError,
     session_outcome::governed_cancellation_error,
 };
+use novarocks_query::{
+    command_result::product_command_service_error, internal_result_cpu::InternalResultCpu,
+    io_admission::MetadataIoAdmission, metadata_capture::MetadataCapture,
+};
 use novarocks_query_results::ResultWindowAlias;
 use std::{
     future::Future,
@@ -51,7 +49,7 @@ type CaptureFuture =
     Pin<Box<dyn Future<Output = Result<ConnectorTableObjectBinding, ConnectorError>> + Send>>;
 #[derive(Debug, Default)]
 struct Wake(futures::task::AtomicWaker);
-impl crate::wake::StatusIntakeWake for Wake {
+impl novarocks_query::wake::StatusIntakeWake for Wake {
     fn wake(&self) {
         self.0.wake();
     }

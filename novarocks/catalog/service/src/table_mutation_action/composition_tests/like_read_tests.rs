@@ -18,8 +18,8 @@
 //! Governed LIKE reads through the actual metadata and column projection owners.
 
 use super::*;
-use crate::query::table_property_computation::LikeColumnsCpuInput;
-use crate::query_execution::like_source_read::LikeSourceRead;
+use crate::like_source_read::LikeSourceRead;
+use crate::table_property_computation::LikeColumnsCpuInput;
 use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
 use novarocks_connector_types::{
     ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue, CreatePolicy,
@@ -82,7 +82,7 @@ fn seed_source(setup: &ConnectorCatalogMutationSession, selected_catalog_name: &
                 ],
                 policy: CreatePolicy::FailIfExists,
             },
-            crate::connector::test_request_context(),
+            crate::test_support::test_request_context(),
         )
         .unwrap();
     assert!(matches!(

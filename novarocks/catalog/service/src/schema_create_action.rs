@@ -18,16 +18,9 @@
 //! Typed CREATE SCHEMA consumes properties and publishes one namespace under
 //! the admitted statement and its retained connector generation.
 
-use super::{
-    QueryCancellationView, QueryServiceError,
-    compiler::CoordinatorQueryCompiler,
-    internal_error, product_command_service_error,
-    property_cpu_context::PropertyCpuContext,
-    table_mutation_action::{self, PreparedTableMutationInput},
-};
 use crate::{
     connector::mutation::{command_error_from_connector, namespace_already_exists},
-    query_execution::completion_facts::CoordinatorPlanningCpuSource,
+    table_mutation_action::{self, PreparedTableMutationInput},
 };
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
@@ -36,7 +29,6 @@ use novarocks_connector_types::CreatePolicy;
 use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBindingKey};
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
-    admitted_query_context::RequestContext,
     api::{
         CatalogNamespacePropertyBinding, CommandContext, StatementBackendHealthFailure,
         StatementExternalEffectDisposition,
@@ -47,9 +39,17 @@ use novarocks_query::{
     },
     session_outcome::cancellation_error,
     sql::{
-        ProductCommandRouter, dml_admission::DmlAdmissionError, lower_object_name,
+        dml_admission::DmlAdmissionError, lower_object_name,
         property_evaluation::prepare_trino_create_schema,
     },
+};
+use novarocks_query::{
+    cancellation::QueryCancellationView,
+    command_result::{internal_error, product_command_service_error},
+    planning_cpu::CoordinatorPlanningCpuSource,
+    preparation::property_cpu_context::PropertyCpuContext,
+    service::catalog_properties::PropertyStatement,
+    session_error::QueryServiceError,
 };
 use novarocks_sql::{compiler::SqlCompileControl, semantic::CatalogSqlCommand};
 use novarocks_sql_parser::{Span, ast::TrinoCreateSchema};
@@ -58,7 +58,6 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, ready},
-    time::Instant,
 };
 
 pub(crate) struct SchemaPropertyInput {
@@ -137,24 +136,15 @@ impl SchemaPropertyInput {
     }
 }
 
-pub(super) struct SchemaCreateInput {
-    pub(super) statement: TrinoCreateSchema,
-    pub(super) source: Arc<str>,
-    pub(super) context: RequestContext,
-    pub(super) command: CommandContext,
-    pub(super) deadline: Option<Instant>,
-    pub(super) cancellation: QueryCancellationView,
-}
-
-pub(super) fn prepare(
-    compiler: &CoordinatorQueryCompiler,
-    interpreter: Arc<RequiredConstantInterpreter>,
-    router: &ProductCommandRouter,
-    input: SchemaCreateInput,
+pub(crate) fn prepare(
+    catalog: &crate::command::CatalogCommandExecutor,
+    statement: TrinoCreateSchema,
+    input: PropertyStatement<'_>,
 ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
-    let SchemaCreateInput {
-        statement,
+    let PropertyStatement {
         source,
+        compiler,
+        interpreter,
         context,
         command,
         deadline,
@@ -174,7 +164,7 @@ pub(super) fn prepare(
             "schema property preparation differs from its original Root/window",
         ));
     }
-    let binding = router
+    let binding = catalog
         .acquire_namespace_property_binding(&lower_object_name(&statement.schema_name), &context)
         .map_err(product_command_service_error)?;
     let label = format!(
@@ -351,5 +341,3 @@ impl GovernedStatementAction for Action {
 }
 
 use novarocks_query::preparation::planning::sql_cancellation_observation;
-
-use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;

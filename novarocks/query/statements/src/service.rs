@@ -357,3 +357,6 @@ pub fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QuerySer
 pub mod writes;
 
 pub mod product_command;
+
+pub mod catalog_properties;
+pub mod property_action_tail;

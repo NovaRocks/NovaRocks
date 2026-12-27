@@ -90,7 +90,9 @@ use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
 
+#[cfg(all(test, novarocks_dev_controls))]
 mod catalog_action;
+#[cfg(test)]
 pub(crate) mod catalog_property_computation;
 pub(crate) use novarocks_query::service::compiler;
 #[cfg(test)]
@@ -115,19 +117,15 @@ use novarocks_mv::actions::mv_maintenance_action;
 pub(crate) mod mv_property_action;
 #[cfg(test)]
 pub(crate) use novarocks_mv::actions::mv_read_action;
-mod property_action_tail;
 use novarocks_query::preparation::property_cpu_context;
+use novarocks_query::service::property_action_tail;
 mod query_session_action;
 pub(crate) mod read_action;
-pub(super) mod schema_create_action;
 pub(crate) mod session_property_computation;
 mod set_action;
 mod statement_action;
 pub(crate) mod statement_computation;
 
-mod table_create_action;
-pub(crate) mod table_mutation_action;
-pub(crate) mod table_property_computation;
 pub(crate) mod trino_statement;
 #[cfg(test)]
 pub(crate) use novarocks_table_write::actions::write_action;
@@ -258,7 +256,6 @@ pub struct CoordinatorQueryService {
     query_compiler: CoordinatorQueryCompiler,
     command_executor: Arc<TypedCommandRoute>,
     product_command_router: ProductCommandRouter,
-    alter_mv_guard: table_mutation_action::AlterTableMvGuard,
     maintenance_command: table_operation::TableProcedures,
     mv_maintenance: novarocks_table_maintenance::execution::command::MaintenanceCommandExecutor,
     query_control: QueryControlService,
@@ -307,7 +304,6 @@ impl CoordinatorQueryService {
         >,
         query_compiler: CoordinatorQueryCompiler,
         product_command_router: ProductCommandRouter,
-        alter_mv_guard: table_mutation_action::AlterTableMvGuard,
         maintenance_command: table_operation::TableProcedures,
         mv_maintenance: novarocks_table_maintenance::execution::command::MaintenanceCommandExecutor,
         view_command_executor: ViewCommandExecutor,
@@ -339,7 +335,6 @@ impl CoordinatorQueryService {
                 dispatch_executor.clone(),
             )),
             product_command_router,
-            alter_mv_guard,
             maintenance_command,
             mv_maintenance,
             query_control,

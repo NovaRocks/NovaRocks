@@ -63,7 +63,7 @@ pub struct CatalogCommandExecutor {
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
     drops: Arc<dyn crate::drop_publication::DropProtection>,
-    protection: Arc<dyn crate::protection::TableProtection>,
+    pub(crate) protection: Arc<dyn crate::protection::TableProtection>,
 }
 
 impl CatalogAdmission for CatalogCommandExecutor {
