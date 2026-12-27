@@ -24,7 +24,7 @@
 // Design: ADR-0395 (docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)
 mod fields;
 mod groups;
-// Design: ADR-0417 (docs/adr/ADR-0417-keep-resource-group-paths-and-template-bindings-together.md)
+// Design: ADR-0418 (docs/adr/ADR-0418-keep-resource-group-paths-and-template-bindings-together.md)
 mod selection;
 mod selectors;
 

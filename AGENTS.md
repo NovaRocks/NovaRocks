@@ -267,7 +267,7 @@ SQL client
 
 - `novarocks/resource/file-resource-groups/src/lib.rs::FileConfiguration::parse`
   把 Trino 资源组 JSON 解释为不可变的组模板和有序选择器。`selection.rs` 按原请求选出首条匹配规则，
-  按实际分段派生父路径，沿命中规则读取各级配置，不建组、不排队，见 [ADR-0417](docs/adr/ADR-0417-keep-resource-group-paths-and-template-bindings-together.md)。
+  按实际分段派生父路径，沿命中规则读取各级配置，不建组、不排队，见 [ADR-0418](docs/adr/ADR-0418-keep-resource-group-paths-and-template-bindings-together.md)。
   `novarocks-server/library/src/deployment_config/resource_groups.rs` 选文件并标明错误来源。
   内容正确的文件目前仍拒绝启动，见 [ADR-0395](docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)。
 

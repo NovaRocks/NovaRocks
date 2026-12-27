@@ -1,5 +1,5 @@
 ---
-id: ADR-0417
+id: ADR-0418
 title: "Keep resource group paths and template bindings together"
 domain: [configuration]
 status: active
