@@ -91,7 +91,7 @@ impl RefreshStrategyFacts<'_> {
     /// Reusing rows computed under read policies requires one proven
     /// append. Replacement by partition or row lookup would preserve a
     /// different subset of the previous caller's result.
-    // Design: ADR-0417 (docs/adr/ADR-0417-apply-row-filters-and-column-masks-at-relation-boundaries.md)
+    // Design: ADR-0420 (docs/adr/ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md)
     pub(crate) fn decide_for_policy(&self) -> Result<RefreshStrategyDecision, String> {
         let strategy = if !self.force_full
             && self.can_incrementally_refresh

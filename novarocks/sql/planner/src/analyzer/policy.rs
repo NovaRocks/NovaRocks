@@ -97,7 +97,7 @@ impl AnalyzerContext<'_> {
 }
 
 impl AnalyzerContext<'_> {
-    // Design: ADR-0417 (docs/adr/ADR-0417-apply-row-filters-and-column-masks-at-relation-boundaries.md)
+    // Design: ADR-0420 (docs/adr/ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md)
     pub(super) fn protect_relation(
         &self,
         relation: Relation,

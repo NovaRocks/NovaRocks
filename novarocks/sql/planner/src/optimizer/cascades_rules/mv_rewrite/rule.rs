@@ -271,7 +271,7 @@ fn try_rewrite_candidate(
             control,
             novarocks_scalar_types::CompilePhase::LowerProgram,
         )?;
-        // ADR-0417 permits wider root nullability in storage. Keep the
+        // ADR-0420 permits wider root nullability in storage. Keep the
         // connector's exact declaration on every scan and aggregate input.
         let compatible = (!source_type.nullable() || storage_type.nullable())
             && source_type
