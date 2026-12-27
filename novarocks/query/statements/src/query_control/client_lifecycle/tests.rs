@@ -1317,7 +1317,16 @@ async fn session_preparation_without_submission_keeps_group_out_of_live_and_fina
             novarocks_query_admission::ResourceGroup::Default,
         )
         .unwrap();
-    assert!(fixture.observe(&registration, 2).admission.is_none());
+    let assert_unsubmitted = |row: ClientQueryObservation| {
+        let admission = row.admission.expect("registered statement");
+        assert!(admission.group().is_none());
+        assert!(admission.queued_at().is_none());
+        assert!(admission.granted_at().is_none());
+        assert!(admission.rejection().is_none());
+        assert!(admission.released_at().is_none());
+        assert_eq!(row.resource_group_wait, Duration::ZERO);
+    };
+    assert_unsubmitted(fixture.observe(&registration, 2));
     drop(owner);
     drop(session);
     assert_eq!(
@@ -1326,7 +1335,7 @@ async fn session_preparation_without_submission_keeps_group_out_of_live_and_fina
             .settle_client_query(&registration, user_canceled(), fixture.at(3)),
         Some(user_canceled())
     );
-    assert!(fixture.observe(&registration, 4).admission.is_none());
+    assert_unsubmitted(fixture.observe(&registration, 4));
 }
 
 #[tokio::test]
