@@ -37,7 +37,7 @@ pub struct Selector {
     pub authenticated_user: Option<JavaPattern>,
     pub source: Option<JavaPattern>,
     pub query_text: Option<JavaPattern>,
-    pub query_type: Option<QueryType>,
+    pub query_type: Option<QueryTypeCondition>,
     /// The request must have all of these tags.
     pub client_tags: Vec<String>,
     pub resource_estimates: Option<ResourceEstimates>,
@@ -94,8 +94,16 @@ pub enum VariableSource {
     },
 }
 
-fn parse_query_type(text: &str) -> Option<QueryType> {
-    Some(match text.to_uppercase().as_str() {
+/// Trino validates the uppercased spelling, then matches the original spelling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryTypeCondition {
+    Is(QueryType),
+    /// An uppercase expansion passed validation but cannot match character by character.
+    Never,
+}
+
+fn parse_query_type(text: &str) -> Option<QueryTypeCondition> {
+    let kind = match text.to_uppercase().as_str() {
         "SELECT" => QueryType::Select,
         "EXPLAIN" => QueryType::Explain,
         "DESCRIBE" => QueryType::Describe,
@@ -107,6 +115,11 @@ fn parse_query_type(text: &str) -> Option<QueryType> {
         "ALTER_TABLE_EXECUTE" => QueryType::AlterTableExecute,
         "MERGE" => QueryType::Merge,
         _ => return None,
+    };
+    Some(if text.chars().all(|c| c.to_uppercase().len() == 1) {
+        QueryTypeCondition::Is(kind)
+    } else {
+        QueryTypeCondition::Never
     })
 }
 

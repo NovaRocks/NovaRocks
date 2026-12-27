@@ -20,8 +20,8 @@
 use std::path::Path;
 
 use novarocks_file_resource_groups::{
-    ContentError, FileConfiguration, GroupTemplate, PatternField, QueryType, SchedulingPolicy,
-    SoftMemoryLimit, VariableSource,
+    ContentError, FileConfiguration, GroupTemplate, PatternField, QueryType, QueryTypeCondition,
+    SchedulingPolicy, SoftMemoryLimit, VariableSource,
 };
 
 fn read(name: &str) -> String {
@@ -44,7 +44,7 @@ fn at<'a>(configuration: &'a FileConfiguration, path: &str) -> &'a GroupTemplate
 }
 
 fn target(configuration: &FileConfiguration, selector: usize) -> String {
-    let target = configuration.selectors[selector].target.last().unwrap();
+    let target = configuration.selectors()[selector].target.last().unwrap();
     configuration.group_path(target.group)
 }
 
@@ -79,7 +79,7 @@ fn main_sample_keeps_values_and_omissions() {
     let configuration = load("resource_groups_config.json").unwrap();
     assert_eq!(configuration.roots().len(), 1);
     assert_eq!(
-        configuration.cpu_quota_period.unwrap().millis(),
+        configuration.cpu_quota_period().unwrap().millis(),
         3_600_000.0
     );
 
@@ -130,7 +130,7 @@ fn former_concurrency_name_and_an_omitted_parent_policy_load() {
         at(&configuration, "rootGroups[0].subGroups[1]").scheduling_weight,
         Some(5)
     );
-    let [original, authenticated] = &configuration.selectors[..] else {
+    let [original, authenticated] = configuration.selectors() else {
         panic!("two selectors");
     };
     assert!(
@@ -154,7 +154,7 @@ fn former_concurrency_name_and_an_omitted_parent_policy_load() {
 #[test]
 fn variables_query_types_and_user_groups_load() {
     let configuration = load("resource_groups_config_extract_variable.json").unwrap();
-    let selector = &configuration.selectors[1];
+    let selector = &configuration.selectors()[1];
     assert_eq!(
         selector.variables.keys().collect::<Vec<_>>(),
         ["SOURCE", "USER", "cluster", "domain", "region"]
@@ -183,23 +183,23 @@ fn variables_query_types_and_user_groups_load() {
     let configuration = load("resource_groups_config_query_type.json").unwrap();
     assert_eq!(
         configuration
-            .selectors
+            .selectors()
             .iter()
             .map(|selector| selector.query_type)
             .collect::<Vec<_>>(),
         [
-            Some(QueryType::Select),
-            Some(QueryType::Explain),
-            Some(QueryType::Insert),
-            Some(QueryType::Delete),
-            Some(QueryType::Describe),
-            Some(QueryType::DataDefinition),
+            Some(QueryTypeCondition::Is(QueryType::Select)),
+            Some(QueryTypeCondition::Is(QueryType::Explain)),
+            Some(QueryTypeCondition::Is(QueryType::Insert)),
+            Some(QueryTypeCondition::Is(QueryType::Delete)),
+            Some(QueryTypeCondition::Is(QueryType::Describe)),
+            Some(QueryTypeCondition::Is(QueryType::DataDefinition)),
             None,
         ]
     );
 
     let configuration = load("resource_groups_config_user_groups.json").unwrap();
-    let selector = &configuration.selectors[0];
+    let selector = &configuration.selectors()[0];
     assert!(selector.user_group.as_ref().unwrap().is_match("groupA"));
     assert_eq!(selector.variables.len(), 2);
 }
@@ -209,10 +209,10 @@ fn documented_example_loads_completely() {
     let configuration = load("resource-groups-example.json").unwrap();
     assert_eq!(configuration.roots().len(), 2);
     assert_eq!(configuration.groups().count(), 10);
-    assert_eq!(configuration.selectors.len(), 8);
+    assert_eq!(configuration.selectors().len(), 8);
     assert_eq!(
         configuration
-            .physical_data_scan_quota_period
+            .physical_data_scan_quota_period()
             .unwrap()
             .millis(),
         3_600_000.0
@@ -230,7 +230,7 @@ fn documented_example_loads_completely() {
         Some(SchedulingPolicy::QueryPriority)
     );
 
-    let selector = &configuration.selectors[6];
+    let selector = &configuration.selectors()[6];
     assert_eq!(selector.client_tags, ["hipri"]);
     assert_eq!(
         selector.variables.keys().collect::<Vec<_>>(),

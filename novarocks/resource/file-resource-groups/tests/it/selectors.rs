@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_file_resource_groups::{PatternField, QueryType, Selector, VariableSource};
+use novarocks_file_resource_groups::{
+    FileConfiguration, PatternField, QueryType, QueryTypeCondition, Selector, VariableSource,
+};
 use serde_json::{Value, json};
 
 use crate::{accepted, file, group, refused};
@@ -31,8 +33,8 @@ fn document(selector: Value) -> Value {
     )
 }
 
-fn load(selector: Value) -> Selector {
-    accepted(&document(selector)).selectors.remove(0)
+fn load(selector: Value) -> FileConfiguration {
+    accepted(&document(selector))
 }
 
 #[test]
@@ -58,31 +60,40 @@ fn an_empty_expression_is_no_condition() {
             .filter(|pattern| pattern.is_some())
             .count()
         };
-        assert_eq!(present(&load(json!({field: "", "group": "a"}))), 0);
-        assert_eq!(present(&load(json!({field: " ", "group": "a"}))), 1);
+        assert_eq!(
+            present(&load(json!({field: "", "group": "a"})).selectors()[0]),
+            0
+        );
+        assert_eq!(
+            present(&load(json!({field: " ", "group": "a"})).selectors()[0]),
+            1
+        );
         refused(
             &document(json!({field: "a(", "group": "a"})),
             &format!("selectors[0].{field}"),
             "Unclosed group near index 1",
         );
     }
-    let blank = load(json!({"source": " ", "group": "a"}));
-    let source = blank.source.unwrap();
+    let config = load(json!({"source": " ", "group": "a"}));
+    let blank = &config.selectors()[0];
+    let source = blank.source.as_ref().unwrap();
     assert!(source.is_match(" ") && !source.is_match(""));
 }
 
 #[test]
 fn leading_flags_apply_to_the_condition() {
-    let selector = load(json!({
+    let config = load(json!({
         "queryText": "(?is).*from tablex.*", "source": "(?i)ETL", "group": "a"
     }));
+    let selector = &config.selectors()[0];
     assert!(
         selector
             .query_text
+            .as_ref()
             .unwrap()
             .is_match("SELECT 1\nFROM tableX\n")
     );
-    assert!(selector.source.unwrap().is_match("etl"));
+    assert!(selector.source.as_ref().unwrap().is_match("etl"));
 }
 
 #[test]
@@ -98,10 +109,26 @@ fn query_types_ignore_case_and_cover_trino_484() {
         ("data_definition", QueryType::DataDefinition),
         ("alter_table_execute", QueryType::AlterTableExecute),
         ("merge", QueryType::Merge),
+        ("DATA_DEFıNITION", QueryType::DataDefinition),
     ] {
-        let selector = load(json!({"queryType": text, "group": "a"}));
-        assert_eq!(selector.query_type, Some(expected), "{text}");
+        let config = load(json!({"queryType": text, "group": "a"}));
+        let selector = &config.selectors()[0];
+        assert_eq!(
+            selector.query_type,
+            Some(QueryTypeCondition::Is(expected)),
+            "{text}"
+        );
     }
+    let config = load(json!({"queryType": "DATA_DEﬁNITION", "group": "a"}));
+    assert_eq!(
+        config.selectors()[0].query_type,
+        Some(QueryTypeCondition::Never)
+    );
+    refused(
+        &document(json!({"queryType":"DATA_DEﬁNITION", "group":"a.c"})),
+        "selectors[0].group",
+        "No configured group",
+    );
     for text in ["", " select", "ctas", "data definition"] {
         refused(
             &document(json!({"queryType": text, "group": "a"})),
@@ -113,7 +140,8 @@ fn query_types_ignore_case_and_cover_trino_484() {
 
 #[test]
 fn client_tags_are_a_list_of_strings() {
-    let selector = load(json!({"clientTags": ["b", "", "a"], "group": "a"}));
+    let config = load(json!({"clientTags": ["b", "", "a"], "group": "a"}));
+    let selector = &config.selectors()[0];
     assert_eq!(selector.client_tags, ["b", "", "a"]);
     refused(
         &document(json!({"clientTags": ["a", null], "group": "a"})),
@@ -134,16 +162,15 @@ fn client_tags_are_a_list_of_strings() {
 
 #[test]
 fn resource_estimates_keep_each_bound_and_empty_ranges() {
-    let estimates = load(json!({
+    let config = load(json!({
         "selectorResourceEstimate": {
             "executionTime": {"min": "5m", "max": "1m"},
             "cpuTime": {},
             "peakMemory": {"max": "1MB"},
         },
         "group": "a",
-    }))
-    .resource_estimates
-    .unwrap();
+    }));
+    let estimates = config.selectors()[0].resource_estimates.unwrap();
     // Trino does not compare the bounds, so such a range never matches.
     let execution = estimates.execution_time.unwrap();
     assert_eq!(execution.min.unwrap().millis(), 300_000.0);
@@ -153,7 +180,8 @@ fn resource_estimates_keep_each_bound_and_empty_ranges() {
     let memory = estimates.peak_memory.unwrap();
     assert_eq!((memory.min, memory.max), (None, Some(1 << 20)));
 
-    let empty = load(json!({"selectorResourceEstimate": {}, "group": "a"}));
+    let config = load(json!({"selectorResourceEstimate": {}, "group": "a"}));
+    let empty = &config.selectors()[0];
     assert!(empty.resource_estimates.unwrap().cpu_time.is_none());
     refused(
         &document(json!({
@@ -171,7 +199,8 @@ fn resource_estimates_keep_each_bound_and_empty_ranges() {
 
 #[test]
 fn targets_follow_the_configured_names_literally() {
-    let selector = load(json!({"group": "a.${USER}"}));
+    let config = load(json!({"group": "a.${USER}"}));
+    let selector = &config.selectors()[0];
     assert_eq!(selector.target.len(), 2);
     assert_eq!(selector.target[1].name.as_str(), "${USER}");
     for (target, reason) in [
@@ -195,9 +224,10 @@ fn targets_follow_the_configured_names_literally() {
 
 #[test]
 fn variables_belong_to_one_selector_and_have_one_definition() {
-    let selector = load(json!({
+    let config = load(json!({
         "user": "(x)?(?<team>[a-z]+)_.*", "source": "jdbc#(?<tool>.*)", "group": "a.bi-${tool}"
     }));
+    let selector = &config.selectors()[0];
     assert_eq!(selector.variables["USER"], VariableSource::User);
     assert_eq!(selector.variables["SOURCE"], VariableSource::Source);
     assert_eq!(
