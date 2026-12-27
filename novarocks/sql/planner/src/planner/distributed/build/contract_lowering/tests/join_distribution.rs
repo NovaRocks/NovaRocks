@@ -520,7 +520,7 @@ fn composite_shuffle_requires_every_key_in_the_original_order() {
             join.output_hash_keys = Some(vec![left.column_id, right.column_id]);
             assert!(matches!(
                 finish_for_test(&plan),
-                Err(ContractLoweringError::InvalidJoinKeys {
+                Err(ContractLoweringError::InvalidJoin {
                     node: "HashJoin",
                     ..
                 })

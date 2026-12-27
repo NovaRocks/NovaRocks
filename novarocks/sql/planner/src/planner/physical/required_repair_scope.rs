@@ -279,6 +279,14 @@ fn gather_for_scope(node: &mut PhysicalPlanNode) -> Result<(), SqlCompileError> 
     Ok(())
 }
 
+// Gathering both operands supersedes the optimizer's partitioned join.
+// Its hash output is no longer a property of this node.
+fn place_singleton_join(join: &mut PhysicalHashJoinNode) {
+    join.distribution = JoinDistribution::Singleton;
+    join.execution_mode = Some(JoinExecutionMode::Singleton);
+    join.output_hash_keys = None;
+}
+
 /// Keep the original definition JOIN local to the singleton R consumer. Gather
 /// each original operand instead of gathering the result of their JOIN.
 #[recursive::recursive]
@@ -334,8 +342,7 @@ fn place_joined_probe(
             }
             gather_for_scope(left)?;
             gather_for_scope(right)?;
-            join.distribution = JoinDistribution::Singleton;
-            join.execution_mode = Some(JoinExecutionMode::Singleton);
+            place_singleton_join(join);
             Ok(())
         }
         PhysicalPlanKind::NestLoopJoin(join)
@@ -461,8 +468,7 @@ impl RequiredRepairScope {
                     _ => return Err(invalid("the repair must own one or two original To reads")),
                 }
                 gather_for_scope(build)?;
-                join.distribution = JoinDistribution::Singleton;
-                join.execution_mode = Some(JoinExecutionMode::Singleton);
+                place_singleton_join(join);
                 work.finish()?;
                 return Ok(());
             }
