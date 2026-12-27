@@ -110,9 +110,26 @@ impl BackendMaterializedDelivery {
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+pub enum MembershipHandoff {
+    Deliver,
+    Fail,
+    Lose,
+}
+
 /// The participant owns physical fanout and the route to the aggregator.
 /// Only a cross-worker Task result needs a wire payload.
 pub trait BackendFilterDeliverySink: Send + Sync {
+    #[cfg(novarocks_dev_controls)]
+    fn before_handoff(
+        &self,
+        _: novarocks_execution::runtime_filter::RuntimeFilterChannelId,
+        _: UniqueId,
+        _: &mut MembershipCollector,
+    ) -> Result<MembershipHandoff, RuntimeFilterContractViolation> {
+        Ok(MembershipHandoff::Deliver)
+    }
+
     fn send_membership(
         &self,
         channel: novarocks_execution::runtime_filter::RuntimeFilterChannelId,

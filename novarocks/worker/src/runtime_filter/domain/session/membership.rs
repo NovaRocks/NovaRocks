@@ -255,6 +255,35 @@ impl WorkerRuntimeFilterSession {
                         .channel
                         .membership_collection()
                         .expect("join collection");
+                    #[cfg(novarocks_dev_controls)]
+                    let members = {
+                        let sink = self
+                            .filter_delivery_sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        let mut members = members;
+                        if let Some(sink) = sink {
+                            match sink.before_handoff(
+                                self.channel.channel_id(),
+                                task,
+                                &mut members,
+                            )? {
+                                MembershipHandoff::Deliver => {}
+                                MembershipHandoff::Lose => {
+                                    return Ok(RuntimeFilterSubmitOutcome::CompletedWithoutArtifact);
+                                }
+                                MembershipHandoff::Fail => {
+                                    return self.fail(
+                                        binding,
+                                        task,
+                                        RuntimeFilterProducerFailure::UpstreamUnavailable,
+                                    );
+                                }
+                            }
+                        }
+                        members
+                    };
                     if policy.remote_aggregator {
                         let payload = self.prepare_delivery(|| {
                             let bytes = members

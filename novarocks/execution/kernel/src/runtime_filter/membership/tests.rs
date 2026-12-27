@@ -286,13 +286,7 @@ fn membership_storage_follows_distinct_keys_and_releases_on_widening() {
             panic!("duplicates cannot widen")
         };
         let capacity = exact.keys.capacity();
-        let encoded = set.into_domain().encode_task_result(usize::MAX).unwrap();
-        eprintln!(
-            "int32 keys={count} key_bytes={} capacity={capacity} retained={retained} growth_peak={peak} repeated_rows={} task_bytes={}",
-            size_of::<MembershipKey>(),
-            count * 8,
-            encoded.len()
-        );
+        assert_eq!(set.into_domain(), self::exact(0..count as i32, false));
         assert!(peak >= retained);
         assert!(capacity >= count);
     }
@@ -316,10 +310,6 @@ fn membership_storage_follows_distinct_keys_and_releases_on_widening() {
         .append(&(Arc::new(StringArray::from(vec![long.as_str(), "!", "~"])) as ArrayRef))
         .unwrap();
     let bounds = receiver.retained_bytes();
-    eprintln!(
-        "utf8 distinct_bytes={} retained={retained} bounds_retained={bounds}",
-        "emoji港".len()
-    );
     assert!(bounds < retained);
     let upper = "港";
     let expected = Domain::EnclosingRange {
@@ -329,10 +319,6 @@ fn membership_storage_follows_distinct_keys_and_releases_on_widening() {
     };
     let domain = receiver.into_domain();
     assert_eq!(domain, expected);
-    eprintln!(
-        "utf8 range_bytes={}",
-        domain.encode_task_result(usize::MAX).unwrap().len()
-    );
 }
 
 #[test]

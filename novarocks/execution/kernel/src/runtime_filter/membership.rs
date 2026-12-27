@@ -779,6 +779,31 @@ impl MembershipCollector {
                 })
     }
 
+    /// Observe the synthetic integer fixture only after claiming its
+    /// statement-scoped grant. Leave the original movable set in place.
+    #[cfg(novarocks_dev_controls)]
+    pub fn test_integer_maximum(&self) -> Option<i128> {
+        let State::Exact(exact) = &self.state else {
+            return None;
+        };
+        match exact.keys.iter().max()? {
+            MembershipKey::Signed(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn test_use_range(&mut self) {
+        if matches!(&self.state,State::Exact(exact) if !exact.keys.is_empty()) {
+            self.widen();
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn test_use_all(&mut self) {
+        self.state = State::All;
+    }
+
     pub fn can_materialize_exact(&self) -> bool {
         let State::Exact(exact) = &self.state else {
             return false;

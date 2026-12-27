@@ -511,7 +511,7 @@ impl RuntimeFilterParticipant {
         let Some(identity) = envelope.route_identity().as_delivery() else {
             return rejected(DELIVERY_REJECTION);
         };
-        self.state.dispatch_delivery(
+        let result = self.state.dispatch_delivery(
             participant_ingress::DeliveryIngressRoute::new(
                 envelope.channel_id(),
                 identity.route_edge_id(),
@@ -522,7 +522,16 @@ impl RuntimeFilterParticipant {
                 *envelope.schema_digest(),
                 envelope.payload(),
             ),
-        )
+        );
+        #[cfg(novarocks_dev_controls)]
+        if result.status()
+            == novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Accepted
+        {
+            self.outbound
+                .handoff
+                .received(&self.outbound.install, &envelope, identity);
+        }
+        result
     }
 
     fn dispatch_producer_envelope(
@@ -680,7 +689,12 @@ impl WorkerRuntimeFilterEnvelopeIngress for RuntimeFilterParticipant {
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+mod handoff;
+
 struct BackendParticipantOutbound {
+    #[cfg(novarocks_dev_controls)]
+    handoff: handoff::HandoffControl,
     install: BackendParticipantInstall,
     transport_policy: WorkerRuntimeFilterRetryPolicy,
     transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
@@ -704,6 +718,8 @@ impl BackendParticipantOutbound {
             transport_policy,
             transport_sink,
             next_delivery_sequence: AtomicU64::new(1),
+            #[cfg(novarocks_dev_controls)]
+            handoff: Default::default(),
             observation,
             memory_delivery,
             pending_transport: Mutex::new(BTreeMap::new()),
@@ -1115,6 +1131,18 @@ impl RuntimeFilterParticipantOutbound for BackendParticipantOutbound {
 }
 
 impl BackendFilterDeliverySink for BackendParticipantOutbound {
+    #[cfg(novarocks_dev_controls)]
+    fn before_handoff(
+        &self,
+        channel: RuntimeFilterChannelId,
+        task: UniqueId,
+        members: &mut novarocks_execution::runtime_filter::membership::MembershipCollector,
+    ) -> Result<
+        novarocks_worker::runtime_filter::domain::MembershipHandoff,
+        RuntimeFilterContractViolation,
+    > {
+        self.handoff.before(self, channel, task, members)
+    }
     fn send_membership(
         &self,
         channel: RuntimeFilterChannelId,

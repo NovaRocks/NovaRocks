@@ -51,7 +51,7 @@ struct ChannelState {
     scan_type: Option<(ConnectorValueType, bool)>,
     // Preserve the original terminal bytes for replay. Only the bound
     // predicate can release the wait or restrict a subsequent split batch.
-    projection: Option<Domain>,
+    projection: Option<Arc<Domain>>,
     terminal: Option<TaskFeedbackOutcome>,
 }
 
@@ -235,7 +235,7 @@ impl RuntimeFilterFeedbackState {
             return DynamicFilterSnapshot::all_complete();
         }
 
-        let mut domains: BTreeMap<C, Domain> = BTreeMap::new();
+        let mut selected = Vec::new();
         let mut complete = true;
         for (binding_id, column) in bindings {
             let Some(channel) = state
@@ -252,6 +252,14 @@ impl RuntimeFilterFeedbackState {
             if channel.content_demand && domain.is_none() {
                 return DynamicFilterSnapshot::empty_content_demand();
             }
+            selected.push((column, Arc::clone(domain)));
+        }
+        drop(state);
+        // Copy and intersect potentially large connector value sets only
+        // after taking an immutable view of the eligible channels.
+        let mut domains: BTreeMap<C, Domain> = BTreeMap::new();
+        for (column, projection) in selected {
+            let domain = projection.as_ref();
             match domains.remove(column) {
                 Some(existing) => match existing.intersect(domain) {
                     Ok(intersection) => {
@@ -318,6 +326,34 @@ impl RuntimeFilterFeedbackState {
         bindings: impl IntoIterator<Item = u32>,
     ) -> bool {
         self.initial_split_feedback_wait(scan, bindings) == InitialSplitFeedbackWait::Pending
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn observed_predicate(&self, id: u32) -> &'static str {
+        let state = self.state.lock().expect("runtime filter feedback state");
+        let Some(channel) = state.channels.get(&id) else {
+            return "closed";
+        };
+        if !channel.required_scope_scans.is_empty() {
+            return "presence";
+        }
+        match &channel.projection {
+            None if matches!(channel.terminal, Some(TaskFeedbackOutcome::Unavailable)) => {
+                "unavailable"
+            }
+            None => "unconstrained",
+            Some(domain) if domain.values().is_none() => "empty",
+            Some(domain)
+                if domain
+                    .values()
+                    .ranges()
+                    .iter()
+                    .all(|range| range.single_value().is_some()) =>
+            {
+                "discrete"
+            }
+            Some(_) => "range",
+        }
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -450,7 +486,7 @@ impl RuntimeFilterFeedbackState {
                 Err("runtime filter feedback conflicts with the terminal outcome".into())
             };
         }
-        channel.projection = projection;
+        channel.projection = projection.map(Arc::new);
         channel.terminal = Some(outcome.clone());
         Ok(RuntimeFilterFeedbackAdmission::Applied)
     }

@@ -24,6 +24,8 @@ mod reducer;
 mod reduction_state;
 mod routing;
 mod session;
+#[cfg(novarocks_dev_controls)]
+pub use session::MembershipHandoff;
 mod snapshot;
 mod subscription;
 mod transport;
