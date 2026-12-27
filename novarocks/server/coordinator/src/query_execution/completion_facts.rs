@@ -209,6 +209,8 @@ pub(crate) struct StatementFactScope {
     planning: Option<StatementPlanningInputs>,
     #[cfg(novarocks_dev_controls)]
     rewrite_observation: Option<Arc<ReadRewriteInput>>,
+    #[cfg(novarocks_dev_controls)]
+    statistics_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
     query_local_overlays:
         Vec<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
 }
@@ -258,8 +260,18 @@ impl StatementFactScope {
             planning: None,
             #[cfg(novarocks_dev_controls)]
             rewrite_observation: None,
+            #[cfg(novarocks_dev_controls)]
+            statistics_requests: None,
             query_local_overlays: Vec::new(),
         })
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn with_statistics_requests(
+        mut self,
+        requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    ) -> Self {
+        self.statistics_requests = requests;
+        self
     }
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_rewrite_observation(
@@ -676,6 +688,10 @@ impl StatisticsFactPort for CoordinatorStatisticsFacts {
     ) -> Result<Vec<StatisticsFact>, String> {
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
+            #[cfg(novarocks_dev_controls)]
+            if let Some(requests) = &self.scope.statistics_requests {
+                requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             facts.push(
                 resolve_statistics_need_async(
                     self.owners.statistics.as_ref(),

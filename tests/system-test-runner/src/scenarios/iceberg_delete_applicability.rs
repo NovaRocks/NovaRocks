@@ -163,6 +163,15 @@ pub(super) fn delete_launch_config(
     cache: bool,
     s3_endpoint: &str,
 ) -> Result<ScenarioLaunchConfig> {
+    native_launch_config(root, rest, s3_endpoint, cache_overlay(cache))
+}
+
+pub(super) fn native_launch_config(
+    root: &Path,
+    rest: &IsolatedIcebergRestFixture,
+    s3_endpoint: &str,
+    config_overlay: CrossProcessConfigOverlay,
+) -> Result<ScenarioLaunchConfig> {
     let identity = rest.static_s3_identity();
     let mut child = connector_reader_environment();
     for role in [&mut child.fe, &mut child.be] {
@@ -171,7 +180,7 @@ pub(super) fn delete_launch_config(
     }
     let mut launch = ScenarioLaunchConfig {
         child_environment: child,
-        config_overlay: cache_overlay(cache),
+        config_overlay,
         ..Default::default()
     };
     let endpoints = rest.endpoints();

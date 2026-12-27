@@ -169,6 +169,9 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
         iceberg_progressive_discovery::IcebergProgressiveDiscovery::default(),
     ));
     scenarios.push(Box::new(
+        iceberg_progressive_discovery::IcebergColdProjection::default(),
+    ));
+    scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),
     ));
     scenarios.extend(distributed_writer::scenarios());
