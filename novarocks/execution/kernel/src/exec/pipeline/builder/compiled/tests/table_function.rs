@@ -1015,27 +1015,62 @@ fn ordinality_tracks_real_zip_positions_across_pages_and_restarts_per_parent() {
 
 #[test]
 fn ordinality_budget_scales_with_page_width_independently_of_parent_length() {
-    for count in [19, 4097] {
-        let rows = [(7, vec![Some(vec![None; count])])];
-        for ordinal in [false, true] {
-            let mut spec = Spec::unnest(false);
-            if ordinal {
-                spec.outputs.push(Out::Ordinality);
-            }
-            let program = single_program(&rows, &spec, false).unwrap();
-            let chunks = try_run_policy(
-                &program,
-                ScanOutputPolicy {
-                    max_rows: std::num::NonZeroU32::new(128).unwrap(),
-                    soft_target_new_column_bytes: 170,
-                },
-            )
-            .unwrap();
+    use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
+    use crate::exec::pipeline::{
+        driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
+        operator_factory::OperatorFactory, test_driver::TestDriver,
+    };
+
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::new(128).unwrap(),
+        soft_target_new_column_bytes: 170,
+    });
+    for ordinal in [false, true] {
+        let mut spec = Spec::unnest(false);
+        if ordinal {
+            spec.outputs.push(Out::Ordinality);
+        }
+        // Keep long arrays out of the compiled constant pool. Feed both
+        // inputs through the same prepared operator and output policy.
+        let program = single_program(&rows(), &spec, false).unwrap();
+        let state = RuntimeState::for_local_execution(None, None, None, None, None);
+        let factory = TableFunctionOperatorFactory::try_new(
+            program.clone(),
+            program.graph().root(),
+            state.error_state(),
+        )
+        .unwrap();
+        let mut operator = factory.create(1, 0);
+        let probe = LayoutProbe::new("ordinality page");
+        operator.set_construction_factory(
+            super::super::aggregate_fixture::runtime_construction_factory(
+                probe.clone(),
+                state.error_state(),
+            ),
+        );
+        operator.prepare().unwrap();
+        operator.bind_runtime_state(&state).unwrap();
+        let mut driver = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
+        let mut retained = None;
+        for count in [19, 4097] {
+            let values = vec![None; count];
+            let input = projected_input(&program, vec![Some(values.clone())]);
+            let chunks = driver.input_and_collect(input).unwrap();
             let limit = if ordinal { 6 } else { 10 };
             assert_eq!(chunks[0].len(), limit);
             assert!(chunks.iter().all(|chunk| chunk.len() <= limit));
-            assert_eq!(int64_rows(&chunks), oracle(&rows, &spec));
+            assert_eq!(
+                int64_rows(&chunks),
+                oracle(&[(7, vec![Some(values)])], &spec)
+            );
+            drop(chunks);
+            let current = probe.current();
+            assert_eq!(*retained.get_or_insert(current), current);
         }
+        drop(driver);
+        exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
+        drop(operator);
+        assert_eq!(probe.current(), 0);
     }
 }
 
