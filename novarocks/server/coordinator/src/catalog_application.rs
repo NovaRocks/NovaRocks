@@ -20,13 +20,12 @@
 #[cfg(test)]
 pub use novarocks_catalog::CatalogAdmissionObserver;
 pub use novarocks_catalog::CatalogRuntimeProjection;
-pub use novarocks_catalog::{command, iceberg_ref_command, statement, statement_action};
+pub use novarocks_catalog::{command, iceberg_ref_command, statement};
 #[cfg(test)]
 pub(crate) mod listing;
 
 #[cfg(test)]
 mod create_table_tests;
-pub(crate) mod drop_action;
 
 pub mod query_bindings;
 pub mod query_catalog;

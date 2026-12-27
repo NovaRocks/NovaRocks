@@ -67,7 +67,7 @@ impl CoordinatorQuerySession {
                         registry: self.service.session_properties.clone(),
                         catalogs: self.service.session_catalog_resolver.clone(),
                         interpreter: self.service.required_constant_interpreter.clone(),
-                        writes: self.service.write_descriptions.clone(),
+                        writes: self.service.writes.clone(),
                     },
                     &self.state,
                 );

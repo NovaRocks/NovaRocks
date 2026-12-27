@@ -353,3 +353,7 @@ pub fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QuerySer
         )),
     }
 }
+
+pub mod writes;
+
+pub mod product_command;

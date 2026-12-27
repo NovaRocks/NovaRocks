@@ -71,8 +71,8 @@ pub mod catalog;
 /// this boundary.
 #[derive(Clone)]
 pub struct ProductCommandRouter {
-    catalog: Arc<dyn CatalogCommandConsumer>,
-    statistics: Arc<dyn StatisticsCommandConsumer>,
+    pub catalog: Arc<dyn CatalogCommandConsumer>,
+    pub statistics: Arc<dyn StatisticsCommandConsumer>,
 }
 
 impl ProductCommandRouter {
@@ -84,19 +84,6 @@ impl ProductCommandRouter {
             catalog,
             statistics,
         }
-    }
-
-    /// The closed product dispatcher selects the statistics author under the
-    /// admitted caller's original statement source.
-    pub fn prepare_statistics_statement_action(
-        &self,
-        command: StatisticsSqlCommand,
-        request_context: RequestContext,
-        command_context: CommandContext,
-    ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, crate::api::CommandError>
-    {
-        self.statistics
-            .prepare_statement_action(command, request_context, command_context)
     }
 
     pub fn acquire_namespace_property_binding(

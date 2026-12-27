@@ -22,15 +22,10 @@ use super::{
     resolver::{resolve_existing_table_target, resolve_namespace_target},
     statement::CatalogDropContext,
 };
-use crate::{
-    connector::mutation::command_error_from_connector, query::product_command_service_error,
-    query_execution::maintenance::io_admission::MetadataIoAdmission,
-    task_execution::blocking_io::ConnectorBlockingIoSupervisor, wake::StatusIntakeWake,
-};
+use crate::connector::mutation::command_error_from_connector;
 use novarocks_connector_api::connector::{ConnectorMetadataCpuPort, is_private_mv_table_name};
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
@@ -44,6 +39,11 @@ use novarocks_query::{
     },
     session_error::QueryServiceError,
 };
+use novarocks_query::{
+    blocking_io::ConnectorBlockingIoSupervisor, command_result::product_command_service_error,
+    io_admission::MetadataIoAdmission, session_control::ResidualDisposition,
+    wake::StatusIntakeWake,
+};
 use novarocks_sql::semantic::CatalogSqlCommand;
 use std::{
     future::Future,
@@ -52,7 +52,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use novarocks_catalog::drop_publication::{Effects, Input, Target, restrict, run};
+use crate::drop_publication::{Effects, Input, Target, restrict, run};
 
 pub(crate) fn prepare(
     executor: &CatalogCommandExecutor,

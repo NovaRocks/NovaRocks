@@ -11,12 +11,7 @@ use novarocks_sql::semantic::StatisticsSqlCommand;
 use novarocks_sql_parser::ast::TrinoAnalyze;
 use std::sync::Arc;
 
-pub struct AnalyzeProperties {
-    pub source: Arc<str>,
-    pub syntax: TrinoAnalyze,
-    pub context: PropertyCpuContext,
-    pub cpu: Arc<novarocks_query::planning_cpu::CoordinatorPlanningCpuSource>,
-}
+pub use novarocks_query::api::AnalyzeProperties;
 
 pub struct AnalyzePropertyCpuInput {
     pub source: Arc<str>,

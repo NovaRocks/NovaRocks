@@ -27,7 +27,6 @@ pub mod fixture;
 #[cfg(test)]
 pub mod scan_model;
 
-pub use novarocks_catalog::connector::acquire_metadata_planning_pin;
 #[cfg(test)]
 pub use novarocks_catalog::connector::connector_write_default_at;
 pub(crate) use novarocks_catalog::connector::sql_columns_from_connector_metadata;

@@ -45,27 +45,7 @@ use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_sql::semantic::ObjectName;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TruncateCommand {
-    pub target_parts: Vec<String>,
-    pub target: TruncateTarget,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TruncateTarget {
-    Main,
-    WholeBranch(String),
-}
-
-impl TruncateTarget {
-    fn ref_name(&self) -> &str {
-        match self {
-            Self::Main => "main",
-            Self::WholeBranch(name) => name,
-        }
-    }
-}
-
+pub use novarocks_query::service::writes::{TruncateCommand, TruncateTarget};
 pub struct PlanTruncateRequest {
     pub command: TruncateCommand,
     pub current_catalog: Option<String>,

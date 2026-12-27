@@ -12,7 +12,10 @@ use novarocks_query::service::{
 };
 #[cfg(test)]
 pub(super) mod tests;
-use crate::query_execution::dml::truncate::{TruncateCommand, TruncateTarget};
+use novarocks_query::service::{
+    prepared_description::WriteSyntax,
+    writes::{ExplainDeleteInput, TruncateCommand, TruncateTarget, WriteInput},
+};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     session::{QuerySessionStatement, StatementOutputShape},
@@ -434,7 +437,8 @@ impl CoordinatorQuerySession {
             },
             ProductSqlCommand::Statistics(command) => {
                 let action = router
-                    .prepare_statistics_statement_action(command, input.request, input.command)
+                    .statistics
+                    .prepare_statement_action(command, input.request, input.command)
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }
@@ -484,32 +488,22 @@ impl CoordinatorQuerySession {
             .take_execution_owner()
             .expect("SQL command has one execution owner");
 
-        let dml = Arc::clone(&self.service.dml);
-        let engine = Arc::clone(&self.service.truncate_engine);
-        let prepare_dml = Arc::clone(&dml);
-        let prepare_engine = Arc::clone(&engine);
-        let worker = Box::pin(execute_prepared_dml_statement(
-            self.service.dispatch_executor.clone(),
-            input.cancellation.clone(),
-            execution_owner,
-            input.command.result_window_alias(),
-            statement.take_control_timing(),
-            move || {
-                dml_result(prepare_dml.prepare_truncate(
-                    prepare_engine.as_ref(),
-                    command,
-                    &input.request,
-                    Some(&input.options),
-                ))
+        let cancellation = input.cancellation.clone();
+        let window_alias = input.command.result_window_alias();
+        let worker = self.service.writes.truncate(
+            command,
+            input,
+            novarocks_query::service::command_worker::WorkerInput {
+                executor: self.service.dispatch_executor.clone(),
+                cancellation: cancellation.clone(),
+                owner: execution_owner,
+                window: window_alias,
+                timing: statement.take_control_timing(),
             },
-            move |prepared| {
-                dml_result(dml.execute_prepared_truncate(engine.as_ref(), prepared))
-                    .map(|()| StatementResult::Ok)
-            },
-        )) as TypedCommandWorker;
+        );
         self.finish_command_worker_with_unknown_count(
             statement,
-            input.cancellation,
+            cancellation,
             worker,
             count_projection,
         )
@@ -702,25 +696,13 @@ impl CoordinatorQuerySession {
                     .await;
             }
             Prep::CreateTableAsSelect(node) => {
-                let action = self.service.ctas_engine.prepare_trino_statement_action(
-                    crate::query_execution::dml::ctas::TrinoCtasInput {
-                        statement: node,
-                        execution: super::ctas_action::CtasExecutionInput {
-                            sql: source,
-                            context: input.request,
-                            query_options: input.options,
-                            launcher: self.statement_logical_execution_launcher(),
-                            #[cfg(novarocks_dev_controls)]
-                            observation: input.observation,
-                        },
-                        command: input.command,
-                        deadline: input.deadline,
-                        cancellation: input.cancellation,
-                        compiler: Arc::new(self.service.query_compiler.clone()),
-                        interpreter: self.service.required_constant_interpreter.clone(),
-                    },
-                );
-                return self.run_trino_action(statement, action).await;
+                return self
+                    .execute_trino_write(
+                        source,
+                        WriteSyntax::CreateTableAsSelect(node),
+                        CommandEntry { statement, input },
+                    )
+                    .await;
             }
             Prep::RenameTable(node) => table::lower_trino_rename_table(&source, &node).map(catalog),
             Prep::AddColumn(node) => table::lower_trino_add_column(
@@ -803,7 +785,7 @@ impl CoordinatorQuerySession {
                 return self
                     .execute_trino_write(
                         source,
-                        TrinoWrite::Insert(node),
+                        WriteSyntax::Insert(node),
                         CommandEntry { statement, input },
                     )
                     .await;
@@ -839,7 +821,7 @@ impl CoordinatorQuerySession {
                 return self
                     .execute_trino_write(
                         source,
-                        TrinoWrite::Delete(node),
+                        WriteSyntax::Delete(node),
                         CommandEntry { statement, input },
                     )
                     .await;
@@ -848,7 +830,7 @@ impl CoordinatorQuerySession {
                 return self
                     .execute_trino_write(
                         source,
-                        TrinoWrite::Update(node),
+                        WriteSyntax::Update(node),
                         CommandEntry { statement, input },
                     )
                     .await;
@@ -857,7 +839,7 @@ impl CoordinatorQuerySession {
                 return self
                     .execute_trino_write(
                         source,
-                        TrinoWrite::Merge(node),
+                        WriteSyntax::Merge(node),
                         CommandEntry { statement, input },
                     )
                     .await;
@@ -1006,13 +988,6 @@ impl CoordinatorQuerySession {
     }
 }
 
-enum TrinoWrite {
-    Insert(ast::TrinoInsert),
-    Delete(ast::TrinoDelete),
-    Update(ast::TrinoUpdate),
-    Merge(ast::TrinoMerge),
-}
-
 enum TrinoViewInput {
     SetAuthorization(ast::TrinoSetAuthorization),
     Create(Box<ast::TrinoCreateView>),
@@ -1057,23 +1032,14 @@ impl CoordinatorQuerySession {
     async fn execute_trino_write(
         &self,
         source: Arc<str>,
-        command: TrinoWrite,
+        command: WriteSyntax,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use crate::dml::{
-            insert::prepare_trino_insert_shape,
-            mutation::{prepare_trino_merge_shape, prepare_trino_update_shape},
-            prepare_trino_delete_shape,
-        };
-        use crate::query_execution::dml::{
-            delete::DeleteStatementInput, insert::InsertStatementInput,
-            mutation::MutationStatementInput,
-        };
         let CommandEntry {
             mut statement,
             mut input,
         } = entry;
-        if let TrinoWrite::Insert(node) = &command
+        if let WriteSyntax::Insert(node) = &command
             && let Some(parameters) = input.request.execution().prepared_parameters().cloned()
             && !parameters.contextual_needs(&node.query).is_empty()
         {
@@ -1117,66 +1083,14 @@ impl CoordinatorQuerySession {
                 }
             }
         }
-        let dml_error =
-            |error| routed_execution_service_error(dml_result::<()>(Err(error)).unwrap_err());
-        let action = (|| {
-            let sql = source.to_string();
-            let launcher = self.statement_logical_execution_launcher();
-            match command {
-                TrinoWrite::Insert(node) => {
-                    let (command, reference) =
-                        prepare_trino_insert_shape(node, &source).map_err(dml_error)?;
-                    self.service
-                        .insert_engine
-                        .prepare_statement_action(InsertStatementInput {
-                            command,
-                            reference,
-                            sql,
-                            context: input.request,
-                            query_options: input.options,
-                            launcher,
-                            #[cfg(novarocks_dev_controls)]
-                            observation: input.observation,
-                        })
-                        .map_err(|error| error.into_service())
-                }
-                TrinoWrite::Delete(node) => {
-                    let statement = prepare_trino_delete_shape(node, &source).map_err(dml_error)?;
-                    self.service
-                        .delete_engine
-                        .prepare_statement_action(DeleteStatementInput {
-                            statement,
-                            sql,
-                            context: input.request,
-                            query_options: input.options,
-                            launcher,
-                            #[cfg(novarocks_dev_controls)]
-                            observation: input.observation,
-                        })
-                        .map_err(|error| error.into_service())
-                }
-                TrinoWrite::Update(_) | TrinoWrite::Merge(_) => {
-                    let statement = match command {
-                        TrinoWrite::Update(node) => prepare_trino_update_shape(node, &source),
-                        TrinoWrite::Merge(node) => prepare_trino_merge_shape(node, &source),
-                        _ => unreachable!("selected row mutation"),
-                    }
-                    .map_err(dml_error)?;
-                    self.service
-                        .mutation_engine
-                        .prepare_statement_action(MutationStatementInput {
-                            statement,
-                            sql,
-                            context: input.request,
-                            query_options: input.options,
-                            launcher,
-                            #[cfg(novarocks_dev_controls)]
-                            observation: input.observation,
-                        })
-                        .map_err(|error| error.into_service())
-                }
-            }
-        })();
+        let action = self.service.writes.prepare(WriteInput {
+            source,
+            command,
+            input,
+            launcher: self.statement_logical_execution_launcher(),
+            compiler: &self.service.query_compiler,
+            interpreter: &self.service.required_constant_interpreter,
+        });
         self.run_trino_action(statement, action).await
     }
 }
@@ -1188,8 +1102,6 @@ impl CoordinatorQuerySession {
         node: ast::TrinoDelete,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use super::explain_action::DeleteExplainStatementInput;
-
         let CommandEntry { statement, input } = entry;
         let Some(family) = input.explain_family else {
             return Ok(self.governed_typed_error(
@@ -1197,28 +1109,14 @@ impl CoordinatorQuerySession {
                 statement,
             ));
         };
-        let action = crate::dml::prepare_trino_delete_shape(node, &source)
-            .map_err(|error| {
-                routed_execution_service_error(dml_result::<()>(Err(error)).unwrap_err())
-            })
-            .and_then(|delete| {
-                super::prepare_delete_explain(
-                    self.service.delete_engine.explain_kernel(),
-                    DeleteExplainStatementInput {
-                        statement: delete,
-                        sql: source,
-                        context: input.request,
-                        command: input.command,
-                        query_options: input.options,
-                        detail: input.explain_detail,
-                        timing: Some(statement.client_query_timing()),
-                        environment: self.service.query_environment(),
-                        family,
-                        #[cfg(novarocks_dev_controls)]
-                        observation: input.observation,
-                    },
-                )
-            });
+        let action = self.service.writes.explain_delete(ExplainDeleteInput {
+            source,
+            node,
+            input,
+            family,
+            timing: statement.client_query_timing(),
+            environment: self.service.query_environment(),
+        });
         self.run_trino_action(statement, action).await
     }
 
@@ -1523,7 +1421,7 @@ impl CoordinatorQuerySession {
         syntax: ast::TrinoAnalyze,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
-        use super::analyze_property_computation::AnalyzeProperties;
+        use novarocks_query::api::AnalyzeProperties;
 
         let CommandEntry { statement, input } = entry;
         let action = (|| {
@@ -1546,7 +1444,8 @@ impl CoordinatorQuerySession {
                 window,
             );
             self.service
-                .statistics_command
+                .product_command_router
+                .statistics
                 .prepare_trino_analyze(
                     AnalyzeProperties {
                         source,
@@ -1597,30 +1496,20 @@ impl CoordinatorQuerySession {
         let execution_owner = statement
             .take_execution_owner()
             .expect("one original branch owner");
-        let engine = self.service.iceberg_ref_command.clone();
-        let connector = input.command.connector_context().clone();
-        let prepare_connector = connector.clone();
-        let worker = Box::pin(execute_prepared_dml_statement(
-            self.service.dispatch_executor.clone(),
-            input.cancellation.clone(),
-            execution_owner,
-            Some(window),
-            statement.take_control_timing(),
-            move || {
-                let mut constants = cpu_context.constant_port();
-                engine
-                    .prepare_trino_branch(
-                        &source,
-                        &node,
-                        &input.request,
-                        &prepare_connector,
-                        &mut constants,
-                        &cpu_context.control,
-                    )
-                    .map_err(RoutedExecutionError::Application)
+        let worker = self.service.product_command_router.catalog.create_branch(
+            source,
+            node,
+            cpu_context,
+            input.request,
+            input.command,
+            novarocks_query::service::command_worker::WorkerInput {
+                executor: self.service.dispatch_executor.clone(),
+                cancellation: input.cancellation.clone(),
+                owner: execution_owner,
+                window: Some(window),
+                timing: statement.take_control_timing(),
             },
-            move |prepared| prepared.execute(&connector).map_err(product_command_error),
-        )) as TypedCommandWorker;
+        );
         self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }

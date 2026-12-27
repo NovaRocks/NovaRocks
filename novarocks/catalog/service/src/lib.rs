@@ -84,3 +84,6 @@ pub mod table_exists_source;
 pub mod completion_facts;
 
 pub mod session_catalog;
+
+pub mod commands;
+mod drop_action;

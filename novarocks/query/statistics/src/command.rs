@@ -56,31 +56,6 @@ impl StatisticsCommandExecutor {
     pub fn new(application: Arc<dyn StatisticsApplicationPort>) -> Self {
         Self { application }
     }
-    pub fn prepare_trino_analyze(
-        &self,
-        properties: crate::analyze_property_computation::AnalyzeProperties,
-        admission: &novarocks_query::admitted_query_context::RequestContext,
-        context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        novarocks_query::api::CommandError,
-    > {
-        let name = novarocks_query::sql::lower_object_name(&properties.syntax.table_name);
-        let target = statistics_application_target(
-            &name.parts,
-            admission.session().current_catalog(),
-            admission.session().current_database(),
-        )?;
-        self.application
-            .prepare_analyze(
-                target,
-                super::attempt_executor::AnalyzeColumns::Declared(Box::new(properties)),
-                admission.execution(),
-                context,
-            )
-            .map_err(crate::application::StatisticsApplicationError::into_command_error)
-    }
-
     pub fn prepare_statement_action(
         &self,
         command: &StatisticsSqlCommand,
@@ -127,6 +102,79 @@ fn lower_application_command(
         },
     })
 }
+use novarocks_query::{
+    admitted_query_context::RequestContext,
+    api::{
+        CommandContext, CommandError, CommandErrorKind, CommandFuture, StatisticsCommandConsumer,
+    },
+};
+impl StatisticsCommandConsumer for StatisticsCommandExecutor {
+    fn prepare_trino_analyze(
+        &self,
+        properties: crate::analyze_property_computation::AnalyzeProperties,
+        admission: &novarocks_query::admitted_query_context::RequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<
+        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
+        novarocks_query::api::CommandError,
+    > {
+        let name = novarocks_query::sql::lower_object_name(&properties.syntax.table_name);
+        let target = statistics_application_target(
+            &name.parts,
+            admission.session().current_catalog(),
+            admission.session().current_database(),
+        )?;
+        self.application
+            .prepare_analyze(
+                target,
+                super::attempt_executor::AnalyzeColumns::Declared(Box::new(properties)),
+                admission.execution(),
+                context,
+            )
+            .map_err(crate::application::StatisticsApplicationError::into_command_error)
+    }
+
+    fn prepare_statement_action(
+        &self,
+        command: novarocks_sql::semantic::StatisticsSqlCommand,
+        request_context: RequestContext,
+        command_context: CommandContext,
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
+        self.prepare_statement_action(
+            &command,
+            request_context.session().current_catalog(),
+            request_context.session().current_database(),
+            request_context.execution(),
+            command_context.connector_context(),
+            request_context
+                .session()
+                .presentation()
+                .copied()
+                .ok_or_else(|| {
+                    CommandError::new(
+                        CommandErrorKind::Rejected,
+                        "statistics client result requires an explicit presentation",
+                    )
+                })?,
+        )
+    }
+
+    fn execute(
+        &self,
+        _command: novarocks_sql::semantic::StatisticsSqlCommand,
+        _request_context: RequestContext,
+        _command_context: CommandContext,
+    ) -> CommandFuture {
+        Box::pin(async {
+            Err(CommandError::new(
+                CommandErrorKind::Conflict,
+                "statistics requires its original governed statement source",
+            ))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

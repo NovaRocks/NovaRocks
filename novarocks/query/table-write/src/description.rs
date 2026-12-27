@@ -17,6 +17,7 @@
 
 //! Describe the write target and its matching read without publishing any change.
 use crate::actions::{ctas_action::trino::CtasDescriptionTarget, dml_result};
+use crate::statements::WriteEngines;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     command_result::{internal_error, routed_execution_service_error},
@@ -26,12 +27,6 @@ use novarocks_query::{
     session_error::QueryServiceError,
 };
 use std::sync::Arc;
-pub struct DescriptionEngines {
-    pub insert_engine: Arc<dyn crate::execution::insert::InsertEngine>,
-    pub delete_engine: Arc<dyn crate::execution::delete::DeleteEngine>,
-    pub mutation_engine: Arc<dyn crate::execution::mutation::MutationEngine>,
-    pub ctas_engine: Arc<dyn crate::execution::ctas::CtasEngine>,
-}
 impl CtasSource for CtasDescriptionTarget {
     fn validate_source(
         &self,
@@ -41,7 +36,7 @@ impl CtasSource for CtasDescriptionTarget {
     }
 }
 #[async_trait::async_trait]
-impl WriteDescriptions for DescriptionEngines {
+impl WriteDescriptions for WriteEngines {
     async fn describe(
         &self,
         input: WriteDescriptionInput<'_>,
