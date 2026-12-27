@@ -6,6 +6,9 @@ status: active
 supersedes: [ADR-0230]
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0421
+    scope: "Limit the single global FIFO rule to default mode. Retain one grant and settlement per statement."
+    link: "ADR-0421-admit-statements-through-hierarchical-resource-groups.md"
   - id: ADR-0414
     scope: "Separate admission, result accounting and management observations. Retain the single grant and settlement conditions."
     link: "ADR-0414-own-statement-admission-delivery-and-execution-separately.md"

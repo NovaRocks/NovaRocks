@@ -31,7 +31,7 @@ under the License.
 
 <!-- doc:config config.properties -->
 
-默认全局组同时运行的语句数上限。调低时先看排队时长和内存，不能从 BE 数量推算许可数。
+默认全局组同时运行的语句数上限。启用[文件资源组](../administration/resources.md#启用文件资源组)后只校验，不生效。调低时先看排队时长和内存，不能从 BE 数量推算许可数。
 
 `config.properties` · FE · 1 至 2147483647 条 · 默认值为 `1000`。示例为 `query.max-concurrent-queries=100`。
 
@@ -39,7 +39,7 @@ under the License.
 
 <!-- doc:config config.properties -->
 
-全局组的等待名额。满队后新语句可能被拒绝，不能将此项设置为 0 关闭排队。
+默认全局组的等待名额。满队后新语句可能被拒绝，不能将此项设置为 0 关闭排队。启用[文件资源组](../administration/resources.md#启用文件资源组)后只校验，不生效，可用组内的 `maxQueued` 设置零等待。
 
 `config.properties` · FE · 1 至 2147483647 条 · 默认值为 `5000`。示例为 `query.max-queued-queries=200`。
 

@@ -5,6 +5,10 @@ domain: [configuration]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0421
+    scope: "Enable executable file configurations. Preserve parsing, validation and diagnostic origins."
+    link: "ADR-0421-admit-statements-through-hierarchical-resource-groups.md"
 related: [ADR-0282, ADR-0335, ADR-0394]
 date: 2026-12-25
 provenance:

@@ -125,6 +125,7 @@ pub(super) fn load(
     })
 }
 
+// Design: ADR-0421 (docs/adr/ADR-0421-admit-statements-through-hierarchical-resource-groups.md)
 pub(super) fn prepare(
     bytes: &[u8],
 ) -> Result<Arc<dyn ConfigurationManager>, (DiagnosticKind, ContentError)> {
