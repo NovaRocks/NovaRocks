@@ -1493,6 +1493,9 @@ impl LocalWarehouseRestFixture {
                 for value in [
                     "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
                     "CATALOG_S3_PATH__STYLE__ACCESS=false",
+                    // OSS requires Content-MD5 on S3 DeleteObjects, including
+                    // Iceberg's removal of previous metadata after a commit.
+                    "CATALOG_CLIENT_LEGACY__MD5__PLUGIN__ENABLED=true",
                     "CATALOG_CLIENT_CREDENTIALS__PROVIDER=org.novarocks.fixture.auth.AliyunEcsCredentialsProvider",
                     "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
                     "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
