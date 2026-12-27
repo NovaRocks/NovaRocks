@@ -404,9 +404,24 @@ fn check_window_input(
                 )
                 .unwrap()
             };
-            let output = processor.input_and_collect(part(0)).unwrap();
-            assert_eq!(output.len(), position);
-            let failure = processor.input_and_collect(part(2)).unwrap_err();
+            // The callback overload requires a closed partition. Once closed,
+            // successful one-row pages precede the first required error.
+            processor.input_without_output(part(0)).unwrap();
+            processor.input_without_output(part(2)).unwrap();
+            processor.signal_eos().unwrap();
+            let output = (0..position)
+                .map(|_| {
+                    processor
+                        .advance_to_boundary()
+                        .unwrap()
+                        .output
+                        .expect("completed prefix page")
+                })
+                .collect::<Vec<_>>();
+            let failure = match processor.advance_to_boundary() {
+                Err(failure) => failure,
+                Ok(_) => panic!("expected the required callback failure"),
+            };
             assert_eq!(failure.failure_fact().class(), fault.class);
             let site = failure
                 .window_site()

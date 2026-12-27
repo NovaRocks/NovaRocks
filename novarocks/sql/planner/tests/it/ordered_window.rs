@@ -258,6 +258,30 @@ fn window_ordering_reuses_only_the_matching_null_position() {
 }
 
 #[test]
+fn window_output_is_trimmed_once_by_its_parent_project() {
+    let source = compile(
+        "SELECT sum(k) OVER (ORDER BY a NULLS FIRST ROWS UNBOUNDED PRECEDING) AS running_sum
+         FROM (SELECT a, k FROM fixture.source ORDER BY a NULLS FIRST) t",
+    );
+    let (fragment, window) = source
+        .plan()
+        .fragments()
+        .values()
+        .find_map(|fragment| {
+            fragment.nodes().values().find_map(|node| match &node.kind {
+                NodeKind::Window(_) => Some((fragment, node)),
+                _ => None,
+            })
+        })
+        .unwrap();
+    let project = &fragment.nodes()[&fragment.root()];
+    assert!(matches!(project.kind, NodeKind::Project { .. }));
+    assert_eq!(project.inputs.as_ref(), &[window.id]);
+    assert_eq!(window.output.columns.len(), 3);
+    assert_eq!(project.output.columns.as_ref(), &window.output.columns[2..]);
+}
+
+#[test]
 fn opposite_hidden_keys_have_distinct_inputs_and_only_selected_outputs() {
     let source = compile(
         "SELECT a, dense_rank() OVER (ORDER BY a + 1), dense_rank() OVER (ORDER BY 0 - a)

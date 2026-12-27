@@ -17,8 +17,12 @@
 //! Real SQL fact/resume sources and complete BY window compilation oracles.
 use crate::compiler_results::compiler_results_with_declared_read_fields;
 use arrow::datatypes::{DataType, Field};
+use novarocks_physical_plan::{
+    AnnotationSubject, Fragment, NodeKind, PhysicalPlan, ValueId, ValueOrigin, expression_value,
+};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
+
 fn fields(nullable: bool) -> Vec<Field> {
     vec![
         Field::new("c0", DataType::Int32, nullable),
@@ -36,11 +40,60 @@ fn running_fields() -> Vec<Field> {
         Field::new("d", DataType::Decimal128(18, 9), true),
     ]
 }
-fn inspect(source: &SqlAuthoredPhysicalPlan) -> usize {
+fn column_name<'a>(plan: &'a PhysicalPlan, fragment: &Fragment, value: ValueId) -> &'a str {
+    plan.annotations()
+        .iter()
+        .find(|annotation| {
+            annotation.subject == AnnotationSubject::Value(fragment.id(), value)
+                && annotation.key.as_ref() == "sql.display_name"
+        })
+        .expect("named source column")
+        .value
+        .rsplit('.')
+        .next()
+        .unwrap()
+}
+
+#[derive(Clone, Copy)]
+enum Key {
+    Column(&'static str),
+    Computed,
+}
+
+fn check_key<'a>(plan: &'a PhysicalPlan, mut fragment: &'a Fragment, mut value: ValueId, key: Key) {
+    while let ValueOrigin::ExchangeImport { edge, source_value } = fragment.values()[&value].origin
+    {
+        let edge = &plan.edges()[&edge];
+        assert!(
+            edge.destination
+                .receive_mapping
+                .contains(&(source_value, value))
+        );
+        fragment = &plan.fragments()[&edge.source.fragment];
+        value = source_value;
+    }
+    match (key, &fragment.values()[&value].origin) {
+        (Key::Column(name), ValueOrigin::ConnectorField { .. }) => {
+            assert_eq!(column_name(plan, fragment, value), name);
+        }
+        (Key::Computed, ValueOrigin::Expr { node, root }) => {
+            let NodeKind::Project { expressions } = &fragment.nodes()[node].kind else {
+                panic!("expected the BY key to be evaluated by a Project");
+            };
+            assert!(expressions.contains(&(*root, value)));
+            let definition = fragment.root_expression(*node, *root).unwrap();
+            assert!(definition.kind.input_value().is_none());
+        }
+        (_, origin) => panic!("unexpected BY key producer: {origin:?}"),
+    }
+}
+
+fn inspect(source: &SqlAuthoredPhysicalPlan, key: Key) -> usize {
+    let plan = source.plan();
     let mut n = 0;
-    for (fragment_id, fragment) in source.plan().fragments() {
+    for (fragment_id, fragment) in plan.fragments() {
         for node in fragment.nodes().values() {
-            let novarocks_physical_plan::NodeKind::Window(spec) = &node.kind else {
+            let NodeKind::Window(spec) = &node.kind else {
                 continue;
             };
             for source in &spec.calls {
@@ -63,6 +116,9 @@ fn inspect(source: &SqlAuthoredPhysicalPlan) -> usize {
                     node.id, function.result_type
                 );
                 assert_eq!(args.len(), 2);
+                let key_value = expression_value(fragment, node.id, args[1])
+                    .expect("the window reads its BY key from an input column");
+                check_key(plan, fragment, key_value, key);
                 assert_eq!(function.kind, novarocks_functions::FunctionKind::Aggregate);
                 assert_eq!(
                     binding.phase,
@@ -75,12 +131,43 @@ fn inspect(source: &SqlAuthoredPhysicalPlan) -> usize {
     }
     n
 }
-fn compile(sql: &str, fields: &[Field]) {
+fn compile(sql: &str, fields: &[Field], read_names: &[&str], key: Key) {
     let source =
         sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, fields);
-    assert_eq!(inspect(&source), 2);
+    assert_eq!(inspect(&source, key), 2);
+    // Analyze against the complete table, then freeze the exact scan columns
+    // from the independent declarations, including their original nullability.
+    let plan = source.plan();
+    let mut scans = plan.fragments().values().flat_map(|fragment| {
+        fragment
+            .nodes()
+            .values()
+            .filter_map(move |node| match &node.kind {
+                NodeKind::Scan {
+                    connector_outputs, ..
+                } => Some((fragment, connector_outputs)),
+                _ => None,
+            })
+    });
+    let (fragment, outputs) = scans.next().expect("one original table scan");
+    assert!(scans.next().is_none());
+    let actual = outputs
+        .iter()
+        .map(|(_, value)| column_name(plan, fragment, *value))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, read_names);
+    let read_fields = read_names
+        .iter()
+        .map(|&name| {
+            fields
+                .iter()
+                .find(|field| field.name() == name)
+                .unwrap()
+                .clone()
+        })
+        .collect::<Vec<_>>();
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
-    let programs = compiler_results_with_declared_read_fields(&source, fields, &functions)
+    let programs = compiler_results_with_declared_read_fields(&source, &read_fields, &functions)
         .into_iter()
         .map(|(id, result)| (id, result.unwrap()))
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -99,25 +186,88 @@ const NONNULL_INT: &str = "WITH SESSION new_planner_agg_stage = '1' select /*+ S
 
 #[test]
 fn by_window_sql_source_required_three_case_full_binding_receipts() {
-    for (sql, fields) in [
-        (RUNNING, running_fields()),
-        (TEXT_KEY, fields(true)),
-        (NONNULL_INT, fields(false)),
+    for (sql, fields, key) in [
+        (RUNNING, running_fields(), Key::Column("k")),
+        (TEXT_KEY, fields(true), Key::Computed),
+        (NONNULL_INT, fields(false), Key::Computed),
     ] {
         let source =
             sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &fields);
-        assert_eq!(inspect(&source), 2);
+        assert_eq!(inspect(&source, key), 2);
     }
 }
 #[test]
 fn by_window_actual_compiler_required_running_int32_decimal_key() {
-    compile(RUNNING, &running_fields());
+    compile(
+        RUNNING,
+        &running_fields(),
+        &["seq", "v", "k"],
+        Key::Column("k"),
+    );
 }
 #[test]
 fn by_window_actual_compiler_required_nullable_decimal_value_utf8_key() {
-    compile(TEXT_KEY, &fields(true));
+    compile(
+        TEXT_KEY,
+        &fields(true),
+        &["c0", "c1", "c2", "c3"],
+        Key::Computed,
+    );
 }
 #[test]
 fn by_window_actual_compiler_required_nonnull_int_expression_key() {
-    compile(NONNULL_INT, &fields(false));
+    compile(
+        NONNULL_INT,
+        &fields(false),
+        &["c0", "c1", "c2"],
+        Key::Computed,
+    );
+}
+
+#[test]
+fn row_extrema_admit_the_window_carrier_only_with_over() {
+    use novarocks_local_program::ProgramNodeKind;
+    use novarocks_sql::analyze_error::AnalyzeErrorKind;
+    use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
+    use novarocks_sql_testkit::{
+        sql_source_with_folding_in, try_sql_source_with_declared_fields_in,
+    };
+
+    let input = "FROM (SELECT k, CAST(ROW(k, k + 1) AS ROW(a BIGINT, b BIGINT)) AS r FROM fixture.source) t";
+    let source = sql_source_with_folding_in(
+        crate::fixtures::product_functions(),
+        &format!(
+            "SELECT min(r) OVER w, max(r) OVER w {input} WINDOW w AS (ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"
+        ),
+        DataType::Int64,
+    );
+    let catalog = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let programs = crate::programs::programs_with_checked_catalogue(&source, &catalog);
+    let mut calls = 0;
+    for program in programs.values() {
+        for node in program.graph().nodes() {
+            if let ProgramNodeKind::Analytic { functions, .. } = node.kind() {
+                calls += functions.len();
+            }
+        }
+    }
+    assert_eq!(calls, 2);
+
+    for name in ["min", "max"] {
+        let failure = try_sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            &format!("SELECT {name}(r) {input}"),
+            &[Field::new("k", DataType::Int64, false)],
+        )
+        .unwrap_err();
+        let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
+            panic!("expected ordinary aggregate carrier refusal: {failure:?}")
+        };
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
+        assert!(
+            error
+                .message()
+                .contains(&format!("builtin.aggregate/{name}/"))
+        );
+    }
 }

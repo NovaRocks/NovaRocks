@@ -53,11 +53,12 @@ use novarocks_physical_plan::{
     WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
-    ArgumentControl, CallEffects, CallProofScope, CompilePhase, DecimalOverflowPolicy,
-    EvaluationDemand, ExpressionEffects, FunctionFailureBehavior, FunctionInstanceState,
-    FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType, FunctionVolatility,
-    ObservableEffects, OperatorFunction, RelationCallId, RelationEffectContext, SemanticParameters,
-    WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
+    AggregateStateInterpretation, AggregateStateOrderKeys, ArgumentControl, CallEffects,
+    CallProofScope, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, ExpressionEffects,
+    FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
+    FunctionNullBehavior, FunctionValueType, FunctionVolatility, ObservableEffects,
+    OperatorFunction, RelationCallId, RelationEffectContext, SemanticParameters, WindowBound,
+    WindowFrame, WindowFrameExclusion, WindowFrameUnits,
 };
 
 use super::family_fixture::{FixtureControl, constant_policy};
@@ -815,7 +816,12 @@ fn build_window(
                 phase: AggregatePhase::Single,
                 logical_argument_count: u32::try_from(call.args.len()).unwrap(),
                 merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
-                    state_interpretation: None,
+                    // This fixture has no function-local ORDER BY. The OVER
+                    // keys determine the frame, not the aggregate state.
+                    state_interpretation: Some(AggregateStateInterpretation {
+                        distinct: call.distinct,
+                        order_keys: AggregateStateOrderKeys::from_pure_boxed(Box::default()),
+                    }),
                     state_argument_contract: aggregate.state_argument_contract,
                     intermediate_type: aggregate.intermediate_type.clone(),
                     state_format: aggregate.state_format.clone(),
@@ -1116,14 +1122,15 @@ fn build_window(
             children = children.join(effects);
         }
         let arguments = ScopedRelationalEffects::primitive(context, children);
-        // A call's frozen effects do not depend on its frame or DISTINCT.
-        let options = if source.aggregate_binding.is_some() {
+        // Prepare effects from the same state facts the local compiler reads.
+        // Aggregate-only owners still reach the window ABI check at compile time.
+        let options = if let Some(binding) = &source.aggregate_binding {
             PureCallPreparation::Aggregate {
                 arguments,
                 options: AggregatePreparationOptions {
-                    state_interpretation: None,
+                    state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
                     phase: AggregateKernelPhase::Single,
-                    distinct: false,
+                    distinct: source.distinct,
                     order_keys: Arc::from([]),
                     state_input_type: None,
                 },

@@ -670,7 +670,9 @@ pub(crate) fn select_sql_aggregate(
     request: FunctionBindingRequest<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-    if distinct && !window {
+    if window {
+        catalog.select_window_aggregate(name, request, control)
+    } else if distinct {
         catalog.resolve_distinct_aggregate(name, request, control)
     } else {
         catalog.resolve_aggregate_binding(
@@ -694,9 +696,14 @@ pub(crate) fn finish_sql_aggregate(
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     use novarocks_functions::PureCallLifecycle;
     let ordered = arguments.len() > binding.logical_argument_count;
+    let lifecycle = if window {
+        PureCallLifecycle::AggregateWindow { distinct, ordered }
+    } else {
+        PureCallLifecycle::AggregateModifiers { distinct, ordered }
+    };
     if ordered {
         let selected = catalog
-            .select_exact_overload_observed(
+            .select_exact_for_lifecycle_observed(
                 &binding.function_id,
                 binding.kind,
                 &binding.selected.overload,
@@ -705,6 +712,7 @@ pub(crate) fn finish_sql_aggregate(
                     logical_argument_count: binding.logical_argument_count,
                     expected_result_type: None,
                 },
+                lifecycle,
                 control,
             )
             .map_err(|error| match error {
@@ -717,11 +725,6 @@ pub(crate) fn finish_sql_aggregate(
             })?;
         binding.selected = Arc::unwrap_or_clone(selected);
     }
-    let lifecycle = if window {
-        PureCallLifecycle::AggregateWindow { distinct, ordered }
-    } else {
-        PureCallLifecycle::AggregateModifiers { distinct, ordered }
-    };
     catalog.admit_call_lifecycle_observed(&binding, arguments, lifecycle, control)?;
     Ok(binding)
 }
