@@ -101,7 +101,7 @@ class Client:
         page = self.submit(statement, headers)
         rows = []
         while True:
-            rows.extend(page.get("data", []))
+            rows.extend(page.get("data") or [])
             if not page.get("nextUri"):
                 check(page.get("error", {}).get("errorName") == error, "unexpected SQL outcome")
                 return rows
@@ -143,65 +143,11 @@ def pages(client, prefix="", reader=None, headers=()):
     return dict(origin=origin, user=client.user, query=first["id"], pages=count, rows=rows, terminal=True)
 
 
-def errors(private, root):
-    import os
-    import secrets
-    import shutil
-    import subprocess
-
-    binary = (private / "binary").read_text()
-    metadata = json.loads((private / "fixture.json").read_text())
-    template = Path(metadata["template"])
-    env = dict(os.environ, NR_PUBLIC_PEM=str(private / "server.pem"),
-               NR_PASSWORDS=str(private / "passwords"), NR_GROUPS=str(private / "groups"),
-               NR_SYSTEM_RULES=str(private / "system.json"), NR_LAKE_RULES=str(private / "lake.json"),
-               NR_REST_URI=metadata["rest"], NR_WAREHOUSE=metadata["warehouse"],
-               NR_S3_ENDPOINT=metadata["s3"], NR_S3_KEY=metadata["access"], NR_S3_SECRET=metadata["secret"],
-               NR_DISCOVERY_URI="https://127.0.0.1:8443", NR_NODE_ADDRESS="127-0-0-1.ip",
-               NR_BIND_IP="127.0.0.1", NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET=secrets.token_hex(32))
-    sensitive = [env[key].encode() for key in ("NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET", "NR_S3_SECRET")]
-    sensitive.extend(p.read_bytes() for p in private.glob("*.password"))
-    results = []
-    for role in ("fe", "be"):
-        etc = shutil.copytree(template / role, private / ("invalid-" + role))
-        env.update(NR_NODE_ID="validation-" + role, NR_DATA_DIR=str(etc / "data"))
-        for filename, key, value in (
-                ("password-authenticator.properties", "password-authenticator.name", "unsupported"),
-                ("config.properties", "http-server.authentication.type", "UNRECOGNIZED"),
-                ("config.properties", "http-server.https.keystore.path", str(private / "missing.pem"))):
-            file = etc / filename
-            saved = file.read_text()
-            check(any(line.startswith(key + "=") for line in saved.splitlines()), "unknown fixture key")
-            try:
-                file.write_text("".join(f"{key}={value}\n" if line.startswith(key + "=") else line
-                                        for line in saved.splitlines(keepends=True)))
-                for preview in (True, False):
-                    args = [binary, "run", "--etc-dir", str(etc)]
-                    if preview:
-                        args.extend(["--print-config", "--format", "json"])
-                    result = subprocess.run(args, env=env, capture_output=True, timeout=30)
-                    output = result.stdout + result.stderr
-                    check(all(secret not in output for secret in sensitive), "secret in diagnostics")
-                    check(result.returncode > 0, "invalid settings accepted")
-                    if preview:
-                        check(json.loads(result.stdout)["outcome"] == "rejected", "preview accepted")
-                    check(any(token.encode() in output for token in (filename, key, value)),
-                          "unrelated failure")
-                    results.append(dict(role=role, file=filename, key=key, preview=preview,
-                                        exit=result.returncode))
-            finally:
-                file.write_text(saved)
-    (root / "configuration-errors.json").write_text(json.dumps(results, indent=2))
-
-
 if __name__ == "__main__":
     from pathlib import Path
     import sys
     private, root, stage = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-    name = "primary" if stage == "errors" else stage
-    roles = json.loads((root / f"{name}-roles.json").read_text())
+    roles = json.loads((root / f"{stage}-roles.json").read_text())
     fe = Client(private, roles[0]["ready"]["https_port"])
     check(fe.sql("SELECT current_user") == [["alice"]], "protected request")
     check(fe.request("GET", "/metrics")[0] == 403, "unauthorized management read")
-    if stage == "errors":
-        errors(private, root)

@@ -20,7 +20,7 @@ use super::deployment::Deployment;
 use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    CrossProcessCluster, PrimaryFixture, RoleFile, RoleTarget, RpcTrustFixture, TestClusterOwner,
+    CrossProcessCluster, PrimaryFixture, RoleFile, RoleTarget, RpcTrustFixture,
 };
 
 pub(super) const BOTH: [RoleTarget; 2] = [RoleTarget::Fe, RoleTarget::AllBe];

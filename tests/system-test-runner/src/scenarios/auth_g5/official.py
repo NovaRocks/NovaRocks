@@ -21,6 +21,7 @@ from hashlib import sha256
 import io
 import json
 import os
+import select
 from pathlib import Path
 import socket
 import ssl
@@ -95,10 +96,20 @@ def official(private, network, client, report):
         check(run(user, "java", [*jdbc, "none", "true", SQL, "0"]) == "JDBC_REJECTED validation",
               "JDBC anonymous validation")
         if not secure:
-            error = run(user, "/bin/sh", password_cli, success=False)
-            check("ssl" in error or "tls" in error, "CLI rejected a password on HTTP")
-            check(run(user, "java", [*jdbc, "password", "false", SQL, "0"])
-                  == "JDBC_REJECTED cleartext", "JDBC refused a password on HTTP")
+            # Give the rejection cases their own empty listen queue. No
+            # connection may arrive, even if the driver subsequently fails.
+            with socket.socket() as listener:
+                listener.bind(("0.0.0.0", 0))
+                listener.listen()
+                target = f"http://auth.test:{listener.getsockname()[1]}"
+                def substitute(args):
+                    return [target if arg == client.origin else arg for arg in args]
+                error = run(user, "/bin/sh", substitute(password_cli), success=False)
+                check("ssl" in error or "tls" in error, "CLI rejected a password on HTTP")
+                check(run(user, "java", [*substitute(jdbc), "password", "false", SQL, "0"])
+                      == "JDBC_REJECTED cleartext", "JDBC refused a password on HTTP")
+                check(not select.select([listener], [], [], 0)[0], "cleartext connection attempted")
+                report[user]["cleartext_connections"] = 0
 
 
 def tls(private, roles):
@@ -117,13 +128,20 @@ def tls(private, roles):
         public = peer(port, "auth.test", None)
         node = peer(port, "127.0.0.1", "primary")
         check(node != public and peer(port, "127-0-0-1.ip", "primary") == node, "SNI routing")
-        for name, root in [("auth.test", "primary"), ("wrong.test", None)]:
-            try:
-                peer(port, name, root)
-            except ssl.SSLCertVerificationError:
-                pass
-            else:
-                raise AssertionError("wrong trust or name accepted")
+        try:
+            peer(port, "auth.test", "primary")
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise AssertionError("wrong trust accepted")
+        # The dual-certificate resolver rejects unrecognised SNI before
+        # presenting a certificate, independently of client verification.
+        try:
+            peer(port, "wrong.test", None)
+        except ssl.SSLError:
+            pass
+        else:
+            raise AssertionError("wrong SNI accepted")
         identities.append({"port": port, "public": public, "node": node})
     return identities
 
@@ -135,6 +153,7 @@ def settings(client, forced):
     client.sql(sql + " ", error="QUERY_TEXT_TOO_LARGE")
     for zone, headers in [
         ("Asia/Tokyo", {}),
+        ("UTC", {"X-Trino-Time-Zone": "UTC"}),
         ("Europe/Paris", {"X-Trino-Time-Zone": "Europe/Paris"}),
         ("America/Los_Angeles", {"X-Trino-Time-Zone": "Europe/Paris",
                                  "X-Trino-Session": "time_zone_id=America%2FLos_Angeles"})]:
@@ -171,6 +190,64 @@ def idle(private, client, disabled):
             check(stream.recv(1) == b"" and time.monotonic() - start >= 1, "TLS handshake idle")
 
 
+def abandoned(client, pending, start):
+    while True:
+        status, _, data = client.request("GET", urlsplit(pending["infoUri"]).path)
+        check(status == 200, "idle query history")
+        state = json.loads(data)
+        check(state["queryId"] == pending["id"], "idle history ID")
+        if state["state"] == "FAILED":
+            elapsed = time.monotonic() - start
+            check(elapsed >= 40 and state["errorCode"]["name"] == "ABANDONED_QUERY",
+                  "idle query deadline")
+            cursor = urlsplit(pending["nextUri"]).path
+            check(client.request("GET", cursor, auth=False)[0] == 404, "idle cursor released")
+            return {"id": pending["id"], "seconds": elapsed, "error": state["errorCode"]["name"]}
+        check(state["state"] == "QUEUED", "idle query state")
+        time.sleep(0.2)
+
+
+def refresh(private, roles):
+    # Each node owns its own cache. Check a valid credential twice on every
+    # listener, then remove only Alice, keeping independent management intact.
+    readers = [Client(private, role["ready"]["https_port"]) for role in roles]
+    history = []
+
+    def observe(expected):
+        codes = [reader.request("GET", "/metrics")[0] for reader in readers]
+        check(codes == [expected] * 4, "role-local credential state")
+        history.append(codes)
+
+    def replace(path, data):
+        temporary = path.with_suffix(".tmp")
+        temporary.write_bytes(data)
+        temporary.replace(path)
+
+    passwords = private / "closed-passwords"
+    original = passwords.read_bytes()
+    observe(403)
+    observe(403)
+    try:
+        replace(passwords, b"".join(line for line in original.splitlines(keepends=True)
+                                    if not line.startswith(b"alice:")))
+        time.sleep(1.1)
+        observe(401)
+    finally:
+        replace(passwords, original)
+    time.sleep(1.1)
+    observe(403)
+    groups = private / "closed-groups"
+    original = groups.read_bytes()
+    try:
+        replace(groups, b"invalid-group-record")
+        time.sleep(1.1)
+        check(readers[0].request("HEAD", "/v1/statement")[0] == 503, "group source unavailable")
+    finally:
+        replace(groups, original)
+    check(readers[0].request("HEAD", "/v1/statement")[0] == 200, "group recovery")
+    return {"password_metrics": history, "groups_head": [503, 200]}
+
+
 def probe(private, root, stage, network):
     roles = json.loads((root / f"{stage}-roles.json").read_text())
     fe = roles[0]["ready"]
@@ -197,10 +274,15 @@ def probe(private, root, stage, network):
     if stage in ("mixed", "closed"):
         clear = Client(private, fe["http_port"], scheme="http", password=False)
         settings(client, stage == "closed")
+        if stage == "closed":
+            result["file_refresh"] = refresh(private, roles)
+            start = time.monotonic()
+            pending = client.submit("SELECT 42")
         idle(private, client, stage == "closed")
         if stage == "mixed":
             result["plain"] = pages(clear)
         else:
+            result["abandoned"] = abandoned(client, pending, start)
             query = result["protocol"]["query"]
             for method, target, body in [("POST", path, "SELECT 1"), ("HEAD", path, None),
                                          ("DELETE", "/v1/query/" + query, None),

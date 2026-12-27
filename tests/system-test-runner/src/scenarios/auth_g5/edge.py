@@ -41,7 +41,7 @@ def tls_edge(private, upstream_port, upstream_host="127.0.0.1", bind="127.0.0.1"
 
         def forward(self):
             path = self.path.removeprefix("/lake") if self.path.startswith("/lake/") else self.path
-            if not path.startswith("/v1/"):
+            if not path.startswith("/v1/") and path != "/metrics":
                 self.send_error(404)
                 return
             host = f"auth.test:{self.server.server_port}"
@@ -125,11 +125,18 @@ def probe(private, root, stage):
                 direct.cancel(page)
         check(direct.request("POST", "/v1/statement", "SELECT 1",
                              {"X-Forwarded-Host": "bad/host"})[0] == 400, "invalid authority")
+        # A lower effective scheme must not remove the TLS password check.
+        check(direct.request("HEAD", "/v1/statement", headers={"X-Forwarded-Proto": "http"})[0]
+              == 200, "TLS password validation")
         plain = Client(private, fe["http_port"], scheme="http", password=False)
         check(plain.request("POST", "/v1/statement", "SELECT 1")[0] == 403, "plain submission")
         cross = pages(direct, reader=plain)
         with tls_edge(private, fe["http_port"]) as edge_port:
             external = Client(private, edge_port)
+            monitor = Client(private, edge_port, "monitor")
+            check(monitor.request("GET", "/metrics")[0] == 200, "edge monitor identity")
+            check(external.request("GET", "/metrics")[0] == 403, "edge business identity")
+            check(external.request("GET", "/metrics", auth=False)[0] == 401, "edge no identity")
             external.cancel(external.submit("SELECT 1", foreign))
             result = pages(external, "/lake", headers=foreign)
             result["cross_protocol"] = cross

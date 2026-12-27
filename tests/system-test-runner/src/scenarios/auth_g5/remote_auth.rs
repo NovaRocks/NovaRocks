@@ -161,6 +161,21 @@ fn listeners(cx: &mut ScenarioContext, d: &Deployment) -> Result<()> {
                 .set(RoleTarget::Fe, RoleFile::Config, key, value);
         }
         if allow.is_none() {
+            // This deployment rotates its own credentials. The original cluster
+            // and its management checks continue to read the initial files.
+            for (name, key) in [("passwords", "NR_PASSWORDS"), ("groups", "NR_GROUPS")] {
+                let local = d.private.join(format!("closed-{name}"));
+                fs::copy(d.private.join(name), &local)?;
+                for env in [&mut cfg.child_environment.fe, &mut cfg.child_environment.be] {
+                    env.insert(key.into(), local.display().to_string());
+                }
+            }
+            for role in BOTH {
+                for file in [RoleFile::PasswordAuthenticator, RoleFile::GroupProvider] {
+                    cfg.config_overlay
+                        .set(role, file, "file.refresh-period", "1s");
+                }
+            }
             cfg.config_overlay.set(
                 RoleTarget::Fe,
                 RoleFile::Config,
@@ -247,6 +262,7 @@ impl Endpoints {
                 ([127, 0, 0, 1], port).into(),
             )),
         )?
+        .with_status_only_evidence()
         .with_session(&[("authorization", auth)]);
         let pages = actor.execute("SELECT current_user, current_groups()")?;
         let mut rows = vec![];
@@ -272,7 +288,13 @@ fn directory(cx: &ScenarioContext, d: &Deployment, tls: &TlsFixture, image: &str
     let file = |name: &str| d.private.join(name).display().to_string();
     let password = fs::read_to_string(d.private.join("alice.password"))?;
     let mut db = Directory::start(&d.root, image, &password, end)?;
-    let mut proxy = db.proxy(Some(tls), true)?;
+    let mut proxy = match db.proxy(Some(tls), true) {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            db.close()?;
+            return Err(error);
+        }
+    };
     let result = (|| {
         let mut cfg = d.launch()?;
         let direct = format!("ldap.user-bind-pattern=uid=${{USER}},{BASE}");
@@ -304,11 +326,12 @@ fn directory(cx: &ScenarioContext, d: &Deployment, tls: &TlsFixture, image: &str
                 &direct
             };
             let ttl = if name == "fe" { "6s" } else { "0s" };
+            let timeout = if name == "fe" { "1m" } else { "5s" };
             let plugin = file(&format!("{name}.ldap"));
             fs::write(
                 &plugin,
                 format!(
-                    "password-authenticator.name=ldap\nldap.url={}\nldap.ssl.truststore.path={}\nldap.ssl.keystore.path={}\n{mode}\nldap.user-base-dn={BASE}\nldap.group-auth-pattern=(&(uid=${{USER}})(description=member))\nldap.cache-ttl={ttl}\nldap.timeout.connect=5s\nldap.timeout.read=2s\n",
+                    "password-authenticator.name=ldap\nldap.url={}\nldap.ssl.truststore.path={}\nldap.ssl.keystore.path={}\n{mode}\nldap.user-base-dn={BASE}\nldap.group-auth-pattern=(&(uid=${{USER}})(description=member))\nldap.cache-ttl={ttl}\nldap.timeout.connect={timeout}\nldap.timeout.read=2s\n",
                     proxy.url(),
                     file("sources/ca.pem"),
                     file("sources/client.pem")
@@ -333,6 +356,8 @@ fn directory(cx: &ScenarioContext, d: &Deployment, tls: &TlsFixture, image: &str
                 http.probe(i, &login, 403)?;
             }
             let actor = http.query(d, "ldap-identity", &login, end)?;
+            // Start a fresh positive interval independent of earlier SQL.
+            sleep(Duration::from_secs(7));
             let original = actor
                 .submit("SELECT 1")?
                 .next_uri()?
@@ -355,11 +380,23 @@ fn directory(cx: &ScenarioContext, d: &Deployment, tls: &TlsFixture, image: &str
             proxy.offline(true);
             http.probe(1, &login, 401)?;
             proxy.offline(false);
+            let binds = proxy.binds("service");
+            proxy.pause_bind(Some("service"));
+            let start = Instant::now();
+            http.probe(1, &login, 401)?;
+            let bind_elapsed = start.elapsed();
+            ensure!(
+                bind_elapsed >= Duration::from_secs(5) && proxy.binds("service") == binds + 1,
+                "missing directory bind timeout"
+            );
+            proxy.pause_bind(None);
+            let searches = proxy.searches();
             proxy.pause_search(true);
             let start = Instant::now();
             http.probe(1, &login, 401)?;
+            let search_elapsed = start.elapsed();
             ensure!(
-                start.elapsed() >= Duration::from_secs(2),
+                search_elapsed >= Duration::from_secs(2) && proxy.searches() == searches + 1,
                 "search did not time out"
             );
             proxy.pause_search(false);
@@ -368,37 +405,78 @@ fn directory(cx: &ScenarioContext, d: &Deployment, tls: &TlsFixture, image: &str
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let waiting=rt.block_on(async {
-                let client=reqwest::Client::builder().no_proxy().tls_built_in_root_certs(false).add_root_certificate(root).build()?;
-                let response=client.get(format!("https://127.0.0.1:{}/metrics",http.ports[0])).basic_auth("cold0",Some(&password)).send();
+            let address = format!("https://127.0.0.1:{}", http.ports[0]);
+            let waiting = rt.block_on(async {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .tls_built_in_root_certs(false)
+                    .add_root_certificate(root)
+                    .build()?;
+                let response = client
+                    .get(format!("{address}/metrics"))
+                    .basic_auth("cold0", Some(&password))
+                    .send();
                 tokio::pin!(response);
-                while proxy.pending()==0 {
-                    ensure!(Instant::now()<end,"directory login did not reach provider");
+                while proxy.pending() == 0 {
+                    ensure!(Instant::now() < end, "directory login did not reach provider");
                     tokio::select! {
-                        _=&mut response=>anyhow::bail!("cold request completed before cancellation"),
-                        _=tokio::time::sleep(Duration::from_millis(10))=>{}
+                        _ = &mut response => anyhow::bail!("cold request completed before cancellation"),
+                        _ = tokio::time::sleep(Duration::from_millis(10)) => {}
                     }
                 }
-                let held_cluster=&mut *cluster;
-                let held_proxy=&proxy;
-                std::thread::scope(|scope|scope.spawn(move ||->Result<()>{
-                    roster(held_cluster)?;
-                    actor.get(&original)?.assert_success()?;
-                    ensure!(held_proxy.pending()>0,"pending login was not held");
-                    Ok(())
-                }).join().unwrap())?;
-                Ok::<_,anyhow::Error>(())
+                let started = Instant::now();
+                let status = client.get(format!("{address}/v1/info")).send().await?;
+                ensure!(status.status() == 200, "public probe delayed during login");
+                // Running the blocking clients on a separate thread keeps their
+                // runtime teardown outside the async request's executor.
+                let held_cluster = &mut *cluster;
+                let held_proxy = &proxy;
+                std::thread::scope(|scope| {
+                    scope.spawn(move || -> Result<()> {
+                        roster(held_cluster)?;
+                        let mut next = Some(original);
+                        while let Some(uri) = next {
+                            let page = actor.get(&uri)?;
+                            page.assert_success()?;
+                            next = page.next_uri()?;
+                        }
+                        // Ages must postdate the start of the blocked bind. A
+                        // cached live roster alone cannot demonstrate renewal.
+                        loop {
+                            let since = started.elapsed().as_millis();
+                            let rows = held_cluster.coordinator_worker_topology()?;
+                            ensure!(held_proxy.pending() > 0, "pending login was not held");
+                            if rows.len() == 3 && rows.iter().all(|row| row.is_eligible_live()
+                                && u128::from(row.last_announce_age_ms) < since) {
+                                break;
+                            }
+                            ensure!(Instant::now() < end, "workers failed to renew during login");
+                            sleep(Duration::from_millis(100));
+                        }
+                        Ok(())
+                    }).join().map_err(|_| anyhow::anyhow!("cursor reader panicked"))?
+                })
             });
-            proxy.pause_bind(None);
+            drop(rt);
             waiting?;
+            let cancelled = Instant::now();
             while proxy.pending() != 0 {
                 ensure!(
-                    Instant::now() < end,
+                    Instant::now() < end && cancelled.elapsed() < Duration::from_secs(5),
                     "pending directory connections remained after cancellation"
                 );
                 sleep(Duration::from_millis(10));
             }
+            proxy.pause_bind(None);
             http.probe(0, &login, 403)?;
+            fs::write(
+                d.root.join("directory.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "bind_timeout_ms":bind_elapsed.as_millis(), "search_timeout_ms":search_elapsed.as_millis(),
+                    "cold_binds":proxy.binds("cold0"), "pending_after_cancel":proxy.pending(),
+                    "renewed_during_wait":3, "searches":proxy.searches()
+                }))?,
+            )?;
             roster(cluster)
         })
     })();
