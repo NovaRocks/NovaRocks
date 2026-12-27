@@ -19,7 +19,8 @@ use std::time::Instant;
 pub(super) const SOURCE: &str = file!();
 
 pub(super) fn overflow(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
-    const MESSAGE: &str = "Resource group quota duration exceeds the millisecond range";
+    const MESSAGE: &str =
+        "[query.execution.invariant] Resource group quota duration exceeds the millisecond range";
     let actor = actor.with_session(&[("x-trino-source", "overflow-hiddenValue")]);
     with_original_query(&actor, "SELECT 1", |query| {
         let response = loop {
