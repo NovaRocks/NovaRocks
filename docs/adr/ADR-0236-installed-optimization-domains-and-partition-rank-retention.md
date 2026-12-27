@@ -5,6 +5,10 @@ domain: [sql-compiler, runtime-filter, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0417
+    scope: "Rule 2 uses incremental heaps and peer groups. Retain the shared ranking rules and the optimizer domain."
+    link: "ADR-0417-merge-stable-segments-and-gather-ordered-pages.md"
 date: 2026-11-17
 provenance:
   - "discussion: 2026-11-17 partition rank retention and installed optimization domains"
@@ -12,8 +16,8 @@ code-anchors:
   - "novarocks/physical-plan/src/lib.rs (grouped_state_topn_key_supported)"
   - "novarocks/local-program/src/runtime_filter.rs (is_filter_key_type)"
   - "novarocks/sql/src/optimizer/rewrite/rules/ranking_window_predicate_pushdown/rule.rs (sort_matches_window_signature)"
-  - "novarocks/execution/src/exec/operators/compiled_sort.rs (CompiledSortProcessor::retain)"
-  - "novarocks/execution/src/exec/operators/sort/creation.rs (SortCreation::encode_keys)"
+  - "novarocks/execution/kernel/src/exec/operators/sort/candidates.rs (Candidates::insert)"
+  - "novarocks/execution/kernel/src/exec/operators/sort/segment.rs (Encoder::encode)"
 ---
 
 ## 问题

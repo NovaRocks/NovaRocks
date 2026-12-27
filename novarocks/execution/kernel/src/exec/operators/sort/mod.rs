@@ -27,19 +27,23 @@ use crate::exec::chunk::Chunk;
 use crate::exec::chunk::type_compatibility::check_exact;
 #[cfg(test)]
 use crate::exec::chunk::type_compatibility::retag_column;
-use arrow::array::{ArrayRef, UInt64Array};
-use arrow::compute::{SortColumn, SortOptions};
+#[cfg(test)]
+use arrow::array::ArrayRef;
 #[cfg(test)]
 use arrow::{
     array::Decimal128Array,
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
+#[cfg(test)]
 use std::sync::Arc;
 
+pub(super) mod candidates;
 pub(super) mod creation;
+pub(super) mod cursor;
 pub(super) mod keys;
 mod operation_failure;
+pub(super) mod segment;
 
 #[cfg(test)]
 fn sort_field_from_array(field: &Field, array: &ArrayRef) -> Field {
@@ -162,46 +166,6 @@ pub(crate) fn normalize_sort_batch_for_schema(
             chunk_index
         )
     })
-}
-
-pub(crate) enum StableIndexConstruction {
-    ArrayHeader,
-    ColumnGrowth(std::alloc::Layout),
-}
-
-pub(crate) fn append_stable_row_index_sort_column_observed(
-    sort_columns: &mut Vec<SortColumn>,
-    num_rows: usize,
-    observe: &mut impl FnMut(
-        StableIndexConstruction,
-    ) -> Result<(), crate::exec::pipeline::operator::ConstructionFailure>,
-) -> Result<(), crate::exec::pipeline::operator::ConstructionFailure> {
-    // The caller owns the row-id payload. Account for the public array here.
-    observe(StableIndexConstruction::ArrayHeader)?;
-    let row_ids = UInt64Array::from_iter_values((0..num_rows).map(|idx| idx as u64));
-    let growth = novarocks_scalar_types::owned_resources::vec::push_growth(sort_columns)
-        .map_err(|cause| match cause {
-            novarocks_scalar_types::ControlResourceError::Control(cause) => crate::exec::pipeline::operator::ConstructionFailure::Control(cause),
-            novarocks_scalar_types::ControlResourceError::SourceModel(_) => crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel),
-        })?;
-    if let Some(layout) = growth.requested_backing {
-        observe(StableIndexConstruction::ColumnGrowth(layout))?;
-        sort_columns
-            .try_reserve_exact(growth.requested_capacity - sort_columns.len())
-            .map_err(|_| {
-                crate::exec::pipeline::operator::ConstructionFailure::Control(
-                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
-                )
-            })?;
-    }
-    sort_columns.push(SortColumn {
-        values: Arc::new(row_ids) as ArrayRef,
-        options: Some(SortOptions {
-            descending: false,
-            nulls_first: true,
-        }),
-    });
-    Ok(())
 }
 
 #[cfg(test)]

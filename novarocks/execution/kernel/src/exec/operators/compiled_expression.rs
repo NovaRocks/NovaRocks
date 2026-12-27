@@ -72,7 +72,8 @@ pub(crate) struct RuntimeKernelControl {
     allocator: Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     #[cfg(novarocks_dev_controls)]
-    task_protocol_observation: Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
+    pub(super) task_protocol_observation:
+        Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
     #[cfg(novarocks_dev_controls)]
     memory_test_control: Option<Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
     #[cfg(novarocks_dev_controls)]

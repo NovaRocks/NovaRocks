@@ -651,6 +651,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/execution/kernel/src/exec/operators/**`
   compiled 算子与 factory；`compiled_expression.rs` 直接运行 compiled expression，
   不经旧 arena 或名字分派。
+  `compiled_sort.rs` 接收输入，`sort/segment.rs` 分段稳定排序，`sort/candidates.rs` 增量保留 TopN 和排名同伴。
+  `sort/cursor.rs` 接手存储，`exec/ordered_merge.rs` 按接收前缀推进，
+  `operators/row_gather.rs` 按物理列组页，与 Join 共用取列。见 [ADR-0417](docs/adr/ADR-0417-merge-stable-segments-and-gather-ordered-pages.md)。
 
 - `novarocks/execution/kernel/src/exec/chunk/{mod.rs,chunk_impl.rs}`
   `Chunk`（Arrow `RecordBatch` 包装）及 slot metadata mapping。
