@@ -221,3 +221,95 @@ fn final_node_decoder_keeps_the_callers_limit_and_checks_it_before_prost() {
         tonic::Code::Internal
     );
 }
+
+#[tokio::test]
+async fn dynamic_filter_response_must_fit_both_roles_as_one_message() {
+    use novarocks_rpc_codec::TransportMessageLimits;
+    use wire::{
+        FetchTaskDynamicFiltersRequest as Request, FetchTaskDynamicFiltersResponse as Reply,
+    };
+
+    struct Fetch(Reply);
+    impl tonic::server::UnaryService<Request> for Fetch {
+        type Response = Reply;
+        type Future = std::future::Ready<Result<tonic::Response<Reply>, tonic::Status>>;
+        fn call(&mut self, _: tonic::Request<Request>) -> Self::Future {
+            std::future::ready(Ok(tonic::Response::new(self.0.clone())))
+        }
+    }
+
+    let limits = |max| {
+        TransportMessageLimits {
+            control_response_max_bytes: max,
+            ordinary_response_max_bytes: max,
+            ..TransportMessageLimits::DEFAULT
+        }
+        .validate()
+        .unwrap()
+        .response_max_bytes(false)
+    };
+
+    let mut response = Reply {
+        identity: Some(wire::TaskIdentity {
+            stage_id: 1,
+            task_id: 1,
+            ..Default::default()
+        }),
+        version: 2,
+        domains: (1..=2)
+            .map(|channel_id| wire::TaskDynamicFilterDomain {
+                version: u64::from(channel_id),
+                envelope: Some(novarocks_proto::filter::RuntimeFilterEnvelope {
+                    channel_id,
+                    payload: vec![3; 1050],
+                    ..Default::default()
+                }),
+            })
+            .collect(),
+    };
+    let default = TransportMessageLimits::DEFAULT.ordinary_response_max_bytes;
+    let len = response.encode_to_vec().len();
+    assert!(len > 2048);
+    for domain in &response.domains {
+        assert!(
+            Reply {
+                domains: vec![domain.clone()],
+                ..response.clone()
+            }
+            .encoded_len()
+                < 2048
+        );
+    }
+    for (be, fe) in [
+        (default, default),
+        (len, default),
+        (default, len),
+        (len - 1, default),
+        (default, len - 1),
+        (2048, default),
+        (default, 2048),
+    ] {
+        response.domains.reverse();
+        let expected = response.clone();
+        let service = tower::service_fn(move |request| {
+            let fetch = Fetch(expected.clone());
+            async move {
+                let codec = super::super::RpcProstCodec::<Reply, Request>::default();
+                let reply = tonic::server::Grpc::new(codec)
+                    .max_encoding_message_size(limits(be))
+                    .unary(fetch, request)
+                    .await;
+                Ok::<_, std::convert::Infallible>(reply)
+            }
+        });
+        let result = WorkerServiceClient::new(service)
+            .max_decoding_message_size(limits(fe))
+            .fetch_task_dynamic_filters(Request::default())
+            .await;
+        if len <= be.min(fe) {
+            assert_eq!(result.unwrap().into_inner(), response);
+        } else {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::OutOfRange);
+        }
+    }
+}

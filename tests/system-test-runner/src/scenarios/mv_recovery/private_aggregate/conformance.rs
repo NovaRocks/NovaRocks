@@ -128,7 +128,7 @@ impl Scenario for AggregateConformance {
         };
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Bind the selected connector observations and its exact query results",
@@ -152,9 +152,9 @@ impl Scenario for AggregateConformance {
         root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(root, deadline)?;
+        let rest = ManagedMvRestFixture::start_aggregate(root, deadline)?;
         let catalog = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(
             &root.join("catalog-snapshot"),
             MvExternallyTriggeredRefresh::CATALOG,

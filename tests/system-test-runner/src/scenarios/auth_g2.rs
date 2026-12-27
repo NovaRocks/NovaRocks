@@ -396,7 +396,7 @@ impl Scenario for AuthorizationScenario {
         });
         let rest = fixture.rest.as_ref().unwrap();
         let private = fixture.files.as_ref().unwrap().path().canonicalize()?;
-        let lake = rest.rest_fixture();
+        let lake = rest.rest_fixture()?;
         let endpoints = lake.endpoints();
         let identity = lake.static_s3_identity();
         let spark = self
@@ -408,7 +408,7 @@ impl Scenario for AuthorizationScenario {
             serde_json::to_vec(&json!({
                 "network":format!("{}_iceberg_net",endpoints.compose_project),
                 "warehouse":endpoints.rest_mv_warehouse,"rest":rest.rest_uri(),
-                "s3":rest.object_store_endpoint(),"access":identity.access_key_id,
+                "s3":rest.object_store_endpoint()?,"access":identity.access_key_id,
                 "secret":identity.secret_access_key,"spark":spark,
                 "case":self.case(),
             }))?,
@@ -645,7 +645,7 @@ impl Fixture {
                 .rest
                 .as_ref()
                 .context("missing private lake")?
-                .rest_fixture();
+                .rest_fixture()?;
             let paths: Vec<String> =
                 serde_json::from_slice(&fs::read(self.root.join("maintenance-files.json"))?)?;
             ensure!(!paths.is_empty(), "missing MV maintenance inventory");
@@ -684,7 +684,7 @@ impl Fixture {
         let root = dir.join(stage);
         fs::create_dir(&root)?;
         let mut cfg = ScenarioLaunchConfig::default();
-        let identity = rest.rest_fixture().static_s3_identity();
+        let identity = rest.rest_fixture()?.static_s3_identity();
         let credentials = ("AUTH_S3_KEY", "AUTH_S3_SECRET");
         for env in [&mut cfg.child_environment.fe, &mut cfg.child_environment.be] {
             env.insert(credentials.0.into(), identity.access_key_id.clone());
@@ -731,8 +731,8 @@ impl Fixture {
             let mut catalog = role_local_rest_catalog(
                 name,
                 rest.rest_uri(),
-                &rest.rest_fixture().endpoints().rest_mv_warehouse,
-                rest.object_store_endpoint(),
+                &rest.rest_fixture()?.endpoints().rest_mv_warehouse,
+                rest.object_store_endpoint()?,
                 credentials,
                 props,
             );

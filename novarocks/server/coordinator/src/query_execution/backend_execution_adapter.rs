@@ -1179,10 +1179,7 @@ impl ProductionManifestAttemptProjection {
         let schedule = prepared
             .schedule_from_manifest(manifest)
             .map_err(projection_failure)?;
-        let feedback = Arc::new(
-            RuntimeFilterFeedbackState::new(execution, Default::default())
-                .map_err(|error| projection_message(error.to_string()))?,
-        );
+        let feedback = Arc::new(RuntimeFilterFeedbackState::empty(execution));
         let timeout_ms = self.options.runtime_options().query_max_run_time_ms();
         let deadline = match cancellation.deadline() {
             Some(deadline) => deadline.into_std(),

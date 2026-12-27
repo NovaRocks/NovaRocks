@@ -152,12 +152,13 @@ impl ActivationWork {
         if let Some(probe) = &self.probe {
             probe.mapping();
         }
+        let tasks_by_key = manifest
+            .tasks()
+            .iter()
+            .map(|task| (task.task_key(), task.identity()))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let mapping = PreparedFeedback::new(deployment.feedback_declaration(), |key| {
-            manifest
-                .tasks()
-                .iter()
-                .find(|task| task.task_key() == key)
-                .map(|task| task.identity())
+            tasks_by_key.get(&key).copied()
         })
         .map_err(projection_message)?;
         let deployment = scheduled

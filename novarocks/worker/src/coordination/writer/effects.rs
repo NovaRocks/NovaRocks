@@ -207,7 +207,12 @@ impl NodeTask {
                     }
                     Effect::SealRoot { reason } => self.seal_all(reason),
                     Effect::ReleaseHost => self.release(),
-                    Effect::Expired => self.report(Report::RetentionExpired),
+                    Effect::Expired => {
+                        if let Some(filters) = self.final_filters.take() {
+                            self.dispose(filters);
+                        }
+                        self.report(Report::RetentionExpired)
+                    }
                     Effect::Remove => self.removing = true,
                 }
             }
@@ -298,8 +303,11 @@ impl NodeTask {
         let commit = status
             .dynamic_filters()
             .and_then(|filter| row.execution.filters.commit(filter.version()));
-        if status.is_terminal() {
-            row.execution.filters.seal();
+        if status.is_terminal()
+            && let Some(read) = row.execution.filters.seal()
+            && let Some(final_filters) = self.final_filters.as_mut()
+        {
+            final_filters.insert(task, read);
         }
         let event = row.binding.commit(snapshot);
         self.publish(CoveredObservationFact::Status(status))?;

@@ -3,32 +3,16 @@
 -- query 2
 
 -- query 3
+-- types	bigint
+total
+45
 
 -- query 4
+-- types	bigint
+total
+45
 
 -- query 5
-
--- query 6
-
--- query 7
-
--- query 8
-
--- query 9
-
--- query 10
-
--- query 11
--- types	bigint
-total
-45
-
--- query 12
--- types	bigint
-total
-45
-
--- query 13
 -- types	bigint
 _col0
 9

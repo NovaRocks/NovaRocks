@@ -317,7 +317,7 @@ fn final_progress_and_memory_are_published_with_the_terminal_state() {
 }
 
 #[test]
-fn filter_advertisements_and_reads_share_the_same_version_until_join() {
+fn filter_advertisements_and_reads_survive_retirement() {
     let mut m = Model::running();
     let version = DomainVersion::FIRST;
     m.send(Input::FilterPublished {
@@ -337,14 +337,19 @@ fn filter_advertisements_and_reads_share_the_same_version_until_join() {
         matches!(reply(&result).body.as_ref(), Body::ReadPayload { version: v, payload: PayloadId(17), outcome: OperationOutcome::Accepted } if *v == version)
     );
     expect(
-        &m.command(read(Some(version))),
-        OperationOutcome::Idempotent,
+        &m.command(read(Some(DomainVersion::new(2).unwrap()))),
+        OperationOutcome::InvalidStateOrRequest,
     );
     m.finish(true);
     m.send(exited(1));
-    let after = m.command(read(None));
-    assert!(matches!(
-        reply(&after).body.as_ref(),
-        Body::Verdict(RequestResult::Outcome(OperationOutcome::Idempotent))
-    ));
+    for _ in 0..2 {
+        let after = m.command(read(None));
+        assert!(
+            matches!(reply(&after).body.as_ref(), Body::ReadPayload { version: v, payload: PayloadId(17), outcome: OperationOutcome::Accepted } if *v == version)
+        );
+    }
+    expect(
+        &m.command(read(Some(version))),
+        OperationOutcome::Idempotent,
+    );
 }

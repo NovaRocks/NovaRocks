@@ -83,11 +83,12 @@ impl Fixture {
                 channel_id: 7,
                 contract_digest: [9; 32],
                 max_encoded_domain_bytes: 64 * 1024,
-                publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot {
+                    task_key: novarocks_cluster_types::UniqueId::new(5, 7),
                     participant_id: 5,
                     worker_process_id: process,
                     owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                }],
+                },
                 scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
                     fragment_id: 2,
                     plan_node_id: 17,
@@ -96,7 +97,6 @@ impl Fixture {
                 }],
                 content_demand: false,
                 required_scope_scans: Default::default(),
-                required_scope_task_key: None,
                 wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
         ])
@@ -145,6 +145,16 @@ impl Fixture {
     }
 
     pub(super) fn provide(&self, version: u64, payloads: Vec<Vec<u8>>) -> FilterResult {
+        self.provide_for(self.task, REQUEST, version, payloads)
+    }
+
+    pub(super) fn provide_for(
+        &self,
+        task: TaskIdentity,
+        request: AttemptRequestToken,
+        version: u64,
+        payloads: Vec<Vec<u8>>,
+    ) -> FilterResult {
         let domains = payloads
             .into_iter()
             .enumerate()
@@ -163,17 +173,15 @@ impl Fixture {
             .collect();
         let result = novarocks_coordinator_rpc::reads::decode_dynamic_filter_response(
             "test worker",
-            self.task,
+            task,
             FetchTaskDynamicFiltersResponse {
-                identity: Some(novarocks_rpc_codec::identity::encode_task_identity(
-                    self.task,
-                )),
+                identity: Some(novarocks_rpc_codec::identity::encode_task_identity(task)),
                 version,
                 domains,
             },
         );
         self.filters
-            .read_result(READ, REQUEST, self.task, PAYLOAD, result)
+            .read_result(READ, request, task, PAYLOAD, result)
     }
 }
 

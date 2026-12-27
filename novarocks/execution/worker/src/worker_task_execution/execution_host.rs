@@ -172,14 +172,7 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         task_key: UniqueId,
     ) -> Arc<dyn TaskEventSink>;
 
-    /// Offers this task as the node execution's dynamic filter carrier.
-    ///
-    /// The filter participant is the node execution's, but a status version and
-    /// a retained payload are a task's, so one task has to carry the node execution's
-    /// terminal feedback to the coordinator. A required scope selects the original
-    /// installed producer task. Ordinary feedback uses the first submitted
-    /// producer of a publishing channel. A query with no filter participant
-    /// on this backend answers `false`, which is the ordinary case.
+    /// Binds only the channels assigned to this local producer task.
     fn bind_runtime_filter_feedback(
         &self,
         execution: QueryExecutionId,
@@ -1564,7 +1557,7 @@ impl WorkerTaskExecutionHost {
             identity,
             runtime.dynamic_filters.writer(),
         ) {
-            debug!("task {identity} carries its node execution's dynamic filter feedback");
+            debug!("task {identity} carries its assigned dynamic filter feedback");
         }
     }
 
