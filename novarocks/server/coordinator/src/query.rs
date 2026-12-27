@@ -806,7 +806,7 @@ async fn execute_product_statement(
 /// Design: ADR-0012 (docs/adr/ADR-0012-frontend-query-session-router.md)
 #[derive(Clone)]
 pub struct CoordinatorQueryService {
-    query_reaper: Arc<crate::query_reaper::QueryReaper>,
+    query_reaper: Arc<novarocks_query::query_reaper::QueryReaper>,
     #[cfg(novarocks_dev_controls)]
     statement_observation:
         Option<Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
@@ -867,7 +867,7 @@ impl CoordinatorQueryService {
         reason = "The query processor constructor wires independent application owners and execution policies; a second aggregate would duplicate the composed service contract."
     )]
     pub(crate) fn new(
-        query_reaper: Arc<crate::query_reaper::QueryReaper>,
+        query_reaper: Arc<novarocks_query::query_reaper::QueryReaper>,
         session_catalog_resolver: SessionCatalogService,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         required_constant_interpreter: Arc<

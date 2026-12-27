@@ -31,16 +31,18 @@ use novarocks_http_access::{
     WORKERS_PATH,
 };
 
-use crate::topology::{CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshotReader};
-use crate::workload_lifecycle::{
-    CoordinatorCatalogServingSnapshot, CoordinatorDrainServingSnapshot, CoordinatorServingSnapshot,
-    CoordinatorServingSnapshotReader, CoordinatorWorkloadServingSnapshot,
-};
 #[cfg(novarocks_dev_controls)]
 use axum::routing::post;
 use novarocks_coordination::topology::{WorkerClusterSnapshot, WorkerTopologyRow};
 use novarocks_query::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
 use novarocks_query::serving_admission::CoordinatorServingState;
+use novarocks_query::worker_snapshot::{
+    CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshotReader,
+};
+use novarocks_query::workload_lifecycle::{
+    CoordinatorCatalogServingSnapshot, CoordinatorDrainServingSnapshot, CoordinatorServingSnapshot,
+    CoordinatorServingSnapshotReader, CoordinatorWorkloadServingSnapshot,
+};
 
 use novarocks_memory::LocalMemoryManager;
 use novarocks_node_management::management_http::ManagementWork;
@@ -592,17 +594,17 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{CoordinatorMetricsRegistry, coordinator_management_router_with_readers};
-    use crate::topology::{
-        CoordinatorNodeIdentity, WorkerClusterSnapshotReader, WorkerManagementSnapshot,
-    };
-    use crate::workload_lifecycle::{
-        CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
-        CoordinatorServingLifecycle,
-    };
     use novarocks_cluster_types::NodeVersion;
     use novarocks_coordination::topology::WorkerClusterSnapshot;
     use novarocks_query::lifecycle_diagnostics::{
         QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
+    };
+    use novarocks_query::worker_snapshot::{
+        CoordinatorNodeIdentity, WorkerClusterSnapshotReader, WorkerManagementSnapshot,
+    };
+    use novarocks_query::workload_lifecycle::{
+        CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
+        CoordinatorServingLifecycle,
     };
 
     struct EmptyConvergenceReader;
@@ -881,9 +883,11 @@ mod tests {
             CoordinatorMetricsRegistry::new().unwrap(),
             ManagementWork::default(),
             Arc::new(CoordinatorServingLifecycle::new()),
-            Arc::new(crate::topology::LateBoundWorkerClusterSnapshotReader::new(
-                NodeVersion::try_new("novarocks-00000071").unwrap(),
-            )),
+            Arc::new(
+                novarocks_query::worker_snapshot::LateBoundWorkerClusterSnapshotReader::new(
+                    NodeVersion::try_new("novarocks-00000071").unwrap(),
+                ),
+            ),
             test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,

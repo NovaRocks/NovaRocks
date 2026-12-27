@@ -21,7 +21,7 @@
 //! completion. It cannot construct a replacement completion for a different
 //! query intent or rehydrate planning inputs after admission.
 
-pub use novarocks_query::logical_execution::PreparedLogicalRead;
+pub use crate::logical_execution::PreparedLogicalRead;
 
 pub enum PreparedQueryOperation {
     /// Plain read query owned by Query Application. The carrier retains the
@@ -55,7 +55,7 @@ enum ProfilePlan {
 }
 
 impl PreparedQueryCompletion {
-    pub(crate) fn completed_profile(
+    pub fn completed_profile(
         level: novarocks_sql::compiler::ExplainLevel,
         plan: std::sync::Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: std::sync::Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
@@ -81,21 +81,21 @@ impl PreparedQueryCompletion {
 fn render_profile_result(
     formatter: PreparedProfileFormatter,
     output_rows: u64,
-    fragment_profiles: Vec<crate::query_execution::profile::FragmentProfileTree>,
+    fragment_profiles: Vec<crate::completion::profile::FragmentProfileTree>,
     diagnostics: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let per_fragment =
-        crate::query_execution::profile::collect_per_fragment_profile_summaries(&fragment_profiles);
-    let actuals = crate::query_execution::profile::collect_per_fragment_actuals(&fragment_profiles);
+        crate::completion::profile::collect_per_fragment_profile_summaries(&fragment_profiles);
+    let actuals = crate::completion::profile::collect_per_fragment_actuals(&fragment_profiles);
     let reported_runtime = fragment_profiles
         .iter()
         .any(|profile| profile.fragment_id().is_some() && profile.has_runtime_statistics());
     let fragment_profiles = fragment_profiles
         .into_iter()
-        .map(crate::query_execution::profile::FragmentProfileTree::into_tree)
+        .map(crate::completion::profile::FragmentProfileTree::into_tree)
         .collect::<Vec<_>>();
     let profile_summary =
-        crate::query_execution::profile::collect_distributed_profile_summary_from_profile_trees(
+        crate::completion::profile::collect_distributed_profile_summary_from_profile_trees(
             &fragment_profiles,
         );
     let mut lines = Vec::new();
@@ -110,17 +110,15 @@ fn render_profile_result(
     }
     lines.extend(diagnostics);
     if let Some(apply) =
-        crate::query_execution::profile::collect_worker_runtime_filter_apply_from_profile_trees(
+        crate::completion::profile::collect_worker_runtime_filter_apply_from_profile_trees(
             &fragment_profiles,
         )
     {
         lines.push(apply.to_string());
     }
-    if let Some(apply) =
-        crate::query_execution::profile::collect_scan_conjunct_apply_from_profile_trees(
-            &fragment_profiles,
-        )
-    {
+    if let Some(apply) = crate::completion::profile::collect_scan_conjunct_apply_from_profile_trees(
+        &fragment_profiles,
+    ) {
         lines.push(apply.to_string());
     }
     for (names, label) in [
@@ -135,25 +133,19 @@ fn render_profile_result(
             "CoordinatorSplitAssignmentMetrics",
         ),
     ] {
-        if let Some(counters) =
-            crate::query_execution::profile::format_counter_sums_from_profile_trees(
-                &fragment_profiles,
-                names,
-                label,
-            )
-        {
+        if let Some(counters) = crate::completion::profile::format_counter_sums_from_profile_trees(
+            &fragment_profiles,
+            names,
+            label,
+        ) {
             lines.push(counters);
         }
     }
     lines.extend(
-        crate::query_execution::profile::format_join_key_work_from_profile_trees(
-            &fragment_profiles,
-        ),
+        crate::completion::profile::format_join_key_work_from_profile_trees(&fragment_profiles),
     );
     lines.extend(
-        crate::query_execution::profile::format_exchange_output_from_profile_trees(
-            &fragment_profiles,
-        ),
+        crate::completion::profile::format_exchange_output_from_profile_trees(&fragment_profiles),
     );
     lines.extend(match formatter.plan {
         ProfilePlan::Completed {
@@ -175,17 +167,17 @@ fn render_profile_result(
 impl PreparedQueryCompletion {
     /// Render the accepted computation with its independent, exact
     /// diagnostic snapshot. A missing diagnostic is not a missing Ready cut.
-    pub(crate) fn complete_profile_observation(
+    pub fn complete_profile_observation(
         self,
-        ready: &crate::query_execution::internal_consumer::profile::ReadyProfileComputation,
+        ready: &crate::preparation::profile::ReadyProfileComputation,
         observation: Result<
-            &crate::task_execution::profile_diagnostics::ProfileDiagnosticSnapshot,
-            crate::query_execution::internal_consumer::profile::ProfileSnapshotMissing,
+            &novarocks_coordination::diagnostics::profile::ProfileDiagnosticSnapshot,
+            crate::preparation::profile::ProfileSnapshotMissing,
         >,
     ) -> Result<Vec<String>, String> {
         let PreparedQueryFormatter::Profile(formatter) = self.formatter;
         let ProfilePlan::Completed { plan, .. } = &formatter.plan;
-        let mut profiles = crate::query_execution::profile::ProfileTerminalBuilder::new();
+        let mut profiles = crate::completion::profile::ProfileTerminalBuilder::new();
         let mut diagnostics = Vec::new();
         match observation {
             Ok(snapshot) => {
@@ -208,14 +200,20 @@ impl PreparedQueryCompletion {
                     );
                 }
                 if !snapshot.complete() {
-                    diagnostics.push(format!("Diagnostics: {:?}; complete=false", snapshot.closure));
+                    diagnostics.push(format!(
+                        "Diagnostics: {:?}; complete=false",
+                        snapshot.closure
+                    ));
                 }
                 for ((task, fact), (_, fragment)) in
                     snapshot.tasks.iter().zip(snapshot.fragments.iter())
                 {
                     let fragment = novarocks_physical_plan::FragmentId::new(*fragment);
                     if !plan.fragments().contains_key(&fragment) {
-                        return Err("EXPLAIN ANALYZE diagnostic Task names an absent plan fragment".to_string());
+                        return Err(
+                            "EXPLAIN ANALYZE diagnostic Task names an absent plan fragment"
+                                .to_string(),
+                        );
                     }
                     apply_profile_task(*task, fragment, fact, &mut profiles, &mut diagnostics)?;
                 }
@@ -226,16 +224,23 @@ impl PreparedQueryCompletion {
                     if matches!(telemetry, novarocks_coordination::diagnostics::rollup::RuntimeFilterParticipantTerminalTelemetryValue::Unavailable(_)) {
                         diagnostics.push(format!("RuntimeFilter diagnostics unavailable: worker={process}"));
                     }
-                    profiles.apply_runtime_filter_contribution(ready.ready_token().root().query_execution_id(), *process, telemetry)
+                    profiles
+                        .apply_runtime_filter_contribution(
+                            ready.ready_token().root().query_execution_id(),
+                            *process,
+                            telemetry,
+                        )
                         .map_err(|error| error.to_string())?;
                 }
                 match snapshot.split {
-                    crate::task_execution::profile_diagnostics::ProfileSplitDiagnostic::Available(profile) => profiles.apply_split_assignment_profile(profile),
-                    crate::task_execution::profile_diagnostics::ProfileSplitDiagnostic::Missing(reason) => diagnostics.push(format!("CoordinatorSplitAssignment diagnostics unavailable: {reason:?}")),
+                    novarocks_coordination::diagnostics::profile::ProfileSplitDiagnostic::Available(profile) => profiles.apply_split_assignment_profile(profile),
+                    novarocks_coordination::diagnostics::profile::ProfileSplitDiagnostic::Missing(reason) => diagnostics.push(format!("CoordinatorSplitAssignment diagnostics unavailable: {reason:?}")),
                 }
             }
-            Err(crate::query_execution::internal_consumer::profile::ProfileSnapshotMissing::ForeignComputationCut) => {
-                return Err("EXPLAIN ANALYZE diagnostic observer has a foreign computation cut".to_string());
+            Err(crate::preparation::profile::ProfileSnapshotMissing::ForeignComputationCut) => {
+                return Err(
+                    "EXPLAIN ANALYZE diagnostic observer has a foreign computation cut".to_string(),
+                );
             }
             Err(reason) => diagnostics.push(format!("Diagnostics unavailable: {reason:?}")),
         }
@@ -251,11 +256,11 @@ impl PreparedQueryCompletion {
 fn apply_profile_task(
     task: novarocks_execution_types::TaskIdentity,
     fragment: novarocks_physical_plan::FragmentId,
-    fact: &crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic,
-    profiles: &mut crate::query_execution::profile::ProfileTerminalBuilder,
+    fact: &novarocks_coordination::diagnostics::profile::ProfileTaskDiagnostic,
+    profiles: &mut crate::completion::profile::ProfileTerminalBuilder,
     diagnostics: &mut Vec<String>,
 ) -> Result<(), String> {
-    use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
+    use novarocks_coordination::diagnostics::profile::ProfileTaskDiagnostic;
     match fact {
         ProfileTaskDiagnostic::Available(info) => {
             if info.key().identity() != task {
@@ -290,11 +295,11 @@ fn render_completed_profile(
     annotations: &[novarocks_sql::compiler::SqlDisplayAnnotation],
     actuals: &std::collections::HashMap<
         novarocks_physical_plan::FragmentId,
-        std::collections::HashMap<i32, crate::query_execution::profile::ActualMetrics>,
+        std::collections::HashMap<i32, crate::completion::profile::ActualMetrics>,
     >,
     per_fragment: &std::collections::HashMap<
         novarocks_physical_plan::FragmentId,
-        crate::query_execution::profile::DistributedProfileSummary,
+        crate::completion::profile::DistributedProfileSummary,
     >,
     control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<Vec<String>, String> {
@@ -421,7 +426,7 @@ const COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES: &[&str] = &[
 ];
 
 fn format_distributed_profile_summary(
-    summary: &crate::query_execution::profile::DistributedProfileSummary,
+    summary: &crate::completion::profile::DistributedProfileSummary,
 ) -> String {
     format!(
         "Profile: tasks={} task_wall_max={} task_wall_sum={} driver_total={} driver_blocked={} source_wait={} sink_wait={} dependency_wait={} operator_active={} exchange_wait={} exchange_process={} network={} scan_io={}",
@@ -464,15 +469,15 @@ mod tests {
         use super::{
             PreparedProfileFormatter, ProfilePlan, apply_profile_task, render_profile_result,
         };
-        use crate::query_execution::profile::ProfileTerminalBuilder;
-        use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
+        use crate::completion::profile::ProfileTerminalBuilder;
+        use novarocks_coordination::diagnostics::profile::ProfileTaskDiagnostic;
         use novarocks_execution_types::{
             AttemptId, FinalTaskInfo, FinalTaskInfoKey, OperatorStats, QueryExecutionId, QueryId,
             SafeDetail, StageId, TaskId, TaskIdentity, TaskStopVersion,
         };
         use std::sync::Arc;
 
-        let (plan, _session) = novarocks_query::preparation::writer_fixture::insert_values_plan();
+        let (plan, _session) = crate::preparation::writer_fixture::insert_values_plan();
         let (&fragment, definition) = plan.fragments().iter().next().unwrap();
         let node = i32::try_from(definition.nodes().keys().next().unwrap().get()).unwrap();
         let execution =
@@ -570,3 +575,6 @@ mod tests {
         );
     }
 }
+
+mod outcome;
+mod profile;

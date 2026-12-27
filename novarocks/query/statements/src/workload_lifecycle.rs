@@ -25,10 +25,10 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use novarocks_query::cancellation::deadlines::StatementService;
-#[cfg(test)]
-use novarocks_query::serving_admission::CoordinatorAdmissionError;
-use novarocks_query::serving_admission::{
+use crate::cancellation::deadlines::StatementService;
+#[cfg(any(test, feature = "test-support"))]
+use crate::serving_admission::CoordinatorAdmissionError;
+use crate::serving_admission::{
     CoordinatorServingAdmission, CoordinatorServingPhase, CoordinatorServingState,
 };
 use serde::Serialize;
@@ -248,11 +248,8 @@ impl CoordinatorServingSnapshotReader for CoordinatorServingWorkloadSnapshotRead
             .and_then(std::sync::Weak::upgrade)
             .map(|q| q.client_business())
             .unwrap_or_default();
-        let (active_executions, tracking) = sources
-            .running
-            .get()
-            .map(|r| r.snapshot())
-            .unwrap_or_default();
+        let (active_executions, tracking) =
+            sources.running.get().map(|read| read()).unwrap_or_default();
         serving.workload.active.statement = business.active;
         serving.workload.rejected_admissions.statement = business.rejected;
         serving.workload.completed_during_drain.statement = business.completed_during_drain;
@@ -271,10 +268,7 @@ impl CoordinatorServingSnapshotReader for CoordinatorServingWorkloadSnapshotRead
                 settled_with_evidence: tracking.settled_with_evidence,
                 ended_unknown: tracking.ended_unknown,
             },
-            pending_terminal_deliveries: sources
-                .delivery
-                .get()
-                .map_or(0, |h| h.pending_terminal_deliveries()),
+            pending_terminal_deliveries: sources.delivery.get().map_or(0, |pending| pending()),
         };
         serving
     }
@@ -285,15 +279,17 @@ struct Inner {
     catalog: CoordinatorCatalogServingSnapshot,
 }
 
+type ExecutionSnapshot = dyn Fn() -> (
+        usize,
+        novarocks_coordination::execution::executor::RemoteTrackingSnapshot,
+    ) + Send
+    + Sync;
+
 #[derive(Default)]
 struct LifecycleShared {
-    business: std::sync::OnceLock<
-        std::sync::Weak<novarocks_query::query_control::QueryApplicationControl>,
-    >,
-    delivery: std::sync::OnceLock<novarocks_trino_http::TrinoProtocolObservation>,
-    running: std::sync::OnceLock<
-        novarocks_coordination::runtime::running::Running<crate::coordination::Coordinator>,
-    >,
+    business: std::sync::OnceLock<std::sync::Weak<crate::query_control::QueryApplicationControl>>,
+    delivery: std::sync::OnceLock<Box<dyn Fn() -> usize + Send + Sync>>,
+    running: std::sync::OnceLock<Box<ExecutionSnapshot>>,
     cancelled: std::sync::atomic::AtomicU64,
     inner: Mutex<Inner>,
 }
@@ -320,30 +316,30 @@ impl CoordinatorServingLifecycle {
         }
     }
 
-    pub(crate) fn install_business(
+    pub fn install_business<B: novarocks_coordination::runtime::ports::Bindings>(
         &self,
-        queries: &Arc<novarocks_query::query_control::QueryApplicationControl>,
-        running: novarocks_coordination::runtime::running::Running<
-            crate::coordination::Coordinator,
-        >,
+        queries: &Arc<crate::query_control::QueryApplicationControl>,
+        running: novarocks_coordination::runtime::running::Running<B>,
     ) {
         assert!(self.shared.business.set(Arc::downgrade(queries)).is_ok());
-        assert!(self.shared.running.set(running).is_ok());
+        assert!(
+            self.shared
+                .running
+                .set(Box::new(move || running.snapshot()))
+                .is_ok()
+        );
     }
-    pub(crate) fn business(&self) -> Arc<novarocks_query::query_control::QueryApplicationControl> {
+    pub fn business(&self) -> Arc<crate::query_control::QueryApplicationControl> {
         self.shared
             .business
             .get()
             .and_then(std::sync::Weak::upgrade)
             .expect("query control installed before serving")
     }
-    pub(crate) fn install_delivery(
-        &self,
-        observation: novarocks_trino_http::TrinoProtocolObservation,
-    ) {
-        assert!(self.shared.delivery.set(observation).is_ok());
+    pub fn install_delivery(&self, pending: impl Fn() -> usize + Send + Sync + 'static) {
+        assert!(self.shared.delivery.set(Box::new(pending)).is_ok());
     }
-    pub(crate) fn count_drain_cancellations(&self, n: usize) {
+    pub fn count_drain_cancellations(&self, n: usize) {
         self.shared
             .cancelled
             .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
@@ -378,7 +374,7 @@ impl CoordinatorServingLifecycle {
 
     /// Transitions only from Starting to Ready after the bootstrap owner has
     /// completed its exact snapshot/materialization barrier.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn mark_ready(&self) -> Result<(), CoordinatorAdmissionError> {
         self.admission.mark_ready()
     }
@@ -457,7 +453,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use novarocks_query::cancellation::deadlines::StatementService;
+    use crate::cancellation::deadlines::StatementService;
     use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
     use super::*;

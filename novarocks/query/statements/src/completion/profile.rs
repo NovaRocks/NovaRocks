@@ -21,16 +21,16 @@ use novarocks_execution::runtime::profile::{
 };
 use std::collections::HashMap;
 
-use crate::query_execution::outcome::FragmentProfileSet;
+use crate::completion::outcome::FragmentProfileSet;
+use crate::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_coordination::diagnostics::rollup::{
     RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetryValue,
 };
-use novarocks_execution::task_execution::FinalTaskInfo;
+use novarocks_execution_types::FinalTaskInfo;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
-use novarocks_query::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -1131,35 +1131,40 @@ mod tests {
     };
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+    use novarocks_coordination::diagnostics::rollup::{
+        RuntimeFilterParticipantTerminalDetails as Details,
+        RuntimeFilterParticipantTerminalTelemetryValue as Contribution, TerminalChannel,
+        TerminalConsumer,
+    };
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler, SCAN_SOURCE_ROWS_READ};
-    use novarocks_execution::task_execution::{
+    use novarocks_execution_types::QueryId;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId};
+    use novarocks_execution_types::{
         FinalTaskInfo, FinalTaskInfoKey, OperatorStats, SafeDetail, TaskIdentity, TaskStopVersion,
     };
-    use novarocks_execution_types::QueryId;
     use novarocks_execution_types::{StageId, TaskId};
     use novarocks_physical_plan::FragmentId;
-    use novarocks_proto::{common, novarocks};
-    use novarocks_rpc_codec::lifecycle::{
-        AttemptId, QueryExecutionId, QueryTerminalProfileContributionTelemetry,
-    };
 
-    fn test_worker_process_id(participant_seed: u64) -> novarocks::WorkerProcessId {
-        let mut value = vec![
-            0x01, 0x9c, 0x98, 0xa9, 0x33, 0x90, 0x75, 0x76, 0x97, 0x7b, 0x33, 0xd1, 0x88, 0xad,
-            0x1f, 0x00,
-        ];
-        value[15] = participant_seed as u8;
-        novarocks::WorkerProcessId { value }
-    }
-
-    /// The same process id `test_worker_process_id` encodes, as the typed
-    /// value the task protocol's carrier is addressed by.
     fn test_worker_process_id_value(participant_seed: u64) -> WorkerProcessId {
-        let bytes: [u8; 16] = test_worker_process_id(participant_seed)
-            .value
-            .try_into()
-            .expect("the fixture process id is sixteen bytes");
-        WorkerProcessId::try_from_bytes(bytes).expect("the fixture process id is a legal UUIDv7")
+        WorkerProcessId::try_from_bytes([
+            0x01,
+            0x9c,
+            0x98,
+            0xa9,
+            0x33,
+            0x90,
+            0x75,
+            0x76,
+            0x97,
+            0x7b,
+            0x33,
+            0xd1,
+            0x88,
+            0xad,
+            0x1f,
+            participant_seed as u8,
+        ])
+        .expect("fixture process id is a legal UUIDv7")
     }
 
     fn fixture_execution_id() -> QueryExecutionId {
@@ -1171,12 +1176,12 @@ mod tests {
     fn apply_contribution(
         builder: &mut ProfileTerminalBuilder,
         worker_process_seed: u64,
-        telemetry: &QueryTerminalProfileContributionTelemetry,
-    ) -> Result<(), novarocks_query::preparation::contract::DistributedQueryError> {
+        telemetry: &Contribution,
+    ) -> Result<(), crate::preparation::contract::DistributedQueryError> {
         builder.apply_runtime_filter_contribution(
             fixture_execution_id(),
             test_worker_process_id_value(worker_process_seed),
-            &novarocks_coordinator_rpc::reads::terminal::contribution(telemetry),
+            telemetry,
         )
     }
 
@@ -1185,48 +1190,37 @@ mod tests {
         channel_binding_id: u32,
         input_rows: u64,
         output_rows: u64,
-    ) -> QueryTerminalProfileContributionTelemetry {
-        QueryTerminalProfileContributionTelemetry::parse(
-            novarocks::QueryTerminalProfileContributionTelemetry {
-                telemetry: Some(
-                    novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Available(
-                        novarocks::QueryTerminalProfileContributionV1 {
-                            version: 1,
-                            channels: vec![novarocks::QueryTerminalRuntimeFilterChannelV1 {
-                                channel_binding_id,
-                                channel_id: participant_seed as u32,
-                                install_state: novarocks::QueryTerminalRuntimeFilterChannelInstallStateV1::Installed as i32,
-                                terminal_state: novarocks::QueryTerminalRuntimeFilterChannelTerminalStateV1::Completed as i32,
-                                latest_published_logical_version: Some(1),
-                                published_count: 1,
-                                completed_count: 1,
-                                unavailable_count: 0,
-                                cancelled_count: 0,
-                            }],
-                            producer_streams: Vec::new(),
-                            transport_routes: Vec::new(),
-                            consumers: vec![novarocks::QueryTerminalRuntimeFilterConsumerV1 {
-                                channel_binding_id,
-                                channel_id: participant_seed as u32,
-                                consumer_binding_id: channel_binding_id + 100,
-                                task_key: Some(common::UniqueId {
-                                    hi: participant_seed as i64,
-                                    lo: channel_binding_id as i64,
-                                }),
-                                latest_delivered_logical_version: Some(1),
-                                latest_applied_logical_version: Some(1),
-                                subscription_terminal: novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Completed as i32,
-                                row_evaluations: 1,
-                                input_rows,
-                                output_rows,
-
-                            }],
-                        },
-                    ),
+    ) -> Contribution {
+        Contribution::Available(Details {
+            channels: vec![TerminalChannel {
+                channel_binding_id,
+                channel_id: participant_seed as u32,
+                install_state: "QUERY_TERMINAL_RUNTIME_FILTER_CHANNEL_INSTALL_STATE_V1_INSTALLED",
+                terminal_state: "QUERY_TERMINAL_RUNTIME_FILTER_CHANNEL_TERMINAL_STATE_V1_COMPLETED",
+                latest_published_logical_version: Some(1),
+                published_count: 1,
+                completed_count: 1,
+                unavailable_count: 0,
+                cancelled_count: 0,
+            }],
+            producer_streams: Vec::new(),
+            transport_routes: Vec::new(),
+            consumers: vec![TerminalConsumer {
+                channel_binding_id,
+                channel_id: participant_seed as u32,
+                consumer_binding_id: channel_binding_id + 100,
+                task_key: novarocks_cluster_types::UniqueId::new(
+                    participant_seed as i64,
+                    channel_binding_id as i64,
                 ),
-            },
-        )
-        .expect("terminal profile contribution")
+                latest_delivered_logical_version: Some(1),
+                latest_applied_logical_version: Some(1),
+                subscription_terminal: "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_COMPLETED",
+                row_evaluations: 1,
+                input_rows,
+                output_rows,
+            }],
+        })
     }
 
     #[test]
@@ -1277,19 +1271,12 @@ mod tests {
 
     #[test]
     fn profile_terminal_builder_ignores_canonical_empty_contribution() {
-        let telemetry = QueryTerminalProfileContributionTelemetry::parse(
-            novarocks::QueryTerminalProfileContributionTelemetry {
-                telemetry: Some(
-                    novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Available(
-                        novarocks::QueryTerminalProfileContributionV1 {
-                            version: 1,
-                            ..Default::default()
-                        },
-                    ),
-                ),
-            },
-        )
-        .expect("terminal profile contribution");
+        let telemetry = Contribution::Available(Details {
+            channels: Vec::new(),
+            producer_streams: Vec::new(),
+            transport_routes: Vec::new(),
+            consumers: Vec::new(),
+        });
         let mut builder = ProfileTerminalBuilder::new();
 
         apply_contribution(&mut builder, 1, &telemetry).expect("empty contribution is valid");
@@ -2050,7 +2037,7 @@ mod tests {
             .apply_runtime_filter_contribution(
                 execution_id,
                 test_worker_process_id_value(1),
-                &novarocks_coordinator_rpc::reads::terminal::contribution(&telemetry),
+                &telemetry,
             )
             .expect("a final node execution contribution applies");
 
@@ -2080,7 +2067,7 @@ mod tests {
     /// formatter, rather than asserting on the tree shape.
     #[test]
     fn an_operators_carried_counters_reach_this_coordinators_counter_readers() {
-        use novarocks_execution::task_execution::status::OperatorCounter;
+        use novarocks_execution_types::status::OperatorCounter;
 
         let mut builder = ProfileTerminalBuilder::new();
         builder
@@ -2151,7 +2138,7 @@ mod tests {
 
     #[test]
     fn scan_rows_count_only_rows_reported_by_the_scan_source() {
-        use novarocks_execution::task_execution::status::OperatorCounter;
+        use novarocks_execution_types::status::OperatorCounter;
 
         let fragment_id = FragmentId::new(7);
         let mut builder = ProfileTerminalBuilder::new();
@@ -2177,7 +2164,7 @@ mod tests {
 
     #[test]
     fn join_key_work_keeps_original_task_counters_separate_and_absence_visible() {
-        use novarocks_execution::task_execution::status::OperatorCounter;
+        use novarocks_execution_types::status::OperatorCounter;
 
         let mut builder = ProfileTerminalBuilder::new();
         for (task, partitions, workers) in [(4, 4, 3), (5, 1, 2)] {

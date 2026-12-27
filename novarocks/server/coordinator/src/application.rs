@@ -61,13 +61,7 @@ use crate::query_execution::backend_execution_adapter::{
     CoordinatorLogicalExecutionBackendPort,
 };
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
-use crate::query_reaper::QueryReaper;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::workload_lifecycle::{
-    CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
-    CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
-    CoordinatorServingWorkloadSnapshotReader,
-};
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_catalog::prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
 use novarocks_catalog::{
@@ -77,6 +71,12 @@ use novarocks_catalog::{
 use novarocks_coordination::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
 use novarocks_query::lifecycle_diagnostics::{
     CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
+};
+use novarocks_query::query_reaper::QueryReaper;
+use novarocks_query::workload_lifecycle::{
+    CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
+    CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
+    CoordinatorServingWorkloadSnapshotReader,
 };
 use novarocks_rpc_trust::RpcClientTransport;
 
@@ -1398,7 +1398,7 @@ impl CoordinatorApplicationHost {
 
         host.executions = Some(Arc::new(ExecutionProcess {
             reaper: Arc::new(QueryReaper::new(
-                host.data_runtime.clone(),
+                host.data_runtime.handle().clone(),
                 host.termination.clone(),
                 &host.coordination,
             )),
@@ -1839,8 +1839,9 @@ impl CoordinatorApplicationHost {
 
     pub(crate) fn backend_cluster_snapshot_reader(
         &self,
-    ) -> Arc<dyn crate::topology::WorkerClusterSnapshotReader> {
-        Arc::clone(self.topology()) as Arc<dyn crate::topology::WorkerClusterSnapshotReader>
+    ) -> Arc<dyn novarocks_query::worker_snapshot::WorkerClusterSnapshotReader> {
+        Arc::clone(self.topology())
+            as Arc<dyn novarocks_query::worker_snapshot::WorkerClusterSnapshotReader>
     }
 
     pub(crate) fn rpc_trust(&self) -> Arc<RpcTrust> {

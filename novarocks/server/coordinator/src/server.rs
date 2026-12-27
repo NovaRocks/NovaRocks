@@ -18,6 +18,7 @@
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{ReferenceHost, RpcEndpoint};
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
+use novarocks_query::worker_snapshot::CoordinatorNodeIdentity;
 use novarocks_rpc_trust::RpcTrust;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,9 +30,6 @@ use tokio::runtime::Handle;
 mod root_observation_identity;
 
 use crate::capabilities as core_capabilities;
-use crate::workload_lifecycle::{
-    CoordinatorServingSnapshotReader, LateBoundCoordinatorServingSnapshotReader,
-};
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
 use novarocks_node_management::management_http::{
@@ -40,14 +38,14 @@ use novarocks_node_management::management_http::{
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
+use novarocks_query::workload_lifecycle::{
+    CoordinatorServingSnapshotReader, LateBoundCoordinatorServingSnapshotReader,
+};
 use novarocks_rpc_trust::RpcClientTransport;
 
-use crate::{
-    application::{
-        CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorCatalogRoleRuntime,
-        CoordinatorExecutionConfig,
-    },
-    topology::CoordinatorNodeIdentity,
+use crate::application::{
+    CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorCatalogRoleRuntime,
+    CoordinatorExecutionConfig,
 };
 
 #[cfg(test)]
@@ -735,7 +733,7 @@ pub async fn shutdown_coordinator_application_to_convergence(
 pub struct CoordinatorManagementServer {
     metrics_registry: Arc<crate::metrics::CoordinatorMetricsRegistry>,
     serving_reader: Arc<LateBoundCoordinatorServingSnapshotReader>,
-    cluster_reader: Arc<crate::topology::LateBoundWorkerClusterSnapshotReader>,
+    cluster_reader: Arc<novarocks_query::worker_snapshot::LateBoundWorkerClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
     #[cfg(test)]
     listener_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -782,9 +780,11 @@ pub fn start_coordinator_management_server(
     let serving_reader = Arc::new(LateBoundCoordinatorServingSnapshotReader::new(
         lifecycle.clone(),
     ));
-    let cluster_reader = Arc::new(crate::topology::LateBoundWorkerClusterSnapshotReader::new(
-        config.node_version.clone(),
-    ));
+    let cluster_reader = Arc::new(
+        novarocks_query::worker_snapshot::LateBoundWorkerClusterSnapshotReader::new(
+            config.node_version.clone(),
+        ),
+    );
     let convergence_reader =
         Arc::new(crate::metrics::LateBoundQueryLifecycleConvergenceReader::default());
     let primary_access = HttpAccess::primary(HttpRole::Coordinator, config.forwarded);
@@ -1153,7 +1153,9 @@ async fn run_client_listeners_with_supervision(
         management_server.primary_access,
     );
     let delivery = trino_server.observation();
-    host.serving_lifecycle().install_delivery(delivery.clone());
+    let pending = delivery.clone();
+    host.serving_lifecycle()
+        .install_delivery(move || pending.pending_terminal_deliveries());
     let result = async {
         if shutdown.requested_at().is_some() {
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);

@@ -11,6 +11,9 @@ workspace = true
 test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
+parking_lot.workspace = true
+novarocks-coordination-runtime.workspace = true
+novarocks-execution.workspace = true
 novarocks-value-arrays.workspace = true
 hex.workspace = true
 novarocks-attempt.workspace = true
@@ -60,6 +63,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 url.workspace = true
 novarocks-string-functions.workspace = true
 novarocks-conversion-functions.workspace = true

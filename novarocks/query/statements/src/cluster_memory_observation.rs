@@ -18,6 +18,7 @@
 //! Role-local counters use fixed reason labels. Per-query evidence is emitted
 //! only for the original statements bound to an active observation grant.
 
+use crate::lifecycle_diagnostics::cluster_memory_label as label;
 use novarocks_cluster_types::WorkerProcessId;
 #[cfg(novarocks_dev_controls)]
 use novarocks_coordination::cluster_memory::{Scores, Stage};
@@ -33,14 +34,13 @@ use novarocks_coordination::{
 };
 use novarocks_coordination_types::ClusterMemoryFailure;
 use novarocks_execution_types::QueryId;
-use novarocks_query::lifecycle_diagnostics::cluster_memory_label as label;
 use prometheus::{IntCounter, IntCounterVec, IntGauge, Opts, Registry};
 #[cfg(novarocks_dev_controls)]
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Instant};
 
 #[derive(Clone)]
-pub(crate) struct Metrics {
+pub struct Metrics {
     registry: OriginalRegistry,
     members: IntGauge,
     covered: IntGauge,
@@ -54,7 +54,7 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    pub(crate) fn new(registry: OriginalRegistry) -> Result<Self, prometheus::Error> {
+    pub fn new(registry: OriginalRegistry) -> Result<Self, prometheus::Error> {
         let gauge =
             |name: &str, help| IntGauge::new(format!("novarocks_cluster_memory_{name}"), help);
         Ok(Self {
@@ -97,7 +97,7 @@ impl Metrics {
             )?,
         })
     }
-    pub(crate) fn register(&self, registry: &Registry) -> Result<(), String> {
+    pub fn register(&self, registry: &Registry) -> Result<(), String> {
         for collector in [
             Box::new(self.members.clone()) as Box<dyn prometheus::core::Collector>,
             Box::new(self.covered.clone()),
@@ -115,7 +115,7 @@ impl Metrics {
         }
         Ok(())
     }
-    pub(crate) fn sample(&self) {
+    pub fn sample(&self) {
         let totals = self.registry.memory_failure_totals();
         for (reason, value) in [
             ("user", totals.user),
@@ -128,11 +128,10 @@ impl Metrics {
     }
 }
 
-pub(crate) struct Telemetry {
+pub struct Telemetry {
     metrics: Metrics,
     #[cfg(novarocks_dev_controls)]
-    observer:
-        Option<std::sync::Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>>,
+    observer: Option<std::sync::Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     #[cfg(novarocks_dev_controls)]
     origin: Instant,
     #[cfg(novarocks_dev_controls)]
@@ -213,10 +212,10 @@ impl Evidence {
 }
 
 impl Telemetry {
-    pub(crate) fn new(
+    pub fn new(
         metrics: Metrics,
         #[cfg(novarocks_dev_controls)] observer: Option<
-            std::sync::Arc<novarocks_query::preparation_diagnostics::StatementObservationOwner>,
+            std::sync::Arc<crate::preparation_diagnostics::StatementObservationOwner>,
         >,
     ) -> Self {
         Self {

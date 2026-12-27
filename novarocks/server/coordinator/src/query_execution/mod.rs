@@ -21,7 +21,7 @@ mod artifact;
 mod assembly;
 pub(crate) mod attempt_initialization;
 pub(crate) mod backend_execution_adapter;
-pub mod completion;
+pub use novarocks_query::completion;
 pub(crate) mod completion_facts;
 
 pub(crate) mod connector_read_facts;
@@ -46,7 +46,7 @@ pub(crate) use novarocks_query::metadata_capture;
 #[cfg(test)]
 pub(crate) use novarocks_query::preparation::logical_execution_test_profile;
 pub use novarocks_table_maintenance::execution as maintenance;
-pub(crate) mod outcome;
+
 #[cfg(test)]
 pub(crate) mod package_freeze;
 #[cfg(test)]
@@ -58,8 +58,6 @@ mod package_writes;
 pub(crate) mod physical_encoding;
 #[cfg(test)]
 mod planning;
-
-pub(crate) mod profile;
 
 pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_terminal_rollup;
 

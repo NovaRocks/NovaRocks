@@ -18,13 +18,13 @@
 //! Coordinator custody after a query stops waiting. Only the join or the
 //! original cleanup future can supply evidence of physical exit.
 
-use crate::rpc::data_runtime::CoordinatorDataRuntime;
+use crate::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind, RemainingQueryWork};
 use futures::FutureExt;
+use novarocks_coordination::runtime::ports::Cleanup as CleanupPort;
 use novarocks_coordination_runtime::{CoordinationExecutor, JobExecutor, JobScope};
 use novarocks_execution::runtime::termination::{
     DetachReason, DetachedWork, Termination, WorkKind,
 };
-use novarocks_query::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind, RemainingQueryWork};
 use parking_lot::Mutex;
 use std::{mem::ManuallyDrop, panic::AssertUnwindSafe, sync::Arc, time::Instant};
 use tokio::{
@@ -35,7 +35,7 @@ use tokio::{
 #[derive(Default)]
 struct Retained {
     originals: Mutex<Vec<ManuallyDrop<Box<dyn Send>>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     receipts: Mutex<Vec<(tokio::runtime::Id, Arc<str>, &'static str)>>,
 }
 
@@ -62,8 +62,8 @@ enum Exit {
     PollFailed,
 }
 
-pub(crate) struct QueryReaper {
-    pub(crate) data: JobExecutor,
+pub struct QueryReaper {
+    pub data: JobExecutor,
     requests: mpsc::UnboundedSender<Request>,
     root: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     termination: Termination,
@@ -79,12 +79,12 @@ fn corrupt() -> ! {
 }
 
 impl QueryReaper {
-    #[cfg(test)]
-    pub(crate) fn retained_count(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn retained_count(&self) -> usize {
         self.retained.originals.lock().len()
     }
-    #[cfg(test)]
-    pub(crate) fn cleanup_finished(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cleanup_finished(&self) -> bool {
         self.retained
             .receipts
             .lock()
@@ -92,12 +92,12 @@ impl QueryReaper {
             .any(|(_, _, result)| *result == "logical_cleanup_finished")
     }
 
-    pub(crate) fn new(
-        runtime: CoordinatorDataRuntime,
+    pub fn new(
+        runtime: tokio::runtime::Handle,
         termination: Termination,
         coordination: &CoordinationExecutor,
     ) -> Self {
-        let data = JobExecutor::data(runtime.handle().clone());
+        let data = JobExecutor::data(runtime);
         let retained = Arc::new(Retained::default());
         let (requests, incoming) = mpsc::unbounded_channel();
         let service = supervise(incoming, data.clone(), retained.clone());
@@ -117,7 +117,7 @@ impl QueryReaper {
 
     // Existing observers can still hand off their own cleanup while draining.
     // A timeout leaves the same service and original join installed.
-    pub(crate) async fn shutdown_until(&self, deadline: Instant) -> bool {
+    pub async fn shutdown_until(&self, deadline: Instant) -> bool {
         let Ok(mut root) = tokio::time::timeout_at(deadline.into(), self.root.lock()).await else {
             return false;
         };
@@ -135,7 +135,7 @@ impl QueryReaper {
         }
     }
 
-    pub(crate) fn monitor(
+    pub fn monitor(
         &self,
         query_id: Arc<str>,
         kind: QueryWorkKind,
@@ -263,7 +263,7 @@ fn record(retained: &Retained, identity: Observation, result: Result<Exit, JoinE
         kind,
         detached,
     } = identity;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     retained.receipts.lock().push((
         tokio::runtime::Handle::current().id(),
         query_id.clone(),
@@ -317,6 +317,15 @@ impl QueryReclaimer for QueryReaper {
     fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
         self.retained.hold(original);
         let _observation = self.observe(query, DetachReason::UnprovenExit);
+    }
+}
+
+impl CleanupPort for QueryReaper {
+    fn data(&self) -> novarocks_coordination_runtime::JobExecutor {
+        self.data.clone()
+    }
+    fn monitor_cleanup(&self, query: Arc<str>, work: impl Future<Output = ()> + Send + 'static) {
+        self.monitor(query, QueryWorkKind::LogicalCleanup, work);
     }
 }
 

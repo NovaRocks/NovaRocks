@@ -15,16 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Management and metrics projections of the membership service.
+//! Register coordinator metrics and connect membership to worker control.
 
-use novarocks_cluster_types::NodeVersion;
 use novarocks_coordination::topology::{
-    ClusterWorkerOpenConfig, CoordinatorNodeManager, MembershipMetrics, WorkerClusterSnapshot,
+    ClusterWorkerOpenConfig, CoordinatorNodeManager, MembershipMetrics,
 };
-use std::sync::{Arc, OnceLock};
-mod management;
-pub(crate) use management::{CoordinatorNodeIdentity, NodeConflict, WorkerManagementSnapshot};
-
+use std::sync::Arc;
 pub(crate) async fn open(
     config: ClusterWorkerOpenConfig,
     coordination: &novarocks_coordination_runtime::CoordinationExecutor,
@@ -43,74 +39,3 @@ pub(crate) async fn open(
     )
     .await
 }
-
-/// Read-only topology capability used only by the Coordinator management surface.
-pub(crate) trait WorkerClusterSnapshotReader: Send + Sync {
-    fn backend_cluster_snapshot(&self) -> WorkerClusterSnapshot;
-    fn workers_snapshot(
-        &self,
-        coordinator: &CoordinatorNodeIdentity,
-    ) -> Result<WorkerManagementSnapshot, String>;
-}
-
-/// Starts management observability with the Server-materialized node version,
-/// then installs the topology owner exactly once after application open.
-pub struct LateBoundWorkerClusterSnapshotReader {
-    starting: WorkerClusterSnapshot,
-    reader: OnceLock<Arc<dyn WorkerClusterSnapshotReader>>,
-}
-
-impl LateBoundWorkerClusterSnapshotReader {
-    pub fn new(node_version: NodeVersion) -> Self {
-        Self {
-            starting: WorkerClusterSnapshot::starting(node_version),
-            reader: OnceLock::new(),
-        }
-    }
-
-    pub fn install(&self, reader: Arc<dyn WorkerClusterSnapshotReader>) -> Result<(), String> {
-        self.reader
-            .set(reader)
-            .map_err(|_| "coordinator cluster snapshot reader is already installed".to_owned())
-    }
-}
-
-impl WorkerClusterSnapshotReader for LateBoundWorkerClusterSnapshotReader {
-    fn backend_cluster_snapshot(&self) -> WorkerClusterSnapshot {
-        self.reader.get().map_or_else(
-            || self.starting.clone(),
-            |reader| reader.backend_cluster_snapshot(),
-        )
-    }
-
-    fn workers_snapshot(
-        &self,
-        coordinator: &CoordinatorNodeIdentity,
-    ) -> Result<WorkerManagementSnapshot, String> {
-        self.reader
-            .get()
-            .ok_or_else(|| "coordinator topology reader is not installed".to_string())?
-            .workers_snapshot(coordinator)
-    }
-}
-
-impl WorkerClusterSnapshotReader for CoordinatorNodeManager {
-    fn backend_cluster_snapshot(&self) -> WorkerClusterSnapshot {
-        self.backend_cluster_snapshot()
-    }
-
-    fn workers_snapshot(
-        &self,
-        coordinator: &CoordinatorNodeIdentity,
-    ) -> Result<WorkerManagementSnapshot, String> {
-        Ok(
-            self.management_snapshot(|workers, descriptors| WorkerManagementSnapshot {
-                workers,
-                conflicts: management::installation_conflicts(descriptors, coordinator),
-            }),
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests;

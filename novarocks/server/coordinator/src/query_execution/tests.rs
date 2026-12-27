@@ -29,16 +29,6 @@ fn cancellation_view_observes_injected_flag() {
     assert!(view.is_cancelled());
 }
 
-#[test]
-fn fragment_profile_set_preserves_fragment_profiles() {
-    let profile = crate::query_execution::profile::FragmentProfileTree::for_fragment(
-        novarocks_physical_plan::FragmentId::new(7),
-        novarocks_execution::runtime::profile::Profiler::new("fragment-7").to_tree(),
-    );
-    let profiles = crate::query_execution::outcome::FragmentProfileSet::new(vec![profile.clone()]);
-    assert_eq!(profiles.into_profiles(), vec![profile]);
-}
-
 pub(super) fn dependency_fixture_constant_policy() -> novarocks_functions::ConstantValidation {
     novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
         max_rows: 64,

@@ -49,7 +49,7 @@ mod rpc;
 
 pub(crate) mod query;
 mod query_execution;
-mod query_reaper;
+
 pub(crate) mod server;
 
 pub use metrics::CoordinatorProcessMemoryObservation;
@@ -68,7 +68,6 @@ pub(crate) mod topology;
 
 mod wake;
 mod worker_announce;
-pub(crate) mod workload_lifecycle;
 
 #[cfg(novarocks_dev_controls)]
 pub mod test_session;

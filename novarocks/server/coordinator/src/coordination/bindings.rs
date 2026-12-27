@@ -16,19 +16,15 @@
 // under the License.
 
 //! Assemble the coordination host with the original role-local resources.
-use crate::{
-    query_reaper::QueryReaper,
-    task_execution::{
-        activation::release::BackendOriginals, blocking_io::ConnectorBlockingIoSupervisor,
-    },
+use crate::task_execution::{
+    activation::release::BackendOriginals, blocking_io::ConnectorBlockingIoSupervisor,
 };
 
 use novarocks_coordination::{runtime::ports::*, subscription::reader::Reader};
 
 use novarocks_coordinator_rpc::send::SendEnv;
 
-use novarocks_query::{query_control::StatementExecutionWriter, reclaim::QueryWorkKind};
-use std::sync::Arc;
+use novarocks_query::{query_control::StatementExecutionWriter, query_reaper::QueryReaper};
 
 #[derive(Clone, Default)]
 pub(crate) struct Coordinator;
@@ -50,14 +46,6 @@ impl Bindings for Coordinator {
     type Control = novarocks_coordinator_rpc::control_rpc::ControlRpc;
     fn read(backend: &SendEnv, reader: Reader) -> impl Future<Output = ()> + Send + 'static {
         novarocks_coordinator_rpc::subscription::reader::run(reader, backend.client.clone())
-    }
-}
-impl Cleanup for QueryReaper {
-    fn data(&self) -> novarocks_coordination_runtime::JobExecutor {
-        self.data.clone()
-    }
-    fn monitor_cleanup(&self, query: Arc<str>, work: impl Future<Output = ()> + Send + 'static) {
-        self.monitor(query, QueryWorkKind::LogicalCleanup, work);
     }
 }
 use novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;

@@ -1386,8 +1386,8 @@ fn prepare_original_recipe_process_inner(
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
     );
     let process = Arc::new(Process {
-        reaper: Arc::new(crate::query_reaper::QueryReaper::new(
-            data.clone(),
+        reaper: Arc::new(novarocks_query::query_reaper::QueryReaper::new(
+            data.handle().clone(),
             termination,
             &coordination,
         )),

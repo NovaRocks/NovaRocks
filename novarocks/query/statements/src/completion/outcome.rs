@@ -17,7 +17,7 @@
 
 //! Retained fragment profile values.
 
-use crate::query_execution::profile::FragmentProfileTree;
+use crate::completion::profile::FragmentProfileTree;
 
 pub struct FragmentProfileSet {
     profiles: Vec<FragmentProfileTree>,
@@ -31,4 +31,14 @@ impl FragmentProfileSet {
     pub(crate) fn into_profiles(self) -> Vec<FragmentProfileTree> {
         self.profiles
     }
+}
+
+#[test]
+fn fragment_profile_set_preserves_fragment_profiles() {
+    let profile = crate::completion::profile::FragmentProfileTree::for_fragment(
+        novarocks_physical_plan::FragmentId::new(7),
+        novarocks_execution::runtime::profile::Profiler::new("fragment-7").to_tree(),
+    );
+    let profiles = crate::completion::outcome::FragmentProfileSet::new(vec![profile.clone()]);
+    assert_eq!(profiles.into_profiles(), vec![profile]);
 }

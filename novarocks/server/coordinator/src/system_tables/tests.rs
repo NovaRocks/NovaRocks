@@ -1663,8 +1663,8 @@ async fn a_listed_view_keeps_original_sql_without_show_create_or_source_access()
 fn runtime_metadata(
     queries: novarocks_query::session_control::QueryControlService,
 ) -> CoordinatorRuntimeMetadata {
-    use crate::topology::CoordinatorNodeIdentity;
     use novarocks_coordination::topology::CoordinatorNodeManager;
+    use novarocks_query::worker_snapshot::CoordinatorNodeIdentity;
     CoordinatorRuntimeMetadata::new(
         Arc::new(CoordinatorNodeIdentity::new(
             "coordinator".into(),

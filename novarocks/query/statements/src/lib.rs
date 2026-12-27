@@ -34,6 +34,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 
 pub mod api;
 pub mod attempt_handoff;
+pub mod attempt_preparation;
 pub mod identity;
 
 /// Immutable request state captured exactly once at statement admission.
@@ -54,10 +55,12 @@ pub mod execution_error;
 
 /// Exact client-session identity and protocol-owned termination contracts.
 mod client_query_id;
+pub mod completion;
 /// Optimizer rule statistics of one statement and of this process.
 pub mod optimizer_rules;
 /// Session registry and cancellation implementation owned by the query application.
 pub mod query_control;
+pub mod query_reaper;
 pub mod reclaim;
 
 /// Session-derived facts frozen before role-local request assembly.
@@ -77,12 +80,15 @@ pub mod session_value;
 pub mod statement_kind;
 pub use novarocks_statement_context::statement_usage;
 
+pub mod cluster_memory_observation;
 /// Process-local serving admission whose transitions are driven by role composition.
 pub mod serving_admission;
 /// Session generations, governed statement control, and protocol settlement.
 pub mod session_control;
 /// The statement's single wait for active workers.
 pub mod statement_workers;
+pub mod worker_snapshot;
+pub mod workload_lifecycle;
 
 pub mod command_result;
 pub mod metric_rows;

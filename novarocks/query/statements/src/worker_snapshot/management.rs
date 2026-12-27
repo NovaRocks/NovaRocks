@@ -27,14 +27,14 @@ use novarocks_coordination::topology::WorkerTopologyRow;
 
 /// The installation and exact process selected at startup. Only the existing
 /// HTTP address owner may publish the URI after the listener is available.
-pub(crate) struct CoordinatorNodeIdentity {
+pub struct CoordinatorNodeIdentity {
     node_id: String,
     process_id: CoordinatorProcessId,
     http_uri: OnceLock<String>,
 }
 
 impl CoordinatorNodeIdentity {
-    pub(crate) fn new(node_id: String, process_id: CoordinatorProcessId) -> Self {
+    pub fn new(node_id: String, process_id: CoordinatorProcessId) -> Self {
         Self {
             node_id,
             process_id,
@@ -42,26 +42,26 @@ impl CoordinatorNodeIdentity {
         }
     }
 
-    pub(crate) fn node_id(&self) -> &str {
+    pub fn node_id(&self) -> &str {
         &self.node_id
     }
 
-    pub(crate) fn process_id(&self) -> CoordinatorProcessId {
+    pub fn process_id(&self) -> CoordinatorProcessId {
         self.process_id
     }
 
-    pub(crate) fn http_uri(&self) -> Option<&str> {
+    pub fn http_uri(&self) -> Option<&str> {
         self.http_uri.get().map(String::as_str)
     }
 
-    pub(crate) fn publish_http(&self, address: String) -> Result<(), &'static str> {
+    pub fn publish_http(&self, address: String) -> Result<(), &'static str> {
         self.http_uri
             .set(address)
             .map_err(|_| "Primary HTTP address already published")
     }
 }
 
-impl novarocks_query::system_tables::CoordinatorIdentity for CoordinatorNodeIdentity {
+impl crate::system_tables::CoordinatorIdentity for CoordinatorNodeIdentity {
     fn node_id(&self) -> &str {
         self.node_id()
     }
@@ -71,13 +71,13 @@ impl novarocks_query::system_tables::CoordinatorIdentity for CoordinatorNodeIden
 }
 
 #[derive(Default)]
-pub(crate) struct WorkerManagementSnapshot {
-    pub(crate) workers: Vec<WorkerTopologyRow>,
-    pub(crate) conflicts: Vec<NodeConflict>,
+pub struct WorkerManagementSnapshot {
+    pub workers: Vec<WorkerTopologyRow>,
+    pub conflicts: Vec<NodeConflict>,
 }
 
 #[derive(serde::Serialize)]
-pub(crate) struct NodeConflict {
+pub struct NodeConflict {
     node_id: String,
     participants: Vec<ConflictParticipant>,
 }

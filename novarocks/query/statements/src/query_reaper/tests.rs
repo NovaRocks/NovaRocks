@@ -59,7 +59,7 @@ fn observed(registry: &Registry) -> (i64, u64) {
 #[tokio::test(start_paused = true)]
 async fn awaiting_a_join_counts_once_even_after_a_task_panic() {
     for panic in [false, true] {
-        let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+        let runtime = tokio::runtime::Handle::current();
         let termination = Termination::coordinator(Duration::from_secs(1));
         let registry = Registry::new();
         termination.register(&registry).unwrap();
@@ -102,7 +102,7 @@ async fn unproven_and_unpolled_originals_survive_observer_drop() {
     let registry = Registry::new();
     termination.register(&registry).unwrap();
     let reaper = QueryReaper::new(
-        CoordinatorDataRuntime::new(tokio::runtime::Handle::current()),
+        tokio::runtime::Handle::current(),
         termination,
         &CoordinationExecutor::for_test(tokio::runtime::Handle::current()),
     );
@@ -161,7 +161,7 @@ fn separate_executors_keep_business_work_on_data_and_collect_only_receipts() {
     termination.register(&registry).unwrap();
     let reaper = data.block_on(async {
         QueryReaper::new(
-            CoordinatorDataRuntime::new(data.handle().clone()),
+            data.handle().clone(),
             termination,
             &CoordinationExecutor::for_test(control.handle().clone()),
         )
@@ -228,7 +228,7 @@ async fn drain_waits_for_the_last_monitor_to_hand_off_the_original() {
     termination.register(&registry).unwrap();
     let handle = tokio::runtime::Handle::current();
     let reaper = Arc::new(QueryReaper::new(
-        CoordinatorDataRuntime::new(handle.clone()),
+        handle.clone(),
         termination,
         &CoordinationExecutor::for_test(handle),
     ));
@@ -255,7 +255,7 @@ async fn ordinary_terminal_inventory_keeps_the_original_without_a_detachment() {
     let registry = Registry::new();
     termination.register(&registry).unwrap();
     let reaper = QueryReaper::new(
-        CoordinatorDataRuntime::new(tokio::runtime::Handle::current()),
+        tokio::runtime::Handle::current(),
         termination,
         &CoordinationExecutor::for_test(tokio::runtime::Handle::current()),
     );
