@@ -3998,6 +3998,59 @@ mod session_tests {
     }
 
     #[test]
+    fn a_matched_statement_error_still_checks_the_document_graph() {
+        let sql = Peer::start(vec![
+            Reply::queued("/v1/statement", "/refused"),
+            Reply::json("GET", "/refused", &trino_error("refused")),
+        ]);
+        let rest = Peer::start(vec![Reply::json(
+            "GET",
+            "/v1/namespaces/owned/tables/table",
+            "{}",
+        )]);
+        let rest_uri = format!("http://127.0.0.1:{}", rest.port);
+        let mut proxy =
+            crate::publication_catalog::PublicationCatalogFixture::start(rest_uri.clone()).unwrap();
+        let control = proxy.control().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut meta = generic_user_expectation();
+        meta.mv_rest_document_graph = Some("owned.table,publications=0".into());
+        let (outcome, evidence, _) = run_boundary_steps_configured(
+            &sql,
+            &temp,
+            crate::Mode::Verify,
+            false,
+            vec![boundary_step(1, "SELECT refused", meta)],
+            None,
+            (Box::new(BoundaryServer), |ctx| {
+                ctx.suite_name = "mv-storage".into();
+                ctx.private_mv_rest = Some((rest_uri, crate::config::FixtureStorageKind::Minio));
+                ctx.publication_catalog_control = Some(control);
+            }),
+        );
+        assert_eq!(posted_requests(&sql.finish()), ["SELECT refused"]);
+        assert_eq!(rest.finish().len(), 1);
+        assert!(oracle_recorded(&evidence, 1, "expected_error", "pass"));
+        assert!(oracle_recorded(
+            &evidence,
+            1,
+            "mv_rest_document_graph",
+            "fail"
+        ));
+        assert!(
+            matches!(outcome.status, crate::CaseStatus::Fail),
+            "{}",
+            outcome.log
+        );
+        assert!(
+            outcome.log.contains("REST response lacks metadata"),
+            "{}",
+            outcome.log
+        );
+        proxy.shutdown().unwrap();
+    }
+
+    #[test]
     fn equivalence_metadata_uses_the_current_catalog_and_exact_schema() {
         let mut replies = boundary_values(&[7]);
         replies.extend([
