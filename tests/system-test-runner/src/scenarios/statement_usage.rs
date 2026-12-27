@@ -121,9 +121,9 @@ fn sample(line: &str) -> Result<(Task<'_>, &str, u64, Sample)> {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
-struct Total {
-    cpu_ms: u64,
-    bytes: u64,
+pub(super) struct Total {
+    pub cpu_ms: u64,
+    pub bytes: u64,
 }
 
 impl Total {
@@ -133,7 +133,7 @@ impl Total {
             bytes: field(line, "total_bytes")?.parse()?,
         })
     }
-    fn covers(self, earlier: Self) -> bool {
+    pub(super) fn covers(self, earlier: Self) -> bool {
         self.cpu_ms >= earlier.cpu_ms && self.bytes >= earlier.bytes
     }
     fn sum(tasks: &BTreeMap<Task<'_>, Latest>) -> Self {
@@ -186,7 +186,23 @@ pub(super) enum Check<'a> {
     Complete,
 }
 
+pub(super) struct Summary {
+    pub statement: (u64, u64),
+    pub execution: String,
+    pub workers: BTreeSet<String>,
+    pub before_return: Total,
+    pub settled: Total,
+}
+
 pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_>) -> Result<()> {
+    reconcile(context, token, check).map(drop)
+}
+
+pub(super) fn reconcile(
+    context: &mut ScenarioContext,
+    token: &str,
+    check: Check<'_>,
+) -> Result<Summary> {
     let fe = context.handle().fe_log_contents()?;
     let logs = (0..context.handle().be_count())
         .map(|i| context.handle().be_log_contents(i))
@@ -407,5 +423,16 @@ pub(super) fn verify(context: &mut ScenarioContext, token: &str, check: Check<'_
         tasks.len(),
         batches.len()
     ));
-    Ok(())
+    let execution = selected.first().context("missing selected execution")?;
+    Ok(Summary {
+        statement: (session.parse()?, generation.parse()?),
+        execution: (*execution).to_owned(),
+        workers: tasks
+            .keys()
+            .filter(|task| task.execution == *execution)
+            .map(|task| task.backend.to_owned())
+            .collect(),
+        before_return: released,
+        settled: expected,
+    })
 }

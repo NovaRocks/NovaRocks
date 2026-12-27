@@ -49,6 +49,7 @@ mod concurrency_controls;
 mod concurrency_trino;
 mod file_resource_groups;
 mod node_execution;
+mod resource_group_quotas;
 pub(super) mod statement_work;
 mod subscription_liveness;
 mod success_before_release;
@@ -89,6 +90,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(QueryConcurrency),
         Box::new(WarehouseAdmission),
         Box::new(file_resource_groups::FileResourceGroups),
+        Box::new(resource_group_quotas::ResourceGroupQuotas::default()),
         Box::new(GroupAdmission::Single),
         Box::new(GroupAdmission::Many),
         Box::new(TerminalReleasesSlot::default()),

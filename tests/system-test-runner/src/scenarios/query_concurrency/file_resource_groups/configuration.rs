@@ -24,12 +24,19 @@ const PROPERTIES: &str =
     "resource-groups.configuration-manager=file\nresource-groups.config-file=etc/groups.json\n";
 
 pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclaration {
-    for source in [file!(), super::client::SOURCE, super::scheduling::SOURCE] {
-        declaration
-            .owned_inputs
-            .push(definition_input(source, InputKind::Member));
-    }
+    declaration.owned_inputs.push(definition_input(
+        super::scheduling::SOURCE,
+        InputKind::Member,
+    ));
+    shared_inputs(declaration)
+}
+
+pub(in crate::scenarios::query_concurrency) fn shared_inputs(
+    mut declaration: ScenarioDeclaration,
+) -> ScenarioDeclaration {
     for source in [
+        file!(),
+        super::client::SOURCE,
         "src/scenarios/query_concurrency.rs",
         "src/scenarios/trino_protocol.rs",
         "src/scenarios/trino_protocol/query_observation.rs",
@@ -49,7 +56,10 @@ pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclarati
     declaration
 }
 
-pub(super) fn launch(root: &Path) -> Result<ScenarioLaunchConfig> {
+pub(in crate::scenarios::query_concurrency) fn template(
+    root: &Path,
+    groups: &str,
+) -> Result<std::path::PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(BASE);
@@ -70,7 +80,13 @@ pub(super) fn launch(root: &Path) -> Result<ScenarioLaunchConfig> {
     }
     let fe = template.join("fe");
     fs::write(fe.join("resource-groups.properties"), PROPERTIES)?;
-    fs::write(fe.join("groups.json"), GROUPS)?;
+    fs::write(fe.join("groups.json"), groups)?;
+    Ok(template)
+}
+
+pub(super) fn launch(root: &Path) -> Result<ScenarioLaunchConfig> {
+    let template = template(root, GROUPS)?;
+    let fe = template.join("fe");
     let rules = json!({
         "system_information": [{"user":"novarocks-test", "allow":["read"]}],
         "queries": [
