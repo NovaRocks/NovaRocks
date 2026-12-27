@@ -82,15 +82,19 @@ git diff --check
 
 ## 复核执行示例
 
-[示例脚本](../../../../../tools/ci/docs-examples.py)读指定位置的内容。配置从正文的文件写入示例中提取，SQL 和预算片段由代码块前的 `<!-- example:名称 -->` 唯一标记。移动代码块时带上标记。脚本不把 Markdown 交给 Shell 执行。
+[示例脚本](../../../../../tools/ci/docs-examples.py)读指定位置的内容。配置从正文的文件写入示例中提取，SQL、预算和策略片段由代码块前的 `<!-- example:名称 -->` 唯一标记。移动代码块时带上标记。脚本不把 Markdown 交给 Shell 执行。
 
 | 正文输入 | 做什么检查 | 改动后如何判断 |
 |---|---|---|
 | [首次查询](../../user-guide/getting-started/README.md)和[扩容](../../user-guide/deployment/README.md) | 临时目录、随机共享秘密，先组合进程，再独立 FE 和一个、三个 BE。核对就绪成员、`SELECT 1` 和 `first-query` | 各次都应返回 Asia 400 和 Europe 200。检查每个 BE 的节点名和进程身份 |
 | [角色预算](../../user-guide/deployment/sizing.md#同机四进程) | 在另一套目录按 `budget` 标记将四段配置分给所有角色、FE 或 BE，先查键的归属，再对各目录运行 `--print-config` | 检查预检是否成功。容量余量和负载下的效果仍要实测 |
-| [迁移前后](../../user-guide/migration/monthly-report.md)与[月报](../../user-guide/sql-statements/monthly-sales.md) | 独立三 BE 就绪后在 NovaRocks 上执行 `report-source`、`report-target`、`report-totals` | 按六笔订单手算，分别核对源式与目标式的五行明细、总表四行的列名、类型、顺序、数值和 NULL。这里没有启动 Trino |
+| [迁移前后](../../user-guide/migration/monthly-report.md)与[月报](../../user-guide/sql-statements/monthly-sales.md) | 独立三 BE 就绪后在 NovaRocks 上执行 `report-source`、`report-target`、`report-totals` | 按六笔订单手算，分别核对源式与目标式的五行明细、总表四行的列名、类型、顺序、数值和 NULL。另将两处 `sales-table` 表头、分隔行和显示值与手算结果比较，迁移表还要检查百分号。这里没有启动 Trino |
+| [排序与 JSON](../../user-guide/migration/results.md)和[摘要](../../user-guide/functions/statistics.md) | 执行三种 `topn-` 查询、`json-scalar` 和 `restore-sketches`，核对列名、类型、顺序和完整结果 | 升序两次都选 1、3，降序选 3、1。JSON 标量是文本 2，缺键是 NULL。摘要恢复返回 2、30、10.0、2，真正落表要另验 |
+| [系统规则](../../user-guide/security/access.md#系统规则和目录规则)和[资源组](../../user-guide/administration/resources.md#启用文件资源组) | 从 `session-permissions` 和 `resource-groups` 提取 JSON，另起独立 FE 和 BE。用 alice 和 bob 试 SET、WITH SESSION、请求头和 RESET，再按原查询 ID 交叉查看详情 | 检查终态、错误、结果和设置或清除的响应头。bob 可看 alice 的查询，反向返回 403。`jdbc-demo`、`batch` 应分别选中 `global.interactive`、`global.batch`。选组不验证排队，目录授权另需 Catalog |
 
 先确认 [四个进程的端口](../../user-guide/deployment/README.md)空闲，按[文档检查说明](../../../../AGENTS.md#提交前检查)构建并运行。失败时根据文件、行号或角色定位。比如将月报中的 `100.0` 临时改成 `90.0`，Asia 的完成率会从 80 变成 72。查看 `report-totals` 的差异后撤销这一处并重跑。改预期要给出独立演算或同版用例，避免直接抄回实际输出。正常返回和断言失败都会停止子进程并删除临时目录。若外部强制中断，先核实进程命令和目录归属，再按[停止流程](../../user-guide/deployment/README.md)清理。
+
+验证检查器本身时，一次只改一处输入。比如只将某张月报表格里 Oceania 的销售额从 NULL 改成 0，不改 SQL 和预期，报错应指明那一页及错值。只对调资源组的两条选择器，配置仍合法，但 JDBC 会进入批处理组。只把允许 alice 设置属性的规则改为拒绝，SET 应先失败。每次撤销样本改动后，用原例重新确认结果。
 
 PR 的[文档链接检查](../../../../../.github/workflows/docs-links.yml)分两个作业。`docs-links` 核对结构和已提交的参考资料，`docs-reference` 编译产品并运行 `tools/ci/docs-reference.sh check`，页面与声明不一致时失败。两者都不运行示例，也不会替作者改写页面。示例脚本供作者在本地按需运行。修改产品声明或生成逻辑时，先[核对声明来源](references.md#核对声明来源)，再按[维护生成资料](#维护生成资料)重建。
 

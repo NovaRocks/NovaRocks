@@ -21,7 +21,7 @@ under the License.
 
 [函数分类](README.md) · [完整签名](index.md) · [表达式与类型](../sql-language/README.md)
 
-先读[计数、空值与条件聚合](aggregate.md)。需要保留每条明细时，使用[窗口函数](window.md)。
+先读[计数、空值与条件聚合](aggregate.md)。需要保留每条明细时，使用[窗口函数](window.md)。需要跨日合并时，先[选择摘要类型](../sql-language/types.md#摘要颜色和路径)，再[核对保存与恢复](#按日保存和恢复摘要)。
 
 ## 由极值找到对应的记录
 
@@ -266,20 +266,61 @@ n 个值乘积的 n 次方根，适合求平均增长倍数。它按对数的均
 
 合并每个非空摘要。全为 NULL 或没有输入时返回 NULL。第一天有访客 7，第二天有访客 7 和 11。合并后的访客数估计为 2，两天都出现的访客 7 只计一次。
 
-```sql
-WITH daily AS (
-    SELECT d, CAST(approx_set(visitor) AS varbinary) AS sketch
-    FROM (VALUES (1, 7), (2, 7), (2, 11)) t(d, visitor)
-    GROUP BY d
-)
-SELECT cardinality(merge(CAST(sketch AS HyperLogLog))) FROM daily;
-```
-
-在 Iceberg 中用 VARBINARY 列保存示例中的 `sketch`。读回时要显式转换为 HyperLogLog。转换只传递字节，损坏的摘要可能在 `cardinality` 或 `merge` 读取时才报错。直接输出摘要时，Trino HTTP 客户端收到的是 Base64 编码的值。摘要不能用作分组、去重或排序键。
+保存后需要将字节显式转回 HyperLogLog，见[按日保存和恢复摘要](#按日保存和恢复摘要)。损坏的摘要可能在 `cardinality` 或 `merge` 读取时才报错。
 
 用 `merge(qdigest(V)) → qdigest(V)` 合并相同参数类型的分位摘要。所有输入应使用相同的精度和衰减率。没有非空输入时返回 NULL。可以按天保存分位摘要，再按周合并并求中位数。这样每条原始记录仍按自己的权重参与计算。
 
 用 `merge(tdigest) → tdigest` 合并分组构建的 TDigest。合并会跳过 NULL，所有输入都为 NULL 时返回 NULL。分组方式和合并顺序可能影响近似值。
+
+### 按日保存和恢复摘要
+
+第一天访客 7 用时 30 秒，第二天访客 7 和 11 分别用时 10 和 20 秒。下面只在查询中把每天的四份摘要转成字节再恢复，不需要外部表。
+
+<!-- example:restore-sketches -->
+
+```sql
+SELECT cardinality(merge(CAST(h AS HyperLogLog))) AS visitors,
+       value_at_quantile(merge(CAST(q AS qdigest(bigint))), 1e0) AS slowest,
+       value_at_quantile(merge(CAST(t AS tdigest)), 0e0) AS fastest,
+       cardinality(merge_set_digest(CAST(s AS SetDigest))) AS members
+FROM (
+    SELECT d, CAST(approx_set(visitor) AS VARBINARY) AS h,
+           CAST(qdigest_agg(CAST(seconds_used AS BIGINT)) AS VARBINARY) AS q,
+           CAST(tdigest_agg(CAST(seconds_used AS DOUBLE)) AS VARBINARY) AS t,
+           CAST(make_set_digest(visitor) AS VARBINARY) AS s
+    FROM (VALUES (1,7,30), (2,7,10), (2,11,20)) v(d,visitor,seconds_used)
+    GROUP BY d
+) daily;
+```
+
+预期依次为 2、30、10.0、2，类型为 BIGINT、BIGINT、DOUBLE、BIGINT。第 1 和第 4 列都只计一次访客 7。第 2 和第 3 列分别核对这三笔访问的最高和最低用时。换成大样本的中间分位时，不应要求两种算法精确相等。
+
+**验证实际写入。** 只在自己独占的[可写 REST Schema](../connectors/iceberg/data-types.md) 中操作。把 `demo_shop` 换成该 Schema，先确认下面的表名尚未使用。只演示访客摘要，另三种也必须各自用自己的算法和参数读回。
+
+```sql
+CREATE TABLE lake.demo_shop.daily_hll (d INTEGER, sketch VARBINARY)
+WITH (format_version = 3);
+INSERT INTO lake.demo_shop.daily_hll
+SELECT d, CAST(approx_set(visitor) AS VARBINARY)
+FROM (VALUES (1,7), (2,7), (2,11)) v(d,visitor)
+GROUP BY d;
+SELECT d, typeof(sketch), cardinality(CAST(sketch AS HyperLogLog))
+FROM lake.demo_shop.daily_hll ORDER BY d;
+SELECT cardinality(merge(CAST(sketch AS HyperLogLog))) AS combined
+FROM lake.demo_shop.daily_hll;
+```
+
+按日回读应为 `(1,varbinary,1)` 和 `(2,varbinary,2)`，合并后为 2。直接调用 `merge(sketch)` 找不到适用重载。核对写入和两次读回的结果，确认表仍由本次演练独占后，执行 `DROP TABLE lake.demo_shop.daily_hll` 清理。若提交结果未知，暂停重试和清理，先[核对发布结果](../connectors/iceberg/lake-publication.md#不确定提交)。
+
+**空输入和坏字节。** 四种构造聚合遇到全 NULL 或空输入均返回 NULL。`empty_approx_set()` 则是可以取基数 0 的空摘要。下面三项可在无湖环境中一起核对。
+
+```sql
+SELECT cardinality(approx_set(CAST(NULL AS BIGINT))),
+       cardinality(empty_approx_set()),
+       TRY_CAST(X'00' AS tdigest);
+```
+
+结果为 NULL、0、NULL。TDigest 在转换时就检查格式。HyperLogLog、QDigest、SetDigest 的字节转换会保留原数据，损坏可能到使用时才暴露。例如单独执行 `SELECT cardinality(TRY_CAST(X'FF' AS HyperLogLog))` 仍会失败。不要把转换成功当作完整性校验，也不要在恢复失败时用 0 替代。
 
 ### `make_set_digest`
 
