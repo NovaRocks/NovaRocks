@@ -60,8 +60,8 @@ mod existing_layout;
 #[path = "staged_create/publication.rs"]
 mod publication;
 pub(crate) use existing_layout::{
-    layout_requirements, prepare_mv_storage_reset, prepare_state_replacement_layout,
-    validate_mv_storage_properties,
+    enable_state_metadata_cleanup, layout_requirements, prepare_mv_storage_reset,
+    prepare_state_replacement_layout, validate_mv_storage_properties,
 };
 #[path = "staged_create/scoped_publication.rs"]
 mod scoped_publication;
@@ -316,7 +316,10 @@ fn prepare_mv_staged_table(
             .insert(WRITE_METADATA_PATH.to_string(), path.as_str().to_string());
     }
     if private_storage {
-        existing_layout::retain_metadata_history(&mut storage_facts.raw_properties);
+        existing_layout::new_storage_metadata_policy(
+            &mut storage_facts.raw_properties,
+            aggregate_state,
+        );
     }
     let mut visible_sources = HashSet::new();
     for name in storage.visible_partition_sources() {

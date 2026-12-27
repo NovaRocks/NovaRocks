@@ -1207,6 +1207,11 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
     assert_eq!(prepared.properties["write.format.default"], "parquet");
     assert_eq!(prepared.properties["gc.enabled"], "false");
     assert_eq!(prepared.properties["comment"], "actual CTAS comment");
+    assert!(
+        !prepared
+            .properties
+            .contains_key("write.metadata.delete-after-commit.enabled")
+    );
     assert_eq!(
         prepared.properties["write.metadata.path"],
         "s3://warehouse/custom-metadata"
@@ -1488,6 +1493,50 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
             )
             .unwrap()
     };
+    let cleanup = "write.metadata.delete-after-commit.enabled";
+    let limit = "write.metadata.previous-versions-max";
+    for (state, explicit) in [(false, false), (false, true), (true, false)] {
+        let mut private = request("id", false);
+        private.table.table = if state {
+            novarocks_connector_api::connector::aggregate_state_table_name(private.operation_id)
+        } else {
+            novarocks_connector_api::connector::mv_storage_table_name(private.operation_id)
+        }
+        .into();
+        if explicit {
+            let ConnectorStagedCreateMode::ApplicationDocumentManaged { storage, .. } =
+                &mut private.mode
+            else {
+                unreachable!()
+            };
+            let mut properties = storage.properties().to_vec();
+            properties.retain(|(key, _)| key.as_ref() != "extra_properties");
+            properties.push((
+                "extra_properties".into(),
+                DdlPropertyValue::MapVarcharVarchar(vec![
+                    (cleanup.into(), Some("false".into())),
+                    (limit.into(), Some("7".into())),
+                ]),
+            ));
+            *storage = Arc::new(
+                novarocks_connector_api::connector::ConnectorStagedMvStorageProperties::new(
+                    storage.visible_partition_sources().to_vec(),
+                    None,
+                    properties.into(),
+                    BTreeMap::new(),
+                ),
+            );
+        }
+        let prepared = prepare_mv_staged_table(&private, "s3://warehouse/base").unwrap();
+        assert_eq!(
+            prepared.properties[cleanup],
+            if explicit { "false" } else { "true" }
+        );
+        assert_eq!(
+            prepared.properties.get(limit).map(String::as_str),
+            explicit.then_some("7")
+        );
+    }
     let path = "s3://warehouse/base/metadata/managed";
     let valid = request("id", true);
     let alias = valid.clone();

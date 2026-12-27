@@ -39,8 +39,37 @@ use super::{
 
 const DELETE_METADATA_AFTER_COMMIT: &str = "write.metadata.delete-after-commit.enabled";
 
-pub(super) fn retain_metadata_history(properties: &mut BTreeMap<String, String>) {
-    properties.insert(DELETE_METADATA_AFTER_COMMIT.into(), "false".into());
+pub(super) fn new_storage_metadata_policy(
+    properties: &mut BTreeMap<String, String>,
+    aggregate_state: bool,
+) {
+    if aggregate_state {
+        // State storage is engine-owned, independent of the public MV properties.
+        properties.remove(TableProperties::PROPERTY_METADATA_PREVIOUS_VERSIONS_MAX);
+        properties.insert(DELETE_METADATA_AFTER_COMMIT.into(), "true".into());
+    } else {
+        properties
+            .entry(DELETE_METADATA_AFTER_COMMIT.into())
+            .or_insert_with(|| "true".into());
+    }
+}
+
+/// Apply the exact same update to the preview and the replayable layout prefix.
+/// Leave the state's own metadata-log length unchanged.
+pub(crate) fn enable_state_metadata_cleanup(
+    change: &mut PreparedChange,
+    prospective: TableMetadata,
+) -> Result<TableMetadata, ConnectorError> {
+    let update = TableUpdate::SetProperties {
+        updates: HashMap::from([(DELETE_METADATA_AFTER_COMMIT.into(), "true".into())]),
+    };
+    let next = update
+        .clone()
+        .apply(prospective.into_builder(None))
+        .and_then(|builder| builder.build())
+        .map_err(|error| invalid(format!("prepare Iceberg state metadata cleanup: {error}")))?;
+    change.updates.push(update);
+    Ok(next.metadata)
 }
 
 pub(crate) fn layout_requirements(
@@ -192,6 +221,7 @@ pub(crate) fn prepare_mv_storage_reset(
             key.starts_with("novarocks.doc.")
                 || key.starts_with("history.expire.")
                 || key == TableProperties::PROPERTY_WRITE_METADATA_PATH
+                || key == DELETE_METADATA_AFTER_COMMIT
                 || key == TableProperties::PROPERTY_METADATA_PREVIOUS_VERSIONS_MAX
                 || key == "novarocks.ctas.operation-id"
         };
@@ -366,13 +396,14 @@ pub(crate) fn prepare_state_replacement_layout(
 
 fn preserve_retention(metadata: &TableMetadata, updates: &mut BTreeMap<String, String>) {
     for (key, value) in metadata.properties() {
-        if key.starts_with("history.expire.")
+        if key.starts_with("history.expire.") {
+            updates.insert(key.clone(), value.clone());
+        } else if key == DELETE_METADATA_AFTER_COMMIT
             || key == TableProperties::PROPERTY_METADATA_PREVIOUS_VERSIONS_MAX
         {
-            updates.insert(key.clone(), value.clone());
+            updates.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
-    retain_metadata_history(updates);
 }
 
 fn prepare_layout(

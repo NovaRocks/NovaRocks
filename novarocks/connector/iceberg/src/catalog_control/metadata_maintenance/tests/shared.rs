@@ -902,3 +902,84 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
         assert_admission_left_no_io(&warehouse, &listener);
     }
 }
+
+// Collect only this poller's structured refresh events. No process-global
+// subscriber or test-only diagnostic path is installed.
+#[derive(Clone, Default)]
+struct RefreshLog(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+
+impl tracing::Subscriber for RefreshLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && metadata.target().contains("metadata_maintenance")
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                if field.name() == "message"
+                    && let Some((marker, payload)) = format!("{value:?}").split_once(' ')
+                    && matches!(
+                        marker,
+                        novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_PREPARED
+                            | novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_RECLAMATION
+                    )
+                {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((marker.into(), serde_json::from_str(payload).unwrap()));
+                }
+            },
+        );
+    }
+}
+
+impl RefreshLog {
+    fn assert_events(
+        &self,
+        operation: ConnectorMutationOperationId,
+        prepared: &[(&str, Option<usize>)],
+        reclaimed: Option<(usize, usize)>,
+    ) {
+        let events = self.0.lock().unwrap();
+        assert_eq!(
+            events.len(),
+            prepared.len() + usize::from(reclaimed.is_some()),
+            "{events:?}"
+        );
+        for (i, (reason, count)) in prepared.iter().enumerate() {
+            let (marker, event) = &events[i];
+            assert_eq!(
+                marker,
+                novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_PREPARED
+            );
+            assert_eq!(event["operation_id"], hex_encode(operation.to_bytes()));
+            assert_eq!(event["attempt"], i + 1);
+            assert_eq!(event["reason"], *reason);
+            match count {
+                Some(n) => assert_eq!(event["planned_removed_snapshots"], *n),
+                None => assert_eq!(event["planned_removed_snapshots"], ""),
+            }
+        }
+        if let Some((deleted, failed)) = reclaimed {
+            let (marker, event) = events.last().unwrap();
+            assert_eq!(
+                marker,
+                novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_RECLAMATION
+            );
+            assert_eq!(event["operation_id"], hex_encode(operation.to_bytes()));
+            assert_eq!(event["attempt"], prepared.len());
+            assert_eq!(event["deleted_files"], deleted);
+            assert_eq!(event["failed_files"], failed);
+        }
+    }
+}
