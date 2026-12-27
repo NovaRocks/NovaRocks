@@ -306,6 +306,20 @@ fn encode_occurrences(
     Ok(bytes)
 }
 
+impl novarocks_query::preparation::computation::WriteProduction for super::ConnectorWriteSession {
+    fn catalog_properties(&self) -> &novarocks_connector_types::CatalogProperties {
+        self.catalog_properties()
+    }
+    fn register_manifest_productions(
+        &self,
+        manifest: &TaskManifestBinding,
+        scope: &StatementContext,
+        rewritten_target: Option<&ConnectorRewrittenTargetFact>,
+    ) -> Result<(), ConnectorError> {
+        self.register_manifest_productions(manifest, scope, rewritten_target)
+    }
+}
+
 #[cfg(all(test, novarocks_dev_controls))]
 #[path = "write_production/tests.rs"]
 mod tests;

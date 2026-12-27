@@ -33,7 +33,7 @@ mod dependency_artifact_storage;
 pub mod distributed_rewrite;
 pub mod dml;
 pub(crate) mod internal_consumer;
-pub(crate) mod internal_result_cpu;
+pub(crate) use novarocks_query::internal_result_cpu;
 pub mod kernels;
 
 #[cfg(test)]
@@ -42,7 +42,7 @@ pub(crate) mod like_source_read;
 
 pub(crate) mod logical_execution;
 #[cfg(test)]
-pub(crate) mod logical_execution_test_profile;
+pub(crate) use novarocks_query::preparation::logical_execution_test_profile;
 pub mod maintenance;
 pub(crate) mod metadata_capture;
 pub mod mv_assembly;

@@ -445,7 +445,7 @@ impl MutationAction {
                 Phase::Compute => {
                     let computation = match self.original.kernel.write_runtime() {
                         Ok(runtime) => self.computation.as_mut().unwrap().poll_ready(
-                            runtime,
+                            &runtime.0,
                             self.io.as_ref().unwrap(),
                             owner,
                             cx,

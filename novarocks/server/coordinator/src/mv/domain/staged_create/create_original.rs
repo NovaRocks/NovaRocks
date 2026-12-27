@@ -1868,7 +1868,7 @@ mod original_stage_tests {
     use super::*;
     use crate::mv::domain::test_admission::{AdmittingManagement, catalog_properties};
     use crate::query_execution::{
-        internal_consumer::domain_cpu::root_action_tests::root_control,
+        internal_consumer::domain_cpu::root_control,
         internal_result_cpu::InternalResultCpuOwner,
         mv_assembly::refresh_preparation::io_gate::{
             MvRefreshPreparationIo, MvRefreshPreparationServices,

@@ -20,7 +20,7 @@
 
 use super::{async_original::MvRefreshPreparationOriginal, io_gate::MvRefreshPreparationIo};
 use crate::query_execution::{
-    internal_result_cpu::{InternalResultCpu, MvCpuJob, MvRefreshCpuTurn},
+    internal_result_cpu::{CreatorCpuJob as MvCpuJob, InternalResultCpu},
     mv_assembly::activation_cpu::MvWriteActivationOriginal,
 };
 use crate::wake::StatusIntakeWake;
@@ -207,7 +207,7 @@ impl MvRefreshTurnCustody {
                     Ok(source) => source,
                     Err(error) => return self.fail(MvTurnFailure::Admission(error)),
                 };
-                self.job = Some(self.cpu.submit_mv_refresh_turn(
+                self.job = Some(self.cpu.submit_metadata_turn(
                     self.original.as_ref().unwrap().turn(),
                     self.window.clone(),
                     source,
@@ -329,5 +329,18 @@ impl MvRefreshTurnCustody {
         // receives any unconsumed domain output and returned access.
         self.closed = true;
         Poll::Ready(Ok(()))
+    }
+}
+
+pub(crate) enum MvRefreshCpuTurn {
+    Preparation(Arc<crate::query_execution::mv_assembly::refresh_preparation::async_original::MvRefreshPreparationOriginal>),
+    Activation(Arc<crate::query_execution::mv_assembly::activation_cpu::MvWriteActivationOriginal>),
+}
+impl novarocks_query::internal_result_cpu::MetadataTurn for MvRefreshCpuTurn {
+    fn run_once(&mut self) {
+        match self {
+            Self::Preparation(original) => original.run_once(),
+            Self::Activation(original) => original.run_once(),
+        }
     }
 }

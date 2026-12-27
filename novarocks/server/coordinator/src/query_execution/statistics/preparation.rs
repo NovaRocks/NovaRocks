@@ -100,7 +100,7 @@ impl StatisticsPreparationCustody {
 }
 
 pub(crate) type StatisticsPreparationJob =
-    crate::query_execution::internal_result_cpu::StatisticsPlanCpuJob;
+    crate::query_execution::internal_result_cpu::PlanCpuJob<StatisticsPlanCpuInput>;
 pub(crate) type StatisticsPreparationOutcome =
     Result<PreparedStatisticsComputationAssembly, StatisticsPreparationFailure>;
 
@@ -243,7 +243,7 @@ pub(crate) async fn prepare_statistics_computation_in(
         .map_err(work_failure)?;
     let source = cpu.connector_creator_source(stage).map_err(work_failure)?;
     let window = capacity.try_window_alias().map_err(work_failure)?;
-    *job = Some(cpu.submit_statistics_plan(
+    *job = Some(cpu.submit_plan(
         StatisticsPlanCpuInput {
             execution: execution.clone(),
             scan,
@@ -744,5 +744,29 @@ mod tests {
 
         control.admission.close();
         control.assert_idle();
+    }
+}
+
+impl novarocks_query::internal_result_cpu::MetadataTurn for StatisticsPlanCpuInput {
+    fn run_once(&mut self) {
+        self.run_once();
+    }
+}
+impl novarocks_query::internal_result_cpu::PlanInput for StatisticsPlanCpuInput {
+    type Outcome = StatisticsPreparationOutcome;
+    type Custody = StatisticsPreparationCustody;
+    fn cpu_failure(
+        error: novarocks_query::execution_error::ExecutionFailureInput,
+    ) -> Self::Outcome {
+        Err(StatisticsPreparationFailure::Cpu(Box::new(error)))
+    }
+    fn take_result_in(
+        &mut self,
+        destination: &mut Option<Self::Outcome>,
+    ) -> Result<(), &'static str> {
+        self.take_result_in(destination)
+    }
+    fn return_access_in(&mut self, custody: &mut Self::Custody) {
+        self.return_access_in(custody);
     }
 }

@@ -26,7 +26,7 @@
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
 pub(crate) mod activation;
-pub(crate) mod blocking_io;
+pub(crate) use novarocks_query::blocking_io;
 pub(crate) mod clock;
 pub(crate) mod creation;
 #[cfg(test)]

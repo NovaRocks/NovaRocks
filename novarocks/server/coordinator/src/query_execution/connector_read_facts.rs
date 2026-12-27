@@ -35,8 +35,7 @@
 //! fact, a plan, or anything encoded.
 
 mod control_binding;
-mod error;
-pub(crate) use error::{ConnectorReadCpuFailure, ConnectorReadError};
+pub(crate) use novarocks_query::connector_read_facts::ConnectorReadError;
 
 use novarocks_coordination::RuntimeSplitPlacement;
 
@@ -2592,3 +2591,15 @@ mod tests;
 
 #[cfg(test)]
 mod late_deposit_tests;
+
+impl novarocks_query::connector_read_facts::ReadCreator for ConnectorReadCreatorInput {
+    fn run_once(&mut self) {
+        self.run_once();
+    }
+    fn take_result_in(
+        &mut self,
+        target: &mut Option<Result<ConnectorReadFact, ConnectorReadError>>,
+    ) -> Result<(), &'static str> {
+        self.take_result_in(target)
+    }
+}

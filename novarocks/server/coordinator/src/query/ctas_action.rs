@@ -999,7 +999,7 @@ impl CtasSource {
                         self.worker_launch_attempted = true;
                         let computation = match self.kernel.write_runtime() {
                             Ok(runtime) => {
-                                self.computation.poll_ready(runtime, &self.io, owner, cx)
+                                self.computation.poll_ready(&runtime.0, &self.io, owner, cx)
                             }
                             Err(error) => Poll::Ready(Err(internal_error(error))),
                         };

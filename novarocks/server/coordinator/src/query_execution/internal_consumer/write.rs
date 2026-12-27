@@ -20,9 +20,10 @@
 use super::{
     attempt_handoff::{AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox},
     decoded::DecodedConsumerRuntime,
-    domain_cpu::{DomainCpuCustody, domain_error},
-    domain_state::{InternalDomainFailure, InternalDomainState},
+    domain_cpu::{DomainCpuCustody, DomainOutput, domain_error},
+    domain_state::{CheckedRecords, InternalDomainFailure, RecordDecoder},
 };
+use crate::query_execution::write_session::{SessionDecodedWriteSegment, WriteReceivingPort};
 use crate::query_execution::{
     logical_execution::{
         InitialComputationCredentials, InitialComputationReservation, PreparedLogicalComputation,
@@ -33,8 +34,7 @@ use crate::query_execution::{
 use novarocks_attempt::completion::WriteVerdict;
 use novarocks_coordination::PlanSeal;
 use novarocks_coordination::delivery::{
-    ComputationReadyToken, InternalConsumerActivation, InternalResultDelivery,
-    InternalResultStream, ResultRowCarrier,
+    ComputationReadyToken, InternalConsumerActivation, InternalResultStream, ResultRowCarrier,
 };
 use novarocks_coordination::protocol_facts::{AttemptProtocolFactsReceiver, WriteProtocolTracker};
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
@@ -49,6 +49,50 @@ use novarocks_query::{
 };
 use novarocks_result_types::{InternalResultDomain, RootOutputKind};
 use std::sync::{Arc, Mutex};
+impl From<crate::query_execution::write_result::RootWriteDecodeFailure> for InternalDomainFailure {
+    fn from(error: crate::query_execution::write_result::RootWriteDecodeFailure) -> Self {
+        let (message, source) = error.into_parts();
+        match source {
+            Some(source) => Self::Source(source),
+            None => Self::Diagnostic(message),
+        }
+    }
+}
+
+struct WriteDecoder {
+    decoder: RootWriteResultDecoder,
+    decode: WriteComputationDecode,
+    receiving: WriteReceivingPort,
+}
+struct CheckedWrite {
+    segment: SessionDecodedWriteSegment,
+    receiving: WriteReceivingPort,
+}
+impl RecordDecoder for WriteDecoder {
+    type Checked = CheckedWrite;
+    fn apply_body(&mut self, _sequence: u64, body: &[u8]) -> Result<(), InternalDomainFailure> {
+        #[cfg(novarocks_dev_controls)]
+        self.decode
+            .observe_segment(&self.decoder, _sequence, body.len());
+        self.decode.apply_body(&mut self.decoder, body)?;
+        Ok(())
+    }
+    fn check_end(mut self, end: RootResultEnd) -> Result<CheckedWrite, InternalDomainFailure> {
+        self.decoder.check_relay_end(end.output_rows)?;
+        self.decoder.observe_root_eof()?;
+        let segment = self.decode.complete_root(self.decoder.finish()?)?;
+        Ok(CheckedWrite {
+            segment,
+            receiving: self.receiving,
+        })
+    }
+}
+impl CheckedRecords for CheckedWrite {
+    type Output = AcceptedWriteSegment;
+    fn finish(self) -> Result<AcceptedWriteSegment, InternalDomainFailure> {
+        Ok(self.receiving.accept(self.segment)?)
+    }
+}
 
 /// Only frozen-plan facts and the original session create this seed. The
 /// initial credential collector remains the original one throughout planning.
@@ -147,7 +191,7 @@ struct Holder {
     #[cfg(all(test, novarocks_dev_controls))]
     decoded_end: std::sync::OnceLock<RootResultEnd>,
     receiving: Mutex<Receiving>,
-    cpu: Arc<DomainCpuCustody>,
+    cpu: DomainOutput<AcceptedWriteSegment>,
     session: Arc<ConnectorWriteSession>,
     initial: Arc<InitialComputationCredentials>,
 }
@@ -198,10 +242,10 @@ impl Holder {
     }
 }
 
-pub(crate) struct WriteComputationOutput {
+pub struct WriteComputationOutput {
     holder: Arc<Holder>,
 }
-pub(crate) struct ReadyWriteComputation {
+pub struct ReadyWriteComputation {
     pub(crate) accepted: AcceptedWriteSegment,
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) _credentials: Arc<AttemptCredentialStorage>,
@@ -280,8 +324,12 @@ pub(crate) fn write_computation_consumer(
     let decode = seed.decode;
     #[cfg(novarocks_dev_controls)]
     let decode = decode.with_observation(runtime.observation);
-    let state = InternalDomainState::WriteComputation { decoder, decode };
-    let cpu = DomainCpuCustody::try_new(
+    let state = WriteDecoder {
+        decoder,
+        decode,
+        receiving: seed.session.receiving_port(),
+    };
+    let cpu = DomainOutput::start(
         state,
         runtime.binding,
         runtime.cpu,
@@ -434,110 +482,23 @@ impl InternalComputationConsumer for WriteComputationConsumer {
                     .changed(binding.activation, binding.root, binding.plan)
                     .await
                     .map_err(task_error)?;
-                let mut tracker =
-                    WriteProtocolTracker::from_initial(&initial).map_err(task_error)?;
+                let tracker = WriteProtocolTracker::from_initial(&initial).map_err(task_error)?;
                 drop(initial);
-                let end = loop {
-                    match stream.next().await? {
-                        Some(InternalResultDelivery::Segment(delivery)) => {
-                            let (reply, consumed) = delivery.into_parts();
-                            match holder.cpu.apply_body(reply).await {
-                                Ok(()) => {
-                                    consumed.complete();
-                                    #[cfg(all(test, novarocks_dev_controls))]
-                                    {
-                                        let _ = holder.body_applied.set(());
-                                    }
-                                }
-                                Err(error) => {
-                                    consumed.fail(error.clone());
-                                    return Err(error);
-                                }
-                            }
-                        }
-                        Some(InternalResultDelivery::End(delivery)) => {
-                            if delivery.activation() != binding.activation {
-                                let error = domain_error("write End has a foreign activation");
-                                delivery.fail(error.clone());
-                                return Err(error);
-                            }
-                            // The CPU job checks End and root facts. Every
-                            // complete fragment was handed off before ACK.
-                            if let Err(error) = holder.cpu.finish_eof(delivery.end()).await {
-                                delivery.fail(error.clone());
-                                return Err(error);
-                            }
-                            break delivery;
-                        }
-                        None => {
-                            return Err(domain_error(
-                                "write computation did not receive its original End",
-                            ));
-                        }
-                    }
-                };
-                let original_end = end.end();
-                let decoded = end.complete().await?;
-                #[cfg(all(test, novarocks_dev_controls))]
-                {
-                    let _ = holder.decoded_end.set(original_end);
-                }
-                wait_write(
-                    &mut tracker,
-                    &mut protocol,
-                    binding,
-                    &cancellation,
-                    &mut stream,
-                )
-                .await?;
-                // Pause only this original test consumer before its second
-                // CPU action. No lock or original input is lent across wait.
-                #[cfg(all(test, novarocks_dev_controls))]
-                {
-                    let gate = { holder.pre_union_gate.lock().unwrap().clone() };
-                    if let Some(gate) = gate {
-                        gate.wait().await;
-                    }
-                }
-                // Only this successful barrier confirms the Connector's
-                // provisional receipts and the FE's final root facts.
                 holder
                     .cpu
-                    .accept_write(holder.session.receiving_port())
-                    .await?;
-                wait_write(
-                    &mut tracker,
-                    &mut protocol,
-                    binding,
-                    &cancellation,
-                    &mut stream,
-                )
-                .await?;
-                let accepted = holder
-                    .cpu
-                    .take()?
-                    .hand_off(|slot, _| slot.into_accepted_write())
-                    .map_err(|_| {
-                        domain_error("write receiving lost its original accepted segment")
-                    })?;
-                holder.stage(Staged {
-                    binding,
-                    end: original_end,
-                    accepted,
-                    credentials,
-                })?;
-                holder.cpu.finish_computation_after_handoff()?;
-                let token = source
-                    .take()
-                    .expect("original write Ready source")
-                    .accept(decoded)
-                    .await?;
-                debug_assert!(
-                    token.activation() == binding.activation
-                        && token.root() == binding.root
-                        && token.end() == original_end
-                );
-                Ok(())
+                    .consume(
+                        &mut stream,
+                        &mut source,
+                        &cancellation,
+                        Completion {
+                            holder: &holder,
+                            tracker: tracker,
+                            protocol,
+                            binding,
+                            credentials,
+                        },
+                    )
+                    .await
             }
             .await;
             if let Err(error) = &result
@@ -587,7 +548,7 @@ async fn wait_write(
             let verdict = tracker.execution_verdict();
             if verdict == WriteVerdict::Complete {
                 if let Some(reason) = cancellation.reason() {
-                    return Err(super::decoded::cancelled(reason));
+                    return Err(cancelled(reason));
                 }
                 return Ok(());
             }
@@ -601,10 +562,62 @@ async fn wait_write(
         }
         let changes = tokio::select! { biased;
             error = stream.failure() => return Err(error),
-            reason = cancellation.cancelled() => return Err(super::decoded::cancelled(reason)),
+            reason = cancellation.cancelled() => return Err(cancelled(reason)),
             changes = protocol.changed(binding.activation, binding.root, binding.plan) => changes.map_err(task_error)?,
         };
         tracker.observe(&changes).map_err(task_error)?;
+    }
+}
+
+use novarocks_query::internal_consumer::cancelled;
+struct Completion<'a> {
+    holder: &'a Holder,
+    binding: Binding,
+    tracker: WriteProtocolTracker,
+    protocol: AttemptProtocolFactsReceiver,
+    credentials: Arc<AttemptCredentialStorage>,
+}
+impl novarocks_query::internal_consumer::Completion<AcceptedWriteSegment> for Completion<'_> {
+    async fn wait(
+        &mut self,
+        stream: &mut InternalResultStream,
+        cancellation: &QueryCancellationView,
+    ) -> Result<(), QueryExecutionError> {
+        wait_write(
+            &mut self.tracker,
+            &mut self.protocol,
+            self.binding,
+            cancellation,
+            stream,
+        )
+        .await
+    }
+    fn stage(
+        self,
+        end: RootResultEnd,
+        output: novarocks_query::internal_result_cpu::InternalResultValue<AcceptedWriteSegment>,
+    ) -> Result<(), QueryExecutionError> {
+        self.holder.stage(Staged {
+            binding: self.binding,
+            end,
+            accepted: output.hand_off(|output, _| output),
+            credentials: self.credentials,
+        })
+    }
+    #[cfg(all(test, novarocks_dev_controls))]
+    fn body_applied(&self) {
+        let _ = self.holder.body_applied.set(());
+    }
+    #[cfg(all(test, novarocks_dev_controls))]
+    fn end_consumed(&self, end: RootResultEnd) {
+        let _ = self.holder.decoded_end.set(end);
+    }
+    #[cfg(all(test, novarocks_dev_controls))]
+    async fn before_finish(&self) {
+        let gate = { self.holder.pre_union_gate.lock().unwrap().clone() };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
     }
 }
 

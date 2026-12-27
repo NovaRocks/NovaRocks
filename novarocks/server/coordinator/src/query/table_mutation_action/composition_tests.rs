@@ -25,8 +25,7 @@ use crate::query::{
     },
 };
 use crate::query_execution::{
-    completion_facts::CoordinatorPlanningCpuSource,
-    internal_consumer::domain_cpu::root_action_tests::root_control,
+    completion_facts::CoordinatorPlanningCpuSource, internal_consumer::domain_cpu::root_control,
     internal_result_cpu::InternalResultCpuOwner,
 };
 use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, original_executors};

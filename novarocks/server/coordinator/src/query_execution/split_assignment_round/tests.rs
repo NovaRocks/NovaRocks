@@ -27,6 +27,11 @@ use novarocks_connector_types::ConnectorError;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
 use super::*;
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
+use novarocks_query::preparation::artifact::FragmentId;
+use novarocks_query::preparation::scan_source::OwnedSource;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::fixtures::{
     recipe::HoldGate,

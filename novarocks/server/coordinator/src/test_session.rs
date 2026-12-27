@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use novarocks_coordinator_rpc::control_rpc;
 pub(crate) mod result_handoff;
-pub(crate) mod split_open;
+pub(crate) use novarocks_query::split_open;
 
 pub type StatementInputHook =
     Arc<dyn Fn(&StatementInputNomination) -> Result<(), String> + Send + Sync>;

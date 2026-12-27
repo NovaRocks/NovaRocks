@@ -16,7 +16,6 @@
 // under the License.
 
 //! Ordinary ClientRows preparation and start in the original registered action.
-pub(crate) mod io_source;
 use super::query_session_action::{QueryActionEnvironment, QueryActionInputs};
 use super::statement_computation::{StatementStageAdmission, statement_work_error};
 use super::*;
@@ -34,6 +33,7 @@ use novarocks_query::api::{
     StatementBackendHealthFailure,
 };
 use novarocks_query::cancellation::deadlines::StatementContext;
+pub(crate) use novarocks_query::read_io as io_source;
 use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,

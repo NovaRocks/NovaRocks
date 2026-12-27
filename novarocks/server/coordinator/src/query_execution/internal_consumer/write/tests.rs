@@ -1226,7 +1226,7 @@ async fn run_write_roles(
             observation: None,
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
-            runtime: data.clone(),
+            runtime: data.handle().clone(),
             cancellation: QueryCancellationView::governed(stage_scope.cancellation(), None),
         },
     )
@@ -1567,12 +1567,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                     .storage_resolver()
                     .is_none()
             );
-            assert!(
-                credentials
-                    .write_production_session()
-                    .unwrap()
-                    .ptr_eq(&Arc::downgrade(&session))
-            );
+            assert!(credentials.bound_to(&session));
             let terminal = credentials.terminal_storage_resolver();
             selected_lease = Some(terminal.resolve_vended_s3(&request).unwrap().lease_id());
             originals.push(Arc::downgrade(&terminal));

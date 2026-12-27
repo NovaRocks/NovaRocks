@@ -19,6 +19,12 @@
 //! order the connector is asked.
 
 use super::*;
+use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use novarocks_coordination::split::{SplitAssignmentSchedulerError, SplitAssignmentStop};
+use novarocks_query::preparation::scan_source::OwnedSource;
+use novarocks_query::preparation::scan_source::{SourceCloseCause, SourceClosed};
+use std::task::Waker;
+
 use crate::fixtures::splits::{
     CloseResult, STANDARD, ScriptedSource, Splits, Turn, admit_empty_filter, awaited_feedback,
     filtered_source, owned_source,

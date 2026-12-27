@@ -21,7 +21,7 @@ use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, Statist
 use novarocks_coordination::PlanSeal;
 use novarocks_coordination::delivery::{
     ComputationReadySource, ComputationReadyToken, InternalConsumerActivation,
-    InternalResultDelivery, InternalResultStream, ResultRowCarrier,
+    InternalResultStream, ResultRowCarrier,
 };
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
@@ -29,7 +29,7 @@ use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{InternalComputationConsumer, InternalConsumerFuture, QueryExecutionError},
-    cancellation::{QueryCancellationReason, QueryCancellationView},
+    cancellation::QueryCancellationView,
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
 use novarocks_result_types::{InternalResultDomain, RootOutputKind};
@@ -37,32 +37,56 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     attempt_handoff::{AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox},
-    domain_cpu::{DomainCpuCustody, domain_error},
-    domain_state::{InternalDomainFailure, InternalDomainState},
+    domain_cpu::{DomainCpuCustody, DomainOutput, domain_error},
+    domain_state::{CheckedRecords, InternalDomainFailure, RecordDecoder},
 };
-use crate::{
-    query_execution::{
-        internal_result_cpu::{InternalResultCpu, InternalResultValue},
-        statistics::{
-            StatisticsArtifactList, StatisticsCollectionProgram,
-            completion::StatisticsProtocolTracker,
-        },
+use crate::query_execution::{
+    internal_result_cpu::InternalResultValue,
+    statistics::{
+        StatisticsArtifactList, StatisticsCollectionProgram, completion::StatisticsProtocolTracker,
     },
-    rpc::data_runtime::CoordinatorDataRuntime,
 };
+pub(crate) use novarocks_query::statement_computation::DecodedConsumerRuntime;
 
-/// The stable statement owner retains this exact CPU custody alongside the
-/// concrete output. Neither a result waiter nor a consumer unwind owns its join.
-pub(crate) struct DecodedConsumerRuntime {
-    pub(crate) binding: QueryResultCapacityBinding,
-    pub(crate) cpu: InternalResultCpu,
-    pub(crate) runtime: CoordinatorDataRuntime,
-    pub(crate) cancellation: QueryCancellationView,
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) observation:
-        Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
+use crate::query_execution::statistics::StatisticsRootResultDecoder;
+impl From<crate::query_execution::statistics::StatisticsDecodeFailure> for InternalDomainFailure {
+    fn from(error: crate::query_execution::statistics::StatisticsDecodeFailure) -> Self {
+        use crate::query_execution::statistics::StatisticsDecodeFailure;
+        use novarocks_failure_types::SharedFailureCause;
+        use novarocks_rpc_codec::root_record_assembly::RootRecordFramingError;
+        match error {
+            StatisticsDecodeFailure::Connector(source) => Self::from(source),
+            StatisticsDecodeFailure::Record(source)
+            | StatisticsDecodeFailure::Framing(RootRecordFramingError::Statistics(source)) => {
+                Self::Source(SharedFailureCause::new(source))
+            }
+            StatisticsDecodeFailure::Framing(source) => {
+                Self::Source(SharedFailureCause::new(source))
+            }
+            StatisticsDecodeFailure::Contract(detail) => Self::Diagnostic(detail),
+        }
+    }
 }
 
+impl RecordDecoder for StatisticsRootResultDecoder {
+    type Checked = Self;
+    fn apply_body(&mut self, _sequence: u64, body: &[u8]) -> Result<(), InternalDomainFailure> {
+        self.apply_relay_body(body)?;
+        Ok(())
+    }
+    fn check_end(mut self, end: RootResultEnd) -> Result<Self, InternalDomainFailure> {
+        self.check_relay_end(end.output_rows)?;
+        self.observe_root_eof()?;
+        Ok(self)
+    }
+}
+impl CheckedRecords for StatisticsRootResultDecoder {
+    type Output = StatisticsArtifactList;
+    fn finish(mut self) -> Result<Self::Output, InternalDomainFailure> {
+        self.observe_execution_success()?;
+        Ok(StatisticsRootResultDecoder::finish(self)?)
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Binding {
     activation: AttemptActivationIdentity,
@@ -101,7 +125,7 @@ struct Holder {
     #[cfg(test)]
     stream_failure: std::sync::OnceLock<QueryExecutionError>,
     receiving: Mutex<Receiving>,
-    cpu: Arc<DomainCpuCustody>,
+    cpu: DomainOutput<StatisticsArtifactList>,
 }
 impl Holder {
     fn reserve(&self, binding: Binding) -> Result<(), QueryExecutionError> {
@@ -247,11 +271,11 @@ fn validate_contract(
 fn construct(
     description: &FrozenExecutionDescription,
     plan: PlanSeal,
-    state: InternalDomainState,
+    state: StatisticsRootResultDecoder,
     runtime: DecodedConsumerRuntime,
 ) -> Result<DecodedConsumerParts, QueryExecutionError> {
     validate_contract(description, plan)?;
-    let cpu = DomainCpuCustody::try_new(
+    let cpu = DomainOutput::start(
         state,
         runtime.binding,
         runtime.cpu,
@@ -299,12 +323,7 @@ pub(crate) fn statistics_computation_consumer(
                 QueryExecutionError::from_execution,
             )
         })?;
-    let (consumer, offers, holder) = construct(
-        description,
-        plan,
-        InternalDomainState::Statistics(decoder),
-        runtime,
-    )?;
+    let (consumer, offers, holder) = construct(description, plan, decoder, runtime)?;
     Ok((
         consumer,
         offers,
@@ -411,97 +430,26 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                     .map_err(|_| {
                         domain_error("decoded computation lost its original Task facts")
                     })?;
-                let mut completion =
+                let completion =
                     StatisticsProtocolTracker::from_initial(&initial).map_err(|_| {
                         domain_error("read-only computation initial Task provenance is invalid")
                     })?;
                 drop(initial);
-                let end = loop {
-                    match stream.next().await? {
-                        Some(InternalResultDelivery::Segment(delivery)) => {
-                            let (reply, consumed) = delivery.into_parts();
-                            match holder.cpu.apply_body(reply).await {
-                                Ok(()) => consumed.complete(),
-                                Err(error) => {
-                                    consumed.fail(error.clone());
-                                    return Err(error);
-                                }
-                            }
-                        }
-                        Some(InternalResultDelivery::End(delivery)) => {
-                            if delivery.activation() != binding.activation {
-                                let error = domain_error("internal End has a foreign activation");
-                                delivery.fail(error.clone());
-                                return Err(error);
-                            }
-                            if let Err(error) = holder.cpu.finish_eof(delivery.end()).await {
-                                delivery.fail(error.clone());
-                                return Err(error);
-                            }
-                            break delivery;
-                        }
-                        None => {
-                            return Err(domain_error("internal computation did not receive End"));
-                        }
-                    }
-                };
-                let original_end = end.end();
-                // ACK EOF before waiting for all Tasks. This unblocks the
-                // original relay so the same driver can observe status.
-                let decoded_end = end.complete().await?;
-                #[cfg(test)]
                 holder
-                    .decoded_end
-                    .set(original_end)
-                    .expect("one original checked End receipt");
-                wait_read_only_completion(
-                    &mut completion,
-                    &mut protocol,
-                    binding,
-                    &cancellation,
-                    &mut stream,
-                    #[cfg(test)]
-                    holder.as_ref(),
-                )
-                .await?;
-                // Artifact membership needs a separate post-success CPU job.
-                holder.cpu.finish_statistics().await?;
-                wait_read_only_completion(
-                    &mut completion,
-                    &mut protocol,
-                    binding,
-                    &cancellation,
-                    &mut stream,
-                    #[cfg(test)]
-                    holder.as_ref(),
-                )
-                .await?;
-                if let Some(reason) = cancellation.reason() {
-                    return Err(cancelled(reason));
-                }
-                let payload = holder
                     .cpu
-                    .take()?
-                    .try_transform(|slot, _| slot.into_statistics())
-                    .map_err(|_| {
-                        domain_error("internal computation lost its checked domain output")
-                    })?;
-                holder.stage(Staged {
-                    binding,
-                    end: original_end,
-                    payload,
-                    _credentials: credentials,
-                })?;
-                holder.cpu.finish_computation_after_handoff()?;
-                // The exact receiving owner already holds the complete graph.
-                // The actor remains the sole author of the computation cut.
-                let token = source
-                    .take()
-                    .expect("original Ready source")
-                    .accept(decoded_end)
-                    .await?;
-                debug_assert!(binding.matches(token, original_end));
-                Ok(())
+                    .consume(
+                        &mut stream,
+                        &mut source,
+                        &cancellation,
+                        Completion {
+                            holder: &holder,
+                            tracker: completion,
+                            protocol,
+                            binding,
+                            credentials,
+                        },
+                    )
+                    .await
             }
             .await;
             if let Err(error) = &result
@@ -587,41 +535,50 @@ async fn wait_read_only_completion(
     }
 }
 
-pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError {
-    if matches!(reason, QueryCancellationReason::ClusterMemory(_)) {
-        return QueryExecutionError::from_execution(
-            novarocks_query::session_outcome::cancellation_failure_input(reason),
-        );
-    }
-    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    use novarocks_query::execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
-    };
-    QueryExecutionError::from_execution(ExecutionFailureInput::new(
-        match reason {
-            QueryCancellationReason::DeadlineExceeded { .. }
-            | QueryCancellationReason::PlanningTimeExceeded { .. }
-            | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
-                QueryFailureReason::DeadlineExceeded
-            }
-            _ => QueryFailureReason::Cancelled,
-        }
-        .failure_fact(),
-        SafeDetail::truncating("internal computation was cancelled"),
-        ExecutionFailureSite::Coordinator,
-    ))
-}
-
-#[test]
-fn cluster_memory_failure_survives_decoded_consumer_cancellation() {
-    use novarocks_query::execution_error::ClusterMemoryFailure::*;
-    for reason in [UserLimit(20), TotalLimit(17), Pressure] {
-        let error = cancelled(QueryCancellationReason::ClusterMemory(reason));
-        assert_eq!(
-            error.execution_failure().unwrap().cluster_memory_failure(),
-            Some(reason)
-        );
-    }
-}
-
 use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;
+
+use novarocks_query::internal_consumer::cancelled;
+struct Completion<'a> {
+    holder: &'a Holder,
+    binding: Binding,
+    tracker: StatisticsProtocolTracker,
+    protocol: AttemptProtocolFactsReceiver,
+    credentials: Option<Arc<AttemptCredentialStorage>>,
+}
+impl novarocks_query::internal_consumer::Completion<StatisticsArtifactList> for Completion<'_> {
+    async fn wait(
+        &mut self,
+        stream: &mut InternalResultStream,
+        cancellation: &QueryCancellationView,
+    ) -> Result<(), QueryExecutionError> {
+        wait_read_only_completion(
+            &mut self.tracker,
+            &mut self.protocol,
+            self.binding,
+            cancellation,
+            stream,
+            #[cfg(test)]
+            self.holder,
+        )
+        .await
+    }
+    fn stage(
+        self,
+        end: RootResultEnd,
+        output: novarocks_query::internal_result_cpu::InternalResultValue<StatisticsArtifactList>,
+    ) -> Result<(), QueryExecutionError> {
+        self.holder.stage(Staged {
+            binding: self.binding,
+            end,
+            payload: output,
+            _credentials: self.credentials,
+        })
+    }
+    #[cfg(test)]
+    fn end_consumed(&self, end: RootResultEnd) {
+        self.holder
+            .decoded_end
+            .set(end)
+            .expect("one original checked End receipt");
+    }
+}

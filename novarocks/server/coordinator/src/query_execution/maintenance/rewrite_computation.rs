@@ -187,7 +187,7 @@ impl RewriteCohortComputation {
             return Poll::Ready(Ok(()));
         }
         if self.ready.is_none() {
-            match self.computation.poll_ready(runtime, io, owner, cx) {
+            match self.computation.poll_ready(&runtime.0, io, owner, cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(result) => result?,
             }

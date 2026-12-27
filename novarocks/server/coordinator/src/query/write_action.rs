@@ -259,7 +259,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         }
         if self.ready.is_none() {
             match self.computation.poll_ready(
-                self.kernel.write_runtime().map_err(internal_error)?,
+                &self.kernel.write_runtime().map_err(internal_error)?.0,
                 self.io.as_ref().unwrap(),
                 owner,
                 cx,

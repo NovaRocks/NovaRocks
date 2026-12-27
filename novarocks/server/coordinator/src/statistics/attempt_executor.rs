@@ -453,7 +453,7 @@ impl StatisticsState {
                     self.computation.install_assembly(assembly)?;
                 }
                 std::task::ready!(self.computation.poll_ready(
-                    &self.ports.execution_runtime,
+                    &self.ports.execution_runtime.0,
                     &self.io,
                     owner,
                     cx

@@ -19,9 +19,9 @@
 
 pub(crate) mod attempt_handoff;
 pub(crate) mod decoded;
-pub(crate) mod domain_cpu;
+pub(crate) use novarocks_query::internal_consumer::domain_cpu;
 pub(crate) mod domain_state;
-pub(crate) mod profile;
+pub(crate) use novarocks_query::preparation::profile;
 pub(crate) mod write;
 
 #[cfg(all(test, novarocks_dev_controls))]

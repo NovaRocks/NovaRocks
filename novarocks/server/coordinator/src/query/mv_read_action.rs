@@ -19,7 +19,7 @@
 use super::mv_action::MvExecutionServices;
 use crate::mv::domain::application::MvApplicationError;
 use crate::query_execution::{
-    internal_result_cpu::{InternalResultCpu, MvCpuJob},
+    internal_result_cpu::{CreatorCpuJob as MvCpuJob, InternalResultCpu},
     maintenance::io_admission::MetadataIoAdmission,
     mv_assembly::{
         refresh_explain::MvExplainPreparationInput,
@@ -558,8 +558,8 @@ impl State {
             })();
             match admission {
                 Ok((window, source)) => {
-                    self.job = Some(self.cpu.submit_mv_read(
-                        original,
+                    self.job = Some(self.cpu.submit_metadata_turn(
+                        ReadTurn(original),
                         window,
                         source,
                         self.cancellation.clone(),
@@ -675,3 +675,11 @@ impl GovernedStatementResidual for Residual {
 #[cfg(test)]
 #[path = "mv_read_action/tests.rs"]
 pub(crate) mod tests;
+
+impl novarocks_query::internal_result_cpu::MetadataTurn for ReadTurn {
+    fn run_once(&mut self) {
+        self.0.run_once();
+    }
+}
+
+struct ReadTurn(Arc<MvReadOriginal>);

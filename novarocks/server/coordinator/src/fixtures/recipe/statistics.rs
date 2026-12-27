@@ -706,7 +706,7 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
             observation: None,
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
-            runtime: data.clone(),
+            runtime: data.handle().clone(),
             cancellation: QueryCancellationView::governed(stage.clone().cancellation(), None),
         },
     )

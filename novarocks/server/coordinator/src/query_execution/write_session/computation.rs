@@ -374,10 +374,7 @@ impl ConnectorWriteSession {
         self: &Arc<Self>,
         credentials: &crate::query_execution::logical_execution::InitialComputationCredentials,
     ) -> Result<(), ConnectorError> {
-        if credentials
-            .write_production_session()
-            .is_none_or(|original| !original.ptr_eq(&Arc::downgrade(self)))
-        {
+        if !credentials.bound_to(self) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "terminal credentials do not belong to this original write session",

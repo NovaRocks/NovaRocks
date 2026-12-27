@@ -17,6 +17,7 @@
 
 //! A finite, activation-exact handoff between the fixed FA consumer and owner.
 
+pub mod resources;
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 

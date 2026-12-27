@@ -22,7 +22,8 @@
 
 #[cfg(test)]
 mod scheduler;
-pub(crate) mod source;
+#[cfg(test)]
+mod source;
 
 /// An installed Task with an empty queue.
 #[cfg(test)]

@@ -561,7 +561,7 @@ struct CurrentCpuFixture {
 }
 impl CurrentCpuFixture {
     fn new() -> Self {
-        use crate::query_execution::internal_consumer::domain_cpu::root_action_tests::root_control;
+        use crate::query_execution::internal_consumer::domain_cpu::root_control;
         let mut owner =
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new_for_test()
                 .unwrap();

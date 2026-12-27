@@ -15,31 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_query::cancellation::deadlines::StatementService;
-use novarocks_query_admission::AdmissionConfig;
+pub(crate) use novarocks_query::blocking_io::tests::{finish, fixture};
 use novarocks_query_results::ResultWindowClass;
 use std::{sync::Arc, time::Duration};
-
-pub(crate) fn fixture() -> (StatementService, novarocks_query_results::QueryResults) {
-    let (control, capacity) = fixture_before_ready();
-    control.admission.open();
-    (control, capacity)
-}
-pub(crate) fn fixture_before_ready() -> (StatementService, novarocks_query_results::QueryResults) {
-    let control =
-        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
-    let capacity = control.results.clone();
-    (control, capacity)
-}
-pub(crate) fn finish(
-    control: StatementService,
-    root: novarocks_query::test_support::AdmittedQuery,
-) {
-    root.statement.settle();
-
-    control.admission.close();
-    control.assert_idle();
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_scan_receiving_cell_holds_window_through_original_close_job() {

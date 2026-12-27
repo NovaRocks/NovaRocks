@@ -949,7 +949,7 @@ fn original_connector_completion_fixture(
             StatisticsPlanCpuInput::fixture_with_access(binding, facts.pop().unwrap(), access);
         let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         let wake = Arc::new(ConnectorCreatorWake(AtomicWaker::new()));
-        let mut plan = connector_cpu.runtime().submit_statistics_plan_fixture(
+        let mut plan = connector_cpu.runtime().submit_plan_fixture(
             input,
             window.retain_alias(),
             cancellation.view(),

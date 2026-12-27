@@ -101,12 +101,26 @@ pub mod observation;
 /// Move-only settlement of governed protocol output and streaming rows.
 pub mod protocol_delivery;
 
+pub mod attempt_initialization;
+pub mod blocking_io;
+pub mod connector_read_facts;
+pub mod internal_consumer;
+pub mod internal_result_cpu;
 pub mod io_admission;
+pub mod logical_execution;
 pub mod persisted_query_definition;
 /// Pure, topology-free preparation and its immutable execution handoff.
 pub mod preparation;
+pub mod read_io;
 pub mod result_retention;
 pub mod rewrite_capture;
+pub mod split_assignment_round;
+#[cfg(novarocks_dev_controls)]
+pub mod split_open;
+pub mod split_source;
+pub mod statement_computation;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_control;
 pub mod wake;
 
 // These policies are query-coordination decisions, not worker protocol. The
