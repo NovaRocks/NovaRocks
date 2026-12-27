@@ -56,8 +56,9 @@ pub(super) fn verify(
         ),
         format!("INSERT INTO {left} VALUES (1, 'east', 10)"),
         format!("INSERT INTO {right} VALUES (1), (3)"),
+        // Compare C's pinned storage with a point read expanded at the current pair.
         format!(
-            "CREATE MATERIALIZED VIEW {result} AS SELECT l.region, COUNT(*) AS n, SUM(l.amount) AS total FROM {left} l JOIN {right} r ON l.k = r.k GROUP BY l.region"
+            "CREATE MATERIALIZED VIEW {result} GRACE PERIOD INTERVAL '0' SECOND AS SELECT l.region, COUNT(*) AS n, SUM(l.amount) AS total FROM {left} l JOIN {right} r ON l.k = r.k GROUP BY l.region"
         ),
         refresh.clone(),
     ] {
