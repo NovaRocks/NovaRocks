@@ -10617,7 +10617,7 @@ fn redistribute_input<'a>(
         &plan.output_columns,
         &redistribute.output_columns,
     )?;
-    require_output_shape("Redistribute", &plan.output_columns, &input.output_columns)?;
+    require_passthrough_shape("Redistribute", &plan.output_columns, input)?;
     Ok(input)
 }
 
