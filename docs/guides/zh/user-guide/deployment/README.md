@@ -27,6 +27,8 @@ under the License.
 
 部署前先[按共享范围计算资源](sizing.md)，尤其是同机启动四个进程时。
 
+准备接管现有业务时，先按[上线检查与回退演练](cutover.md)核对身份、写入交接和下游续读。
+
 ## 构建与安装
 
 从这里开始的读者先完成[构建环境和源码准备](../getting-started/README.md#1-准备源码和客户端)，然后在仓库根目录构建 release。按[完整的两份角色配置](../getting-started/README.md#2-创建两个角色目录)创建 `RUN`、密钥、FE 和 BE1，跳过单进程启动。

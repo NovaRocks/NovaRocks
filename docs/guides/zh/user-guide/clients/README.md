@@ -19,13 +19,15 @@ under the License.
 
 # 连接 NovaRocks
 
-[CLI 参数](cli.md) · [JDBC 参数](jdbc.md) · [HTTP 请求头和多页结果](pages.md)
+[Python DB-API](python.md) · [CLI 参数](cli.md) · [JDBC 参数](jdbc.md) · [HTTP 请求头和多页结果](pages.md)
 
 [用户手册](../README.md) · [先启动本地服务](../getting-started/README.md)
 
 以下示例连接 FE 主监听 `127.0.0.1:18040`，使用本机 HTTP 自报用户 `root`。BE 端口不能提交 SQL。远程连接先核对[身份和 TLS 设置](../security/README.md#客户端身份与主监听)。
 
 要在应用中处理[成功终页、异常和取消](http.md)，或[核对 JDBC 预编译与空值](http.md#选择命令行还是应用连接)，请看进阶示例。
+
+先核对[客户端能接收的值和错误](http.md#协商类型和实际值)。迁移报表时，按[应用与 BI 工具](../migration/clients.md)复查驱动、元数据和计划格式。
 
 ## Trino CLI 484
 

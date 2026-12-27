@@ -23,6 +23,8 @@ under the License.
 
 每个属性的公开基准来自默认构建。使用 `SHOW SESSION LIKE '属性名'` 对照本连接的 Value 和 Default，随后逐项设置、运行观察语句、重置并再查。下方 SET 和 RESET 是两个操作，两者之间请执行所需查询。主机参数、会话设置和某个计划能否采用优化分别判断。以 `lake.` 开头的项只作用于这个 Iceberg Catalog。
 
+使用文件授权时，先确认[系统和目录的设置权限](../security/access.md#系统规则和目录规则)。同一属性从 SQL、请求头或单句覆盖传入，都要检查设置权限。
+
 ## 修改前后都查一次
 
 在同一连接使用默认部署做对照。第二个连接在第一条 SET 后单独运行 SHOW，仍应看到本连接自己的值。HTTP 调用方要[处理响应头](../clients/http.md)，否则下一句看不到本次设置。
@@ -107,7 +109,7 @@ DROP TABLE sales;
 
 <!-- doc:session 系统 -->
 
-`varchar`，非负时长文本。公开基准为 `100.00d`，来源为部署 `query.max-run-time。限制整条语句从排队到结束的总时间。0s 可以设置，但不会为下一句留下正常执行时间。
+`varchar`，非负时长文本。公开基准为 `100.00d`，来源为部署 `query.max-run-time`。限制整条语句从排队到结束的总时间。`0s` 可以设置，但不会为下一句留下正常执行时间。
 
 `SET SESSION query_max_run_time = '10m'` · `RESET SESSION query_max_run_time`
 
