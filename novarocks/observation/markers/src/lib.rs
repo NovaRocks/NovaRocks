@@ -117,6 +117,12 @@ pub const EXCHANGE_QUERY_MEMORY_REFUSED: &str = "unit_query_memory_refused";
 pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
 pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
 
+// Queue decisions and committed samples for the nominated statement.
+pub const QUOTA_QUEUED: &str = "queued";
+pub const QUOTA_GRANTED: &str = "granted";
+pub const QUOTA_APPLIED: &str = "applied";
+pub const QUOTA_RETURNED: &str = "returned";
+
 marker_registry! {
     DETACHED_WORK => ("NOVAROCKS_DETACHED_WORK", Process, Unconditional, ["query_id", "kind", "reason", "waited_ms", "effects"]),
     DETACHED_WORK_EXITED => ("NOVAROCKS_DETACHED_WORK_EXITED", Process, Unconditional, ["query_id", "kind", "outcome"]),
@@ -268,6 +274,7 @@ marker_registry! {
     TASK_USAGE_SAMPLED => ("NOVAROCKS_TASK_USAGE_SAMPLED", Task, Observation(TaskProtocol), ["backend", "execution_id", "stage", "task", "source", "version", "cpu_ns", "input_bytes", "written_bytes"]),
     TASK_USAGE_ACCEPTED => ("NOVAROCKS_TASK_USAGE_ACCEPTED", Coordinator, Observation(TaskProtocol), ["backend", "execution_id", "stage", "task", "source", "version", "cpu_ns", "input_bytes", "written_bytes", "token", "session_key", "statement_generation", "cpu_ms", "total_bytes", "batch", "selected"]),
     STATEMENT_USAGE_RETURNED => ("NOVAROCKS_STATEMENT_USAGE_RETURNED", Coordinator, Observation(TaskProtocol), ["token", "session_key", "statement_generation", "cpu_ms", "total_bytes"]),
+    ADMISSION_QUOTA => ("NOVAROCKS_ADMISSION_QUOTA", Coordinator, Observation(TaskProtocol), ["token", "session_key", "statement_generation", "request_id", "sequence", "event", "at_ns", "boundary_seconds", "depth", "running", "queued", "hard_concurrency", "effective_concurrency", "cpu_blocked", "scan_blocked", "concurrency_full", "spent_cpu_ms", "spent_bytes", "soft_cpu_ms", "hard_cpu_ms", "hard_bytes", "cpu_rate", "scan_rate", "cpu_ms", "total_bytes", "previous_cpu_ms", "previous_bytes", "delta_cpu_ms", "delta_bytes"]),
     TASK_FINAL_COUNTERS_OBSERVED => ("NOVAROCKS_TASK_FINAL_COUNTERS_OBSERVED", Task, Unconditional, ["backend", "execution_id", "stage", "task", "version"]),
     TASK_PREPARED_CLIENT_ROOT => ("NOVAROCKS_TASK_PREPARED_CLIENT_ROOT", Task, Observation(TaskProtocol), ["backend", "execution_id", "stage", "task"]),
     TASK_RPC_INTERVAL => ("NOVAROCKS_TASK_RPC_INTERVAL", Task, Observation(TaskProtocol), ["backend", "execution_id", "method", "start_ns", "end_ns"]),

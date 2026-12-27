@@ -22,11 +22,20 @@ use crate::{QueryAdmission, admission::uniform_draw};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
-pub(super) struct Boundary(Instant);
+pub(super) struct Boundary {
+    pub(super) last: Instant,
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub(super) origin: Instant,
+}
 
 impl Default for Boundary {
     fn default() -> Self {
-        Self(Instant::now())
+        let last = Instant::now();
+        Self {
+            last,
+            #[cfg(any(test, novarocks_dev_controls))]
+            origin: last,
+        }
     }
 }
 
@@ -70,8 +79,21 @@ impl QuotaRefresh {
         self.admission.update(|queue, pending| {
             let mut changed = BTreeSet::new();
             for (id, usage) in samples {
+                #[cfg(any(test, novarocks_dev_controls))]
+                let observation = queue.observe_sample(id, usage);
                 if let Some(target) = queue.apply(id, usage) {
                     queue.mark_path(target, &mut changed);
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    if let Some(observation) = observation {
+                        let applied = queue.running[&id].applied;
+                        observation.record(
+                            queue,
+                            pending,
+                            applied,
+                            Instant::now(),
+                            crate::QuotaEventKind::Applied,
+                        );
+                    }
                 }
             }
             queue.update_paths(changed);
@@ -89,11 +111,11 @@ impl Queue {
     }
 
     pub(super) fn recover(&mut self, now: Instant) {
-        let seconds = now.duration_since(self.boundary.0).as_secs();
+        let seconds = now.duration_since(self.boundary.last).as_secs();
         if seconds == 0 {
             return;
         }
-        self.boundary.0 += Duration::from_secs(seconds);
+        self.boundary.last += Duration::from_secs(seconds);
         let mut changed = BTreeSet::new();
         for &id in &self.nonzero {
             let group = &mut self.groups[id.0];

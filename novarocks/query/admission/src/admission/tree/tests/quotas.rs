@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::QuotaSettings;
+use crate::{QuotaEvent, QuotaEventKind, QuotaSettings};
 use std::sync::Mutex;
 use tokio::time::advance;
 
@@ -152,12 +152,142 @@ async fn recovery_with_no_running_queries_observes_both_limits_and_late_cancella
     }
 }
 
+// Inspect the original private request identity and both locks at delivery.
+// The callbacks hold only weak references to the scheduler and request.
+fn observe(q: &QueryAdmission, entry: &Entry) -> std::sync::mpsc::Receiver<QuotaEvent> {
+    let scheduler = Arc::downgrade(&q.0);
+    let request = Arc::downgrade(&entry.place.request);
+    let (send, receive) = std::sync::mpsc::channel();
+    entry.place.observe_quotas(move |event| {
+        assert!(scheduler.upgrade().unwrap().queue.try_lock().is_ok());
+        assert!(request.upgrade().unwrap().state.try_lock().is_ok());
+        let _ = send.send(event.clone());
+    });
+    receive
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_binding_preserves_the_original_blocked_path_and_actual_grant() {
+    use QuotaEventKind::*;
+    let q = scheduler();
+    let path = [
+        (
+            "root",
+            limited(2, 1, QuotaSettings::default().with_cpu(None, 100, 2000)),
+        ),
+        ("leaf", settings(2, 1)),
+    ];
+    let (mut first, source) = metered(&q, &path);
+    let one = observe(&q, &first);
+    source.set(100, 8);
+    q.refresh_quotas();
+    q.refresh_quotas();
+    let mut second = submit(&q, &path, 1);
+    second.pending();
+    let history = second.place.observation();
+    let id = history.quota_queued().unwrap().request_id;
+    assert!(
+        q.0.queue
+            .lock()
+            .unwrap()
+            .waiting
+            .contains_key(&RequestId(id))
+    );
+    assert!(history.quota_granted().is_none());
+    first.finish();
+    second.pending();
+    advance(Duration::from_millis(1500)).await;
+    q.refresh_quotas();
+    assert!(
+        q.0.queue
+            .lock()
+            .unwrap()
+            .running
+            .contains_key(&RequestId(id))
+    );
+    advance(Duration::from_secs(2)).await;
+    let two = observe(&q, &second);
+    second.place.observe_quotas(|_| panic!("duplicate binding"));
+    second.finish();
+
+    let first_events = one.try_iter().collect::<Vec<_>>();
+    let [grant, apply, returned] = first_events.as_slice() else {
+        panic!("{first_events:?}")
+    };
+    assert_eq!(grant.kind, Granted);
+    assert!(
+        first_events
+            .iter()
+            .all(|event| event.request_id == grant.request_id)
+    );
+    assert_ne!(id, grant.request_id);
+    let Applied(sample) = apply.kind else {
+        panic!("{apply:?}")
+    };
+    assert_eq!(sample.previous, Usage::default());
+    assert_eq!(sample.delta, sample.read);
+    assert_eq!(
+        sample.read,
+        Usage {
+            cpu_ms: 100,
+            physical_bytes: 8
+        }
+    );
+    let Returned(last) = returned.kind else {
+        panic!("{returned:?}")
+    };
+    assert_eq!(last.read, sample.read);
+    assert_eq!(last.previous, sample.read);
+    assert_eq!(last.delta, Usage::default());
+    assert_eq!(Some(returned.at), first.place.observation().released_at());
+    let root = returned.groups[0];
+    assert_eq!((root.running, root.queued), (0, 1));
+    assert!(root.cpu_blocked && !root.concurrency_full);
+
+    let next = two.try_iter().collect::<Vec<_>>();
+    let [queued, granted, done] = next.as_slice() else {
+        panic!("{next:?}")
+    };
+    assert!(next.iter().all(|event| event.request_id == id));
+    assert_eq!(queued.kind, Queued);
+    assert_eq!(granted.kind, Granted);
+    assert!(matches!(done.kind, Returned(_)));
+    let order = [grant, apply, queued, returned, granted, done].map(|event| event.sequence);
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(Some(queued.at), history.queued_at());
+    assert_eq!(Some(granted.at), history.granted_at());
+    assert_eq!((queued.boundary_seconds, granted.boundary_seconds), (0, 1));
+    assert_eq!(granted.at_ns, 1_500_000_000);
+    let [root, leaf] = queued.groups.as_slice() else {
+        panic!("{queued:?}")
+    };
+    assert_eq!((root.running, root.queued), (1, 1));
+    assert!(root.cpu_blocked && !root.concurrency_full && !leaf.cpu_blocked);
+    assert_eq!(root.cpu_rate, Some(50));
+    assert_eq!(root.spent_cpu_ms, 100);
+    let recovered = granted.groups[0];
+    assert_eq!(recovered.spent_cpu_ms, 50);
+    assert!(!recovered.cpu_blocked);
+    assert_eq!((recovered.running, recovered.queued), (0, 1));
+
+    let (mut unobserved, meter) = metered(&q, &path);
+    meter.set(8, 1);
+    q.refresh_quotas();
+    unobserved.finish();
+    assert!(one.try_recv().is_err() && two.try_recv().is_err());
+    let mut disconnected = submit(&q, &path, 1);
+    drop(observe(&q, &disconnected));
+    disconnected.finish();
+    counts(&q, &path, 0, 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn crossing_samples_apply_each_dimension_once_and_ignore_removed_ids() {
     let path = [("g", settings(2, 1))];
     for release_first in [true, false] {
         let q = scheduler();
         let (mut original, source) = metered(&q, &path);
+        let events = observe(&q, &original);
         let _position = original.claim();
         source.set(4, 10);
         q.refresh_quotas();
@@ -185,6 +315,42 @@ async fn crossing_samples_apply_each_dimension_once_and_ignore_removed_ids() {
         }
         assert!(!original.place.settle());
         spent(&q, &path, 6, if release_first { 12 } else { 14 });
+        let events = events.try_iter().collect::<Vec<_>>();
+        assert_eq!(events.len(), if release_first { 3 } else { 4 });
+        let QuotaEventKind::Returned(last) = events.last().unwrap().kind else {
+            panic!("{events:?}")
+        };
+        if release_first {
+            assert_eq!(
+                last.delta,
+                Usage {
+                    cpu_ms: 2,
+                    physical_bytes: 2
+                }
+            );
+        } else {
+            assert_eq!(
+                last.read,
+                Usage {
+                    cpu_ms: 5,
+                    physical_bytes: 14
+                }
+            );
+            assert_eq!(
+                last.previous,
+                Usage {
+                    cpu_ms: 6,
+                    physical_bytes: 12
+                }
+            );
+            assert_eq!(
+                last.delta,
+                Usage {
+                    cpu_ms: 0,
+                    physical_bytes: 2
+                }
+            );
+        }
         if let Some(mut next) = next.lock().unwrap().take() {
             next.finish();
         }

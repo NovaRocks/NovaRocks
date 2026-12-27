@@ -29,6 +29,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
+use tokio::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct RequestId(u128);
@@ -105,6 +106,9 @@ impl Group {
     }
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
+#[path = "observation.rs"]
+pub(super) mod observation;
 #[path = "refresh.rs"]
 mod refresh;
 pub use refresh::QuotaRefresh;
@@ -113,6 +117,8 @@ struct Running {
     target: GroupId,
     source: Arc<dyn UsageSource>,
     applied: Usage,
+    #[cfg(any(test, novarocks_dev_controls))]
+    observer: observation::Observer,
 }
 
 struct Waiting {
@@ -134,6 +140,8 @@ pub(super) struct Queue {
     nonzero: BTreeSet<GroupId>,
     waiting_roots: BTreeSet<GroupId>,
     boundary: refresh::Boundary,
+    #[cfg(any(test, novarocks_dev_controls))]
+    event_sequence: u128,
     peak: usize,
 }
 
@@ -294,32 +302,57 @@ impl Queue {
         self.refresh(target, Change::Withdraw)
     }
 
-    pub fn grant(&mut self, id: RequestId, direct: Option<GroupId>, source: Arc<dyn UsageSource>) {
+    pub fn grant(
+        &mut self,
+        id: RequestId,
+        direct: Option<GroupId>,
+        request: &Request,
+        _at: Instant,
+    ) {
         let (target, change) = match direct {
             Some(group) => (group, Change::Start),
             None => (self.unlink(id), Change::Promote),
         };
+        #[cfg(any(test, novarocks_dev_controls))]
+        self.record_grant(id, target, _at, &request.observation);
         self.running.insert(
             id,
             Running {
                 target,
-                source,
+                source: request.source().clone(),
                 applied: Usage::default(),
+                #[cfg(any(test, novarocks_dev_controls))]
+                observer: request.quota_observer.clone(),
             },
         );
         self.refresh(target, change);
     }
 
-    pub fn release(&mut self, id: RequestId, usage: Usage) -> GroupId {
+    pub fn release(
+        &mut self,
+        id: RequestId,
+        usage: Usage,
+        _pending: &mut super::Notifications,
+    ) -> (GroupId, Instant) {
         // Return changes the same path as the last sample. Publish its new
         // eligibility only once, after both usage and counts are final.
+        #[cfg(any(test, novarocks_dev_controls))]
+        let observation = self.observe_sample(id, usage);
         self.apply(id, usage);
-        let target = self
-            .running
-            .remove(&id)
-            .expect("original running position")
-            .target;
-        self.refresh(target, Change::Return)
+        let running = self.running.remove(&id).expect("original running position");
+        let root = self.refresh(running.target, Change::Return);
+        let at = Instant::now();
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(observation) = observation {
+            observation.record(
+                self,
+                _pending,
+                running.applied,
+                at,
+                crate::QuotaEventKind::Returned,
+            );
+        }
+        (root, at)
     }
 
     fn refresh(&mut self, mut id: GroupId, change: Change) -> GroupId {

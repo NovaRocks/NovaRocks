@@ -43,6 +43,8 @@ mod usage;
 use delivery::Notifications;
 use rand::Rng;
 pub use tree::QuotaRefresh;
+#[cfg(any(test, novarocks_dev_controls))]
+pub use tree::observation::{QuotaEvent, QuotaEventKind, QuotaGroup, QuotaSample};
 use tree::{GroupId, Placement, Queue, RequestId};
 pub use usage::{Usage, UsageSource};
 
@@ -60,6 +62,10 @@ struct AdmissionEvents {
     queued_at: OnceLock<Instant>,
     decision: OnceLock<Decision>,
     released: OnceLock<Instant>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    quota_queued: OnceLock<QuotaEvent>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    quota_granted: OnceLock<QuotaEvent>,
 }
 
 #[derive(Clone, Debug)]
@@ -148,11 +154,8 @@ impl StatementAdmission {
         self.events.released.get().copied()
     }
 
-    pub(crate) fn record_release(&self) {
-        self.events
-            .released
-            .set(Instant::now())
-            .expect("one return per grant");
+    fn record_release(&self, at: Instant) {
+        self.events.released.set(at).expect("one return per grant");
     }
 
     pub fn wait_duration(&self, now: Instant) -> Duration {
@@ -194,6 +197,8 @@ pub struct QueryAdmission(Arc<Scheduler>);
 struct Request {
     observation: StatementAdmission,
     usage: OnceLock<Arc<dyn UsageSource>>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    quota_observer: tree::observation::Observer,
     state: Mutex<State>,
 }
 
@@ -273,6 +278,8 @@ impl QueryAdmission {
                     events: Arc::default(),
                 },
                 usage: OnceLock::new(),
+                #[cfg(any(test, novarocks_dev_controls))]
+                quota_observer: Arc::default(),
                 state: Mutex::new(State::default()),
             }),
         })
@@ -358,7 +365,7 @@ impl Request {
         window: Option<PositionCount>,
         at: Instant,
     ) {
-        queue.grant(id, direct, self.source().clone());
+        queue.grant(id, direct, self, at);
         state.phase = Phase::Granted(id, window.map(|slot| slot.acquire()));
         self.observation.decide(Decision::Granted(at));
     }
@@ -444,6 +451,8 @@ impl StatementPlace {
                         .expect("one enqueue");
                     state.phase = Phase::Queued(id, window);
                     queue.enqueue(id, target, priority.value as u32, self.request.clone());
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_enqueue(id, target, at, &self.request.observation);
                 }
                 Placement::Run(target) => {
                     state.record.refresh(at);
@@ -563,7 +572,7 @@ impl StatementPlace {
                     root
                 }
                 (Phase::Granted(id, _), Some(usage)) if *id == original => {
-                    self.return_running(queue, &mut state, original, usage)
+                    self.return_running(queue, pending, &mut state, original, usage)
                 }
                 _ => return,
             };
@@ -589,7 +598,7 @@ impl StatementPlace {
             return false;
         };
         self.scheduler.update(|queue, pending| {
-            let Some(root) = self.return_claimed(queue, sample) else {
+            let Some(root) = self.return_claimed(queue, pending, sample) else {
                 return false;
             };
             QueryAdmission::advance(queue, root, pending, &mut draw, |_| Instant::now());
@@ -611,25 +620,27 @@ impl StatementPlace {
     fn return_claimed(
         &self,
         queue: &mut Queue,
+        pending: &mut Notifications,
         (original, usage): (RequestId, Usage),
     ) -> Option<GroupId> {
         let mut state = self.request.state.lock().unwrap();
         if !matches!(state.phase, Phase::Claimed(id) if id == original) {
             return None;
         }
-        Some(self.return_running(queue, &mut state, original, usage))
+        Some(self.return_running(queue, pending, &mut state, original, usage))
     }
 
     fn return_running(
         &self,
         queue: &mut Queue,
+        pending: &mut Notifications,
         state: &mut State,
         id: RequestId,
         usage: Usage,
     ) -> GroupId {
-        let root = queue.release(id, usage);
+        let (root, at) = queue.release(id, usage, pending);
         state.phase = Phase::Returned;
-        self.request.observation.record_release();
+        self.request.observation.record_release(at);
         root
     }
 }

@@ -1589,3 +1589,80 @@ async fn withdrawing_an_unclaimed_place_returns_only_an_existing_grant() {
         assert_eq!(received.try_iter().count(), 0);
     }
 }
+
+// Exercise private decision settlement with one intervening Task update.
+// The pre-return observer is delivered later, but its sample was read first.
+#[cfg(novarocks_dev_controls)]
+#[tokio::test]
+async fn quota_return_keeps_the_actual_read_separate_from_the_pre_return_sample() {
+    use crate::statement_usage::{StatementUsage, StatementUsageWriter};
+    use novarocks_query_admission::{
+        QuotaEventKind, ResourceGroup, StatementScheduling, Usage, UsageSource,
+    };
+    use novarocks_query_results::ResultWindowClass;
+
+    struct LastUpdate(StatementUsageWriter);
+    impl UsageSource for LastUpdate {
+        fn read_usage(&self) -> Usage {
+            self.0.add(5_000_000, 7);
+            self.0.reader().read_usage()
+        }
+    }
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let owner = fixture
+        .service
+        .begin_governed_query_session_preparation(
+            session.token(),
+            &fixture.workload,
+            "SELECT 1".into(),
+            ResultWindowClass::Client,
+            ResourceGroup::Default,
+        )
+        .unwrap();
+    let decision = owner.decision();
+    let writer = decision.usage_writer();
+    writer.add(28_000_000, 18);
+    decision
+        .place
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            Arc::new(LastUpdate(writer)),
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    let (pre, before) = std::sync::mpsc::channel();
+    decision.observe_permit_return(move |value| pre.send(value).unwrap());
+    let (send, received) = std::sync::mpsc::channel();
+    decision.observe_quotas(move |event| {
+        if let QuotaEventKind::Returned(sample) = event.kind {
+            send.send(sample).unwrap();
+        }
+    });
+    fixture
+        .service
+        .settle_client_query(&registration, user_canceled(), fixture.at(1))
+        .unwrap();
+    assert_eq!(
+        before.try_recv().unwrap(),
+        StatementUsage {
+            cpu_time_millis: 28,
+            physical_input_bytes: 18,
+        }
+    );
+    let sample = received.try_recv().unwrap();
+    assert_eq!(
+        sample.read,
+        Usage {
+            cpu_ms: 33,
+            physical_bytes: 25
+        }
+    );
+    assert_eq!(sample.previous, Usage::default());
+    assert_eq!(sample.delta, sample.read);
+    assert!(!decision.settle_admission());
+    assert!(received.try_recv().is_err() && before.try_recv().is_err());
+}
