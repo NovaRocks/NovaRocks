@@ -45,6 +45,8 @@ impl Fault {
 pub(super) fn run(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> Result<()> {
     a.execute("SET SESSION novarocks_enable_materialized_view_rewrite=false")?;
     full(a, true)?;
+    history(a, "delegated", "", 2)?;
+    authorization(c, a, lake)?;
     manual_batch(c, a, lake)?;
     missing_carrier(c, a, lake, "fail_case", "FAIL")?;
     missing_carrier(c, a, lake, "inline_case", "INLINE")?;
@@ -57,8 +59,7 @@ pub(super) fn run(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) 
         0,
         |_, _| Ok(()),
         |c, b, _, _| histories(c, a, b, lake),
-    )?;
-    authorization(c, a, lake)
+    )
 }
 
 fn histories(
@@ -163,7 +164,7 @@ fn histories(
     ] {
         round(c, a, lake, "repeated", fault, [true, true])?;
     }
-    history(b, "delegated", "", 2)
+    Ok(())
 }
 
 fn history(conn: &mut SqlSession, name: &str, properties: &str, rounds: usize) -> Result<()> {
@@ -838,6 +839,7 @@ fn authorization(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -
         fs::write(
             &rules,
             serde_json::to_vec(&json!({
+                "system_information":[{"user":"novarocks-test","allow":["read"]}],
                 "tables":[
                     {"user":"scheduler|no_source","schema":"ns","table":"delegated_mv","privileges":["UPDATE"]},
                     {"user":"scheduler|no_target","schema":"ns","table":"delegated_source","privileges":["SELECT"]},
