@@ -17,6 +17,7 @@
 
 //! Cumulative resource use across all executions of one statement generation.
 
+use novarocks_query_admission::{Usage, UsageSource};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -72,6 +73,16 @@ impl StatementUsageReader {
         StatementUsage {
             cpu_time_millis: nanos / 1_000_000 + u64::from(nanos % 1_000_000 >= 500_000),
             physical_input_bytes: self.0.physical_input_bytes.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl UsageSource for StatementUsageReader {
+    fn read_usage(&self) -> Usage {
+        let totals = self.read();
+        Usage {
+            cpu_ms: totals.cpu_time_millis,
+            physical_bytes: totals.physical_input_bytes,
         }
     }
 }

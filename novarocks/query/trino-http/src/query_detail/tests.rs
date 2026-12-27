@@ -298,6 +298,7 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
         .submit(
             StatementScheduling::for_default_group(),
             Some(ResultWindowClass::Client),
+            owner.decision().usage_reader(),
         )
         .unwrap()
         .await

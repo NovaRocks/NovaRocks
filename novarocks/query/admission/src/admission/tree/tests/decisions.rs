@@ -90,7 +90,9 @@ fn sibling_can_use_ancestor_queue_space_only_after_unlink() {
     let cancelled = q.statement();
     assert!(cancelled.record_cancel(kill.clone(), None).0);
     assert_eq!(
-        cancelled.submit(Binding::new(&b).schedule(1), None).err(),
+        cancelled
+            .submit(Binding::new(&b).schedule(1), None, idle_usage())
+            .err(),
         Some(AdmissionError::Cancelled(kill.clone()))
     );
     assert!(cancelled.observation().group().is_none());
@@ -232,6 +234,7 @@ fn a_claimed_run_keeps_its_ancestors_until_settlement_even_after_failure() {
             .submit(
                 Binding::new(&path).schedule(1),
                 counted.then(|| count.clone()),
+                idle_usage(),
             )
             .unwrap();
         let Poll::Ready(Ok(position)) =

@@ -2581,13 +2581,25 @@ async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
     admission.open();
     let running = admission.statement();
     running
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            std::sync::Arc::new(
+                novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
+            ),
+        )
         .unwrap()
         .await
         .unwrap();
     let queued = admission.statement();
     let waiter = queued
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            std::sync::Arc::new(
+                novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
+            ),
+        )
         .unwrap();
     admission.close();
     assert!(queued.observation().queued_at().is_some());

@@ -21,8 +21,10 @@ mod admission;
 mod configuration;
 pub use configuration::*;
 mod decision;
+mod quota;
 pub use admission::*;
 pub use decision::*;
+pub use quota::QuotaSettings;
 
 /// The coordinator's default resource group counts statements only.
 #[derive(Clone, Debug, PartialEq, Eq)]

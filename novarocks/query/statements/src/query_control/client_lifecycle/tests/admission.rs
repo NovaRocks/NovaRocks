@@ -108,7 +108,11 @@ async fn only_the_original_admission_refusal_counts_at_first_settlement() {
     service.admission.open();
     let waiting = service.statement(None);
     let pending = waiting
-        .submit(select(&service, "queued").unwrap(), None)
+        .submit(
+            select(&service, "queued").unwrap(),
+            None,
+            crate::statement_usage::StatementUsageWriter::new().reader(),
+        )
         .unwrap();
     assert_eq!(service.admission.snapshot().queued_queries, 1);
     let timeout = E::Cancelled(CancellationReason::DeadlineExceeded);
@@ -233,7 +237,11 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
     );
     let holder = f.workload.statement(None);
     holder
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            crate::statement_usage::StatementUsageWriter::new().reader(),
+        )
         .unwrap()
         .await
         .unwrap();
@@ -262,6 +270,7 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
             scope.submit(
                 StatementScheduling::for_default_group(),
                 Some(ResultWindowClass::Client),
+                owner.decision().usage_reader(),
             )
         };
         let timeout = AdmissionError::Cancelled(CancellationReason::DeadlineExceeded);

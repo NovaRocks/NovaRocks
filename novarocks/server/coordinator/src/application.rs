@@ -2269,6 +2269,7 @@ mod tests {
         work.submit(
             novarocks_query_admission::StatementScheduling::for_default_group(),
             None,
+            novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
         )
         .unwrap()
         .await

@@ -908,6 +908,9 @@ fn file_admission_uses_the_prepared_manager_without_reopening_files() {
                     priority: QueryPriority::DEFAULT,
                 },
                 None,
+                std::sync::Arc::new(
+                    novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
+                ),
             )
             .unwrap()
     };

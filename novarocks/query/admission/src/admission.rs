@@ -39,9 +39,11 @@ use tokio::time::Instant;
 mod delivery;
 mod policy;
 mod tree;
+mod usage;
 use delivery::Notifications;
 use rand::Rng;
 use tree::{GroupId, Placement, Queue, RequestId};
+pub use usage::{Usage, UsageSource};
 
 /// Read-only admission facts. History may retain these without keeping a root,
 /// a permit or a wake target alive. The authority writes the decision once,
@@ -190,6 +192,7 @@ pub struct QueryAdmission(Arc<Scheduler>);
 
 struct Request {
     observation: StatementAdmission,
+    usage: OnceLock<Arc<dyn UsageSource>>,
     state: Mutex<State>,
 }
 
@@ -268,6 +271,7 @@ impl QueryAdmission {
                 observation: StatementAdmission {
                     events: Arc::default(),
                 },
+                usage: OnceLock::new(),
                 state: Mutex::new(State::default()),
             }),
         })
@@ -298,6 +302,13 @@ impl QueryAdmission {
 }
 
 impl Request {
+    fn bind_usage(&self, usage: &Arc<dyn UsageSource>) {
+        assert!(
+            self.usage.set(usage.clone()).is_ok(),
+            "one usage source per request"
+        );
+    }
+
     fn review(
         &self,
         queue: &mut Queue,
@@ -368,6 +379,7 @@ impl StatementPlace {
         self: &Arc<Self>,
         StatementScheduling { group, priority }: StatementScheduling,
         window: Option<PositionCount>,
+        usage: Arc<dyn UsageSource>,
     ) -> Result<StatementClaim, AdmissionError> {
         // Release all temporary configuration contexts after both locks.
         let mut parents = Vec::new();
@@ -417,6 +429,7 @@ impl StatementPlace {
                     ));
                 }
                 Placement::Wait(target) => {
+                    self.request.bind_usage(&usage);
                     let id = queue.request_id();
                     self.request
                         .observation
@@ -432,6 +445,7 @@ impl StatementPlace {
                     if let DecisionOutcome::Failed(reason, _) = state.record.outcome.clone() {
                         return Err(self.request.reject(&mut state, reason, at));
                     }
+                    self.request.bind_usage(&usage);
                     let id = queue.request_id();
                     self.request
                         .grant(&mut state, queue, id, Some(target), window, at);
