@@ -276,8 +276,16 @@ fn actual_filter_domains_keep_original_columns_through_nested_masks() {
             )
             .unwrap(),
         );
-        let child = root.filtered(frame, &[1, 5], &Control).unwrap();
-        let leaf = child.filtered(frame, &[5], &Control).unwrap();
+        let child = root
+            .filtered(
+                frame,
+                &super::super::Positions::Sparse(vec![1, 5]),
+                &Control,
+            )
+            .unwrap();
+        let leaf = child
+            .filtered(frame, &super::super::Positions::Sparse(vec![5]), &Control)
+            .unwrap();
         for domain in [root, child, leaf] {
             assert_eq!(
                 domain.shape(),
@@ -299,7 +307,7 @@ fn actual_filter_domains_keep_original_columns_through_nested_masks() {
                         .values()
                         .iter()
                         .copied()
-                        .eq(domain.rows().iter().map(|&r| 20 + r as i32))
+                        .eq(domain.rows().iter().map(|r| 20 + r as i32))
                 );
             }
         }
@@ -363,8 +371,20 @@ fn project_domains_filter_original_columns_once_and_keep_empty_projection_rows()
         let root =
             Arc::new(ActualInvocationDomain::root(frame, Selection::all(7), &Control).unwrap());
         assert!(root.is_original());
-        let middle = root.filtered(frame, &[1, 2, 3, 4, 5], &Control).unwrap();
-        let leaf = middle.filtered(frame, &[1, 5], &Control).unwrap();
+        let middle = root
+            .filtered(
+                frame,
+                &super::super::Positions::Sparse(vec![1, 2, 3, 4, 5]),
+                &Control,
+            )
+            .unwrap();
+        let leaf = middle
+            .filtered(
+                frame,
+                &super::super::Positions::Sparse(vec![1, 5]),
+                &Control,
+            )
+            .unwrap();
         assert_eq!(leaf.shape(), (2, needed.ordinals().len()));
         assert!(leaf.column(0).is_none());
         if !needed.ordinals().is_empty() {

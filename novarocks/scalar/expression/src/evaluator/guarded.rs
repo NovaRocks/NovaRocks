@@ -18,6 +18,7 @@
 //! Iterative actual-use continuations. Owned row domains never borrow a moving
 //! frame. Kernel calls temporarily borrow one stable domain, then erase that
 //! borrow into owned values before resuming the parent continuation.
+use super::Positions;
 use super::boolean_region::BooleanRows;
 use super::node_recipes::{NodeRecipes, UnitNodeRecipes};
 use super::*;
@@ -345,7 +346,7 @@ fn try_catches(error: &RowDataError) -> bool {
 
 struct Child {
     // Compact parent positions, distinct from original batch rows.
-    ordinals: Vec<usize>,
+    ordinals: Positions,
     value: OwnedValue,
     ordinal_storage: Option<OpaqueReservation>,
 }
@@ -374,15 +375,15 @@ impl BodyFrameMemory {
 pub(super) struct Frame<K = ExpressionUseId> {
     occurrence: K,
     activation: novarocks_functions::ScalarInvocationActivation,
-    rows: Vec<usize>,
-    output_rows: Vec<usize>,
+    rows: Positions,
+    output_rows: Positions,
     domain: Arc<input_source::ActualInvocationDomain>,
-    parent_ordinals: Vec<usize>,
+    parent_ordinals: Positions,
     next: usize,
     children: Vec<Child>,
     routes: Vec<Option<bool>>,
-    remaining: Vec<usize>,
-    matched: Vec<usize>,
+    remaining: Positions,
+    matched: Positions,
     operand: Option<ArrayRef>,
     choices: Vec<Option<(usize, usize)>>,
     errors: BTreeMap<usize, RowDataError>,
@@ -398,11 +399,11 @@ impl<K> Frame<K> {
         occurrence: K,
         shape: ControlShape,
         result_type: &DataType,
-        mut rows: Vec<usize>,
+        mut rows: Positions,
         domain: Arc<input_source::ActualInvocationDomain>,
         needs_original_domain: bool,
         activation: novarocks_functions::ScalarInvocationActivation,
-        parent_ordinals: Vec<usize>,
+        parent_ordinals: Positions,
         mut body_memory: Option<BodyFrameMemory>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Self, KernelFailure> {
@@ -468,9 +469,9 @@ impl<K> Frame<K> {
             })?;
             memory._control = super::mapped::reserve(Some(&memory.host), bytes)?;
         }
-        let output_rows = rows.clone();
+        let output_rows = rows.copy(|| work.step())?;
         if expands_if {
-            rows = domain.rows().to_vec();
+            rows = domain.rows().copy(|| work.step())?;
         }
         // A demand-zero invocation does not construct or interleave a result
         // before its original arity Data. Retain the actual domain storage,
@@ -480,26 +481,14 @@ impl<K> Frame<K> {
                 .map_err(|_| KernelFailure::ResourceExhausted)?;
             work.step()?;
         }
-        let mut remaining = Vec::new();
+        let remaining = Positions::All(if tracks_remaining { rows.len() } else { 0 });
         let mut choices = Vec::new();
-        if tracks_remaining {
-            remaining
-                .try_reserve_exact(rows.len())
-                .map_err(|_| KernelFailure::ResourceExhausted)?;
-        }
         if tracks_choices {
             choices
                 .try_reserve_exact(rows.len())
                 .map_err(|_| KernelFailure::ResourceExhausted)?;
-        }
-        if tracks_remaining || tracks_choices {
-            for ordinal in 0..rows.len() {
-                if tracks_remaining {
-                    remaining.push(ordinal);
-                }
-                if tracks_choices {
-                    choices.push(None);
-                }
+            for _ in 0..rows.len() {
+                choices.push(None);
                 work.step()?;
             }
         }
@@ -514,7 +503,7 @@ impl<K> Frame<K> {
             children: Vec::new(),
             routes: Vec::new(),
             remaining,
-            matched: Vec::new(),
+            matched: Positions::default(),
             operand: None,
             choices,
             errors: BTreeMap::new(),
@@ -530,7 +519,7 @@ impl<K> Frame<K> {
         shape: ControlShape,
         arity: usize,
         work: &mut Work<'_, '_, impl Sized>,
-    ) -> Result<Option<Vec<usize>>, KernelFailure> {
+    ) -> Result<Option<Positions>, KernelFailure> {
         if matches!(shape, ControlShape::JsonPath(_)) {
             return Ok(None);
         }
@@ -561,11 +550,7 @@ impl<K> Frame<K> {
         {
             return Ok(None);
         }
-        let mut ordinals = if self._body_memory.is_some() {
-            super::mapped::buffer(self.rows.len())?
-        } else {
-            Vec::new()
-        };
+        let mut ordinals = Positions::default();
         match shape {
             ControlShape::OrderedRegexp if self.next > 0 => {
                 if self.next > regexp::PATTERN_ORDINAL {
@@ -582,16 +567,13 @@ impl<K> Frame<K> {
                 if domain.is_empty() && self.remaining.is_empty() {
                     return Ok(None);
                 }
-                for &ordinal in domain {
-                    ordinals.push(ordinal);
-                    work.step()?;
-                }
+                ordinals = domain.copy(|| work.step())?;
             }
             ControlShape::If if self.next != 0 => {
                 let desired = self.next == 1;
                 for (ordinal, &route) in self.routes.iter().enumerate() {
                     if route == Some(desired) {
-                        ordinals.push(ordinal);
+                        ordinals.keep(ordinal, work)?;
                     }
                     work.step()?;
                 }
@@ -604,18 +586,11 @@ impl<K> Frame<K> {
             | ControlShape::CandidateGroup
             | ControlShape::Conjunction
             | ControlShape::Disjunction => {
-                for &ordinal in &self.remaining {
-                    ordinals.push(ordinal);
-                    work.step()?;
-                }
+                ordinals = self.remaining.copy(|| work.step())?;
             }
-            _ => {
-                for ordinal in 0..self.rows.len() {
-                    ordinals.push(ordinal);
-                    work.step()?;
-                }
-            }
+            _ => ordinals = Positions::All(self.rows.len()),
         }
+        ordinals.finish_subset(self.rows.len(), work)?;
         Ok(Some(ordinals))
     }
     fn attach_null_if(
@@ -626,12 +601,8 @@ impl<K> Frame<K> {
         work: &mut Work<'_, '_, impl Sized>,
         allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     ) -> Result<(), KernelFailure> {
-        let mut child_rows = Vec::with_capacity(child.ordinals.len());
-        for &ordinal in &child.ordinals {
-            child_rows.push(self.rows[ordinal]);
-            work.step()?;
-        }
-        let selected = Selection::try_sparse_observed(batch_rows, &child_rows, || work.step())?;
+        let child_rows = self.rows.select(&child.ordinals, work)?;
+        let selected = child_rows.selection(batch_rows, || work.step())?;
         let child_value = child.value.into_value(selected, work)?;
         let ty = child_value.data_type()?.clone();
         let materialized = child_value.materialize(selected, &ty, work)?;
@@ -640,7 +611,7 @@ impl<K> Frame<K> {
             self.matched.clear();
             self.remaining.clear();
             let mut errors = materialized.errors().iter().peekable();
-            for (local, &parent) in child.ordinals.iter().enumerate() {
+            for (local, parent) in child.ordinals.iter().enumerate() {
                 if errors
                     .peek()
                     .is_some_and(|error| error.selected_ordinal() == local)
@@ -650,7 +621,7 @@ impl<K> Frame<K> {
                         .insert(parent, error.with_selected_ordinal(parent));
                 } else if ty != DataType::Null && !materialized.values().is_null(local) {
                     present.push(local);
-                    self.matched.push(parent);
+                    self.matched.keep(parent, work)?;
                     self.choices[parent] = Some((0, local));
                 }
                 work.step()?;
@@ -668,7 +639,7 @@ impl<K> Frame<K> {
                     work.control,
                 )?;
                 let mut errors = converted.errors().iter().peekable();
-                for (local, &parent) in self.matched.iter().enumerate() {
+                for (local, parent) in self.matched.iter().enumerate() {
                     if errors
                         .peek()
                         .is_some_and(|error| error.selected_ordinal() == local)
@@ -678,7 +649,7 @@ impl<K> Frame<K> {
                             .insert(parent, error.with_selected_ordinal(parent));
                         self.choices[parent] = None;
                     } else {
-                        self.remaining.push(parent);
+                        self.remaining.keep(parent, work)?;
                     }
                     work.step()?;
                 }
@@ -709,17 +680,17 @@ impl<K> Frame<K> {
         };
         let mut compared = self.matched.iter().enumerate().peekable();
         let mut errors = materialized.errors().iter().peekable();
-        for (local, &parent) in child.ordinals.iter().enumerate() {
+        for (local, parent) in child.ordinals.iter().enumerate() {
             while compared
                 .peek()
-                .is_some_and(|(_, candidate)| **candidate < parent)
+                .is_some_and(|(_, candidate)| *candidate < parent)
             {
                 compared.next();
                 work.step()?;
             }
             let (left, _) = compared
                 .next()
-                .filter(|(_, row)| **row == parent)
+                .filter(|(_, row)| *row == parent)
                 .ok_or_else(|| invalid("NULLIF comparison has a foreign retained row"))?;
             if errors
                 .peek()
@@ -733,7 +704,7 @@ impl<K> Frame<K> {
                 work.flush()?;
                 let left_argument = EvaluatedArgument::Column(operand);
                 let right_argument = EvaluatedArgument::SelectedColumn(&materialized);
-                let batch_row = self.rows[parent];
+                let batch_row = self.rows.at(parent);
                 let result = match prepared.equality() {
                     PreparedNullIfEquality::Ordinary(recipe) => {
                         CompositeComparisonResult::Value(recipe.compare_rows(
@@ -786,11 +757,8 @@ impl<K> Frame<K> {
         let value = if matches!(child.value.uncontinued(), OwnedValue::Mapped(_)) {
             child.value
         } else {
-            for &parent in &child.ordinals {
-                hits.push(self.rows[parent]);
-                work.step()?;
-            }
-            let selection = Selection::try_sparse_observed(batch_rows, &hits, || work.step())?;
+            let child_rows = self.rows.select(&child.ordinals, work)?;
+            let selection = child_rows.selection(batch_rows, || work.step())?;
             let value = child.value.into_value(selection, work)?;
             let ty = value.data_type()?.clone();
             let output = OwnedValue::from_materialized(value.materialize(selection, &ty, work)?);
@@ -800,7 +768,7 @@ impl<K> Frame<K> {
 
         self.remaining.clear();
         let mut errors = value.row_errors().iter().peekable();
-        for (local, &parent) in child.ordinals.iter().enumerate() {
+        for (local, parent) in child.ordinals.iter().enumerate() {
             if let Some(error) = errors.next_if(|error| error.selected_ordinal() == local) {
                 self.errors
                     .insert(parent, error.with_selected_ordinal(parent));
@@ -815,7 +783,7 @@ impl<K> Frame<K> {
                     _ => return Err(internal("COALESCE operand has no selected values")),
                 };
                 if is_null {
-                    self.remaining.push(parent);
+                    self.remaining.keep(parent, work)?;
                 } else {
                     hits.push(local);
                 }
@@ -845,11 +813,11 @@ impl<K> Frame<K> {
             .map_err(|_| KernelFailure::ResourceExhausted)?;
         self.children.push(Child {
             value: saved,
-            ordinals: Vec::new(),
+            ordinals: Positions::default(),
             ordinal_storage: None,
         });
         for (row, &local) in hits.iter().enumerate() {
-            self.choices[child.ordinals[local]] = Some((source, row));
+            self.choices[child.ordinals.at(local)] = Some((source, row));
             work.step()?;
         }
         work.flush()
@@ -930,12 +898,8 @@ impl<K> Frame<K> {
         } else {
             None
         };
-        let mut rows = Vec::with_capacity(child.ordinals.len());
-        for &ordinal in &child.ordinals {
-            rows.push(self.rows[ordinal]);
-            work.step()?;
-        }
-        let selection = Selection::try_sparse_observed(batch_rows, &rows, || work.step())?;
+        let rows = self.rows.select(&child.ordinals, work)?;
+        let selection = rows.selection(batch_rows, || work.step())?;
         if let OwnedValue::Mapped(value) = child.value.uncontinued() {
             if matches!(shape, ControlShape::Conjunction | ControlShape::Disjunction) {
                 self.remaining = self
@@ -978,7 +942,7 @@ impl<K> Frame<K> {
                      self.next - 1 == usize::from(simple) + arms as usize * 2));
             if shape == ControlShape::If && child_index > 0 || case_result {
                 let mut errors = value.errors().iter().peekable();
-                for (local, &parent) in child.ordinals.iter().enumerate() {
+                for (local, parent) in child.ordinals.iter().enumerate() {
                     if errors
                         .peek()
                         .is_some_and(|error| error.selected_ordinal() == local)
@@ -1024,8 +988,8 @@ impl<K> Frame<K> {
             let offset = usize::from(simple);
             if simple && ordinal == 0 {
                 let mut errors = output.errors().iter().peekable();
-                let mut remaining = Vec::with_capacity(child.ordinals.len());
-                for (local, &parent) in child.ordinals.iter().enumerate() {
+                let mut remaining = Positions::default();
+                for (local, parent) in child.ordinals.iter().enumerate() {
                     if errors
                         .peek()
                         .is_some_and(|error| error.selected_ordinal() == local)
@@ -1036,7 +1000,7 @@ impl<K> Frame<K> {
                         self.errors
                             .insert(parent, error.with_selected_ordinal(parent));
                     } else {
-                        remaining.push(parent);
+                        remaining.keep(parent, work)?;
                     }
                     work.step()?;
                 }
@@ -1068,8 +1032,7 @@ impl<K> Frame<K> {
                             })?,
                     )
                 };
-                let parent_selection =
-                    Selection::try_sparse_observed(batch_rows, &self.rows, || work.step())?;
+                let parent_selection = self.rows.selection(batch_rows, || work.step())?;
                 let operand = if simple {
                     let array = self
                         .operand
@@ -1107,9 +1070,9 @@ impl<K> Frame<K> {
                     _ => None,
                 };
                 let mut errors = output.errors().iter().peekable();
-                let mut remaining = Vec::with_capacity(child.ordinals.len());
+                let mut remaining = Positions::default();
                 self.matched.clear();
-                for (local, &parent) in child.ordinals.iter().enumerate() {
+                for (local, parent) in child.ordinals.iter().enumerate() {
                     if errors
                         .peek()
                         .is_some_and(|error| error.selected_ordinal() == local)
@@ -1126,7 +1089,7 @@ impl<K> Frame<K> {
                             work.flush()?;
                             let left = EvaluatedArgument::SelectedColumn(operand);
                             let right = EvaluatedArgument::SelectedColumn(&output);
-                            let batch_row = self.rows[parent];
+                            let batch_row = self.rows.at(parent);
                             let result = match recipe {
                                 PreparedNodeComparison::Ordinary(recipe) => {
                                     CompositeComparisonResult::Value(recipe.compare_rows(
@@ -1162,9 +1125,9 @@ impl<K> Frame<K> {
                             !booleans.is_null(local) && booleans.value(local)
                         };
                         if matches {
-                            self.matched.push(parent);
+                            self.matched.keep(parent, work)?;
                         } else {
-                            remaining.push(parent);
+                            remaining.keep(parent, work)?;
                         }
                     }
                     work.step()?;
@@ -1176,7 +1139,7 @@ impl<K> Frame<K> {
                 return Ok(());
             }
             let mut errors = output.errors().iter().peekable();
-            for (local, &parent) in child.ordinals.iter().enumerate() {
+            for (local, parent) in child.ordinals.iter().enumerate() {
                 if errors
                     .peek()
                     .is_some_and(|error| error.selected_ordinal() == local)
@@ -1256,7 +1219,7 @@ impl<K> Frame<K> {
                 selection,
                 work.control,
                 |ordinal, _, _| {
-                    let parent = child.ordinals[ordinal];
+                    let parent = child.ordinals.at(ordinal);
                     if child_errors
                         .peek()
                         .is_some_and(|error| error.selected_ordinal() == ordinal)
@@ -1546,11 +1509,7 @@ pub(super) fn evaluate_tree<'a, R>(
         return Err(KernelFailure::ResourceExhausted.into());
     }
     work.step()?;
-    let mut rows = Vec::with_capacity(selection.len());
-    for row in selection.iter() {
-        rows.push(row);
-        work.step()?;
-    }
+    let rows = Positions::from_selection(selection, || work.step())?;
     let domain = Arc::new(input_source::ActualInvocationDomain::root(
         input,
         actual_domain,
@@ -1559,14 +1518,16 @@ pub(super) fn evaluate_tree<'a, R>(
     if selection.batch_rows() != actual_domain.batch_rows() {
         return Err(invalid("outer root demand has a different logical batch extent").into());
     }
-    for row in selection.iter() {
-        if domain.physical_ordinal(row).is_none() {
-            return Err(invalid(
-                "outer root demand is outside the explicitly authored actual domain",
-            )
-            .into());
+    if !actual_domain.is_all() {
+        for row in selection.iter() {
+            if domain.physical_ordinal(row).is_none() {
+                return Err(invalid(
+                    "outer root demand is outside the explicitly authored actual domain",
+                )
+                .into());
+            }
+            work.step()?;
         }
-        work.step()?;
     }
     let root_invocation = &flow.uses()[&root_use];
     let root_type = definitions
@@ -1662,7 +1623,7 @@ pub(super) fn evaluate_tree<'a, R>(
             domain,
             driver.needs_original.contains(&body),
             activation,
-            Vec::new(),
+            Positions::default(),
             Some(BodyFrameMemory::new(allocator, memory, None)),
             work,
         )?;
@@ -1686,7 +1647,7 @@ pub(super) fn evaluate_tree<'a, R>(
         Arc::clone(&driver.root_domain),
         driver.needs_original.contains(&root_use),
         activation,
-        Vec::new(),
+        Positions::default(),
         None,
         work,
     )?;
@@ -1851,7 +1812,7 @@ impl TreeDriver<'_, '_> {
         use_id: ExpressionUseId,
         scope: crate::compiler::lambda::LambdaReuseScope,
         result_type: &DataType,
-        rows: &[usize],
+        rows: &Positions,
         lambda: &LambdaFrame<'_>,
         instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
         work: &mut Work<'_, '_, R>,
@@ -1862,7 +1823,9 @@ impl TreeDriver<'_, '_> {
         let allocator = self.allocator;
         let ancestor = match scope {
             LambdaReuseScope::TopLevel => None,
-            LambdaReuseScope::Ancestor(definition) => Some(lambda.ancestor(definition, rows[0])?.0),
+            LambdaReuseScope::Ancestor(definition) => {
+                Some(lambda.ancestor(definition, rows.at(0))?.0)
+            }
         };
         let (domain, batch_rows, cache) = match ancestor {
             Some(frame) => (
@@ -1880,7 +1843,7 @@ impl TreeDriver<'_, '_> {
         let mut target_rows = mapped::buffer(rows.len())?;
         let mut missing = mapped::buffer(rows.len())?;
         let mut distinct = 0usize;
-        for &row in rows {
+        for row in rows.iter() {
             let target = match scope {
                 LambdaReuseScope::TopLevel => lambda.root_row(row)?,
                 LambdaReuseScope::Ancestor(definition) => lambda.ancestor(definition, row)?.1,
@@ -1929,11 +1892,11 @@ impl TreeDriver<'_, '_> {
                 use_id,
                 invocation.control,
                 result_type,
-                missing.clone(),
+                Positions::Sparse(missing.clone()),
                 domain,
                 false,
                 novarocks_functions::ScalarInvocationActivation::Activated,
-                Vec::new(),
+                Positions::default(),
                 body_memory,
                 work,
             )?;
@@ -2024,7 +1987,7 @@ impl TreeDriver<'_, '_> {
         let mut active_rows =
             super::mapped::buffer(if narrowed { active_ordinals.len() } else { 0 })?;
         let call_selection = if narrowed {
-            for &parent in &active_ordinals {
+            for parent in active_ordinals.iter() {
                 active_rows.push(
                     selection
                         .row(parent)
@@ -2061,7 +2024,7 @@ impl TreeDriver<'_, '_> {
                     &child.ordinals,
                     &active_ordinals,
                     selection,
-                    &active_rows,
+                    call_selection,
                     work,
                 )?
             };
@@ -2152,11 +2115,7 @@ impl TreeDriver<'_, '_> {
                                 Some(allocator),
                                 super::mapped::bytes::<usize>(row_count)?,
                             )?;
-                            let mut selected = super::mapped::buffer(row_count)?;
-                            for row in 0..row_count {
-                                selected.push(row);
-                                work.step()?;
-                            }
+                            let selected = Positions::All(row_count);
                             work.flush()?;
                             let domain = Arc::new(input_source::ActualInvocationDomain::elements(
                                 &selected, row_count, allocator, control,
@@ -2177,7 +2136,7 @@ impl TreeDriver<'_, '_> {
                                 domain,
                                 self.needs_original.contains(&body.body_use),
                                 novarocks_functions::ScalarInvocationActivation::Activated,
-                                Vec::new(),
+                                Positions::default(),
                                 Some(BodyFrameMemory::new(allocator, row_storage, None)),
                                 work,
                             )?;
@@ -2204,11 +2163,11 @@ impl TreeDriver<'_, '_> {
         }
         let (_, array, errors) = output.into_parts();
         for error in errors {
-            let ordinal = active_ordinals[error.selected_ordinal()];
+            let ordinal = active_ordinals.at(error.selected_ordinal());
             inherited.insert(ordinal, error.with_selected_ordinal(ordinal));
             work.step()?;
         }
-        let mut selected = active_ordinals.into_iter().peekable();
+        let mut selected = active_ordinals.iter().peekable();
         let mut ordinal = 0;
         let projected = super::mapped::take_rows(
             &array,
@@ -2298,7 +2257,7 @@ impl TreeDriver<'_, '_> {
                     source.source(),
                     source.len(),
                     &dictionary.identity,
-                    &frame.rows,
+                    frame.rows.iter(),
                     |row| source.key(row),
                     !dependency.may_raise_row_error
                         && dictionary_cache::is_text(result_type.data_type()),
@@ -2312,12 +2271,15 @@ impl TreeDriver<'_, '_> {
                 }
                 let misses = probe.first_ordinals().len();
                 if misses != frame.rows.len() {
-                    for (position, original) in probe.first_ordinals().enumerate() {
-                        frame.rows[position] = frame.rows[original];
+                    let mut narrowed = super::mapped::buffer(misses)?;
+                    for original in probe.first_ordinals() {
+                        narrowed.push(frame.rows.at(original));
                         work.step()?;
                     }
-                    frame.rows.truncate(misses);
-                    frame.remaining.truncate(misses);
+                    frame.rows = Positions::Sparse(narrowed);
+                    if !frame.remaining.is_empty() {
+                        frame.remaining = Positions::All(misses);
+                    }
                     frame.choices.truncate(misses);
                 }
                 frame.dictionary_probe = Some(probe);
@@ -2397,7 +2359,7 @@ impl TreeDriver<'_, '_> {
                     super::lambda_observation::record(|| {
                         super::lambda_observation::Event::Collection {
                             ordinal: frame.next - 1,
-                            rows: rows.clone(),
+                            rows: rows.iter().collect(),
                         }
                     });
                 }
@@ -2439,12 +2401,8 @@ impl TreeDriver<'_, '_> {
             // without cloning rows or adding observation callbacks.
             let completion_rows = std::mem::take(&mut frame.rows);
             let completion_output_rows = std::mem::take(&mut frame.output_rows);
-            let local_selection =
-                Selection::try_sparse_observed(batch_rows, &completion_rows, || work.step())?;
-            let output_selection =
-                Selection::try_sparse_observed(batch_rows, &completion_output_rows, || {
-                    work.step()
-                })?;
+            let local_selection = completion_rows.selection(batch_rows, || work.step())?;
+            let output_selection = completion_output_rows.selection(batch_rows, || work.step())?;
             // Clone only explicit finite continuations of actually evaluated
             // children. No host request occurs before the original leaf outcome.
             let child_sources = frame
@@ -2519,7 +2477,7 @@ impl TreeDriver<'_, '_> {
                             .as_ref()
                             .map(|custody| custody.continuation(&array, work.control))
                             .transpose()?;
-                        let physical_row = |&row: &usize| match lambda {
+                        let physical_row = |row: usize| match lambda {
                             Some(lambda) => lambda.root_row(row),
                             None => frame.domain.physical_ordinal(row).ok_or_else(|| {
                                 invalid("demanded slot row is outside its actual domain")
@@ -2558,7 +2516,7 @@ impl TreeDriver<'_, '_> {
                                 allocator,
                             )?;
                             let source = value.push_source(array)?;
-                            for &row in &completion_rows {
+                            for row in completion_rows.iter() {
                                 value.push(Some((source, lambda.root_row(row)?)))?;
                                 work.step()?;
                             }
@@ -2619,7 +2577,7 @@ impl TreeDriver<'_, '_> {
                             allocator,
                         )?;
                         let mut source_slot = None;
-                        for &row in &completion_rows {
+                        for row in completion_rows.iter() {
                             let (source, row) =
                                 active.parameter(*definition, *ordinal as usize, row)?;
                             let slot = match source_slot {
@@ -2750,13 +2708,7 @@ impl TreeDriver<'_, '_> {
                 }
             } else if completion_output_rows != completion_rows {
                 returns_child = false;
-                project_owned(
-                    value,
-                    &completion_rows,
-                    &completion_output_rows,
-                    batch_rows,
-                    work,
-                )?
+                project_owned(value, &completion_rows, output_selection, batch_rows, work)?
             } else {
                 value
             };
@@ -2912,19 +2864,19 @@ fn evaluate_original_invocation<'a, R, K: Ord + Clone>(
 
 fn project_owned(
     value: OwnedValue,
-    actual_rows: &[usize],
-    demand_rows: &[usize],
+    actual_rows: &Positions,
+    demand_rows: Selection<'_>,
     batch_rows: usize,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<OwnedValue, KernelFailure> {
-    let actual = Selection::try_sparse_observed(batch_rows, actual_rows, || work.step())?;
+    let actual = actual_rows.selection(batch_rows, || work.step())?;
     let value = value.into_value(actual, work)?;
     let ty = value.data_type()?.clone();
     let actual_value = value.materialize(actual, &ty, work)?;
     let mut indices = Vec::with_capacity(demand_rows.len());
     let mut errors = Vec::new();
     for (ordinal, row) in demand_rows.iter().enumerate() {
-        let physical = actual_rows.binary_search(row).map_err(|_| {
+        let physical = actual_rows.binary_search(&row).map_err(|_| {
             invalid("successful outer demand is outside its actual invocation domain")
         })?;
         indices.push(Some(
@@ -3122,23 +3074,22 @@ fn assemble_mapped(
 /// author. Nothing reads an inactive original batch row or supplies a new FVT.
 fn project_comparison_operand<'a>(
     child: Child,
-    parent_ordinals: &[usize],
-    parent_rows: &[usize],
+    parent_ordinals: &Positions,
+    parent_rows: &Positions,
     selection: Selection<'a>,
     batch_rows: usize,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<Value<'a>, KernelFailure> {
-    let mut rows = Vec::with_capacity(child.ordinals.len());
-    for &parent in &child.ordinals {
-        rows.push(parent_rows[parent]);
-        work.step()?;
+    if matches!(parent_ordinals, Positions::All(_)) && matches!(child.ordinals, Positions::All(_)) {
+        return child.value.into_value(selection, work);
     }
-    let source_selection = Selection::try_sparse_observed(batch_rows, &rows, || work.step())?;
+    let rows = parent_rows.select(&child.ordinals, work)?;
+    let source_selection = rows.selection(batch_rows, || work.step())?;
     let value = child.value.into_value(source_selection, work)?;
     let ty = value.data_type()?.clone();
     let output = value.materialize(source_selection, &ty, work)?;
     let mut indices = Vec::with_capacity(parent_ordinals.len());
-    for &parent in parent_ordinals {
+    for parent in parent_ordinals.iter() {
         let index = child
             .ordinals
             .binary_search(&parent)
@@ -3207,12 +3158,7 @@ fn duplicate_child(
     child: &Child,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<Child, KernelFailure> {
-    let mut ordinals = Vec::with_capacity(child.ordinals.len());
-    for &ordinal in &child.ordinals {
-        ordinals.push(ordinal);
-        work.step()?;
-    }
-    work.flush()?;
+    let ordinals = child.ordinals.copy(|| work.step())?;
     let continuation = child.value.continuation();
     let value = match child.value.uncontinued() {
         OwnedValue::Continued(_, _) => unreachable!("continuation was unwrapped"),
@@ -3314,33 +3260,22 @@ fn child_context<K>(
     input: FrameInput<'_>,
     frame: &Frame<K>,
     shape: ControlShape,
-    ordinals: &[usize],
+    ordinals: &Positions,
     original_domain: bool,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<
     (
-        Vec<usize>,
+        Positions,
         Arc<input_source::ActualInvocationDomain>,
         novarocks_functions::ScalarInvocationActivation,
     ),
     KernelFailure,
 > {
-    let mut rows = Vec::with_capacity(if original_domain {
-        frame.domain.rows().len()
+    let rows = if original_domain {
+        frame.domain.rows().copy(|| work.step())?
     } else {
-        ordinals.len()
-    });
-    if original_domain {
-        for &row in frame.domain.rows() {
-            rows.push(row);
-            work.step()?;
-        }
-    } else {
-        for &ordinal in ordinals {
-            rows.push(frame.rows[ordinal]);
-            work.step()?;
-        }
-    }
+        frame.rows.select(ordinals, work)?
+    };
     // A control author supplies its actual phase mask. Eager required
     // children retain the parent source domain; no leaf guesses it.
     let child_domain = if shape == ControlShape::If

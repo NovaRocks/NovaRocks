@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::Positions;
 use arrow::array::ArrayRef;
 use arrow::record_batch::RecordBatch;
 
@@ -519,7 +520,7 @@ enum DomainBatch {
 pub(super) struct ActualInvocationDomain {
     batch: DomainBatch,
     batch_rows: usize,
-    rows: Vec<usize>,
+    rows: Positions,
     projection: Option<std::sync::Arc<InputColumnProjection>>,
     element_allocator: Option<std::sync::Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     _element_rows: Option<novarocks_functions::opaque_memory::OpaqueReservation>,
@@ -536,11 +537,7 @@ impl ActualInvocationDomain {
             ));
         }
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
-        let mut rows = Vec::with_capacity(actual.len());
-        for row in actual.iter() {
-            rows.push(row);
-            work.step()?;
-        }
+        let rows = Positions::from_selection(actual, || work.step())?;
         if let Some((_, columns)) = input.project {
             work.finish()?;
             return Ok(Self {
@@ -576,19 +573,15 @@ impl ActualInvocationDomain {
         })
     }
     pub(super) fn elements(
-        rows: &[usize],
+        rows: &Positions,
         batch_rows: usize,
         allocator: &std::sync::Arc<dyn novarocks_functions::AggregateStateAllocator>,
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<Self, novarocks_functions::KernelFailure> {
         let storage =
             super::mapped::reserve(Some(allocator), super::mapped::bytes::<usize>(rows.len())?)?;
-        let mut selected = super::mapped::buffer(rows.len())?;
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
-        for &row in rows {
-            selected.push(row);
-            work.step()?;
-        }
+        let selected = rows.copy(|| work.step())?;
         work.flush()?;
         let batch = RecordBatch::try_new_with_options(
             std::sync::Arc::new(arrow::datatypes::Schema::empty()),
@@ -609,10 +602,10 @@ impl ActualInvocationDomain {
     fn mask(
         len: usize,
         parent: impl Iterator<Item = usize>,
-        rows: &[usize],
+        rows: &Positions,
         work: &mut novarocks_functions::EvaluationCheckpoints<'_>,
     ) -> Result<arrow::array::BooleanArray, novarocks_functions::KernelFailure> {
-        let mut next = rows.iter().copied().peekable();
+        let mut next = rows.iter().peekable();
         let mut values = Vec::with_capacity(len);
         for row in parent {
             let selected = next.peek().is_some_and(|selected| *selected == row);
@@ -637,14 +630,19 @@ impl ActualInvocationDomain {
     pub(super) fn filtered(
         self: &std::sync::Arc<Self>,
         input: FrameInput<'_>,
-        rows: &[usize],
+        rows: &Positions,
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<std::sync::Arc<Self>, novarocks_functions::KernelFailure> {
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
         let mut same = rows.len() == self.rows.len();
-        for (&left, &right) in rows.iter().zip(&self.rows) {
-            same &= left == right;
-            work.step()?;
+        if same && !matches!((rows, &self.rows), (Positions::All(_), Positions::All(_))) {
+            for (left, right) in rows.iter().zip(self.rows.iter()) {
+                work.step()?;
+                if left != right {
+                    same = false;
+                    break;
+                }
+            }
         }
         if same {
             work.finish()?;
@@ -659,7 +657,7 @@ impl ActualInvocationDomain {
                 control,
             )?));
         }
-        let mask = Self::mask(self.rows.len(), self.rows.iter().copied(), rows, &mut work)?;
+        let mask = Self::mask(self.rows.len(), self.rows.iter(), rows, &mut work)?;
         work.flush()?;
         let failed = |error| super::invalid(&format!("actual control filter failed: {error}"));
         let batch = match &self.batch {
@@ -685,11 +683,7 @@ impl ActualInvocationDomain {
             }
         };
         work.flush()?;
-        let mut mapped = Vec::with_capacity(rows.len());
-        for &row in rows {
-            mapped.push(row);
-            work.step()?;
-        }
+        let mapped = rows.copy(|| work.step())?;
         work.finish()?;
         Ok(std::sync::Arc::new(Self {
             batch,
@@ -711,7 +705,7 @@ impl ActualInvocationDomain {
             },
         )
     }
-    pub(super) fn rows(&self) -> &[usize] {
+    pub(super) fn rows(&self) -> &Positions {
         &self.rows
     }
     pub(super) fn is_original(&self) -> bool {
@@ -733,11 +727,7 @@ impl ActualInvocationDomain {
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<novarocks_functions::Selection<'_>, novarocks_functions::KernelFailure> {
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
-        let selection = novarocks_functions::Selection::try_sparse_observed(
-            self.batch_rows,
-            &self.rows,
-            || work.step(),
-        )?;
+        let selection = self.rows.selection(self.batch_rows, || work.step())?;
         work.finish()?;
         Ok(selection)
     }

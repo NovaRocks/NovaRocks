@@ -1665,6 +1665,8 @@ mod dictionary_reuse;
 mod filter_conjunction;
 mod guarded;
 mod input_source;
+mod positions;
+use positions::Positions;
 mod mapped;
 mod node_recipes;
 mod scalar_groups;

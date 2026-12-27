@@ -152,7 +152,7 @@ fn copy_chain(all_true: bool, finite: bool) {
     let children = [
         Child {
             ordinal_storage: None,
-            ordinals: vec![0, 1, 2],
+            ordinals: Positions::All(3),
             value: OwnedValue::Selected(
                 Arc::new(BooleanArray::from(vec![all_true; 3])),
                 Box::default(),
@@ -160,12 +160,12 @@ fn copy_chain(all_true: bool, finite: bool) {
         },
         Child {
             ordinal_storage: None,
-            ordinals: vec![0, 1, 2],
+            ordinals: Positions::All(3),
             value: yes,
         },
         Child {
             ordinal_storage: None,
-            ordinals: vec![0, 1, 2],
+            ordinals: Positions::All(3),
             value: no,
         },
     ];
@@ -183,10 +183,16 @@ fn copy_chain(all_true: bool, finite: bool) {
     )
     .unwrap();
     assert!(returns_child);
-    let copied = project_owned(selected, &actual_rows, &demand_rows, 6, &mut work)
-        .unwrap()
-        .retaining_result_type(&b, host.as_ref(), &Control)
-        .unwrap();
+    let copied = project_owned(
+        selected,
+        &Positions::Sparse(actual_rows.to_vec()),
+        demand,
+        6,
+        &mut work,
+    )
+    .unwrap()
+    .retaining_result_type(&b, host.as_ref(), &Control)
+    .unwrap();
     let output = copied
         .into_value(demand, &mut work)
         .unwrap()
@@ -453,12 +459,18 @@ fn scalar_v1_alias_into_pure_b_then_take_keeps_actual_finite_a() {
         .unwrap()
         .retaining_result_type(&b, Some(&host), &Control)
         .unwrap();
-    let output = project_owned(aliased, &actual_rows, &demand_rows, 6, &mut work)
-        .unwrap()
-        .into_value(demand, &mut work)
-        .unwrap()
-        .materialize(demand, b.data_type(), &mut work)
-        .unwrap();
+    let output = project_owned(
+        aliased,
+        &Positions::Sparse(actual_rows.to_vec()),
+        demand,
+        6,
+        &mut work,
+    )
+    .unwrap()
+    .into_value(demand, &mut work)
+    .unwrap()
+    .materialize(demand, b.data_type(), &mut work)
+    .unwrap();
     let result = output.values().clone();
     let list = result.as_any().downcast_ref::<ListArray>().unwrap();
     assert_eq!(list.value_offsets(), &[0, 2, 4]);
@@ -562,12 +574,18 @@ fn constant_nonzero_pool_ordinal_take_keeps_actual_a_even_when_current_b_is_pure
             .unwrap();
         let expanded = value.materialize(actual, b.data_type(), &mut work).unwrap();
         let value = OwnedValue::from_materialized(expanded);
-        let output = project_owned(value, &actual_rows, &demand_rows, 6, &mut work)
-            .unwrap()
-            .into_value(demand, &mut work)
-            .unwrap()
-            .materialize(demand, b.data_type(), &mut work)
-            .unwrap();
+        let output = project_owned(
+            value,
+            &Positions::Sparse(actual_rows.to_vec()),
+            demand,
+            6,
+            &mut work,
+        )
+        .unwrap()
+        .into_value(demand, &mut work)
+        .unwrap()
+        .materialize(demand, b.data_type(), &mut work)
+        .unwrap();
         let result = output.values().clone();
         let list = result.as_any().downcast_ref::<ListArray>().unwrap();
         assert_eq!(list.value_offsets(), &[0, 1, 2]);
@@ -653,17 +671,17 @@ fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffe
         pending: 0,
         scalar_host: None,
     };
-    let rows = [1, 3, 5, 7];
+    let rows = Positions::Sparse(vec![1, 3, 5, 7]);
     let domain = input_source::ActualInvocationDomain::elements(&rows, 8, &host, &Control).unwrap();
     let mut frame = Frame::new(
         (),
         ControlShape::Coalesce,
         &DataType::Int64,
-        rows.to_vec(),
+        rows,
         Arc::new(domain),
         false,
         ScalarInvocationActivation::Activated,
-        vec![],
+        Positions::default(),
         None,
         &mut work,
     )
@@ -687,7 +705,7 @@ fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffe
             let mut mapped = MappedValues::new(&DataType::Int64, 2, count, Some(&host)).unwrap();
             mapped.push_source(unused).unwrap();
             let source = mapped.push_source(shared.clone()).unwrap();
-            for &parent in &ordinals {
+            for parent in ordinals.iter() {
                 mapped
                     .push(matches.contains(&parent).then_some((source, parent)))
                     .unwrap();
@@ -695,7 +713,7 @@ fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffe
             OwnedValue::Mapped(mapped)
         } else {
             drop(unused);
-            let values = Int64Array::from_iter(ordinals.iter().map(|&parent| {
+            let values = Int64Array::from_iter(ordinals.iter().map(|parent| {
                 matches
                     .contains(&parent)
                     .then_some(10 * (1 + parent as i64))
@@ -718,7 +736,7 @@ fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffe
             continue;
         }
         let saved = frame.children.last().unwrap();
-        assert_eq!(saved.ordinals.capacity(), 0);
+        assert!(matches!(saved.ordinals, Positions::All(0)));
         assert!(saved.ordinal_storage.is_none());
         match saved.value.uncontinued() {
             OwnedValue::Selected(values, _) => assert_eq!(values.len(), matches.len()),
@@ -737,7 +755,8 @@ fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffe
         frame.choices,
         [Some((1, 0)), Some((2, 0)), Some((0, 0)), Some((2, 1))]
     );
-    let selection = Selection::try_sparse(8, &rows).unwrap();
+    let output_rows = std::mem::take(&mut frame.rows);
+    let selection = output_rows.selection(8, || work.step()).unwrap();
     let owners = frame
         .children
         .iter()

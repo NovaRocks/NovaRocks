@@ -208,7 +208,7 @@ impl DictionaryCache {
         source: Weak<dyn Array>,
         source_len: usize,
         batch: &Weak<()>,
-        rows: &[usize],
+        rows: impl IntoIterator<Item: std::borrow::Borrow<usize>, IntoIter: ExactSizeIterator>,
         mut source_key: impl FnMut(usize) -> Result<Option<usize>, KernelFailure>,
         may_freeze_current_demand: bool,
         work: &mut Work<'_, '_, impl Sized>,
@@ -216,13 +216,14 @@ impl DictionaryCache {
         let Some(allocator) = &self.allocator else {
             return Ok(None);
         };
+        let rows = rows.into_iter();
         let mut demand = FundedVec::default();
         if !demand.try_reserve(rows.len(), allocator, work)? {
             return Ok(None);
         }
         let mut has_key = false;
-        for &row in rows {
-            let key = source_key(row)?;
+        for row in rows {
+            let key = source_key(*std::borrow::Borrow::borrow(&row))?;
             has_key |= key.is_some();
             demand.push(DemandRow {
                 key,
@@ -723,8 +724,8 @@ impl Observation {
 }
 
 impl Probe {
-    pub(super) fn borrow_complete_keys(&mut self, keys: &Int32Array, rows: &[usize]) {
-        if keys.len() == rows.len() && rows.iter().copied().eq(0..rows.len()) {
+    pub(super) fn borrow_complete_keys(&mut self, keys: &Int32Array, rows: &super::Positions) {
+        if keys.len() == rows.len() && matches!(rows, super::Positions::All(_)) {
             self.borrowed_keys = Some(keys.clone());
         }
     }
