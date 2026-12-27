@@ -210,6 +210,58 @@ fn partitioned_window_keeps_local_ordering_after_pruning_the_first_call() {
 }
 
 #[test]
+fn window_journal_keeps_projected_inputs_and_original_callback_positions() {
+    use novarocks_expression_types::{ExprKind, RootScope};
+    use novarocks_physical_plan::{NodeKind, window_frame_roots};
+
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Window, Aggregate, Numeric, Conversion, Value],
+        "SELECT array_agg(order_key + 1 ORDER BY order_key + 2) OVER w,
+             reduce_agg(order_key + 3, BIGINT '0', (s,v)->s+v, (a,b)->a+b) OVER w
+         FROM orders WINDOW w AS (ORDER BY order_key ROWS (order_key + 4) PRECEDING)",
+    );
+    let (_, node, _, _) = window_source(&owner);
+    let NodeKind::Window(window) = &node.kind else {
+        unreachable!()
+    };
+    let unit = node.expressions.as_ref().unwrap();
+    let input = |ordinal| {
+        let root = unit.root(ordinal).unwrap();
+        assert_eq!(root.scope, RootScope::Port(0));
+        unit.definition(root.definition)
+            .unwrap()
+            .kind
+            .input_value()
+            .expect("projected column")
+    };
+    let [array, reduce] = window.calls.as_ref() else {
+        panic!("expected both calls in one window")
+    };
+    assert_ne!(input(array.arguments[0]), input(array.order_by[0].expr));
+    input(reduce.arguments[0]);
+    let initial = unit.root(reduce.arguments[1]).unwrap();
+    assert_eq!(initial.scope, RootScope::Port(0));
+    assert!(matches!(
+        unit.definition(initial.definition).unwrap().kind,
+        ExprKind::Constant(_)
+    ));
+    for position in [2, 3] {
+        assert_eq!(
+            unit.root(reduce.arguments[position]).unwrap().scope,
+            RootScope::AggregateCallback(position as u32)
+        );
+    }
+    let distance = |call: &WindowCallSpec| {
+        input(
+            window_frame_roots(call.frame.as_ref().unwrap())
+                .next()
+                .unwrap(),
+        )
+    };
+    assert_eq!(distance(array), distance(reduce));
+}
+
+#[test]
 fn window_journal_frame_projections_follow_the_call_without_changing_its_arguments() {
     use novarocks_physical_plan::{WindowFrameExclusion, window_frame_roots};
     for (sql, expected, exclusion) in [

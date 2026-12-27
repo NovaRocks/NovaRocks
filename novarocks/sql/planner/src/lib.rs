@@ -97,6 +97,7 @@ mod common_tests {
 
         let frame: WindowFrame = WindowFrame {
             exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+            source: None,
             frame_type: WindowFrameType::Rows,
             start: WindowBound::UnboundedPreceding,
             end: WindowBound::CurrentRow,

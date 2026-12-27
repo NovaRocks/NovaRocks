@@ -912,10 +912,7 @@ fn tag_cte_anchor_unions_multi_consumer_producer_ids() {
 // -----------------------------------------------------------------------
 
 #[test]
-fn tag_window_passes_none_to_child_keeps_all_input_cols() {
-    // Window node must pass None to its child because window output_columns
-    // carry fresh ColumnIds distinct from the child's ids — any attempt to
-    // remap them risks under-tagging.  The safe fallback is None (keep all).
+fn tag_window_only_requests_dependencies_of_retained_calls() {
     let arena_rc = make_arena();
     let mut arena_mut = arena_rc.borrow_mut();
     let part_by = col_ref_scalar(&mut arena_mut, ColumnId::new_for_test(2));
@@ -924,6 +921,7 @@ fn tag_window_passes_none_to_child_keeps_all_input_cols() {
 
     let window = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            owns_sort: false,
             window_exprs: vec![ScalarWindowSpec {
                 output_column_id: ColumnId::new_for_test(301),
                 name: "row_number".to_string(),
@@ -956,6 +954,11 @@ fn tag_window_passes_none_to_child_keeps_all_input_cols() {
         vec![scan_with_3_cols(&arena_rc)],
     );
     let arena = arena_rc.borrow();
+    let retained = tag_required_columns(window.clone(), &arena, Some(needed_set(&[301])));
+    assert_eq!(
+        required_columns(retained.unary_input()),
+        &needed_set(&[2, 3])
+    );
     let tagged = tag_required_columns(window, &arena, Some(needed_set(&[1])));
     assert!(matches!(&tagged.op, Operator::LogicalWindow(_)));
     // The window node itself records the parent's request.
@@ -965,12 +968,7 @@ fn tag_window_passes_none_to_child_keeps_all_input_cols() {
     );
     let input = tagged.unary_input();
     assert!(matches!(&input.op, Operator::LogicalScan(_)));
-    // Child got None → Scan expands to all its columns.
-    let req = required_columns(input);
-    assert_eq!(req.len(), 3, "scan keeps all 3 input columns");
-    assert!(req.contains(&ColumnId::new_for_test(1)));
-    assert!(req.contains(&ColumnId::new_for_test(2)));
-    assert!(req.contains(&ColumnId::new_for_test(3)));
+    assert_eq!(required_columns(input), &needed_set(&[1]));
 }
 
 #[test]
@@ -983,6 +981,7 @@ fn tag_window_with_none_parent_child_also_keeps_all() {
 
     let window = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            owns_sort: false,
             window_exprs: vec![ScalarWindowSpec {
                 output_column_id: ColumnId::new_for_test(301),
                 name: "row_number".to_string(),

@@ -118,7 +118,7 @@ impl LogicalRewriteRule for PruneWindowColumns {
     fn apply(
         &self,
         expr: OptExpr,
-        _ctx: &mut RewriteContext,
+        ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
         let OptExpr {
             op,
@@ -157,13 +157,19 @@ impl LogicalRewriteRule for PruneWindowColumns {
 
         if retained_window_exprs.is_empty() {
             let mut input = input;
-            input.required_output_columns = Some(
-                needed
-                    .iter()
-                    .copied()
-                    .filter(|id| child_output_ids.contains(id))
-                    .collect(),
-            );
+            if node.owns_sort
+                && matches!(&input.op, Operator::LogicalSort(sort) if sort.partition_limit.is_none())
+            {
+                // Drop only the dedicated analytic sort. Its keys are no
+                // longer required, so revisit the input's projection demand.
+                input = crate::optimizer::rewrite::required_columns::tag_with_rules(
+                    input.children.remove(0),
+                    ctx,
+                    Some(needed),
+                );
+            } else {
+                input.required_output_columns = Some(needed);
+            }
             return Ok(RewriteResult::Changed(input));
         }
 

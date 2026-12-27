@@ -756,6 +756,12 @@ fn window_occurrences_lead_lag_checked_default_nonzero_ordinal_keeps_original_d_
             }
         );
         assert_eq!(
+            window_access(&result).classify(false, window_contract(&result).options(), [None; 2]),
+            novarocks_functions::WindowClass::Row {
+                following: u64::from(name == "lead")
+            }
+        );
+        assert_eq!(
             window_contract(&result).call().selected().argument_types[2],
             FunctionArgumentType::Value(integer.clone())
         );
@@ -1105,7 +1111,34 @@ fn window_occurrences_frame_root_offsets_are_ordered_children_not_function_chann
             assert_eq!(req.request().logical_argument_count, 0);
             assert!(req.request().arguments.is_empty());
             let prepared = prepared(&fragment, site, &occurrences, &pools, &catalog);
-            let frame = window_contract(&prepared).options().frame().unwrap();
+            let options = window_contract(&prepared).options();
+            let unit = node.expressions.as_ref().unwrap();
+            let distances = references.map(|offset| {
+                let novarocks_scalar_types::WindowFrameOffset::Count(root) = offset else {
+                    panic!("expected count offset");
+                };
+                let definition = unit.root(root).unwrap().definition;
+                let ExprKind::Constant(reference) = unit.definition(definition).unwrap().kind
+                else {
+                    panic!("expected original checked constant");
+                };
+                pools.entries()[&reference.pool]
+                    .value(reference.ordinal)
+                    .unwrap()
+                    .int64_observed(PHASE, &Control::default())
+                    .unwrap()
+                    .map(|value| u64::try_from(value).unwrap())
+            });
+            assert_eq!(distances, [Some(if zero_start { 0 } else { 2 }), Some(1)]);
+            assert_eq!(
+                window_access(&prepared).classify(false, options, distances),
+                novarocks_functions::WindowClass::Row { following: 0 }
+            );
+            assert_eq!(
+                window_access(&prepared).classify(false, options, [None; 2]),
+                novarocks_functions::WindowClass::Partition
+            );
+            let frame = options.frame().unwrap();
             assert_eq!(
                 frame.start,
                 novarocks_scalar_types::WindowBound::Preceding(())

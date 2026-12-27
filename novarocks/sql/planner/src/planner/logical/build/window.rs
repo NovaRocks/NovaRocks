@@ -45,7 +45,7 @@ pub(super) fn build_window_and_project(
         let input_width = output_columns.len();
         let (mut window_exprs, rewritten_items) =
             extract_window_calls(&project_items, &mut output_columns, factory);
-        let input = project_window_inputs(
+        let input = project_window_keys(
             input,
             &mut window_exprs,
             &mut output_columns,
@@ -147,7 +147,9 @@ fn build_groups(
             })
             .chain(first.order_by.iter().cloned())
             .collect::<Vec<_>>();
-        if !items.is_empty() && !logical_plan_satisfies_window_ordering(&input, &items, partition) {
+        let owns_sort =
+            !items.is_empty() && !logical_plan_satisfies_window_ordering(&input, &items, partition);
+        if owns_sort {
             input = LogicalPlanNode::new(
                 LogicalPlanKind::Sort(PlanSortNode {
                     items,
@@ -164,6 +166,7 @@ fn build_groups(
         columns.extend(results);
         input = LogicalPlanNode::new(
             LogicalPlanKind::Window(PlanWindowNode {
+                owns_sort,
                 window_exprs,
                 output_columns: columns.clone(),
             }),
@@ -198,7 +201,7 @@ fn dedup_project_item_output_ids(
 
 /// Sort, peer detection and RANGE arithmetic must all read the same
 /// evaluation, even for a volatile named key.
-fn project_window_inputs(
+fn project_window_keys(
     input: LogicalPlanNode,
     windows: &mut [(WindowExpr, WindowKeySources)],
     output: &mut Vec<OutputColumn>,
@@ -211,13 +214,12 @@ fn project_window_inputs(
     // occurrences additionally require a shareable evaluation in this scope.
     let mut named = HashMap::<(_, usize), usize>::new();
     let mut reusable = Vec::<usize>::new();
-    let mut project_input = |key: &mut TypedExpr,
-                             label: &str,
-                             source: Option<(&std::sync::Arc<()>, usize)>|
+    let mut project_key = |key: &mut TypedExpr,
+                           source: Option<(&std::sync::Arc<()>, usize)>|
      -> Result<(), SqlCompileError> {
         let source = source.map(|(id, index)| (std::sync::Arc::as_ptr(id), index));
         let mut existing = source.and_then(|id| named.get(&id).copied());
-        if existing.is_none() && label == "key" && expression_can_share_evaluation(key, control)? {
+        if existing.is_none() && expression_can_share_evaluation(key, control)? {
             for &index in &reusable {
                 if typed_expr_semantically_eq(&computed[index].expr, key, control)? {
                     existing = Some(index);
@@ -240,7 +242,7 @@ fn project_window_inputs(
             };
             return Ok(());
         }
-        let name = format!("__window_{label}_{}", computed.len());
+        let name = format!("__window_key_{}", computed.len());
         let column_id = factory.create(None, name.clone(), key.value_type.clone());
         let projected = TypedExpr {
             kind: ExprKind::ColumnRef {
@@ -260,16 +262,12 @@ fn project_window_inputs(
     for (window, sources) in windows {
         for (i, key) in window.partition_by.iter_mut().enumerate() {
             if !matches!(key.kind, ExprKind::ColumnRef { .. }) {
-                project_input(key, "key", sources.partition.as_ref().map(|s| (s, i)))?;
+                project_key(key, sources.partition.as_ref().map(|s| (s, i)))?;
             }
         }
         for (i, item) in window.order_by.iter_mut().enumerate() {
             if !matches!(item.expr.kind, ExprKind::ColumnRef { .. }) {
-                project_input(
-                    &mut item.expr,
-                    "key",
-                    sources.order.as_ref().map(|s| (s, i)),
-                )?;
+                project_key(&mut item.expr, sources.order.as_ref().map(|s| (s, i)))?;
             }
         }
         if let Some(frame) = &mut window.window_frame {
@@ -289,13 +287,11 @@ fn project_window_inputs(
                     let ExprKind::FunctionCall { args, .. } = &mut boundary.kind else {
                         return Err("missing RANGE arithmetic".into());
                     };
-                    let [left, distance] = &mut args[..] else {
+                    let [left, _] = &mut args[..] else {
                         return Err("expected two RANGE operands".into());
                     };
-                    // A strict arithmetic call can skip its second argument when
-                    // the sort key is NULL. Validate the offset independently so
-                    // even a NULL peer group observes invalid frame distances.
-                    project_input(distance, "distance", None)?;
+                    // Keep the distance and its bound check together until
+                    // demand is known and the group can stage the two endpoints.
                     replace_range_key(left, &key.expr)?;
                     replace_range_key(comparison_key, &key.expr)?;
                 }
@@ -343,10 +339,15 @@ fn project_window_inputs(
 /// Preserve the independently selected coercion of each key use.
 fn replace_range_key(mut operand: &mut TypedExpr, key: &TypedExpr) -> Result<(), String> {
     while operand.value_type != key.value_type {
-        let ExprKind::Cast { expr, .. } = &mut operand.kind else {
-            return Err("unexpected RANGE key coercion".into());
+        operand = match &mut operand.kind {
+            ExprKind::Cast { expr, .. } => expr,
+            ExprKind::FunctionCall { args, binding, .. }
+                if crate::common::expr::range_operand_conversion(binding) && args.len() == 1 =>
+            {
+                &mut args[0]
+            }
+            _ => return Err("unexpected RANGE key coercion".into()),
         };
-        operand = expr;
     }
     *operand = key.clone();
     Ok(())

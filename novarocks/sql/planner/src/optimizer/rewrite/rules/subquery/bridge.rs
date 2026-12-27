@@ -177,6 +177,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             )
             .unwrap();
             LogicalPlanKind::Window(PlanWindowNode {
+                owns_sort: op.owns_sort,
                 window_exprs,
                 output_columns: op.output_columns.clone(),
             })
