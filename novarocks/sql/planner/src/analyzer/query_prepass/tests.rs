@@ -55,6 +55,7 @@ fn inline_functions_are_rejected_in_every_query_scope_before_catalog_discovery()
         "WITH x AS (SELECT missing_function() FROM missing_table) SELECT * FROM x",
         "SELECT * FROM (SELECT missing_function() FROM missing_table) AS x",
         "SELECT (SELECT missing_function() FROM missing_table)",
+        "SELECT * FROM TABLE(exclude_columns(TABLE(SELECT missing_function() FROM missing_table), DESCRIPTOR(a)))",
         "(SELECT missing_function() FROM missing_table) UNION ALL SELECT 2",
     ] {
         let query = novarocks_sql_parser::ast::fold_query(&mut AddFunction, parse_query(sql));

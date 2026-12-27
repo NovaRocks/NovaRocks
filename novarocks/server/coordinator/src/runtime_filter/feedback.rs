@@ -613,7 +613,7 @@ impl ChannelState {
 
 /// Build a conservative predicate once, widening only at known representation
 /// boundaries. A malformed value or a mismatched binding is an admission error.
-// Design: ADR-0421 (docs/adr/ADR-0421-collect-join-membership-by-task.md)
+// Design: ADR-0426 (docs/adr/ADR-0426-collect-join-membership-by-task.md)
 fn connector_domain(
     feedback: &RuntimeFilterFeedbackDomain,
     ty: ConnectorValueType,

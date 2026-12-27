@@ -65,6 +65,9 @@ impl Checks {
                     self.select(scenario, &format!("{input:?}"));
                     let resolved = reference_inputs::resolve(repository, &BTreeSet::from([input]))?;
                     match input {
+                        ReferenceInput::GatewayImages => {
+                            reference.gateway_images = resolved.gateway_images
+                        }
                         ReferenceInput::TrinoImage => reference.trino_image = resolved.trino_image,
                         ReferenceInput::TrinoJdbcDriver => {
                             reference.trino_jdbc_driver = resolved.trino_jdbc_driver
@@ -106,7 +109,11 @@ impl Checks {
                         file.path.starts_with("tests/sql/fixtures/")
                             || file.path.contains("/trino_interop/")
                     }
-                    Some("json") => file.path.ends_with("/inputs/cl-listing-freeze-v3.json"),
+                    Some("json") => {
+                        file.path
+                            .starts_with("docs/guides/zh/user-guide/security/security-example/")
+                            || file.path.ends_with("/inputs/cl-listing-freeze-v3.json")
+                    }
                     Some("py" | "sh" | "java" | "xml" | "properties" | "toml") => true,
                     _ => false,
                 };
@@ -127,7 +134,7 @@ impl Checks {
             let mut facts = scenario.bind_run_inputs(&mut |name| self.inspect(name))?;
             self.programs(&declaration, &mut facts)?;
             let fixture = match declaration.fixture {
-                ScenarioFixture::PrivateAggregateRest if OssConfig::selected()? => {
+                fixture if fixture.uses_selected_object_store() && OssConfig::selected()? => {
                     self.input = "private OSS catalog".into();
                     OssConfig::check_inputs()?;
                     facts["storage"] = json!("aliyun-oss");
@@ -173,6 +180,17 @@ impl Checks {
                 .reference_inputs
                 .into_iter()
                 .collect::<BTreeSet<_>>();
+            if needed.contains(&ReferenceInput::GatewayImages) {
+                for image in &mut reference.gateway_images {
+                    self.input.clone_from(&image.alias);
+                    let (id, platform) = self.inspect(&image.alias)?;
+                    ensure!(
+                        platform == reference_inputs::host_platform()?,
+                        "unexpected Gateway service platform {platform}"
+                    );
+                    image.image_id = Some(id);
+                }
+            }
             if needed.contains(&ReferenceInput::TrinoImage) {
                 self.input = "TrinoImage".into();
                 if trino_platform.is_none() {
@@ -289,11 +307,11 @@ fn executable(path: &Path) -> bool {
 fn private_profile(fixture: ScenarioFixture) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
-        PrivateRest | PrivateAggregateRest => Some(PrivateRestInputs::Compose),
+        PrivateRest | PrivateMvRest | PrivateAggregateRest => Some(PrivateRestInputs::Compose),
         PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
-        PrivateLocalWarehouseRest | PublishedDatasetWithPrivateLocalWarehouseRest => {
-            Some(PrivateRestInputs::Local)
-        }
+        PrivateWarehouseRest
+        | PrivateLocalWarehouseRest
+        | PublishedDatasetWithPrivateLocalWarehouseRest => Some(PrivateRestInputs::Local),
         PrivateLocalMvRest => Some(PrivateRestInputs::LocalMv),
         PublicationRest => Some(PrivateRestInputs::Publication),
         _ => Option::None,
@@ -324,6 +342,22 @@ mod tests {
             keys.bind_run_inputs(&mut |_| panic!("keys do not use LDAP"))
                 .unwrap(),
             json!({})
+        );
+        for name in ["auth-g5/gateway", "auth-8/gateway-startup"] {
+            let gateway = scenario(name);
+            assert!(gateway.is_explicit_stage());
+            assert_eq!(
+                gateway.declaration().reference_inputs,
+                [ReferenceInput::GatewayImages]
+            );
+        }
+        let nodes = scenario("auth-g5/nodes").declaration();
+        assert!(nodes.reference_inputs.is_empty());
+        assert!(
+            nodes
+                .owned_inputs
+                .iter()
+                .any(|input| input.path.ends_with("/security-example/fe/lake.json"))
         );
         let transition = scenario("auth-g2/mv-transition").declaration();
         assert!(transition.reference_inputs.is_empty());

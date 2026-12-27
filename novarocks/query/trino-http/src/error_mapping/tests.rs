@@ -46,6 +46,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("NUMERIC_VALUE_OUT_OF_RANGE", 19, "USER_ERROR"),
     ("PROCEDURE_NOT_FOUND", 29, "USER_ERROR"),
     ("INVALID_PROCEDURE_ARGUMENT", 30, "USER_ERROR"),
+    ("QUERY_REJECTED", 31, "USER_ERROR"),
     ("AMBIGUOUS_FUNCTION_CALL", 32, "USER_ERROR"),
     ("QUERY_TEXT_TOO_LARGE", 35, "USER_ERROR"),
     ("UNSUPPORTED_SUBQUERY", 36, "USER_ERROR"),
@@ -102,6 +103,8 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("DUPLICATE_PARAMETER_NAME", 112, "USER_ERROR"),
     ("INVALID_PATH", 113, "USER_ERROR"),
     ("MERGE_TARGET_ROW_MULTIPLE_MATCHES", 119, "USER_ERROR"),
+    ("INVALID_COPARTITIONING", 120, "USER_ERROR"),
+    ("DUPLICATE_RANGE_VARIABLE", 122, "USER_ERROR"),
     ("ICEBERG_INVALID_METADATA", 0x0504_0001, "EXTERNAL"),
     ("ICEBERG_FILESYSTEM_ERROR", 0x0504_0008, "EXTERNAL"),
     ("ICEBERG_COMMIT_ERROR", 0x0504_000C, "EXTERNAL"),
@@ -121,6 +124,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
         131072,
         "INSUFFICIENT_RESOURCES",
     ),
+    ("INVALID_RESOURCE_GROUP", 65561, "INTERNAL_ERROR"),
     ("QUERY_QUEUE_FULL", 131074, "INSUFFICIENT_RESOURCES"),
     ("EXCEEDED_TIME_LIMIT", 131075, "INSUFFICIENT_RESOURCES"),
     (
@@ -262,6 +266,9 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.invalid_argument" | "query.execution.invalid_arguments" => "INVALID_ARGUMENTS",
         "sql.analyze.invalid_type_argument" => "INVALID_FUNCTION_ARGUMENT",
         "sql.analyze.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
+        "sql.analyze.invalid_copartitioning" => "INVALID_COPARTITIONING",
+        "sql.analyze.duplicate_range_variable" => "DUPLICATE_RANGE_VARIABLE",
+        "sql.analyze.missing_schema_name" => "MISSING_SCHEMA_NAME",
         "sql.analyze.missing_argument" => "MISSING_ARGUMENT",
         "sql.analyze.expression_not_constant" => "EXPRESSION_NOT_CONSTANT",
         "sql.analyze.invalid_analyze_property" => "INVALID_ANALYZE_PROPERTY",
@@ -311,6 +318,11 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.session_catalog_not_found" => "CATALOG_NOT_FOUND",
         "sql.admit.kill_denied" => "PERMISSION_DENIED",
         "sql.analyze.internal"
+        | "query.execution.missing_resource_group_capture"
+        | "query.execution.empty_resource_group_segment"
+        | "query.execution.resource_group_parent_has_waiters"
+        | "query.execution.resource_group_policy_conflict"
+        | "query.execution.invalid_resource_group_context"
         | "query.execution.non_positive_query_priority"
         | "query.execution.invariant"
         | "query.execution.unexpected"
@@ -324,6 +336,8 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "query.execution.invalid_window_frame" => "INVALID_WINDOW_FRAME",
         "query.execution.exceeded_function_memory_limit" => "EXCEEDED_FUNCTION_MEMORY_LIMIT",
         "query.execution.cancelled" => "USER_CANCELED",
+        "query.execution.no_matching_resource_group" => "QUERY_REJECTED",
+        "query.execution.invalid_resource_group" => "INVALID_RESOURCE_GROUP",
         "query.execution.query_queue_full" => "QUERY_QUEUE_FULL",
         "query.execution.deadline_exceeded" => "EXCEEDED_TIME_LIMIT",
         "query.execution.exceeded_global_memory_limit" => "EXCEEDED_GLOBAL_MEMORY_LIMIT",
@@ -2567,13 +2581,13 @@ async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
     admission.open();
     let running = admission.statement();
     running
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap()
         .await
         .unwrap();
     let queued = admission.statement();
     let waiter = queued
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     admission.close();
     assert!(queued.observation().queued_at().is_some());
@@ -2612,10 +2626,10 @@ fn non_positive_priority_uses_only_the_public_queue_message() {
 fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
     use novarocks_query::session_control::GovernedQueryStatementBeginError;
     use novarocks_query::statement_error::StatementError;
-    use novarocks_query_admission::ResourceGroup;
+    use novarocks_query_admission::QueueLimit;
     let error = novarocks_query::session_outcome::governed_statement_begin_error(
         GovernedQueryStatementBeginError::Admission(StatementError::Admission(
-            novarocks_query_admission::AdmissionError::QueryQueueFull(ResourceGroup::Global),
+            novarocks_query_admission::AdmissionError::QueryQueueFull(QueueLimit::Default),
         )),
     );
     let wire = query_error(TrinoErrorSource::Service {
@@ -2623,7 +2637,10 @@ fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
         sql: "SELECT 1",
     });
     assert_wire(&wire, "QUERY_QUEUE_FULL");
-    assert!(wire.message.contains("global"), "{:?}", wire.message);
+    assert_eq!(
+        wire.message,
+        "Too many queued queries for resource group 'global'"
+    );
 }
 
 #[test]
@@ -2735,4 +2752,89 @@ fn insert_policy_failure_does_not_depend_on_remote_detail() {
         wire.message,
         "Access Denied: Cannot insert row that does not match a row filter"
     );
+}
+
+#[test]
+fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
+    use novarocks_query::execution_error::execution_descriptor_for_code;
+    use novarocks_query::session_control::GovernedQueryStatementBeginError;
+    use novarocks_query_admission::{AdmissionError as E, ExpansionFailure, QueueLimit};
+    let sql = "SELECT 'private-marker'";
+    for (reason, name, detail) in [
+        (
+            E::NoMatchingGroup,
+            "QUERY_REJECTED",
+            "No matching resource group found",
+        ),
+        (
+            E::Expansion(ExpansionFailure::MissingCapture),
+            "GENERIC_INTERNAL_ERROR",
+            "Missing resource group capture",
+        ),
+        (
+            E::Expansion(ExpansionFailure::EmptySegment),
+            "GENERIC_INTERNAL_ERROR",
+            "Empty resource group segment",
+        ),
+        (
+            E::InvalidGroupContext,
+            "GENERIC_INTERNAL_ERROR",
+            "Invalid resource group selection context",
+        ),
+        (
+            E::ParentHasWaiters,
+            "GENERIC_INTERNAL_ERROR",
+            "Cannot add a subgroup while queries are queued in the parent",
+        ),
+        (
+            E::PolicyConflict,
+            "GENERIC_INTERNAL_ERROR",
+            "The parent group requires query priority scheduling",
+        ),
+        (
+            E::NonLeaf,
+            "INVALID_RESOURCE_GROUP",
+            "Cannot submit a query to a non-leaf resource group",
+        ),
+        (
+            E::QueryQueueFull(QueueLimit::File { blocked_depth: 1 }),
+            "QUERY_QUEUE_FULL",
+            "Too many queued queries for the selected resource group",
+        ),
+    ] {
+        assert_eq!(reason.to_string(), detail);
+        let error = novarocks_query::session_outcome::governed_statement_begin_error(
+            GovernedQueryStatementBeginError::Admission(reason.clone().into()),
+        );
+        let input = error.execution_failure().unwrap();
+        assert_eq!(input.fact(), reason.failure_fact());
+        assert_eq!(input.detail().as_str(), detail);
+        assert_eq!(
+            execution_descriptor_for_code(error.user_error().unwrap().code()),
+            Some(input.descriptor())
+        );
+        assert!(!format!("{error} {error:?}").contains("private-marker"));
+        let execution = QueryExecutionError::from_execution(input.clone());
+        let session = StatementSessionError::Service(error.clone());
+        for source in [
+            TrinoErrorSource::Service { error: &error, sql },
+            TrinoErrorSource::Session {
+                error: &session,
+                sql,
+            },
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql,
+            },
+        ] {
+            let wire = query_error(source);
+            assert_wire(&wire, name);
+            assert_eq!(wire.message, detail);
+            assert!(
+                !serde_json::to_string(&wire)
+                    .unwrap()
+                    .contains("private-marker")
+            );
+        }
+    }
 }

@@ -49,9 +49,17 @@ async fn waiting_for_workers_spends_no_planning_time() {
             let (outcome, ()) = tokio::join!(lake.run("2s", sql), async {
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 assert_eq!(arrivals(), 0, "{sql}");
+                let waiting = lake.workload.admission.snapshot();
+                assert_eq!(waiting.admitted_queries, 1, "{sql}");
+                assert_eq!(waiting.queued_queries, 0, "{sql}");
                 lake.workers.set_active(1);
             });
             assert_ne!(arrivals(), 0, "{sql}: {:?}", outcome.result);
+            assert_eq!(
+                lake.workload.admission.snapshot().admitted_queries,
+                0,
+                "{sql}"
+            );
             outcome.assert_planning_timeout("2.00s");
             if let Some(planning) = outcome.planning {
                 assert!(planning < Duration::from_secs(3), "{sql}: {planning:?}");

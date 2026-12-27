@@ -49,6 +49,7 @@ pub(crate) fn prepare(
         declaration,
         metadata,
         context,
+        !replacements.is_empty() || partitioning.is_some(),
         |control| {
             prepare_component_layout(declaration, metadata, replacements, partitioning, control)
         },
@@ -68,6 +69,7 @@ pub(crate) fn prepare_replacement(
         declaration,
         metadata,
         context,
+        true,
         |control| {
             crate::catalog_control::staged_create::prepare_state_replacement_layout(
                 metadata, definition, control,
@@ -81,6 +83,7 @@ fn prepare_layout<'a>(
     declaration: &ConnectorDocumentPublicationDeclaration,
     metadata: &TableMetadata,
     context: &ConnectorRequestContext,
+    replacing_layout: bool,
     prepare: impl FnOnce(
         &dyn ConnectorOperationControl,
     ) -> Result<(PreparedChange, TableMetadata), ConnectorError>,
@@ -131,6 +134,14 @@ fn prepare_layout<'a>(
 
     let (mut change, prospective) = prepare(&context.original_operation_control())?;
     change.requirements = original_requirements;
+    let prospective = if replacing_layout {
+        crate::catalog_control::staged_create::enable_state_metadata_cleanup(
+            &mut change,
+            prospective,
+        )?
+    } else {
+        prospective
+    };
     let prepared = IcebergPreparedRepartition::for_state_layout(change, prospective)?;
     let prospective = prepared.prospective_metadata();
     validate_state_component_types(prospective, fields, context)?;

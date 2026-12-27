@@ -105,6 +105,56 @@ fn reservation_survives_advance_and_returns_once_on_end_or_stop() {
     }
 }
 
+/// Verify that the private Worker grant can only be consumed by its own phase.
+#[tokio::test]
+async fn regexp_holds_are_claimed_only_for_the_selected_phase() {
+    for (point, selected, other) in [
+        (
+            MemoryPoint::BeforeCompileFlush,
+            RegexpPhase::Compile,
+            RegexpPhase::Search,
+        ),
+        (
+            MemoryPoint::BeforeSearchFlush,
+            RegexpPhase::Search,
+            RegexpPhase::Compile,
+        ),
+        (
+            MemoryPoint::BeforeSearchFlush,
+            RegexpPhase::Backtrack,
+            RegexpPhase::Compile,
+        ),
+    ] {
+        assert!(
+            TaskHold {
+                point,
+                reserve_bytes: 1
+            }
+            .validate()
+            .is_err()
+        );
+        let fixture = controlled_memory(TaskHold {
+            point,
+            reserve_bytes: 0,
+        });
+        let kind = QueryLifecycleFaultKind::TaskMemoryHold;
+        let binding = bind_fixture(&fixture, kind);
+        let stop = StopSource::new();
+        let hold = MemoryHold::new(
+            task(&fixture, 1),
+            fixture.controls.clone(),
+            stop.view(),
+            tokio::runtime::Handle::current(),
+            Instant::now(),
+        );
+        hold.before_regexp_flush(other, 256, &|| panic!("wrong phase"), &|| false);
+        let arrived = std::cell::Cell::new(false);
+        hold.before_regexp_flush(selected, 256, &|| arrived.set(true), &|| arrived.get());
+        assert!(arrived.get());
+        end_fixture(&fixture, kind, &binding);
+    }
+}
+
 fn root_batch() -> Chunk {
     use arrow::{
         array::StringArray,

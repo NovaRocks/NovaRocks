@@ -260,3 +260,17 @@ fn private_system_relation_requires_original_statement_input() {
     assert_eq!(needs.len(), 1);
     assert_eq!(needs[0].relation().table, "private_label");
 }
+
+#[test]
+fn exclude_columns_does_not_address_or_return_hidden_fields() {
+    let sql = "SELECT * FROM TABLE(exclude_columns(TABLE(system.metadata.fixture), DESCRIPTOR(public_name)))";
+    assert_eq!(fields(lookup(sql).unwrap()), ["public_state"]);
+    let sql = "SELECT * FROM TABLE(exclude_columns(TABLE(system.metadata.fixture), DESCRIPTOR(hidden_detail)))";
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) = lookup(sql) else {
+        panic!("hidden fields do not belong to the descriptor domain")
+    };
+    assert_eq!(
+        error.kind(),
+        novarocks_sql::analyze_error::AnalyzeErrorKind::InvalidFunctionArgument
+    );
+}

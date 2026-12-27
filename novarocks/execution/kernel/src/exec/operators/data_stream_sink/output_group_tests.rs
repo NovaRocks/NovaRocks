@@ -18,7 +18,9 @@
 use super::*;
 use crate::exec::pipeline::driver_step::WorkPages;
 use novarocks_connector_api::connector::ScanOutputPolicy;
-use novarocks_local_program::{ExchangeInputOrder, LimitScope, ProgramNodeId, ProgramNodeKind};
+use novarocks_local_program::{
+    ExchangeInputOrder, LimitScope, ProgramNodeId, ProgramNodeKind, StreamBatching,
+};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Barrier;
 
@@ -29,40 +31,21 @@ fn policy(rows: u32, order: ExchangeInputOrder) -> StreamOutputPolicy {
             soft_target_new_column_bytes: 1024 * 1024,
         },
         order,
-        eager: false,
+        ..StreamOutputPolicy::TEST
     }
 }
 
 fn pair(
     fixture: &Fixture,
     policy: StreamOutputPolicy,
+    partition_type: DataStreamPartitionType,
+    destinations: Vec<TaskDestination>,
 ) -> (DataStreamSinkOperator, DataStreamSinkOperator) {
     let mut first = make_test_operator(fixture);
-    let mut second = make_test_operator(fixture);
     first.output_policy = policy;
-    second.output_policy = policy;
-    second.driver_id = 1;
-    gate_destinations(&mut first, vec![make_test_destination(fixture)]);
-    share_factory_binding(&first, &mut second);
-    prepare_test_operator(fixture, &mut first);
-    prepare_test_operator(fixture, &mut second);
-    open_edges(&first, &[edge_id(1)]);
-    (first, second)
-}
-
-fn all_units(sink: &DataStreamSinkOperator, fixture: &Fixture) -> Vec<Vec<i64>> {
-    fixture
-        .transport()
-        .frames()
-        .iter()
-        .flat_map(|frame| {
-            frame
-                .receiver
-                .units
-                .iter()
-                .map(|unit| decoded_int64_rows(sink, &unit.payload))
-        })
-        .collect()
+    first.input.output_partition_type = partition_type;
+    first.input.destinations = destinations;
+    prepare_driver_pair(fixture, first)
 }
 
 #[test]
@@ -93,9 +76,14 @@ fn partition_budget_uses_effective_groups_and_task_policy() {
 }
 
 #[test]
-fn shared_gather_moves_one_full_batch_and_leaves_the_group_available() {
+fn round_robin_with_one_destination_moves_one_full_batch_and_reuses_the_group() {
     let fixture = Fixture::new();
-    let (mut a, mut b) = pair(&fixture, policy(60, ExchangeInputOrder::Unordered));
+    let (mut a, mut b) = pair(
+        &fixture,
+        policy(60, ExchangeInputOrder::Unordered),
+        DataStreamPartitionType::Random,
+        vec![make_test_destination(&fixture)],
+    );
     let profile = crate::runtime::profile::OperatorProfiles::new(
         crate::runtime::profile::RuntimeProfile::new("Shared Exchange"),
     );
@@ -120,7 +108,10 @@ fn shared_gather_moves_one_full_batch_and_leaves_the_group_available() {
     a.consume_for_test(&fixture.state(), typed_int64_chunk_from(60, 1))
         .unwrap();
     b.poll_for_test(&fixture.state()).unwrap();
-    assert_eq!(all_units(&a, &fixture), vec![(0..60).collect::<Vec<_>>()]);
+    assert_eq!(
+        all_int64_units(&a, &fixture),
+        vec![(0..60).collect::<Vec<_>>()]
+    );
     assert!(matches!(
         b.finish_for_test(&fixture.state()).unwrap().next,
         NextStep::Finished
@@ -130,7 +121,7 @@ fn shared_gather_moves_one_full_batch_and_leaves_the_group_available() {
         a.finish_for_test(&fixture.state()).unwrap().next,
         NextStep::Runnable
     ));
-    assert_eq!(all_units(&a, &fixture).last(), Some(&vec![60]));
+    assert_eq!(all_int64_units(&a, &fixture).last(), Some(&vec![60]));
     a.poll_for_test(&fixture.state()).unwrap();
     assert_eq!(fixture.transport().take_ends().len(), 1);
     assert_eq!(profile.common.counter_value("UnitsPublished"), Some(2));
@@ -138,9 +129,17 @@ fn shared_gather_moves_one_full_batch_and_leaves_the_group_available() {
 }
 
 #[test]
-fn interleaved_driver_threads_contribute_to_one_unordered_batch() {
+fn interleaved_driver_threads_contribute_to_one_broadcast_batch() {
     let fixture = Fixture::new();
-    let (a, b) = pair(&fixture, policy(60, ExchangeInputOrder::Unordered));
+    let (a, b) = pair(
+        &fixture,
+        policy(60, ExchangeInputOrder::Unordered),
+        DataStreamPartitionType::Unpartitioned,
+        vec![
+            destination_with_task_id(&fixture, 21),
+            destination_with_task_id(&fixture, 22),
+        ],
+    );
     let meet = Barrier::new(2);
     let (a, b) = std::thread::scope(|scope| {
         let run = |mut driver: DataStreamSinkOperator, base| {
@@ -159,16 +158,26 @@ fn interleaved_driver_threads_contribute_to_one_unordered_batch() {
     assert_eq!(a.held.len() + b.held.len(), 1);
     let mut full = if a.held.is_empty() { b } else { a };
     full.poll_for_test(&fixture.state()).unwrap();
-    let mut units = all_units(&full, &fixture);
-    assert_eq!(units.len(), 1);
-    units[0].sort_unstable();
-    assert_eq!(units[0], (0..60).collect::<Vec<_>>());
+    let frames = fixture.transport().frames();
+    assert_eq!(frames.len(), 2);
+    assert_ne!(frames[0].receiver.stream, frames[1].receiver.stream);
+    for frame in frames {
+        assert_eq!(frame.receiver.units.len(), 1);
+        let mut rows = decoded_int64_rows(&full, &frame.receiver.units[0].payload);
+        rows.sort_unstable();
+        assert_eq!(rows, (0..60).collect::<Vec<_>>());
+    }
 }
 
 #[test]
 fn ordered_streams_batch_each_driver_in_append_order() {
     let fixture = Fixture::new();
-    let (mut a, mut b) = pair(&fixture, policy(2, ExchangeInputOrder::OrderedPerStream));
+    let (mut a, mut b) = pair(
+        &fixture,
+        policy(2, ExchangeInputOrder::OrderedPerStream),
+        DataStreamPartitionType::Unpartitioned,
+        vec![make_test_destination(&fixture)],
+    );
     for row in 0..4 {
         a.consume_for_test(&fixture.state(), typed_int64_chunk_from(row, 1))
             .unwrap();
@@ -183,7 +192,7 @@ fn ordered_streams_batch_each_driver_in_append_order() {
     a.poll_for_test(&fixture.state()).unwrap();
     b.poll_for_test(&fixture.state()).unwrap();
     assert_eq!(
-        all_units(&a, &fixture),
+        all_int64_units(&a, &fixture),
         vec![vec![10, 11], vec![0, 1], vec![2, 3], vec![12, 13]]
     );
 }
@@ -193,6 +202,9 @@ fn direct_small_partial_limit_publishes_before_either_driver_finishes() {
     let fixture = Fixture::new();
     let order = ExchangeInputOrder::Unordered;
     let pages = WorkPages::new(policy(3, order).policy);
+    let for_root = |root: &ProgramNodeKind| {
+        StreamOutputPolicy::for_root(pages, order, StreamBatching::Coalesce, root)
+    };
     let limit = |scope, limit| ProgramNodeKind::Limit {
         input: ProgramNodeId::new(0),
         limit,
@@ -200,10 +212,7 @@ fn direct_small_partial_limit_publishes_before_either_driver_finishes() {
         scope,
     };
     for n in [2, 3] {
-        assert!(
-            StreamOutputPolicy::for_root(pages, order, &limit(LimitScope::PerInstance, Some(n)))
-                .eager
-        );
+        assert!(for_root(&limit(LimitScope::PerInstance, Some(n))).seal_after_append());
     }
     for root in [
         limit(LimitScope::PerInstance, Some(4)),
@@ -219,11 +228,16 @@ fn direct_small_partial_limit_publishes_before_either_driver_finishes() {
             output_indices: None,
         },
     ] {
-        assert!(!StreamOutputPolicy::for_root(pages, order, &root).eager);
+        assert!(!for_root(&root).seal_after_append());
     }
-    let eager =
-        StreamOutputPolicy::for_root(pages, order, &limit(LimitScope::PerInstance, Some(3)));
-    let (mut a, mut b) = pair(&fixture, eager);
+    let eager = for_root(&limit(LimitScope::PerInstance, Some(3)));
+    let (mut a, mut b) = pair(
+        &fixture,
+        eager,
+        DataStreamPartitionType::Unpartitioned,
+        vec![make_test_destination(&fixture)],
+    );
+    assert_eq!(a.groups().shared.len(), 1);
     for (n, sink) in [(5, &mut a), (6, &mut b)] {
         sink.consume_for_test(&fixture.state(), typed_int64_chunk_from(n, 1))
             .unwrap();
@@ -244,5 +258,5 @@ fn direct_small_partial_limit_publishes_before_either_driver_finishes() {
         })
         .collect::<Vec<_>>();
     assert_eq!(sequences, vec![1, 2]);
-    assert_eq!(all_units(&a, &fixture), vec![vec![5], vec![6]]);
+    assert_eq!(all_int64_units(&a, &fixture), vec![vec![5], vec![6]]);
 }

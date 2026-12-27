@@ -56,20 +56,7 @@ pub(super) fn validate_retention_procedure(
             REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
         ),
     };
-    if format_version > 3 {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            format!("{name} is not supported for Iceberg table format version > 3. Table {table_name} format version is {format_version}."),
-        ).with_public_failure_detail());
-    }
-    if let Some(connector) = location_provider {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            format!(
-                "Table {table_name} specifies {connector} as a location provider. Writing to Iceberg tables with custom location provider is not supported."
-            ),
-        ).with_public_failure_detail());
-    }
+    validate_retention_table(name, format_version, location_provider, table_name)?;
     let minimum = retention.session_minimum.unwrap_or(catalog_minimum);
     if retention.requested.is_shorter_than(minimum) {
         let minimum = if retention.session_minimum.is_none() && private_default {
@@ -82,6 +69,29 @@ pub(super) fn validate_retention_procedure(
             format!(
                 "Retention specified ({}) is shorter than the minimum retention configured in the system ({}). Minimum retention can be changed with {} configuration property or iceberg.{} session property",
                 retention.requested, minimum, config_property, session_property,
+            ),
+        ).with_public_failure_detail());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_retention_table(
+    name: &str,
+    format_version: u8,
+    location_provider: Option<&str>,
+    table_name: &str,
+) -> Result<(), ConnectorError> {
+    if format_version > 3 {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            format!("{name} is not supported for Iceberg table format version > 3. Table {table_name} format version is {format_version}."),
+        ).with_public_failure_detail());
+    }
+    if let Some(connector) = location_provider {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            format!(
+                "Table {table_name} specifies {connector} as a location provider. Writing to Iceberg tables with custom location provider is not supported."
             ),
         ).with_public_failure_detail());
     }

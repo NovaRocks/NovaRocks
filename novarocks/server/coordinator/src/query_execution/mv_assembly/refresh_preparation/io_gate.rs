@@ -94,12 +94,6 @@ enum Request {
         selection: ConnectorMvTargetPartitionSelection,
         context: ConnectorRequestContext,
     },
-    ObserveAggregateState {
-        documents: ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
-        storage: novarocks_connector_types::ConnectorTableObjectId,
-        published: Option<i64>,
-    },
     #[cfg(novarocks_dev_controls)]
     AggregateStateObservedBarrier,
     ResetStorage {
@@ -178,14 +172,6 @@ enum Response {
     CompleteViewOwners(Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError>),
     CheckAccess(Result<(), SqlCompileError>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
-    ObserveAggregateState(
-        Box<
-            Result<
-                novarocks_connector_api::connector::ConnectorAggregateStateObservation,
-                novarocks_connector_api::connector::KeyedDocumentReadError,
-            >,
-        >,
-    ),
     #[cfg(novarocks_dev_controls)]
     AggregateStateObservedBarrier(Result<(), MvApplicationError>),
     ResetStorage(Result<(), MvApplicationError>),
@@ -306,7 +292,10 @@ struct SourceWindowControl {
     target: novarocks_sql::planning::mv::SqlMvTarget,
 }
 
+mod cost_evidence;
+
 pub(crate) struct MvRefreshPreparationIo {
+    cost_evidence: Mutex<Option<cost_evidence::Evidence>>,
     pub(super) statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
 activity:Option<MvActivityRegistration>,
     state: Mutex<Option<State>>,
@@ -380,6 +369,7 @@ impl MvRefreshPreparationIo {
     ) -> Self {
         Self {
             activity: None,
+            cost_evidence: Mutex::new(None),
             statement_time: None,
             state: Mutex::new(Some(State::Idle)),
             poisoned: AtomicBool::new(false),
@@ -680,16 +670,6 @@ impl MvRefreshPreparationIo {
                         .await;
                         Response::PreparePartitionRemoval(result)
                     }
-                    Request::ObserveAggregateState {
-                        documents,
-                        request,
-                        storage,
-                        published,
-                    } => Response::ObserveAggregateState(Box::new(
-                        documents
-                            .observe_aggregate_state(request, &storage, published)
-                            .await,
-                    )),
                     #[cfg(novarocks_dev_controls)]
                     Request::AggregateStateObservedBarrier => {
                         // The original driver polls the test barrier after the
@@ -1208,29 +1188,6 @@ impl MvRefreshPreparationIo {
         result
     }
 
-    pub(crate) async fn observe_aggregate_state(
-        &self,
-        documents: &ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
-        storage: novarocks_connector_types::ConnectorTableObjectId,
-        published: Option<i64>,
-    ) -> Result<
-        novarocks_connector_api::connector::ConnectorAggregateStateObservation,
-        novarocks_connector_api::connector::KeyedDocumentReadError,
-    > {
-        let Response::ObserveAggregateState(result) = self
-            .exchange(Request::ObserveAggregateState {
-                documents: documents.clone(),
-                request,
-                storage,
-                published,
-            })
-            .await
-        else {
-            panic!("MV aggregate state observation response changed kind")
-        };
-        *result
-    }
     pub(crate) async fn admit(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
@@ -1332,6 +1289,9 @@ impl MvRefreshPreparationIo {
                 "MV statistics have no original source observation",
             )
         })?;
+        if let Some(answer) = self.cost_answer(planning_pin, metadata, &context, &metrics) {
+            return Ok(Some(answer));
+        }
         let Response::ContentStatistics(result) = self
             .exchange(Request::ContentStatistics {
                 planning_pin: planning_pin.clone(),
@@ -1342,7 +1302,7 @@ impl MvRefreshPreparationIo {
                     narrowed_read: None,
                     data_version,
                     metrics,
-                    context,
+                    context: context.clone(),
                 },
             })
             .await
@@ -1350,7 +1310,10 @@ impl MvRefreshPreparationIo {
             panic!("MV content statistics response changed kind");
         };
         match result {
-            Ok(evidence) => Ok(Some(evidence)),
+            Ok(evidence) => {
+                self.remember_cost_answer(planning_pin, metadata, &context, &evidence);
+                Ok(Some(evidence))
+            }
             Err(error)
                 if matches!(
                     error.kind(),

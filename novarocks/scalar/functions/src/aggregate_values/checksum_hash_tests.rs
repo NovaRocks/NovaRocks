@@ -70,6 +70,36 @@ fn check_one(ty: &FunctionValueType, array: &dyn Array, expected: u64, scratch: 
 }
 
 #[test]
+fn checksum_hash_uses_signed_color_codes_and_keeps_integer_sketches_separate() {
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let values = Int32Array::from(vec![-2, 0xff0000, -2]);
+    check_one(&color, &values, 0xf9e7_6182_fea2_51bb, false);
+
+    // Trino 484: color('red'), rgb(255, 0, 0), color('red').
+    let profile = recipe(&color).unwrap();
+    let mut work = ScalarWork::new(None);
+    let mut checksum = 0_u64;
+    for row in 0..values.len() {
+        let hash = profile
+            .hash(&values, row, &mut work, None)
+            .unwrap()
+            .unwrap();
+        checksum = checksum.wrapping_add(hash.wrapping_mul(0x9e37_79b1_85eb_ca87));
+    }
+    assert_eq!(
+        checksum.to_le_bytes(),
+        0xfecc_76b2_0073_d1bf_u64.to_be_bytes()
+    );
+    let integer = FunctionValueType::new(DataType::Int32, true);
+    assert_ne!(
+        HashProfile::prepare(&color).unwrap(),
+        HashProfile::prepare(&integer).unwrap()
+    );
+}
+
+#[test]
 fn checksum_hash_uses_number_and_variant_operators_without_changing_sketch_admission() {
     let number = nominal(ValueLogicalType::Number);
     let value = "12.30".parse::<Number>().unwrap();

@@ -19,7 +19,7 @@
 
 #[cfg(test)]
 use crate::kernel_control::internal;
-use crate::kernel_control::{compile_failure, invalid, type_failure};
+use crate::kernel_control::{RegexpPhase, compile_failure, invalid, type_failure};
 use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
     Selection,
@@ -103,32 +103,36 @@ impl<'a> EvaluationCheckpoints<'a> {
         self.control
     }
 
-    pub fn regexp_search_progress(&mut self, offset: usize) -> Result<(), KernelFailure> {
+    pub fn regexp_progress(
+        &mut self,
+        phase: RegexpPhase,
+        offset: usize,
+    ) -> Result<(), KernelFailure> {
         #[cfg(novarocks_dev_controls)]
-        let held = self.refusal.is_none() && self.control.before_regexp_search_flush(offset);
+        let held = self.refusal.is_none() && self.control.before_regexp_flush(phase, offset);
         if let Err(cause) = self.flush() {
             #[cfg(novarocks_dev_controls)]
             if held && matches!(cause, KernelFailure::Cancelled) {
                 self.control
-                    .regexp_search_flush_refused(offset, self.pending);
+                    .regexp_flush_refused(phase, offset, self.pending);
             }
             return Err(cause);
         }
-        if let Err(cause) = self.control.regexp_search_progress(offset) {
+        if let Err(cause) = self.control.regexp_progress(phase, offset) {
             self.refusal = Some(cause.clone());
             return Err(cause);
         }
         Ok(())
     }
 
-    pub fn regexp_search_stopped(&self, offset: usize) {
+    pub fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         if self
             .refusal
             .as_ref()
             .is_some_and(|cause| cause.failure_fact().class() == FailureClass::Control)
         {
-            self.control.regexp_search_stopped(offset);
+            self.control.regexp_stopped(phase, offset);
         }
     }
 

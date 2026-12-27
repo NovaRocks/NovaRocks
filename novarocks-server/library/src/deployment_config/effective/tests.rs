@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::Source;
+use super::super::{ContentOrigin, Source};
 use super::*;
 
 fn unsupported(content: Option<ContentOrigin>) -> Diagnostic {

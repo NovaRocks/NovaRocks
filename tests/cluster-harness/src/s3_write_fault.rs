@@ -50,6 +50,7 @@ pub enum S3Operation {
     Part,
     Complete,
     Abort,
+    DeleteObjects,
     Delete,
     Head,
     Get,
@@ -129,10 +130,22 @@ pub struct S3WriteEvent {
     pub xml_code: Option<String>,
     pub upstream_response_complete: bool,
     pub downstream_response_dropped: bool,
+    /// Exact warehouse locations from path-style and virtual-host DeleteObjects.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub delete_objects: Vec<String>,
+    pub refused_before_forwarding: bool,
     pub response_pause: Option<ReadbackPause>,
 }
 
 impl S3WriteEvent {
+    /// Convert the observed HTTP path to a warehouse location. The storage
+    /// client will encode the literal object key again when signing a request.
+    pub fn object_location(path: &str) -> Result<String> {
+        let raw = path.strip_prefix('/').context("missing bucket path")?;
+        let key = percent_encoding::percent_decode_str(raw).decode_utf8()?;
+        Ok(format!("s3://{key}"))
+    }
+
     /// Matches the request's exact path-style S3 object, before considering its outcome.
     pub fn requested_get_for(&self, location: &str) -> bool {
         let Some(object) = location.strip_prefix("s3://") else {
@@ -235,6 +248,7 @@ impl Stream for ObservedReadBody {
 #[derive(Default)]
 struct Observations {
     ack_loss: Option<AckLoss>,
+    deny_delete: Option<std::collections::BTreeSet<String>>,
     attempts: BTreeMap<AttemptKey, u64>,
     events: Vec<S3WriteEvent>,
 }
@@ -273,15 +287,7 @@ impl S3WriteFault {
     /// The original role signs virtual-host requests. Only the loopback hop
     /// uses HTTP. Forward the original authority and target over HTTPS.
     pub fn start_oss(bucket: &str, region: &str, timeout: Duration) -> Result<Self> {
-        ensure!(
-            [bucket, region].iter().all(|s| !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
-            "invalid OSS bucket or region"
-        );
-        let origin = Url::parse(&format!(
-            "https://{bucket}.oss-{region}-internal.aliyuncs.com"
-        ))?;
+        let origin = oss_origin(bucket, region)?;
         Self::bind(origin, Some(bucket.to_owned()), timeout)
     }
 
@@ -387,6 +393,33 @@ impl S3WriteFault {
         Ok(())
     }
 
+    /// Refuse just one real batch containing at least two preselected objects.
+    pub fn deny_delete_batch(&self, locations: std::collections::BTreeSet<String>) -> Result<()> {
+        ensure!(
+            locations.len() >= 2 && locations.iter().all(|s| s.starts_with("s3://")),
+            "select at least two exact S3 locations"
+        );
+        let mut observed = self
+            .shared
+            .observations
+            .lock()
+            .expect("S3 write observation lock");
+        ensure!(
+            observed.deny_delete.is_none(),
+            "a delete fault is already armed"
+        );
+        observed.deny_delete = Some(locations);
+        Ok(())
+    }
+
+    pub fn clear_delete_fault(&self) {
+        self.shared
+            .observations
+            .lock()
+            .expect("S3 write observation lock")
+            .deny_delete = None;
+    }
+
     pub fn events(&self) -> Vec<S3WriteEvent> {
         self.shared
             .observations
@@ -474,11 +507,13 @@ async fn run(
 
 fn classify(method: &Method, url: &Url) -> (S3Operation, Option<String>, Option<u32>) {
     let mut uploads = false;
+    let mut delete = false;
     let mut upload = None;
     let mut part = None;
     for (name, value) in url.query_pairs() {
         match name.as_ref() {
             "uploads" => uploads = true,
+            "delete" if value.is_empty() => delete = true,
             "uploadId" => upload = Some(hash_upload(&value)),
             "partNumber" => part = value.parse().ok(),
             _ => {}
@@ -489,6 +524,7 @@ fn classify(method: &Method, url: &Url) -> (S3Operation, Option<String>, Option<
         (&Method::PUT, _, _, _) => S3Operation::Put,
         (&Method::POST, true, _, _) => S3Operation::Initiate,
         (&Method::POST, _, true, _) => S3Operation::Complete,
+        (&Method::POST, false, false, false) if delete => S3Operation::DeleteObjects,
         (&Method::DELETE, _, true, _) => S3Operation::Abort,
         (&Method::DELETE, _, _, _) => S3Operation::Delete,
         (&Method::HEAD, _, _, _) => S3Operation::Head,
@@ -541,7 +577,19 @@ async fn pause_response(
     pause.resumed.notified().await;
 }
 
-fn observed_path(
+pub(crate) fn oss_origin(bucket: &str, region: &str) -> Result<Url> {
+    ensure!(
+        [bucket, region].iter().all(|s| !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+        "invalid OSS bucket or region"
+    );
+    Ok(Url::parse(&format!(
+        "https://{bucket}.oss-{region}-internal.aliyuncs.com"
+    ))?)
+}
+
+pub(crate) fn observed_path(
     upstream: &Url,
     oss_bucket: Option<&str>,
     uri: &http::Uri,
@@ -640,6 +688,8 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
             xml_code: None,
             upstream_response_complete: false,
             downstream_response_dropped: false,
+            delete_objects: Vec::new(),
+            refused_before_forwarding: false,
             response_pause: None,
         }),
     };
@@ -662,7 +712,56 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
         .request(parts.method, url)
         .headers(parts.headers);
     let payload = Arc::new(Mutex::new((0_u64, Sha256::new())));
-    if has_body {
+    if operation == S3Operation::DeleteObjects {
+        // The connector sends at most 1,000 keys of 1,024 bytes each.
+        // Allow XML entity expansion and per-object tags in this fixture.
+        let bytes = axum::body::to_bytes(Body::new(incoming), 1000 * (6 * 1024 + 128))
+            .await
+            .map_err(|_| transport_error())?;
+        let event = recorded.event.as_mut().expect("S3 request event is owned");
+        // observed_path has already bound virtual-host OSS requests to their
+        // signed bucket. Only the event path is normalized.
+        let bucket = event.object_path.trim_matches('/');
+        if bucket.is_empty() || bucket.contains('/') {
+            return Err(transport_error());
+        }
+        let xml = std::str::from_utf8(&bytes).map_err(|_| transport_error())?;
+        for item in xml.split("<Key>").skip(1) {
+            let (key, _) = item.split_once("</Key>").ok_or_else(transport_error)?;
+            let key = key
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&");
+            event.delete_objects.push(format!("s3://{bucket}/{key}"));
+        }
+        let mut observed = shared
+            .observations
+            .lock()
+            .expect("S3 write observation lock");
+        if observed.deny_delete.as_ref().is_some_and(|targets| {
+            targets
+                .iter()
+                .filter(|key| event.delete_objects.contains(key))
+                .take(2)
+                .count()
+                == 2
+        }) {
+            observed.deny_delete = None;
+            event.refused_before_forwarding = true;
+            event.status = Some(403);
+            event.xml_code = Some("AccessDenied".into());
+            return Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .header(header::CONTENT_TYPE, "application/xml")
+                .body(Body::from(
+                    "<Error><Code>AccessDenied</Code><Message>Delete denied</Message></Error>",
+                ))
+                .map_err(|_| transport_error());
+        }
+        upstream = upstream.body(bytes);
+    } else if has_body {
         let observe_payload = matches!(operation, S3Operation::Put | S3Operation::Part);
         let observed = Arc::clone(&payload);
         upstream = upstream.body(reqwest::Body::wrap_stream(
@@ -841,10 +940,16 @@ mod tests {
             xml_code: Some("NoSuchKey".into()),
             upstream_response_complete: true,
             downstream_response_dropped: false,
+            delete_objects: Vec::new(),
+            refused_before_forwarding: false,
             response_pause: None,
         };
         assert!(event.requested_get_for(location));
         assert!(!event.completed_get_for(location));
+        assert_eq!(
+            S3WriteEvent::object_location(&event.object_path).unwrap(),
+            location
+        );
 
         event.status = Some(206);
         event.xml_code = None;
@@ -856,7 +961,102 @@ mod tests {
         assert!(!event.requested_get_for("s3://bucket/path/region=east/object.parquet"));
         event.object_path = "/bucket/path/region%253Dwest/object.parquet".into();
         assert!(!event.requested_get_for(location));
-        assert!(event.requested_get_for("s3://bucket/path/region%3Dwest/object.parquet"));
+        let literal = "s3://bucket/path/region%3Dwest/object.parquet";
+        assert!(event.requested_get_for(literal));
+        assert_eq!(
+            S3WriteEvent::object_location(&event.object_path).unwrap(),
+            literal
+        );
+    }
+
+    #[test]
+    fn intercepts_the_signed_virtual_host_delete_without_reaching_oss() {
+        let host = "127.0.0.1";
+        let mut proxy = S3WriteFault::bind(
+            Url::parse("http://127.0.0.1").unwrap(),
+            Some("bucket".to_owned()),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        proxy
+            .deny_delete_batch(["s3://bucket/a".into(), "s3://bucket/b".into()].into())
+            .unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .proxy(reqwest::Proxy::http(proxy.endpoint()).unwrap())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let response=client.post(format!("http://{host}/?delete"))
+            .body("<Delete><Quiet>false</Quiet><Object><Key>a</Key></Object><Object><Key>b</Key></Object></Delete>")
+            .send().unwrap();
+        assert_eq!(response.status(), 403);
+        let events = proxy.shutdown().unwrap().events;
+        assert_eq!(events.len(), 1);
+        assert!(events[0].refused_before_forwarding && !events[0].upstream_response_complete);
+        assert_eq!(events[0].object_path, "/bucket/");
+        assert_eq!(events[0].delete_objects, ["s3://bucket/a", "s3://bucket/b"]);
+    }
+
+    #[test]
+    fn refuses_exact_batch_before_forwarding_and_preserves_unmatched_xml() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut proxy = S3WriteFault::start(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let miss =
+            "<Delete><Object><Key>a&amp;b</Key></Object><Object><Key>cc</Key></Object></Delete>";
+        let hit = miss.replace("cc", "c");
+        let upstream = thread::spawn(move || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            assert_eq!(line, "POST /bucket/?delete HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut bytes = vec![0; miss.len()];
+            stream.read_exact(&mut bytes).unwrap();
+            assert_eq!(bytes, miss.as_bytes());
+            write!(
+                stream.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        proxy
+            .deny_delete_batch(["s3://bucket/a&b".into(), "s3://bucket/c".into()].into())
+            .unwrap();
+        let url = format!("{}/bucket/?delete", proxy.endpoint());
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        assert_eq!(client.post(&url).body(miss).send().unwrap().status(), 200);
+        upstream.join().unwrap();
+        assert_eq!(client.post(&url).body(hit).send().unwrap().status(), 403);
+        let events = proxy.shutdown().unwrap().events;
+        assert_eq!(events.len(), 2);
+        assert!(events[0].upstream_response_complete && !events[0].refused_before_forwarding);
+        assert!(events[1].refused_before_forwarding && !events[1].upstream_response_complete);
+        assert_eq!(
+            events[1].delete_objects,
+            ["s3://bucket/a&b", "s3://bucket/c"]
+        );
+        assert_eq!(
+            classify(
+                &Method::DELETE,
+                &Url::parse("http://fixture/bucket/key?uploadId=x").unwrap()
+            )
+            .0,
+            S3Operation::Abort
+        );
     }
 
     #[test]

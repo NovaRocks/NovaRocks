@@ -82,6 +82,13 @@ FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failure
 
 客户端沿初始 SQL 响应的 `infoUri` 读取原语句详情。在 SQL listener 上携带同一身份头请求。记录存在且当前身份有权查看时返回 200，已认证但无权时返回 403，记录缺失时返回 410。`?pruned=true` 只缩减本次响应的字段。查询详情和 `system.runtime.queries` 使用同一索引。
 
+按原查询 ID 查 `infoUri`。准入器接收申请前，详情省略 `resourceGroupId` 和
+`nova.resourceGroupWaitMillis`。接收后即使建组失败或队满，也保留所选路径。
+`queryStats.queuedTime` 包含领取前的等待，`nova.resourceGroupWaitMillis` 只计实际排队。
+单看 `QUEUED` 无法区分授权和排队。已有 `nova.queuedAt` 且尚无 `nova.dequeuedAt` 才表示仍在队中。
+再核对 `nova.grantedAt`、`nova.releasedAt`、`nova.releaseReason` 和结果字节。
+每次读取都重新取得准入快照，归还时间可能在稍后的历史详情中才出现。
+
 在 coordinator 的 `config.properties` 使用 `query.max-history` 和 `query.min-expire-age`，缺省分别为 `100` 和 `15m`。后台检查超过条数的已结束语句，可先裁剪已定稿阶段的重明细，等最早的超数记录达到最小年龄后再移除。未超出条数时，记录可以超过该年龄。
 
 结算时从 FE 服务内存账户尽力保存历史。最小记录仍可查时，详情标记 `storageUnavailable`。完整记录未能保留和显式收缩移除记录分别记入 FE 计数。见 [ADR-0312](../../../../adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
@@ -98,7 +105,7 @@ FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failure
 ## 单次执行与重提
 
 读取 `/novarocks/v1/cluster` 时核对 schema 8。`workload.governance.admitted_queries`
-是已授予许可的语句数，`queued_queries` 和 `peak_queued_queries` 是真实排队数及峰值。
+是已授予且尚未归还许可的语句数。`queued_queries` 和 `peak_queued_queries` 是各根合计的实时排队数及同时在队的峰值。
 `workload.active.statement` 包含已领取未结算的语句，即使还没有会话。
 `workload.governance` 下的 `active_executions` 统计活动执行。
 `remote_tracking.active` 是当前跟踪数，`settled_with_evidence` 和 `ended_unknown`
@@ -111,9 +118,6 @@ FE 排空会继续等到首次交给 HTTP 或停止等待。降到零不能证�
 `result_window_positions` 按客户端、局部、内部、关闭四类列出持有的位置数。
 `result_bytes` 和 `peak_result_bytes` 依次记录缓冲、快照、内部数据、重放和响应。
 也可读取 `novarocks_coordinator_result_bytes{kind,stat}`。重放和响应可能引用同一载荷。
-按原查询 ID 查 `infoUri` 的 `resourceGroupId`、`queryStats.queuedTime` 及 `nova` 的
-`resourceGroupWaitMillis`、`grantedAt`、`releasedAt`、`releaseReason` 和结果字节。
-前者包含领取前的等待，资源组等待只含实际排队。
 
 每段分布式计算最多启动一次。执行中的 worker 退出导致计算失败时，即使尚未返回首行，原请求也会收到错误。同一页重取和同一操作的协议重放仍然有效。可用节点恢复放置资格后，可以另行提交读请求。新请求可能读取不同快照。
 

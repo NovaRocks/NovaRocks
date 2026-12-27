@@ -768,7 +768,7 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
-    private_mv_rest_uri: Option<String>,
+    private_mv_rest: Option<(String, config::FixtureStorageKind)>,
     publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
 }
@@ -3056,13 +3056,19 @@ fn run_successful_step_domain_oracles(
     }
     if let Some(directive) = step.meta.mv_rest_document_graph.as_deref() {
         let graph_result = (|| -> anyhow::Result<_> {
-            let rest_uri = ctx.private_mv_rest_uri.as_deref().context(
+            let (rest_uri, storage) = ctx.private_mv_rest.as_ref().context(
                 "MV REST document oracle requires the runner-owned private MV REST fixture",
             )?;
             let control = ctx.publication_catalog_control.as_ref().context(
                 "MV REST mutation oracle requires the runner-owned publication catalog proxy",
             )?;
-            let report = mv_rest_document_graph::assert_graph(rest_uri, directive)?;
+            let report = mv_rest_document_graph::assert_graph(
+                rest_uri,
+                directive,
+                *storage,
+                &ctx.shell_environment,
+                ctx.work_deadline(),
+            )?;
             Ok((report, control))
         })();
         if graph_result.is_err() {
@@ -7773,7 +7779,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
-                let private_mv_rest_uri = variant.exclusive().then(|| mv_rest.clone());
+                let private_mv_rest = variant
+                    .exclusive()
+                    .then(|| (mv_rest.clone(), variant.storage));
                 if let Some(control) = &publication_catalog_control {
                     let path = results_writer.publication_request_log(index + 1);
                     control.begin_request_recording(&path)?;
@@ -8522,7 +8530,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             cluster_owner: Arc::clone(&cluster_owner),
                             failure_artifacts: Arc::clone(&failure_artifacts),
                             publication_catalog_control: publication_catalog_control.clone(),
-                            private_mv_rest_uri: private_mv_rest_uri.clone(),
+                            private_mv_rest: private_mv_rest.clone(),
                             publication_service_control: publication_service_control.clone(),
                             results: Some(Arc::new({
                                 let (config, fact) = &suite_facts[&suite.name];
@@ -10503,7 +10511,7 @@ mod tests {
             cluster_owner: Arc::new(Mutex::new(Box::new(ArtifactCapableServer))),
             failure_artifacts: artifacts,
             publication_catalog_control: None,
-            private_mv_rest_uri: None,
+            private_mv_rest: None,
             publication_service_control: None,
             results: None,
         };

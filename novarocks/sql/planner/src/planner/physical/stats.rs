@@ -54,7 +54,7 @@ pub(crate) struct PhysicalPlanStats {
     pub row_layout: Vec<ColumnId>,
     pub output_row_count: f64,
     /// Rows times the estimated width of this node's output columns.
-    pub output_size_bytes: f64,
+    pub output_size_bytes: Option<f64>,
     /// False when no base table reported the count behind these rows, or the
     /// optimizer never estimated this node.
     pub rows_known: bool,

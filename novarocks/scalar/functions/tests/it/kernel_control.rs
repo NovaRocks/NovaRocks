@@ -17,7 +17,7 @@
 
 use novarocks_functions::{
     CompileKernelControl, EvaluationCheckpoints, KernelDiagnostic, KernelEvaluationControl,
-    KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
+    KernelFailure, MAX_UNOBSERVED_KERNEL_WORK, RegexpPhase,
 };
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{sync::Mutex, time::Duration};
@@ -162,24 +162,30 @@ fn evaluation_checkpoints_finish_can_refuse_its_remainder() {
 
 #[test]
 fn regexp_progress_flushes_the_original_work_even_with_the_default_callback() {
-    for refuse in [false, true] {
-        let control = if refuse {
-            RecordingControl::refusing(0, KernelFailure::Cancelled)
-        } else {
-            RecordingControl::default()
-        };
-        let mut work = EvaluationCheckpoints::new(&control);
-        work.advance(17).unwrap();
-        let progress = work.regexp_search_progress(256);
-        assert_eq!(control.trace(), [17]);
-        if refuse {
-            assert_eq!(progress, Err(KernelFailure::Cancelled));
-            assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
+    for phase in [
+        RegexpPhase::Search,
+        RegexpPhase::Compile,
+        RegexpPhase::Backtrack,
+    ] {
+        for refuse in [false, true] {
+            let control = if refuse {
+                RecordingControl::refusing(0, KernelFailure::Cancelled)
+            } else {
+                RecordingControl::default()
+            };
+            let mut work = EvaluationCheckpoints::new(&control);
+            work.advance(17).unwrap();
+            let progress = work.regexp_progress(phase, 256);
             assert_eq!(control.trace(), [17]);
-        } else {
-            progress.unwrap();
-            work.finish().unwrap();
-            assert_eq!(control.trace(), [17, 0]);
+            if refuse {
+                assert_eq!(progress, Err(KernelFailure::Cancelled));
+                assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
+                assert_eq!(control.trace(), [17]);
+            } else {
+                progress.unwrap();
+                work.finish().unwrap();
+                assert_eq!(control.trace(), [17, 0]);
+            }
         }
     }
 }
@@ -197,26 +203,32 @@ fn regexp_callback_only_refusal_does_not_report_a_flush_failure() {
         fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
             panic!("unexpected wait")
         }
-        fn before_regexp_search_flush(&self, _: usize) -> bool {
+        fn before_regexp_flush(&self, _: RegexpPhase, _: usize) -> bool {
             self.0.lock().unwrap().push("before");
             true
         }
-        fn regexp_search_flush_refused(&self, _: usize, _: u32) {
+        fn regexp_flush_refused(&self, _: RegexpPhase, _: usize, _: u32) {
             panic!("a callback refusal cannot be a checkpoint refusal")
         }
-        fn regexp_search_progress(&self, _: usize) -> Result<(), KernelFailure> {
+        fn regexp_progress(&self, _: RegexpPhase, _: usize) -> Result<(), KernelFailure> {
             self.0.lock().unwrap().push("callback");
             Err(KernelFailure::Cancelled)
         }
     }
-    let control = Boundary(Mutex::default());
-    let observer = novarocks_functions::kernel_control::KernelControlObservation::new(&control);
-    let mut work = EvaluationCheckpoints::new(&observer);
-    work.advance(3).unwrap();
-    assert_eq!(
-        work.regexp_search_progress(256),
-        Err(KernelFailure::Cancelled)
-    );
-    assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
-    assert_eq!(*control.0.lock().unwrap(), ["before", "flush", "callback"]);
+    for phase in [
+        RegexpPhase::Search,
+        RegexpPhase::Compile,
+        RegexpPhase::Backtrack,
+    ] {
+        let control = Boundary(Mutex::default());
+        let observer = novarocks_functions::kernel_control::KernelControlObservation::new(&control);
+        let mut work = EvaluationCheckpoints::new(&observer);
+        work.advance(3).unwrap();
+        assert_eq!(
+            work.regexp_progress(phase, 256),
+            Err(KernelFailure::Cancelled)
+        );
+        assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
+        assert_eq!(*control.0.lock().unwrap(), ["before", "flush", "callback"]);
+    }
 }

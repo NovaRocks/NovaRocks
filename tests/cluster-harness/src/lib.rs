@@ -106,6 +106,7 @@ pub fn statement_lifecycle_observation_environment() -> Result<CrossProcessChild
 struct StatementLifecycleObservationWire {
     rejected_feedback: Option<novarocks_dev_controls::target_binding::RejectedFeedback>,
     finish_invocations: Option<usize>,
+    planned_statistics_requests: Option<usize>,
     schema_version: u8,
     run_token: String,
     work_id: Option<String>,
@@ -255,7 +256,8 @@ fn statement_binding_is_owned(
                 && wire.attempt_id.is_none()
                 && wire.snapshot.is_none()
                 && wire.root_status.is_none()
-                && wire.finish_invocations.is_none(),
+                && wire.finish_invocations.is_none()
+                && wire.planned_statistics_requests.is_none(),
             "unbound statement observation carried execution attribution"
         );
         return Ok(false);
@@ -3166,6 +3168,14 @@ pub trait TestClusterOwner: Send {
     ) -> Result<()> {
         bail!("exact statement execution verification is unsupported by this server mode")
     }
+    /// Count resolver requests on the selected completed plan. Absence is not zero.
+    fn statement_planned_statistics_requests(
+        &mut self,
+        _observation: &QueryLifecycleStatementObservation,
+        _deadline: Instant,
+    ) -> Result<usize> {
+        bail!("statement planning observation is unsupported by this server mode")
+    }
     /// Read only a settled write session on the original statement, before its drain.
     fn statement_finish_invocations(
         &mut self,
@@ -5644,6 +5654,24 @@ impl TestClusterOwner for CrossProcessCluster {
     ) -> Result<()> {
         self.selected_statement_execution(observation, bindings, deadline)
             .map(|_| ())
+    }
+
+    fn statement_planned_statistics_requests(
+        &mut self,
+        observation: &QueryLifecycleStatementObservation,
+        deadline: Instant,
+    ) -> Result<usize> {
+        let value = self
+            .statement_observation_control(
+                "peek",
+                &serde_json::json!({"run_token":observation.token}),
+                deadline,
+            )?
+            .context("statement planning peek returned no document")?;
+        let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
+        validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
+        wire.planned_statistics_requests
+            .context("statement has no completed plan statistics request count")
     }
 
     fn statement_finish_invocations(

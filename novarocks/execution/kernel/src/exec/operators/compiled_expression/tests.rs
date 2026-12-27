@@ -29,17 +29,20 @@ fn regexp_common_checkpoint_projects_the_original_runtime_failure() {
     use crate::runtime::memory_test_control::{Position, TaskMemoryControl};
     use novarocks_functions::EvaluationCheckpoints;
 
-    struct SearchHold {
+    struct RegexpHold {
+        phase: RegexpPhase,
         state: Arc<RuntimeErrorState>,
         original: ExecutionFailure,
     }
-    impl TaskMemoryControl for SearchHold {
-        fn before_search_flush(
+    impl TaskMemoryControl for RegexpHold {
+        fn before_regexp_flush(
             &self,
+            phase: RegexpPhase,
             offset: usize,
             arrived: &dyn Fn(),
             stopped: &dyn Fn() -> bool,
         ) {
+            assert_eq!(phase, self.phase);
             assert_eq!(offset, 256);
             assert!(!stopped());
             arrived();
@@ -57,21 +60,28 @@ fn regexp_common_checkpoint_projects_the_original_runtime_failure() {
         }
     }
 
-    let state = Arc::new(RuntimeErrorState::default());
-    let mut control = RuntimeKernelControl::new(state.clone());
-    let original = ExecutionFailure::from(KernelFailure::ResourceExhausted);
-    control.memory_test_control = Some(Arc::new(SearchHold {
-        state,
-        original: original.clone(),
-    }));
-    let mut work = EvaluationCheckpoints::new(&control);
-    work.advance(13).unwrap();
-    let cause = work.regexp_search_progress(256).unwrap_err();
-    assert_eq!(cause, KernelFailure::Cancelled);
-    assert!(
-        control
-            .project_required_failure(cause.into())
-            .same_occurrence(&original)
-    );
-    assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
+    for phase in [
+        RegexpPhase::Search,
+        RegexpPhase::Compile,
+        RegexpPhase::Backtrack,
+    ] {
+        let state = Arc::new(RuntimeErrorState::default());
+        let mut control = RuntimeKernelControl::new(state.clone());
+        let original = ExecutionFailure::from(KernelFailure::ResourceExhausted);
+        control.memory_test_control = Some(Arc::new(RegexpHold {
+            phase,
+            state,
+            original: original.clone(),
+        }));
+        let mut work = EvaluationCheckpoints::new(&control);
+        work.advance(13).unwrap();
+        let cause = work.regexp_progress(phase, 256).unwrap_err();
+        assert_eq!(cause, KernelFailure::Cancelled);
+        assert!(
+            control
+                .project_required_failure(cause.into())
+                .same_occurrence(&original)
+        );
+        assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
+    }
 }

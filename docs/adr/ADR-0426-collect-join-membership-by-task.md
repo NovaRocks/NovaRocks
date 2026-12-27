@@ -1,5 +1,5 @@
 ---
-id: ADR-0421
+id: ADR-0426
 title: "Collect join membership by task"
 domain: [runtime-filter]
 status: active

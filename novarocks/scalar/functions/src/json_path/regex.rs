@@ -29,7 +29,7 @@ mod class;
 mod parse;
 mod program;
 mod search;
-mod unicode;
+use crate::joni_unicode as unicode;
 
 #[cfg(test)]
 mod tests;

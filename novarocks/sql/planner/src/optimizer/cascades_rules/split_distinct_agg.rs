@@ -40,6 +40,27 @@ use super::split_aggregate::{aggregate_group_key_output_ref, group_key_output_co
 
 pub(crate) struct SplitDistinctAgg;
 
+fn permits_staging<A, O>(
+    source: &crate::binding::AggregateArgumentSource<A, O>,
+    distinct: bool,
+) -> bool {
+    source.binding().selected.aggregate.is_some()
+        && source.order_by().is_empty()
+        && (!distinct || (!source.has_projected_inputs() && source.arguments().len() == 1))
+        // A representative state is aligned with the original ordered group
+        // tuple. It is never staged in a finer group.
+        && source.binding().aggregate_semantics()
+            != Some(novarocks_functions::AggregateSemantics::JsonGroupRepresentative)
+}
+
+pub(crate) fn may_split(calls: &[crate::planner::payload::AggregateCall]) -> bool {
+    calls.iter().any(|call| call.distinct)
+        && calls.iter().all(|call| {
+            permits_staging(&call.source, call.distinct)
+                && (call.distinct || crate::agg_mergeability::may_merge(call))
+        })
+}
+
 impl Rule for SplitDistinctAgg {
     fn name(&self) -> &str {
         "SplitDistinctAgg"
@@ -64,15 +85,11 @@ impl Rule for SplitDistinctAgg {
         };
         // Ordered calls own only a single-stage kernel. They share the
         // original raw rows with every other call in the aggregate.
-        if agg.aggregates.iter().any(|call| {
-            call.source.binding().selected.aggregate.is_none()
-                || !call.source.order_by().is_empty()
-                || (call.distinct && call.source.has_projected_inputs())
-                // A representative state is aligned with the original
-                // ordered group tuple. It is never staged in a finer group.
-                || call.source.binding().aggregate_semantics()
-                    == Some(novarocks_functions::AggregateSemantics::JsonGroupRepresentative)
-        }) {
+        if agg
+            .aggregates
+            .iter()
+            .any(|call| !permits_staging(&call.source, call.distinct))
+        {
             return Ok(vec![]);
         }
 

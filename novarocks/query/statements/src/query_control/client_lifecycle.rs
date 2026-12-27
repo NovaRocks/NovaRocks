@@ -495,7 +495,9 @@ pub struct ClientQueryObservation {
     pub user: Option<ClientQueryText>,
     pub source: Option<ClientQueryText>,
     pub query: Option<ClientQueryText>,
-    pub admission: Option<crate::cancellation::deadlines::StatementObservation>,
+    /// One read of the original statement's admission events for this row.
+    pub admission: Option<novarocks_query_admission::AdmissionObservation>,
+    pub results: Option<novarocks_query_results::ResultObservation>,
     /// Legacy protocol interval from registration to admission or settlement.
     pub queued: Duration,
     pub resource_group_wait: Duration,
@@ -719,7 +721,7 @@ impl EventTimes {
 
 struct ObservationTimes {
     registered_at: Instant,
-    resource_group_wait: Duration,
+    // History retains the event source because settlement precedes release.
     admission: Option<crate::cancellation::deadlines::StatementObservation>,
     queued: Duration,
     analysis: Option<Duration>,
@@ -742,12 +744,6 @@ impl ObservationTimes {
             admission: query.registration.admission().cloned(),
             registered_at: query.created.monotonic,
             queued: elapsed(query.created, times.admitted),
-            resource_group_wait: query
-                .registration
-                .admission()
-                .map_or(Duration::ZERO, |admission| {
-                    admission.admission.wait_duration(now.monotonic.into())
-                }),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),
@@ -767,25 +763,33 @@ impl ObservationTimes {
     fn observation(
         &self,
         query_id: ClientQueryText,
-        state: ClientQueryState,
+        now: ClientQueryTime,
+        state: impl FnOnce(Option<&novarocks_query_admission::AdmissionObservation>) -> ClientQueryState,
         user: Option<ClientQueryText>,
         source: Option<ClientQueryText>,
         query: Option<ClientQueryText>,
         end: Option<SystemTime>,
         error: Option<ClientQueryFailure>,
     ) -> ClientQueryObservation {
+        let admission = self
+            .admission
+            .as_ref()
+            .map(|source| source.admission.snapshot());
         ClientQueryObservation {
             query_id,
-            state,
+            state: state(admission.as_ref()),
             user,
             source,
             query,
             end,
             error,
-            admission: self.admission.clone(),
+            resource_group_wait: admission.as_ref().map_or(Duration::ZERO, |facts| {
+                facts.wait_duration(now.monotonic.into())
+            }),
+            admission,
+            results: self.admission.as_ref().map(|source| source.results.clone()),
             registered_at: self.registered_at,
             queued: self.queued,
-            resource_group_wait: self.resource_group_wait,
             analysis: self.analysis,
             planning: self.planning,
             created: self.created,
@@ -816,25 +820,24 @@ struct LiveQuery {
 
 impl LiveQuery {
     fn observe(&self, columns: ClientQueryColumns, now: ClientQueryTime) -> ClientQueryObservation {
-        let state = if self.success_sealed {
-            ClientQueryState::Finishing
-        } else if self.events.admitted.is_some()
-            || self
-                .registration
-                .admission()
-                .is_some_and(|a| a.admission.granted_at().is_some())
-        {
-            ClientQueryState::Running
-        } else {
-            ClientQueryState::Queued
-        };
         let text = columns
             .query
             .then(|| self.text.as_ref()?.upgrade().map(ClientQueryText))
             .flatten();
         ObservationTimes::snapshot(self, now).observation(
             self.id.clone(),
-            state,
+            now,
+            |admission| {
+                if self.success_sealed {
+                    ClientQueryState::Finishing
+                } else if self.events.admitted.is_some()
+                    || admission.is_some_and(|facts| facts.granted_at().is_some())
+                {
+                    ClientQueryState::Running
+                } else {
+                    ClientQueryState::Queued
+                }
+            },
             columns.user.then(|| self.user.clone()),
             self.source.as_ref().filter(|_| columns.source).cloned(),
             text,
@@ -1231,11 +1234,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             if decision.as_ref().is_some_and(|d| {
                 matches!(
                     d.place.outcome(),
-                    novarocks_query_admission::DecisionOutcome::Failed(
-                        novarocks_query_admission::AdmissionError::Closed
-                            | novarocks_query_admission::AdmissionError::QueryQueueFull(_),
-                        _
-                    )
+                    novarocks_query_admission::DecisionOutcome::Failed(reason, _) if reason.is_rejection()
                 )
             }) {
                 queries.rejected += 1;
@@ -1439,7 +1438,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .history
             .get_live(expected.as_str(), now.monotonic)
             .filter(|row| Arc::ptr_eq(&expected.0, &row.id.0))
-            .map(|row| row.observe(columns))
+            .map(|row| row.observe(columns, now))
     }
 
     fn query_owner(
@@ -1543,6 +1542,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         }
         ClientQueryDetailLookup::Found(row.detail(
             COLUMNS,
+            now,
             pruned,
             queries.history.reported_rule_stats_limit(),
         ))

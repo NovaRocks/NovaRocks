@@ -620,11 +620,7 @@ fn session_query_work_error(
     }
     if matches!(
         error,
-        novarocks_query::statement_error::StatementError::Admission(
-            novarocks_query_admission::AdmissionError::QueryQueueFull(_)
-                | novarocks_query_admission::AdmissionError::Closed
-                | novarocks_query_admission::AdmissionError::NonPositiveQueryPriority
-        )
+        novarocks_query::statement_error::StatementError::Admission(_)
     ) {
         return novarocks_query::session_outcome::governed_statement_begin_error(
             novarocks_query::session_control::GovernedQueryStatementBeginError::Admission(error),

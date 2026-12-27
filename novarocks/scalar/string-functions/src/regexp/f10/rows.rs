@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::search::{RegexpMatch, RegexpSearch};
+use super::search::{RegexpMatch, RegexpSearch, joni::JoniRegexpSearch, next_match_start};
 use novarocks_functions::{KernelFailure, kernel_input::EvaluationCheckpoints};
+use std::ops::Range;
 
 #[derive(Debug)]
 pub(crate) enum RegexpValueFailure {
@@ -27,6 +28,67 @@ pub(crate) enum RegexpValueFailure {
 impl From<KernelFailure> for RegexpValueFailure {
     fn from(error: KernelFailure) -> Self {
         Self::Kernel(error)
+    }
+}
+
+pub(super) trait SpanSearch {
+    fn find_span(
+        &mut self,
+        source: &str,
+        start: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Option<Range<usize>>, KernelFailure>;
+
+    fn split(
+        &mut self,
+        source: &str,
+        work: &mut EvaluationCheckpoints<'_>,
+        mut emit: impl FnMut(
+            std::ops::Range<usize>,
+            &mut EvaluationCheckpoints<'_>,
+        ) -> Result<(), KernelFailure>,
+    ) -> Result<(), RegexpValueFailure> {
+        // A zero-width match advances the search, but consumes no field bytes.
+        let mut last_end = 0;
+        let mut cursor = Some(0);
+        while let Some(start) = cursor {
+            let Some(span) = self.find_span(source, start, work)? else {
+                break;
+            };
+            // Trino can carry a leftover continuation byte in a Slice.
+            // Neither Arrow string carrier can represent that as VARCHAR.
+            if !source.is_char_boundary(span.end) {
+                return Err(RegexpValueFailure::Data(
+                    "regexp_split would produce invalid UTF-8",
+                ));
+            }
+            emit(last_end..span.start, work)?;
+            last_end = span.end;
+            cursor = next_match_start(span, source);
+        }
+        Ok(emit(last_end..source.len(), work)?)
+    }
+}
+
+impl SpanSearch for RegexpSearch<'_, '_> {
+    fn find_span(
+        &mut self,
+        source: &str,
+        start: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Option<Range<usize>>, KernelFailure> {
+        Ok(self.find(source, start, work)?.map(|m| m.span()))
+    }
+}
+
+impl SpanSearch for JoniRegexpSearch<'_> {
+    fn find_span(
+        &mut self,
+        source: &str,
+        start: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Option<Range<usize>>, KernelFailure> {
+        self.find(source, start, work)
     }
 }
 

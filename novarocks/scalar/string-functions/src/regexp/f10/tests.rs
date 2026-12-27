@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::PatternPrograms;
 use super::program::Program;
-use super::rows::RegexpValueFailure;
+use super::rows::{RegexpValueFailure, SpanSearch};
 use super::search::RegexpSearch;
+use super::{CompiledPattern, PatternDomain, PatternPrograms, PatternRejection};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::testkit::invocation::Host;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK};
@@ -55,7 +55,10 @@ fn with_search(
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);
     let mut programs = PatternPrograms::try_new(host.clone()).unwrap();
-    let program = programs.get(pattern, &mut work).unwrap().unwrap();
+    let CompiledPattern::Linear(program) = programs.get(pattern, &mut work).unwrap().unwrap()
+    else {
+        panic!("expected F10 program")
+    };
     let mut search = RegexpSearch::try_new(program, host.clone(), &mut work).unwrap();
     f(&mut search, &mut work);
     drop(search);
@@ -169,7 +172,7 @@ fn regexp_f10_controls_observe_inside_a_single_search() {
     let host = Host::with_limit(1 << 20);
     let control = Control::default();
     let mut prepare_work = EvaluationCheckpoints::new(&control);
-    let program = Program::compile("a+z", host.clone(), &mut prepare_work)
+    let program = Program::compile("a+z", None, host.clone(), &mut prepare_work)
         .unwrap()
         .unwrap();
     let mut search = RegexpSearch::try_new(&program, host.clone(), &mut prepare_work).unwrap();
@@ -196,7 +199,7 @@ fn regexp_f10_search_scratch_refusal_releases_previously_admitted_backing() {
     let host = Host::with_limit(1 << 20);
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);
-    let program = Program::compile("(a+)z", host.clone(), &mut work)
+    let program = Program::compile("(a+)z", None, host.clone(), &mut work)
         .unwrap()
         .unwrap();
     host.arm_allocation(3, KernelFailure::DeadlineExceeded);
@@ -216,4 +219,199 @@ fn regexp_f10_default_progress_callback_preserves_real_search_results() {
         source.push('z');
         assert_eq!(search.count(&source, work).unwrap(), 1);
     });
+}
+
+#[test]
+fn regexp_split_keeps_unconsumed_bytes_after_zero_width_matches() {
+    for (pattern, source, expected) in [
+        ("", "😀é", &["", "😀", "é", ""][..]),
+        ("", "", &["", ""]),
+        ("x", "", &[""]),
+        ("a*", "aa", &["", "", ""]),
+        ("a?", "ab", &["", "", "b", ""]),
+        ("(,)", ",a,,", &["", "a", "", ""]),
+        ("a|ab", "ab", &["", "b"]),
+        ("^", "xy", &["", "xy"]),
+        (r"\z", "xy", &["xy", ""]),
+        ("z", "xy", &["xy"]),
+    ] {
+        with_search(pattern, |search, work| {
+            let mut fields = Vec::new();
+            search
+                .split(source, work, |span, _| {
+                    fields.push(&source[span]);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(fields, expected, "{pattern:?} on {source:?}");
+        });
+    }
+}
+
+#[test]
+fn regexp_char_padding_is_part_of_the_pattern_before_parsing() {
+    let host = Host::with_limit(1 << 20);
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let mut programs = PatternPrograms::new(host.clone(), Some(2), PatternDomain::F10).unwrap();
+    for (pattern, source) in [("😀", "😀 "), ("a", "a "), ("", "  ")] {
+        let CompiledPattern::Linear(program) = programs.get(pattern, &mut work).unwrap().unwrap()
+        else {
+            panic!("expected F10 program")
+        };
+        let mut search = RegexpSearch::try_new(program, host.clone(), &mut work).unwrap();
+        assert_eq!(search.count(source, &mut work).unwrap(), 1);
+        assert_eq!(search.count(source.trim_end(), &mut work).unwrap(), 0);
+    }
+    // A trailing backslash consumes the virtual space. F10 defers this
+    // escape, whereas a genuinely dangling backslash is a syntax error.
+    let mut varchar = PatternPrograms::try_new(host.clone()).unwrap();
+    let padded = programs.get("\\", &mut work).unwrap().err();
+    assert!(matches!(padded, Some(PatternRejection::Capability(_))));
+    assert_eq!(padded, varchar.get("\\ ", &mut work).unwrap().err());
+    assert!(matches!(
+        varchar.get("\\", &mut work).unwrap(),
+        Err(PatternRejection::Data(_))
+    ));
+    drop(varchar);
+    drop(programs);
+    work.finish().unwrap();
+    host.released();
+}
+
+#[test]
+fn regexp_joni_linear_subset_preserves_bounded_work_on_nested_nonempty_loops() {
+    let host = Host::with_limit(1 << 20);
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let mut programs = PatternPrograms::new(host.clone(), None, PatternDomain::Joni484).unwrap();
+    let CompiledPattern::Linear(program) = programs.get("(a+)+b", &mut work).unwrap().unwrap()
+    else {
+        panic!("nonempty loops must keep ordered state deduplication");
+    };
+    let mut search = RegexpSearch::try_new(program, host.clone(), &mut work).unwrap();
+    let mut observations = Vec::new();
+    for len in [512, 1024] {
+        let before = control.observations.load(Ordering::Relaxed);
+        assert!(
+            search
+                .find(&"a".repeat(len), 0, &mut work)
+                .unwrap()
+                .is_none()
+        );
+        work.flush().unwrap();
+        observations.push(control.observations.load(Ordering::Relaxed) - before);
+    }
+    assert!(observations[0] > 0 && observations[1] <= 2 * observations[0] + 1);
+    drop(search);
+    drop(programs);
+    work.finish().unwrap();
+    host.released();
+}
+
+#[test]
+fn regexp_joni_and_subset_memos_keep_diagnostics_and_programs_separate_in_both_orders() {
+    use super::search::joni::JoniRegexpSearch;
+    let host = Host::with_limit(1 << 20);
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    for first in [0, 1] {
+        let mut domains = [
+            PatternPrograms::new(host.clone(), None, PatternDomain::F10).unwrap(),
+            PatternPrograms::new(host.clone(), None, PatternDomain::Joni484).unwrap(),
+        ];
+        for i in [first, 1 - first, first, 1 - first] {
+            let outcome = domains[i].get("a{2,4}", &mut work).unwrap();
+            if i == 0 {
+                assert!(matches!(outcome, Err(PatternRejection::Capability(_))));
+            } else {
+                let CompiledPattern::Joni(program) = outcome.unwrap() else {
+                    panic!("expected counted repeat")
+                };
+                let mut search =
+                    JoniRegexpSearch::try_new(program, host.clone(), &mut work).unwrap();
+                assert_eq!(search.find("aaab", 0, &mut work).unwrap(), Some(0..3));
+                let mut spans = Vec::new();
+                search
+                    .split("aaab", &mut work, |range, _| {
+                        spans.push(range);
+                        Ok(())
+                    })
+                    .unwrap();
+                assert_eq!(spans, [0..0, 3..4]);
+            }
+            assert!(matches!(
+                domains[i].get("a{2,1}", &mut work).unwrap(),
+                Err(PatternRejection::Data(_))
+            ));
+        }
+    }
+    work.finish().unwrap();
+    host.released();
+}
+
+#[test]
+fn regexp_joni_char_escapes_consume_padding_only_with_fixed_width() {
+    use super::search::joni::JoniRegexpSearch;
+    let host = Host::with_limit(1 << 20);
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    for (width, pattern) in [(Some(2), "\\"), (None, "\\ "), (None, "\\")] {
+        let mut programs =
+            PatternPrograms::new(host.clone(), width, PatternDomain::Joni484).unwrap();
+        let outcome = programs.get(pattern, &mut work).unwrap();
+        if width.is_none() && pattern.len() == 1 {
+            assert!(matches!(outcome, Err(PatternRejection::Data(_))));
+        } else {
+            let CompiledPattern::Joni(program) = outcome.unwrap() else {
+                panic!("expected escaped space")
+            };
+            let mut search = JoniRegexpSearch::try_new(program, host.clone(), &mut work).unwrap();
+            assert_eq!(search.find("😀 x", 0, &mut work).unwrap(), Some(4..5));
+        }
+    }
+    work.finish().unwrap();
+    host.released();
+}
+
+#[test]
+fn regexp_joni_reduces_laziness_and_preserves_class_range_state() {
+    let host = Host::with_limit(1 << 20);
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    for (pattern, source, expected) in [
+        ("(?:a+?)*", "aaa", Some(0..1)),
+        ("(?:a+?)+", "aaa", Some(0..1)),
+        ("a+?+", "aaa", Some(0..1)),
+        (r"[\d-a]", "Z", Some(0..1)),
+        (r"[a-b-d]", "cd", Some(1..2)),
+        (r"[[a]-b]", "Z-", Some(1..2)),
+        (r"\xC3", "é", Some(0..1)),
+        (r"\xC3[^x]", "é", Some(0..2)),
+        (r"\xC3[\xA9]", "é", Some(0..2)),
+        (r"\xC3\p{So}", "é", None),
+        (r"\xC3\W", "é", Some(0..2)),
+        (r"\xC3\xA9{2}", "éé", None),
+        (r"\xC3\xA9+", "éé", Some(0..2)),
+        (r"(?i)\xC3\xA9", "É", None),
+        (r"(\xC3)\xA9", "é", Some(0..2)),
+    ] {
+        let CompiledPattern::Joni(program) = PatternDomain::Joni484
+            .compile(pattern, None, host.clone(), &mut work)
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected extended syntax for {pattern}");
+        };
+        let mut search =
+            super::search::joni::JoniRegexpSearch::try_new(&program, host.clone(), &mut work)
+                .unwrap();
+        assert_eq!(
+            search.find(source, 0, &mut work).unwrap(),
+            expected,
+            "{pattern}"
+        );
+    }
+    work.finish().unwrap();
+    host.released();
 }

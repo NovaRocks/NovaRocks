@@ -569,6 +569,16 @@ pub struct DeleteFact {
 }
 
 impl DeleteFact {
+    /// The window has already validated the raw entries and applied pruning.
+    pub(super) fn for_window(&self) -> Self {
+        Self {
+            application: self.application.clone(),
+            metrics: FileMetrics::default(),
+            provenance: None,
+            physical_ordinal: None,
+        }
+    }
+
     /// Used by wire admission and by the raw observation normalizer. This does
     /// not perform whole-snapshot DV uniqueness validation.
     pub fn try_new(mut params: DeleteFactParams) -> Result<Self> {
@@ -835,6 +845,16 @@ pub struct DataFileFact {
 }
 
 impl DataFileFact {
+    pub(super) fn for_window(&self) -> Self {
+        Self {
+            path: Arc::clone(&self.path),
+            sequence: self.sequence,
+            partition: self.partition.clone(),
+            record_count: self.record_count,
+            metrics: FileMetrics::default(),
+        }
+    }
+
     pub fn try_new(
         path: impl Into<Arc<str>>,
         sequence: DataSequenceNumber,

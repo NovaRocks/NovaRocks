@@ -227,7 +227,8 @@ NOVAROCKS_READY role=coordinator pid=<pid> http_port=8040 node_id=analytics-coor
 ```
 
 在 coordinator 的 `config.properties` 中用 `query.max-concurrent-queries` 和
-`query.max-queued-queries` 分别设置并发与排队上限。worker 的 `novarocks.properties`
+`query.max-queued-queries` 分别设置默认组的并发与排队上限。按请求来源等条件分流时，改用
+[文件资源组](../administration/resources.md#启用文件资源组)。worker 的 `novarocks.properties`
 使用 [`novarocks.runtime.task-preparation-max-workers`](runtime-keys.md#novarocksruntimetask-preparation-max-workers)
 设置进程内并行准备 Task 的线程数。同一查询的多个 Task 可以同时准备。
 [`novarocks.runtime.internal-communication-ingress.control-worker-threads`](runtime-keys.md#novarocksruntimeinternal-communication-ingresscontrol-worker-threads)

@@ -106,6 +106,34 @@
         }
       }
     },
+    "trino-gateway": {
+      "source": "trinodb/trino-gateway",
+      "version": "23",
+      "variants": {
+        "linux/arm64": {
+          "platform": "linux/arm64",
+          "alias": "novarocks/fixture-trino-gateway:23"
+        },
+        "linux/amd64": {
+          "platform": "linux/amd64",
+          "alias": "novarocks/fixture-trino-gateway:23"
+        }
+      }
+    },
+    "gateway-postgres": {
+      "source": "postgres",
+      "version": "17-alpine",
+      "variants": {
+        "linux/arm64": {
+          "platform": "linux/arm64",
+          "alias": "novarocks/fixture-gateway-postgres:17-alpine"
+        },
+        "linux/amd64": {
+          "platform": "linux/amd64",
+          "alias": "novarocks/fixture-gateway-postgres:17-alpine"
+        }
+      }
+    },
     "trino": {
       "source": "trinodb/trino",
       "version": "484",

@@ -259,6 +259,16 @@ impl KernelEvaluationControl for CompileKernelControl<'_> {
 
 pub const MAX_UNOBSERVED_KERNEL_WORK: u32 = 256;
 
+/// The offset counts assembled pattern nodes during compilation and source
+/// bytes during linear search. Backtrack counts restored choices within one
+/// find, independent of the byte cursor. All share the original work budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegexpPhase {
+    Compile,
+    Search,
+    Backtrack,
+}
+
 /// Runtime-owned interruption/work control, independent of statement semantic
 /// time. Waiting is the exact sleep implementation's observable operation.
 /// The host installs its formal memory scopes and authorizes known allocation
@@ -284,21 +294,21 @@ pub trait KernelEvaluationControl: Send + Sync {
             "the kernel host does not expose its monotonic clock",
         ))
     }
-    /// Pause only the selected search before its ordinary checkpoint. The
+    /// Pause only the selected regexp operation before its ordinary checkpoint. The
     /// returned flag is observation identity, never a control refusal.
     #[cfg(novarocks_dev_controls)]
-    fn before_regexp_search_flush(&self, _offset: usize) -> bool {
+    fn before_regexp_flush(&self, _phase: RegexpPhase, _offset: usize) -> bool {
         false
     }
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_flush_refused(&self, _offset: usize, _pending: u32) {}
-    /// Report a source boundary reached by an actual regexp search.
-    fn regexp_search_progress(&self, _offset: usize) -> Result<(), KernelFailure> {
+    fn regexp_flush_refused(&self, _phase: RegexpPhase, _offset: usize, _pending: u32) {}
+    /// Report a boundary reached by actual graph construction or search.
+    fn regexp_progress(&self, _phase: RegexpPhase, _offset: usize) -> Result<(), KernelFailure> {
         Ok(())
     }
-    /// Observe an original control refusal within the search. This report
+    /// Observe an original control refusal within the operation. This report
     /// cannot replace the refusal or start more fallible kernel work.
-    fn regexp_search_stopped(&self, _offset: usize) {}
+    fn regexp_stopped(&self, _phase: RegexpPhase, _offset: usize) {}
 }
 
 /// Borrow the original host control across a nested lifecycle call. This
@@ -356,18 +366,18 @@ impl KernelEvaluationControl for KernelControlObservation<'_> {
         self.observe(|| self.original.monotonic_host_seconds())
     }
     #[cfg(novarocks_dev_controls)]
-    fn before_regexp_search_flush(&self, offset: usize) -> bool {
-        self.original.before_regexp_search_flush(offset)
+    fn before_regexp_flush(&self, phase: RegexpPhase, offset: usize) -> bool {
+        self.original.before_regexp_flush(phase, offset)
     }
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
-        self.original.regexp_search_flush_refused(offset, pending);
+    fn regexp_flush_refused(&self, phase: RegexpPhase, offset: usize, pending: u32) {
+        self.original.regexp_flush_refused(phase, offset, pending);
     }
-    fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
-        self.observe(|| self.original.regexp_search_progress(offset))
+    fn regexp_progress(&self, phase: RegexpPhase, offset: usize) -> Result<(), KernelFailure> {
+        self.observe(|| self.original.regexp_progress(phase, offset))
     }
-    fn regexp_search_stopped(&self, offset: usize) {
-        self.original.regexp_search_stopped(offset);
+    fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
+        self.original.regexp_stopped(phase, offset);
     }
 }
 

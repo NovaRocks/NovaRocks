@@ -25,6 +25,8 @@
 -- 4. Validate regexp_count with constant and table-based inputs.
 -- 5. Verify error handling for invalid regex patterns across all regexp functions.
 -- 6. Validate regexp_replace multi-row correctness (issue #65936).
+-- 7. Compare regexp_like and regexp_split with Trino 484 Joni and check
+--    that the other five functions keep their narrower pattern domain.
 
 -- query 1
 -- Setup: create table ts for regexp_replace tests
@@ -725,3 +727,216 @@ FROM (
     SELECT CAST(str AS VARCHAR(65533)) AS str, CAST(regex AS VARCHAR(65533)) AS regex
     FROM tsc_invalid
 ) AS typed_values WHERE str = 'valid test';
+
+-- query 131
+-- @skip_result_check=true
+-- @result_contains=regexp_like	boolean	varchar(x), joniregexp	scalar	true
+SHOW FUNCTIONS LIKE 'regexp_like';
+
+-- query 132
+-- @skip_result_check=true
+-- @result_contains=regexp_split	array(varchar(x))	varchar(x), joniregexp	scalar	true
+SHOW FUNCTIONS LIKE 'regexp_split';
+
+-- query 133
+SELECT regexp_like('xxabyy','ab') AS found, regexp_like('xy','z') AS missing,
+       regexp_like('','') AS zero_width, regexp_split('a,,b,','(,)') AS fields,
+       regexp_split('😀é','') AS codepoints, regexp_split('','') AS empty_parts,
+       regexp_split('aa','a*') AS terminal_match, regexp_split('ab','a|ab') AS priority;
+
+-- query 134
+SELECT regexp_like('ala',CHAR 'ala  ') AS padded_pattern, regexp_split(CHAR 'a ',' ') AS trimmed_source,
+       regexp_split('ala  ',CAST('ala' AS CHAR(5))) AS filled,
+       typeof(CHAR '') AS empty_type, typeof(CHAR '😀') AS emoji_type,
+       typeof(CAST('abc' AS CHAR)) AS cast_type;
+
+-- query 135
+SELECT regexp_count('ala',CHAR 'ala  ') AS hits, regexp_position('ala',CHAR 'ala  ') AS pos,
+       regexp_extract('ala',CHAR 'ala  ') AS piece, regexp_extract_all('ala',CHAR 'ala  ') AS pieces,
+       regexp_replace('ala',CHAR 'ala  ','x') AS replaced;
+
+-- query 136
+SELECT regexp_like(CAST(NULL AS VARCHAR),'[') AS skipped, regexp_split(CAST(NULL AS VARCHAR(8)),'[') AS skipped_parts,
+       TRY(regexp_like('x','[')) AS caught, TRY(regexp_split('x','[')) AS caught_parts,
+       regexp_like('a',CAST(NULL AS VARCHAR)) AS missing_pattern,
+       CASE WHEN false THEN regexp_split('x','[') ELSE regexp_split('x',',') END AS chosen;
+
+-- query 137
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_split('ab','a{2,1}');
+
+-- query 138
+SELECT TRY(regexp_like('aaab','a{2,4}')) AS matched;
+
+-- query 139
+SELECT TRY(regexp_split('aaab','a{2,4}')) AS pieces;
+
+-- query 140
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.regexp_samples (p INTEGER, s VARCHAR, pat VARCHAR)
+WITH (format_version = 3, partitioning = ARRAY['p']);
+INSERT INTO ${case_db}.regexp_samples
+SELECT p, s, pat FROM (VALUES
+  (1,'a,b,',','), (2,NULL,'['), (3,'bad','['), (4,'xy','z'), (5,'ala','ala'), (6,'ala  ','ala'),
+  (7,'aaa','a{2,4}'), (8,'ab','a{2,1}'), (9,'zaa','(a)\1'), (10,'ab','(?=b)'),
+  (11,'ab','(?:a?|b)*'), (12,'x漢字😀','\p{Han}+'), (13,U&'a\000Ab\000A','(?m)^'),
+  (14,'中aabb','(?=(([ab])\2))\1'), (15,'aab','(?>a+)ab')
+) t(p,s,pat) CROSS JOIN TABLE(sequence(1,2050)) samples(i);
+
+-- query 141
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT p, TRY(regexp_like(CAST(s AS VARCHAR(8)),pat)) AS matched,
+       TRY(regexp_split(CAST(s AS VARCHAR(8)),pat)) AS pieces, count(*) AS n
+FROM ${case_db}.regexp_samples GROUP BY 1,2,3 ORDER BY 1;
+
+-- query 142
+SELECT DISTINCT p, regexp_like(s,CAST(pat AS CHAR(5))) AS matched,
+       regexp_split(CAST(s AS VARCHAR(8)),CAST(pat AS CHAR(5))) AS pieces
+FROM ${case_db}.regexp_samples WHERE p IN (5,6) ORDER BY 1;
+
+-- query 143
+SELECT DISTINCT regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM ${case_db}.regexp_samples WHERE p=2;
+
+-- query 144
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_like(s,pat) FROM ${case_db}.regexp_samples WHERE p=3;
+
+-- query 145
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_split(s,pat) FROM ${case_db}.regexp_samples WHERE p=3;
+
+-- query 146
+-- Each F10 call sees the same pattern between two successful like/split queries.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT regexp_count(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
+
+-- query 147
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT regexp_position(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
+
+-- query 148
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT regexp_extract(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
+
+-- query 149
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT regexp_extract_all(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
+
+-- query 150
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT regexp_replace(s,pat,'x') FROM ${case_db}.regexp_samples WHERE p=7;
+
+-- query 151
+SELECT DISTINCT regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM ${case_db}.regexp_samples WHERE p=7;
+
+-- query 152
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_like('ab','a{2,1}');
+
+-- query 153
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_split(s,pat) FROM ${case_db}.regexp_samples WHERE p=8;
+
+-- query 154
+-- A CHAR pattern includes the spaces following the quantifier.
+SELECT regexp_like('aaa',CHAR 'a{2} ') AS missing_space,
+       regexp_split('aaa ',CAST('a{2}' AS CHAR(5))) AS padded,
+       TRY(regexp_like('a',CHAR '[ ')) AS invalid_class,
+       TRY(regexp_split('a',CHAR '[ ')) AS invalid_parts;
+
+-- query 155
+-- Branch order, greedy and reluctant intervals, atomic groups and possessive repeats.
+-- @order_sensitive=true
+SELECT id, regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM (VALUES
+    (1,'中ab😀','a|ab'), (2,'中ab😀','(?:a|ab){1}'),
+    (3,'中ab😀','ab|a'), (4,'中ab😀','(?:ab|a){1}'),
+    (5,'aaaab','a{2,}'), (6,'aaaab','a{2,4}?'),
+    (7,'aab','a+ab'), (8,'aab','a++ab'),
+    (9,'aab','a{1,2}ab'), (10,'aab','a{1,2}+ab'),
+    (11,'abc','(a|ab)c'), (12,'abc','(?>a|ab)c'),
+    (13,'aaaab','a{2}{2}'), (14,'aa','a**'), (15,'a{,2}','a{,2}'),
+    (16,'ab','((a?)*)*b'), (17,'ab','((a?)*)\1b'), (18,'a','(?=a)*'),
+    (19,'aaa','a++?'), (20,'aab','(?:a?)*?b')
+) t(id,s,pat) ORDER BY id;
+
+-- query 156
+-- Backtracking restores captures. Positive assertions can publish captures.
+-- @order_sensitive=true
+SELECT id, regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM (VALUES
+    (1,'中abab','(?<word>ab)\k<word>'), (2,'abab','(a|ab)\1'),
+    (3,'b','(a)?b\1'), (4,'b','(a?)b\1'), (5,'aaab','(a+)\1b'),
+    (6,'aab','(?=(a+))\1b'), (7,'abac','a(?!b)'),
+    (8,'中中ab','(?<=(中))\1'), (9,'abcb','(?<!a)b'),
+    (10,'axbcdx','(?<=a|bcd)x'), (11,'aab','(?<=(a))\1b'),
+    (12,'kK','(?i)(k)\1'), (13,'Kk','(?i)(k)\1')
+) t(id,s,pat) ORDER BY id;
+
+-- query 157
+-- Line and buffer anchors, including the search start of each split.
+-- @order_sensitive=true
+SELECT id, regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM (VALUES
+    (1,U&'a\000A','$'), (2,U&'a\000A','\Z'), (3,U&'a\000A','\z'),
+    (4,U&'a\000Db\000Ac\000A','(?m)$'), (5,U&'a\000Db','(?m)^b'),
+    (6,'aaba','\Ga'), (7,'aaa','\Aa'), (8,'a b','\b'), (9,'abc','\B'),
+    (10,U&'\0301a','\b'), (11,U&'a\000Ab','(?s:a.b)'), (12,'ab','^*'),
+    (13,'AaAA','(?i:a)(?-i:a)'), (14,'ab','(?x) a (?#skip) b')
+) t(id,s,pat) ORDER BY id;
+
+-- query 158
+-- Unicode properties, character class operations and multi-character case folds.
+-- @order_sensitive=true
+SELECT id, regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM (VALUES
+    (1,'aあい1','\p{Hiragana}+'), (2,'aΩ3','\pL'), (3,'Ω3中','\P{L}'),
+    (4,'AΩ中','\p{InGreek}'), (5,'9é漢','\p{Alphabetic}'),
+    (6,'aAzé','[[:lower:]]'), (7,'abcde','[a-z&&[^aeiou]]+'),
+    (8,'a-bc','[a-b-c]'), (9,'Sſ','(?i)[a-z]'), (10,'aſ1','(?i)\w'),
+    (11,'ssß','(?i)ß'), (12,'ssß','(?i)ss'), (13,'ssß','(?i)[ß]'),
+    (14,'ssß','(?i)[sß]'), (15,'ßb','(?i)(?<=ss)b'), (16,'١2 中','\d\s\W')
+) t(id,s,pat) ORDER BY id;
+
+-- query 159
+-- Quoting inside and outside classes, UTF-8 byte escapes and control characters.
+-- @order_sensitive=true
+SELECT id, regexp_like(s,pat) AS matched, regexp_split(s,pat) AS pieces
+FROM (VALUES
+    (1,'a.b+c','\Q.b+\E'), (2,'Q+E','[\Q+\E]'), (3,'中😀','\x{1F600}'),
+    (4,'中é','\u4E2D'), (5,'aéb','\xC3\xA9'), (6,'aéb','\303\251'),
+    (7,'ab]','[\]]'), (8,U&'a\0001b','\cA'), (9,U&'a\000Bb','\v'),
+    (10,U&'a\0009\000Ab','\t\n'), (11,'😀','\uD83D\uDE00'),
+    (12,'aé','[\xC3\xA9]'), (13,'éa','[\303\251]'), (14,'éa','[\xE9]')
+) t(id,s,pat) ORDER BY id;
+
+-- query 160
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_like('ab','(?<=a+)b');
+
+-- query 161
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_split('ab','\k<missing>');
+
+-- query 162
+-- Invalid patterns stay row errors even when the prefix alone matches.
+-- @order_sensitive=true
+SELECT id, TRY(regexp_like('ab',pat)) AS matched, TRY(regexp_split('ab',pat)) AS pieces
+FROM (VALUES
+    (1,'a{2,1}'), (2,'(?<=a+)b'), (3,'(?<!(a))b'), (4,'(a)\2'),
+    (5,'\k<missing>'), (6,'(?<n>a)(?<n>b)'), (7,'\p{Old_Italic}'),
+    (8,'(?u)a'), (9,'(?d)a'), (10,'a(?=b)('), (11,'a{100001}'),
+    (12,'a{100000}'), (13,'a(?=b)'), (14,'[a--b]'), (15,'*a'),
+    (16,'\c'), (17,'a++('), (18,'(?i:a)b')
+) t(id,pat) ORDER BY id;
+
+-- query 163
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT regexp_like('abc',CAST('[invalid' AS CHAR(8)));
+
+-- query 164
+-- Outside classes each raw byte escape owns its following quantifier.
+SELECT regexp_like('é','\xC3[^x]') AS matched, regexp_split('é','\xC3[^x]') AS pieces,
+       regexp_like('éé','\xC3\xA9{2}') AS repeated, regexp_split('éé','\xC3\xA9+') AS fields;

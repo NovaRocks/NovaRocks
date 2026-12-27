@@ -512,3 +512,38 @@ fn mutation_description_observes_original_assignment_root_after_valid_conversion
         Err(SqlCompileError::Analyze(error)) if error.kind() == AnalyzeErrorKind::TypeMismatch
     ));
 }
+
+#[test]
+fn color_has_fixed_width_only_at_the_top_level() {
+    let described = describe(
+        installed![Conversion],
+        "SELECT CAST(NULL AS COLOR), CAST(NULL AS ARRAY(COLOR))",
+        None,
+    )
+    .unwrap();
+    let [color, palette] = described.columns.as_slice() else {
+        panic!("expected a scalar and an array");
+    };
+    assert_eq!(color.value_type.logical_type(), ValueLogicalType::Color);
+    assert_eq!(color.trino_type_size(), 4);
+    assert_eq!(palette.trino_type_size(), 0);
+    assert_eq!(
+        palette
+            .value_type
+            .value_type()
+            .child_type_at(0)
+            .unwrap()
+            .domain(),
+        Some(ValueLogicalType::Color)
+    );
+}
+
+#[test]
+fn exclude_columns_describes_the_projected_input() {
+    let result=describe(crate::fixtures::without_builtins(),
+    r#"SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 "É", 2 "Keep", 3), DESCRIPTOR("é")))"#,None).unwrap();
+    assert_eq!(result.columns.len(), 2);
+    assert_eq!(result.columns[0].display_name(), "Keep");
+    assert_eq!(result.columns[0].value_type.data_type(), &DataType::Int32);
+    assert_eq!(result.columns[1].display_name(), "_col1");
+}

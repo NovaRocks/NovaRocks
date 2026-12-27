@@ -10,9 +10,9 @@ partially-supersedes:
     scope: "Rule 3 only for broadcast membership feedback to the coordinator. Backend artifact routing, coverage and wait eligibility remain active."
     link: "ADR-0391-derive-runtime-filter-completion-from-join-distribution.md"
 partially-superseded-by:
-  - id: ADR-0421
+  - id: ADR-0426
     scope: "Remote notification when an ordinary broadcast replica has no artifact. Single FE authority and whole Task feedback acknowledgement remain active."
-    link: "ADR-0421-collect-join-membership-by-task.md"
+    link: "ADR-0426-collect-join-membership-by-task.md"
 date: 2026-12-26
 provenance:
   - "discussion: 2026-12-26 runtime filter publishers, final reads and whole-response limits"

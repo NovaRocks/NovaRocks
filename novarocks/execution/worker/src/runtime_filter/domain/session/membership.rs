@@ -26,7 +26,7 @@ use novarocks_execution::runtime_filter::{
 use sha2::{Digest, Sha256};
 use std::hash::Hash;
 
-// Design: ADR-0421 (docs/adr/ADR-0421-collect-join-membership-by-task.md)
+// Design: ADR-0426 (docs/adr/ADR-0426-collect-join-membership-by-task.md)
 #[derive(Debug)]
 pub(super) struct MembershipUnion<K> {
     accepted: HashMap<K, Result<[u8; 32], RuntimeFilterProducerFailure>>,

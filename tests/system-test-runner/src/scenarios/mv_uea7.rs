@@ -19,6 +19,7 @@ use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoVal
 use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::RoleTarget;
+use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     FixtureObjectStore, IsolatedIcebergRestFixture, LocalWarehouseRestFixture,
     oss::{OssConfig, OssWarehouse},
@@ -58,8 +59,8 @@ const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_SECRET_ACCESS_KEY";
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Owns the private REST/S3 services from cluster launch through teardown.
-/// A restarted FE must still see the same external catalog and object store.
+/// Owns a private REST catalog and its isolated warehouse through teardown.
+/// A restarted FE must see the same catalog and object store.
 pub(super) struct ManagedMvRestFixture {
     rest: ManagedStorage,
     view_storage: bool,
@@ -78,6 +79,37 @@ pub(super) enum MvObjectStore {
 }
 
 impl MvObjectStore {
+    pub(super) fn metadata_files(
+        &self,
+        location: &str,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        match self {
+            Self::Local(store) => store.metadata_files(location),
+            Self::Oss(store) => store.metadata_files(location),
+        }
+    }
+
+    pub(super) fn table_files(&self, location: &str) -> Result<std::collections::BTreeSet<String>> {
+        match self {
+            Self::Local(store) => store.table_files(location),
+            Self::Oss(store) => store.table_files(location),
+        }
+    }
+
+    pub(super) fn exists(&self, location: &str) -> Result<bool> {
+        match self {
+            Self::Local(store) => store.exists(location),
+            Self::Oss(store) => store.exists(location),
+        }
+    }
+
+    pub(super) fn delete(&self, location: &str) -> Result<()> {
+        match self {
+            Self::Local(store) => store.delete(location),
+            Self::Oss(store) => store.delete(location),
+        }
+    }
+
     pub(super) fn write(&self, location: &str, bytes: Vec<u8>) -> Result<()> {
         match self {
             Self::Local(store) => store.write(location, bytes),
@@ -94,15 +126,23 @@ impl MvObjectStore {
 }
 
 impl ManagedMvRestFixture {
-    pub(super) fn start_aggregate(root: &Path, deadline: Instant) -> Result<Self> {
-        if OssConfig::selected()? {
-            return Ok(Self {
-                rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline)?)),
-                view_storage: true,
-                recording: None,
-            });
+    pub(super) fn start_with_selected_storage(root: &Path, deadline: Instant) -> Result<Self> {
+        match Self::start_shared_warehouse(root, deadline)? {
+            Some(rest) => Ok(rest),
+            None => Self::start_unbound(root, deadline),
         }
-        Self::start_unbound(root, deadline)
+    }
+
+    /// Scenarios keep their original local warehouse when no shared store was selected.
+    pub(super) fn start_shared_warehouse(root: &Path, deadline: Instant) -> Result<Option<Self>> {
+        if !OssConfig::selected()? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline)?)),
+            view_storage: true,
+            recording: None,
+        }))
     }
 
     pub(super) fn mv_object_store(&self) -> MvObjectStore {
@@ -121,6 +161,20 @@ impl ManagedMvRestFixture {
             ManagedStorage::Oss(rest) => {
                 S3WriteFault::start_oss(&rest.0.config.bucket, &rest.0.config.region, timeout)
             }
+        }
+    }
+
+    pub(super) fn delayed_object_proxy(&self) -> Result<DelayedS3Proxy> {
+        match &self.rest {
+            ManagedStorage::Compose(rest) => DelayedS3Proxy::start(DelayedS3Config {
+                downstream: rest.endpoints().minio_endpoint.clone(),
+                delay: Duration::ZERO,
+            }),
+            ManagedStorage::Oss(rest) => DelayedS3Proxy::start_oss(
+                &rest.0.config.bucket,
+                &rest.0.config.region,
+                Duration::ZERO,
+            ),
         }
     }
 
@@ -201,12 +255,7 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
-        self.static_launch_with_s3(
-            declaration_root,
-            catalog,
-            rest_uri,
-            self.object_store_endpoint()?,
-        )
+        self.launch_catalog(declaration_root, catalog, rest_uri, None, BTreeMap::new())
     }
 
     pub(super) fn object_store_endpoint(&self) -> Result<&str> {
@@ -237,6 +286,23 @@ impl ManagedMvRestFixture {
         object_store_endpoint: &str,
         properties: BTreeMap<String, String>,
     ) -> Result<ScenarioLaunchConfig> {
+        self.launch_catalog(
+            declaration_root,
+            catalog,
+            rest_uri,
+            Some(object_store_endpoint),
+            properties,
+        )
+    }
+
+    fn launch_catalog(
+        &self,
+        declaration_root: &Path,
+        catalog: &str,
+        rest_uri: &str,
+        object_store_override: Option<&str>,
+        properties: BTreeMap<String, String>,
+    ) -> Result<ScenarioLaunchConfig> {
         std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
         let rest = match &self.rest {
             ManagedStorage::Compose(rest) => rest,
@@ -246,7 +312,7 @@ impl ManagedMvRestFixture {
                     declaration_root,
                     catalog,
                     rest_uri,
-                    object_store_endpoint,
+                    object_store_override,
                     properties,
                 );
             }
@@ -261,7 +327,7 @@ impl ManagedMvRestFixture {
             catalog,
             rest_uri,
             warehouse,
-            object_store_endpoint,
+            object_store_override.unwrap_or(&endpoints.minio_endpoint),
             (ACCESS_KEY_ENV, SECRET_KEY_ENV),
             properties,
         );
@@ -372,10 +438,12 @@ fn oss_launch(
     root: &Path,
     catalog: &str,
     rest_uri: &str,
-    proxy: &str,
+    proxy: Option<&str>,
     mut properties: BTreeMap<String, String>,
 ) -> Result<ScenarioLaunchConfig> {
     let region = &storage.config.region;
+    // Only the local observation proxy needs to see the signed HTTP request.
+    let scheme = if proxy.is_some() { "http" } else { "https" };
     properties.extend([
         ("connector.name".into(), "iceberg".into()),
         ("iceberg.catalog.type".into(), "rest".into()),
@@ -387,7 +455,7 @@ fn oss_launch(
         ("fs.s3.enabled".into(), "true".into()),
         (
             "s3.endpoint".into(),
-            format!("http://oss-{region}-internal.aliyuncs.com"),
+            format!("{scheme}://oss-{region}-internal.aliyuncs.com"),
         ),
         ("s3.region".into(), region.clone()),
         ("s3.path-style-access".into(), "false".into()),
@@ -423,8 +491,10 @@ fn oss_launch(
             &mut launch.child_environment.be,
         ),
     ] {
-        env.insert("HTTP_PROXY".into(), proxy.into());
-        env.insert("http_proxy".into(), proxy.into());
+        if let Some(proxy) = proxy {
+            env.insert("HTTP_PROXY".into(), proxy.into());
+            env.insert("http_proxy".into(), proxy.into());
+        }
         let directory = PreparedRoleCatalogDirectory::prepare_with_scope_files(
             &root.join(name),
             std::slice::from_ref(&definition),

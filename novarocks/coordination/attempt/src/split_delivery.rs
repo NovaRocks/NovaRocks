@@ -78,7 +78,11 @@ pub fn admission(
 ) -> Option<SplitDeliverySettlement> {
     use SplitDeliverySettlement as S;
     match result {
-        Ok(UpdateAdmission::Queued) => None,
+        // A different update can stop sends before the terminal status
+        // arrives. Retain this submission without sending it. The original
+        // Task's drain or business stop settles it just like an unresolved
+        // reply to an already released split (ADR-0379).
+        Ok(UpdateAdmission::Queued | UpdateAdmission::AwaitingTerminalStatus) => None,
         Ok(UpdateAdmission::DiscardedNoLongerNeeded) => Some(S::DestinationFinished(format!(
             "the original owner no longer needs input for task {}",
             task.task_id()

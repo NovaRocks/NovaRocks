@@ -153,51 +153,43 @@ pub struct ConnectorMvMaintenanceTarget {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorExpiryPurpose {
+    Sql {
+        older_than_ms: i64,
+        retain_last: Option<u32>,
+        execute: ConnectorExpireSnapshotsExecute,
+        mv_target: Option<ConnectorMvMaintenanceTarget>,
+    },
+    Refresh {
+        target: ConnectorMvMaintenanceTarget,
+        older_than_ms: i64,
+        max_snapshots_to_expire: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConnectorRefreshSnapshotExpiryPolicy {
+    pub retention_ms: i64,
+    pub max_snapshots_to_expire: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorMetadataMaintenanceOperation {
     RewriteMetadataLayout {
         table: ConnectorTableHandle,
         mv_target: Option<ConnectorMvMaintenanceTarget>,
-        sql_execute: bool,
     },
     ExpireTableVersions {
         table: ConnectorTableHandle,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-        mv_target: Option<ConnectorMvMaintenanceTarget>,
-        sql_execute: Option<ConnectorExpireSnapshotsExecute>,
+        purpose: ConnectorExpiryPurpose,
     },
 }
 
 impl ConnectorMetadataMaintenanceOperation {
-    pub fn rewrite_metadata_layout(table: ConnectorTableHandle) -> Result<Self, ConnectorError> {
-        Ok(Self::RewriteMetadataLayout {
-            table,
-            mv_target: None,
-            sql_execute: false,
-        })
-    }
-
-    pub fn expire_table_versions(
-        table: ConnectorTableHandle,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    ) -> Result<Self, ConnectorError> {
-        let value = Self::ExpireTableVersions {
-            table,
-            older_than_ms,
-            retain_last,
-            mv_target: None,
-            sql_execute: None,
-        };
-        value.validate()?;
-        Ok(value)
-    }
-
     pub fn optimize_manifests(table: ConnectorTableHandle) -> Self {
         Self::RewriteMetadataLayout {
             table,
             mv_target: None,
-            sql_execute: true,
         }
     }
 
@@ -209,10 +201,30 @@ impl ConnectorMetadataMaintenanceOperation {
     ) -> Result<Self, ConnectorError> {
         let value = Self::ExpireTableVersions {
             table,
-            older_than_ms: Some(older_than_ms),
-            retain_last,
-            mv_target: None,
-            sql_execute: Some(inputs),
+            purpose: ConnectorExpiryPurpose::Sql {
+                older_than_ms,
+                retain_last,
+                execute: inputs,
+                mv_target: None,
+            },
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    pub fn refresh_snapshot_expiry(
+        table: ConnectorTableHandle,
+        target: ConnectorMvMaintenanceTarget,
+        older_than_ms: i64,
+        max_snapshots_to_expire: u32,
+    ) -> Result<Self, ConnectorError> {
+        let value = Self::ExpireTableVersions {
+            table,
+            purpose: ConnectorExpiryPurpose::Refresh {
+                target,
+                older_than_ms,
+                max_snapshots_to_expire,
+            },
         };
         value.validate()?;
         Ok(value)
@@ -221,7 +233,17 @@ impl ConnectorMetadataMaintenanceOperation {
     pub fn with_mv_target(mut self, target: ConnectorMvMaintenanceTarget) -> Self {
         match &mut self {
             Self::RewriteMetadataLayout { mv_target, .. }
-            | Self::ExpireTableVersions { mv_target, .. } => *mv_target = Some(target),
+            | Self::ExpireTableVersions {
+                purpose: ConnectorExpiryPurpose::Sql { mv_target, .. },
+                ..
+            } => *mv_target = Some(target),
+            Self::ExpireTableVersions {
+                purpose:
+                    ConnectorExpiryPurpose::Refresh {
+                        target: current, ..
+                    },
+                ..
+            } => *current = target,
         }
         self
     }
@@ -229,7 +251,14 @@ impl ConnectorMetadataMaintenanceOperation {
     pub fn mv_target(&self) -> Option<&ConnectorMvMaintenanceTarget> {
         match self {
             Self::RewriteMetadataLayout { mv_target, .. }
-            | Self::ExpireTableVersions { mv_target, .. } => mv_target.as_ref(),
+            | Self::ExpireTableVersions {
+                purpose: ConnectorExpiryPurpose::Sql { mv_target, .. },
+                ..
+            } => mv_target.as_ref(),
+            Self::ExpireTableVersions {
+                purpose: ConnectorExpiryPurpose::Refresh { target, .. },
+                ..
+            } => Some(target),
         }
     }
 
@@ -249,24 +278,30 @@ impl ConnectorMetadataMaintenanceOperation {
     }
 
     pub fn validate(&self) -> Result<(), ConnectorError> {
-        if let Self::ExpireTableVersions {
-            older_than_ms,
-            retain_last,
-            sql_execute,
-            ..
-        } = self
-        {
-            if (sql_execute.is_some() || retain_last.is_none()) && older_than_ms.is_none() {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "expire table versions requires an applicable cutoff or retain_last",
-                ));
-            }
-            if retain_last.is_some_and(|value| value == 0) {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "expire table versions retain_last must be positive",
-                ));
+        if let Self::ExpireTableVersions { purpose, .. } = self {
+            match purpose {
+                ConnectorExpiryPurpose::Sql {
+                    retain_last: Some(0),
+                    ..
+                } => {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "expire table versions retain_last must be positive",
+                    ));
+                }
+                ConnectorExpiryPurpose::Refresh {
+                    older_than_ms,
+                    max_snapshots_to_expire,
+                    ..
+                } if *older_than_ms < 0
+                    || !(1..=i32::MAX as u32).contains(max_snapshots_to_expire) =>
+                {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "refresh expiry requires a nonnegative cutoff and positive integer batch size",
+                    ));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -286,26 +321,36 @@ impl ConnectorMetadataMaintenanceOperation {
         }
         match self {
             Self::ExpireTableVersions {
-                older_than_ms,
-                retain_last,
-                sql_execute,
+                purpose:
+                    ConnectorExpiryPurpose::Sql {
+                        older_than_ms,
+                        retain_last,
+                        execute,
+                        ..
+                    },
                 ..
             } => {
-                hash.update(older_than_ms.unwrap_or_default().to_be_bytes());
-                hash.update([u8::from(older_than_ms.is_some())]);
+                hash.update(older_than_ms.to_be_bytes());
+                hash.update([1]);
                 hash.update(retain_last.unwrap_or_default().to_be_bytes());
                 hash.update([u8::from(retain_last.is_some())]);
-                if let Some(inputs) = sql_execute {
-                    hash.update([1, u8::from(inputs.clean_expired_metadata)]);
-                    inputs.retention.digest_into(hash);
-                }
+                hash.update([1, u8::from(execute.clean_expired_metadata)]);
+                execute.retention.digest_into(hash);
             }
-            Self::RewriteMetadataLayout {
-                sql_execute: true, ..
-            } => hash.update([1]),
-            Self::RewriteMetadataLayout {
-                sql_execute: false, ..
-            } => {}
+            Self::ExpireTableVersions {
+                purpose:
+                    ConnectorExpiryPurpose::Refresh {
+                        older_than_ms,
+                        max_snapshots_to_expire,
+                        ..
+                    },
+                ..
+            } => {
+                hash.update(b"refresh-snapshot-expiry");
+                hash.update(older_than_ms.to_be_bytes());
+                hash.update(max_snapshots_to_expire.to_be_bytes());
+            }
+            Self::RewriteMetadataLayout { .. } => hash.update([1]),
         }
     }
 }
@@ -863,6 +908,14 @@ impl ConnectorMetadataMaintenanceExecution {
 }
 
 pub trait ConnectorMetadataMaintenance: Send + Sync {
+    fn refresh_snapshot_expiry_policy(
+        &self,
+    ) -> Result<ConnectorRefreshSnapshotExpiryPolicy, ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "connector does not support refresh snapshot expiry",
+        ))
+    }
     /// Same-generation source facts, captured before the first physical poll.
     /// An implementation must quote its actual closed factory/owned headers;
     /// this default does NOT run a legacy synchronous or result-only path.
@@ -982,6 +1035,11 @@ impl ConnectorMetadataMaintenanceSession {
     }
     pub fn metadata(&self) -> &Arc<dyn ConnectorMetadata> {
         &self.metadata
+    }
+    pub fn refresh_snapshot_expiry_policy(
+        &self,
+    ) -> Result<ConnectorRefreshSnapshotExpiryPolicy, ConnectorError> {
+        self.maintenance.refresh_snapshot_expiry_policy()
     }
     /// Builds and validates a connector planning request behind the FE-owned
     /// runtime lease. The connector's legacy binding fence stays internal to
@@ -1417,11 +1475,10 @@ mod tests {
             || {},
         )
         .unwrap();
-        let operation = ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(
+        let operation = ConnectorMetadataMaintenanceOperation::optimize_manifests(
             ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(b"table"))
                 .unwrap(),
-        )
-        .unwrap();
+        );
         let plan = lease
             .plan_operation(
                 ConnectorMutationOperationId::from_bytes([4; 16]),

@@ -256,7 +256,7 @@ fn aligned_shuffle_keys(
     (aligned_left, aligned_right)
 }
 
-fn hash_join_only_shuffle(join_type: crate::common::JoinKind) -> bool {
+pub(in crate::optimizer) fn hash_join_only_shuffle(join_type: crate::common::JoinKind) -> bool {
     use crate::common::JoinKind::*;
     matches!(join_type, RightOuter | RightSemi | RightAnti | FullOuter)
 }

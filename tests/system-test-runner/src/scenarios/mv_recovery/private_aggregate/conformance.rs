@@ -152,7 +152,7 @@ impl Scenario for AggregateConformance {
         root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_aggregate(root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
         let catalog = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
         let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(

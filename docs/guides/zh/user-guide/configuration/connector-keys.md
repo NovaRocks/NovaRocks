@@ -19,7 +19,7 @@ under the License.
 
 # Catalog、Iceberg 与扩展选项
 
-[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md)
+[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md) · [四机部署与角色凭据](../deployment/linux-cluster.md#交付凭据和角色目录)
 
 公共文件放在 `catalog/lake.properties`，同名扩展为 `novarocks/catalog-extensions/lake.properties`，两者随角色启动读取。下列默认值来自当前目录声明，服务端还可能按协议提供目录配置。变更后在各角色预检、重启并核对成员资格。文件系统见[协议和身份](../storage/properties.md)。
 
@@ -298,6 +298,22 @@ REST 视图端点，需服务实现对应操作。用普通视图的创建、读
 扫描取分片时同时读取的清单文件数，由该 Catalog 的所有语句共用，与规划阶段的名额分开计算。普通扫描读完一份数据清单就能交出其中的分片，其余清单在后台继续读。物化视图目标的文件清单和快照过期后回收文件时读取的清单及清单列表也共用这组名额。回收时单个步骤少于 4 份就逐份读取。设为 `0` 时始终逐份读取。
 
 `catalog/*.properties` · FE · 非负整数，或核数的倍数（如 `2C`） · 默认值为 FE 核数的 2 倍，最多 32。示例为 `iceberg.split-manager-threads=16`。
+
+### `iceberg.materialized-views.refresh-snapshot-retention-period`
+
+<!-- doc:config catalog/*.properties -->
+
+REFRESH 发布后，结果表和本次引用的状态表分别检查严格早于截止时间的快照。缩短保留期可能影响仍在读取旧快照的查询。
+
+`catalog/*.properties` · FE · 非负时长 · 默认值为 `4h`。示例为 `iceberg.materialized-views.refresh-snapshot-retention-period=1d`。
+
+### `iceberg.materialized-views.refresh-max-snapshots-to-expire`
+
+<!-- doc:config catalog/*.properties -->
+
+每张表按该批量和首次观察的快照总数换算保留数。分支、标签和发布记录会影响实际移除数。设为 `0` 可关闭刷新后的过期维护。
+
+`catalog/*.properties` · FE · 整数，范围为 `0` 至 `2147483647` · 默认值为 `200`。示例为 `iceberg.materialized-views.refresh-max-snapshots-to-expire=0`。
 
 ### `iceberg.expire-snapshots.min-retention`
 

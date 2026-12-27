@@ -50,17 +50,17 @@ fn loom_grant_cancellation_and_late_wake_return_one_running_place() {
         assert!(
             poll(
                 &mut first
-                    .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                    .submit(StatementScheduling::for_default_group(), None)
                     .unwrap(),
                 &mut cx
             )
             .is_ready()
         );
         let mut waiting = second
-            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .submit(StatementScheduling::for_default_group(), None)
             .unwrap();
         let mut next = last
-            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .submit(StatementScheduling::for_default_group(), None)
             .unwrap();
         assert!(poll(&mut waiting, &mut cx).is_pending());
         let cancel = loom::thread::spawn(move || {
@@ -84,19 +84,19 @@ fn closing_rejects_all_queued_requests_and_retains_the_unclaimed_grant() {
     let admission = scheduler(257);
     let running = admission.statement();
     let grant = running
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     let mut requests = (0..257)
         .map(|_| {
             admission
                 .statement()
-                .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                .submit(StatementScheduling::for_default_group(), None)
                 .unwrap()
         })
         .collect::<Vec<_>>();
     let full = admission.statement();
     assert!(matches!(
-        full.submit(StatementScheduling::GLOBAL_DEFAULT, None),
+        full.submit(StatementScheduling::for_default_group(), None),
         Err(AdmissionError::QueryQueueFull(_))
     ));
     assert_eq!(full.observation().queued_at(), None);
@@ -126,7 +126,7 @@ async fn original_deadline_wins_over_late_grant_and_shutdown() {
     let control = scheduler(2);
     let first = control.statement();
     first
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap()
         .await
         .unwrap();
@@ -138,11 +138,11 @@ async fn original_deadline_wins_over_late_grant_and_shutdown() {
         PlanningTimeLimit::new(Duration::from_millis(500), "500ms"),
     )));
     let waiting = second
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     let last = control.statement();
     let next = last
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     tokio::time::advance(Duration::from_millis(501)).await;
     first.settle();
@@ -173,7 +173,7 @@ fn cancel_before_submission_preserves_the_winning_reason() {
     }));
     control.close();
     assert!(matches!(
-        place.submit(StatementScheduling::GLOBAL_DEFAULT, None),
+        place.submit(StatementScheduling::for_default_group(), None),
         Err(AdmissionError::Cancelled(
             CancellationReason::ExplicitKill {
                 requester_session: 9
@@ -202,17 +202,17 @@ fn delayed_grant_notification_cannot_reclaim_the_next_position() {
     assert!(
         Pin::new(
             &mut first
-                .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                .submit(StatementScheduling::for_default_group(), None)
                 .unwrap()
         )
         .poll(&mut context)
         .is_ready()
     );
     let mut waiting = second
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     let mut next = third
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     assert!(Pin::new(&mut waiting).poll(&mut context).is_pending());
     assert!(Pin::new(&mut next).poll(&mut context).is_pending());
@@ -248,11 +248,11 @@ fn replacing_a_waiter_drops_its_callback_outside_both_locks() {
     let control = scheduler(1);
     let first = control
         .statement()
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     let place = control.statement();
     let mut waiting = place
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None)
         .unwrap();
     let waker = Waker::from(Arc::new(Probe(place.clone())));
     assert!(

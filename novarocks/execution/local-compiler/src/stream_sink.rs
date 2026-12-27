@@ -591,6 +591,25 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     for (branch_index, cut) in cuts.iter().enumerate() {
         let branch_id =
             u32::try_from(branch_index).map_err(|_| CompileControlError::ResourceExhausted)?;
+        let order = match novarocks_physical_plan::ExchangeInputOrder::for_output_role(
+            cut.payload.role(),
+        ) {
+            novarocks_physical_plan::ExchangeInputOrder::Unordered => ExchangeInputOrder::Unordered,
+            novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream => {
+                ExchangeInputOrder::OrderedPerStream
+            }
+        };
+        // Design: ADR-0422 (docs/adr/ADR-0422-seal-unordered-gather-inputs-per-driver.md)
+        // Singleton and Broadcast share a routing representation below.
+        let batching = match (&selection, &cut.partitioning.source, &cut.payload, order) {
+            (
+                OutputSelection::Stream(_),
+                Distribution::Singleton,
+                ExchangePayloadContract::Relational,
+                ExchangeInputOrder::Unordered,
+            ) => StreamBatching::PromptGather,
+            _ => StreamBatching::Coalesce,
+        };
         let mut applies = None;
         let (partition_type, keys, routing) = match &cut.partitioning.source {
             Distribution::Singleton | Distribution::Broadcast => (
@@ -820,22 +839,14 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
             partition_exprs,
             columns,
             StaticStreamContract {
-                order: match novarocks_physical_plan::ExchangeInputOrder::for_output_role(
-                    cut.payload.role(),
-                ) {
-                    novarocks_physical_plan::ExchangeInputOrder::Unordered => {
-                        ExchangeInputOrder::Unordered
-                    }
-                    novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream => {
-                        ExchangeInputOrder::OrderedPerStream
-                    }
-                },
+                order,
                 role,
                 delivery,
                 routing,
             },
         )
-        .map_err(sink_error)?;
+        .map_err(sink_error)?
+        .with_batching(batching);
         let branch = if let (Some(mode), OutputSelection::Multicast(multicast)) = (mode, &selection)
         {
             let input = match mode {

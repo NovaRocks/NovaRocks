@@ -54,7 +54,11 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::{EvaluationInput, InputColumnProjection, RequiredExpressionRowError};
+#[cfg(novarocks_dev_controls)]
+use novarocks_functions::RegexpPhase;
 use novarocks_functions::ScalarInvocationScope;
+#[cfg(novarocks_dev_controls)]
+use novarocks_observation_markers as markers;
 
 #[cfg(novarocks_dev_controls)]
 #[path = "runtime_scalar_memory_test_support.rs"]
@@ -77,7 +81,11 @@ pub(crate) struct RuntimeKernelControl {
     #[cfg(novarocks_dev_controls)]
     memory_test_control: Option<Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
     #[cfg(novarocks_dev_controls)]
+    regexp_compile_observed: std::sync::OnceLock<()>,
+    #[cfg(novarocks_dev_controls)]
     regexp_search_observed: std::sync::OnceLock<()>,
+    #[cfg(novarocks_dev_controls)]
+    regexp_backtrack_observed: std::sync::OnceLock<()>,
     #[cfg(test)]
     input_adapter_observer: Option<Arc<InputAdapterObserver>>,
 }
@@ -95,7 +103,11 @@ impl RuntimeKernelControl {
             #[cfg(novarocks_dev_controls)]
             memory_test_control: None,
             #[cfg(novarocks_dev_controls)]
+            regexp_compile_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
+            regexp_backtrack_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: None,
         }
@@ -121,7 +133,11 @@ impl RuntimeKernelControl {
             #[cfg(novarocks_dev_controls)]
             memory_test_control: self.memory_test_control.clone(),
             #[cfg(novarocks_dev_controls)]
+            regexp_compile_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
+            regexp_backtrack_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: self.input_adapter_observer.clone(),
         }
@@ -262,17 +278,22 @@ impl KernelEvaluationControl for RuntimeKernelControl {
         Ok(())
     }
     #[cfg(novarocks_dev_controls)]
-    fn before_regexp_search_flush(&self, offset: usize) -> bool {
+    fn before_regexp_flush(&self, phase: RegexpPhase, offset: usize) -> bool {
         let Some(control) = &self.memory_test_control else {
             return false;
         };
         let held = std::cell::Cell::new(false);
-        control.before_search_flush(
+        control.before_regexp_flush(
+            phase,
             offset,
             &|| {
                 held.set(true);
                 self.observe_regexp(
-                    novarocks_observation_markers::REGEXP_SEARCH_BEFORE_FLUSH,
+                    match phase {
+                        RegexpPhase::Compile => markers::REGEXP_COMPILE_BEFORE_FLUSH,
+                        RegexpPhase::Search => markers::REGEXP_SEARCH_BEFORE_FLUSH,
+                        RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_BEFORE_FLUSH,
+                    },
                     offset,
                 );
             },
@@ -282,34 +303,54 @@ impl KernelEvaluationControl for RuntimeKernelControl {
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_flush_refused(&self, offset: usize, pending: u32) {
+    fn regexp_flush_refused(&self, phase: RegexpPhase, offset: usize, pending: u32) {
         self.observe_regexp_boundary(
-            novarocks_observation_markers::REGEXP_SEARCH_FLUSH_REFUSED,
+            match phase {
+                RegexpPhase::Compile => markers::REGEXP_COMPILE_FLUSH_REFUSED,
+                RegexpPhase::Search => markers::REGEXP_SEARCH_FLUSH_REFUSED,
+                RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_FLUSH_REFUSED,
+            },
             offset,
             &format!(" pending={pending}"),
         );
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
-        if self.regexp_search_observed.get().is_none()
+    fn regexp_progress(&self, phase: RegexpPhase, offset: usize) -> Result<(), KernelFailure> {
+        let (observed, marker) = match phase {
+            RegexpPhase::Compile => (
+                &self.regexp_compile_observed,
+                markers::REGEXP_COMPILE_PROGRESS,
+            ),
+            RegexpPhase::Search => (
+                &self.regexp_search_observed,
+                markers::REGEXP_SEARCH_PROGRESS,
+            ),
+            RegexpPhase::Backtrack => (
+                &self.regexp_backtrack_observed,
+                markers::REGEXP_BACKTRACK_PROGRESS,
+            ),
+        };
+        if observed.get().is_none()
             && self
                 .task_protocol_observation
                 .as_ref()
                 .is_some_and(|facts| facts.observer.is_active())
-            && self.regexp_search_observed.set(()).is_ok()
+            && observed.set(()).is_ok()
         {
-            self.observe_regexp(
-                novarocks_observation_markers::REGEXP_SEARCH_PROGRESS,
-                offset,
-            );
+            self.observe_regexp(marker, offset);
         }
         self.checkpoint(0)
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_stopped(&self, offset: usize) {
-        self.observe_regexp(novarocks_observation_markers::REGEXP_SEARCH_STOPPED, offset);
+    fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
+        let marker = match phase {
+            RegexpPhase::Compile => markers::REGEXP_COMPILE_STOPPED,
+            RegexpPhase::Search => markers::REGEXP_SEARCH_STOPPED,
+            RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_STOPPED,
+        };
+        self.observe_regexp(marker, offset);
     }
 
     fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {

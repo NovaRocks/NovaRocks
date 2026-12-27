@@ -748,3 +748,4 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
 
 pub(super) mod fixtures;
 mod prepared_files;
+mod prepared_windows;
