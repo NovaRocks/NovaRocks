@@ -15,9 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! LEAD/LAG selected values from one complete original partition.
+//! LEAD/LAG positions on retained segments and single-partition inputs.
 //! Offsets come from the exact BIGINT argument or the default of one.
 
+use crate::window_selection::{
+    MissingPosition, NonNullPositions, OFFSET, VALUE, non_null_positions,
+};
 use arrow_array::{Array, ArrayRef, Int64Array, UInt64Array};
 use novarocks_functions::control_values::{
     AssemblyPlan, assemble_indexed_values_in, assemble_values, normalize_indexed_value_in,
@@ -30,8 +33,10 @@ use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
 use novarocks_functions::{
     AggregateStateAllocator, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    PreparedWindowKernel, SelectedValues, Selection, WindowCallContract, WindowEvaluationFailure,
-    WindowInvocationContext, WindowKernelPartition, WindowPartitionInput, WindowPartitionRetention,
+    PreparedWindowKernel, SelectedValues, Selection, WindowArgument, WindowCallContract,
+    WindowClass, WindowEvaluationFailure, WindowHistory, WindowInputView, WindowInvocationContext,
+    WindowKernelPartition, WindowPartitionInput, WindowPartitionRetention, WindowProgress,
+    WindowRow, WindowRowCursor, WindowRowResult, WindowWork,
 };
 use std::{alloc::Layout, ops::Range, sync::Arc};
 
@@ -48,12 +53,142 @@ pub(super) struct PreparedOffset {
     pub(super) offset: Option<i64>,
 }
 
-struct OffsetDefault {
+fn checked_offset(array: &ArrayRef, address: usize) -> Result<i64, KernelFailure> {
+    let values = array
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .ok_or_else(|| invalid("LEAD/LAG offset requires its selected BIGINT carrier"))?;
+    if values.is_null(address) {
+        return Err(invalid_function_argument(
+            "LEAD/LAG offset must not be NULL",
+        ));
+    }
+    let offset = values.value(address);
+    if offset < 0 {
+        return Err(invalid_function_argument(
+            "LEAD/LAG offset must be non-negative",
+        ));
+    }
+    Ok(offset)
+}
+
+impl OffsetOperation {
+    fn target(
+        self,
+        row: usize,
+        offset: i64,
+        rows: usize,
+        non_null: Option<&[usize]>,
+    ) -> Option<usize> {
+        let offset = usize::try_from(offset).ok()?;
+        if offset == 0 {
+            return Some(row);
+        }
+        if let Some(positions) = non_null {
+            let rank = match self {
+                Self::Lag => positions
+                    .partition_point(|&p| p < row)
+                    .checked_sub(offset)?,
+                Self::Lead => positions
+                    .partition_point(|&p| p <= row)
+                    .checked_add(offset - 1)?,
+            };
+            positions.get(rank).copied()
+        } else {
+            match self {
+                Self::Lag => row.checked_sub(offset),
+                Self::Lead => row.checked_add(offset).filter(|&p| p < rows),
+            }
+        }
+    }
+}
+
+struct OffsetCursor {
+    prepared: Arc<PreparedOffset>,
+    missing: MissingPosition,
+    positions: Option<NonNullPositions>,
+    pending_offset: Option<i64>,
+    next: usize,
+    _body: OpaqueReservation,
+}
+
+impl WindowRowCursor for OffsetCursor {
+    fn advance(
+        &mut self,
+        input: &dyn WindowInputView,
+        row: WindowRow,
+        visits: &mut WindowWork<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<WindowProgress<WindowRowResult>, WindowEvaluationFailure> {
+        control.checkpoint(1)?;
+        let offset = match self.pending_offset.or(self.prepared.offset) {
+            Some(n) => n,
+            None => {
+                let (array, address) = input.value(OFFSET, row.position)?;
+                checked_offset(array, address)?
+            }
+        };
+        let positions = if offset != 0
+            && let Some(index) = &mut self.positions
+        {
+            match index.advance(input, visits, control)? {
+                WindowProgress::Complete(positions) => Some(positions),
+                WindowProgress::Pending => {
+                    self.pending_offset = Some(offset);
+                    return Ok(WindowProgress::Pending);
+                }
+            }
+        } else {
+            None
+        };
+        self.pending_offset = None;
+        self.next = row.position + 1;
+        let result =
+            match self
+                .prepared
+                .operation
+                .target(row.position, offset, input.rows(), positions)
+            {
+                Some(position) => WindowRowResult::Source {
+                    channel: VALUE,
+                    position,
+                },
+                None if self.prepared.contract.logical_argument_types().len() == 3 => {
+                    WindowRowResult::Source {
+                        channel: WindowArgument::Logical(2),
+                        position: row.position,
+                    }
+                }
+                None => self.missing.result(input, row.position, control)?,
+            };
+        Ok(WindowProgress::Complete(result))
+    }
+
+    fn history(&self, channel: WindowArgument) -> WindowHistory {
+        if channel != VALUE {
+            return WindowHistory::default();
+        }
+        let from = match self.prepared.access() {
+            novarocks_functions::WindowAccess::Lag(n) if n > 0 => Some(
+                self.next
+                    .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX)),
+            ),
+            novarocks_functions::WindowAccess::Partition => Some(0),
+            _ => None,
+        };
+        WindowHistory {
+            from,
+            selected: None,
+        }
+    }
+}
+
+struct OffsetChannel {
     array: ArrayRef,
     broadcast_row: Option<usize>,
 }
 
-impl OffsetDefault {
+impl OffsetChannel {
     fn new(argument: EvaluatedArgument<'_>) -> Self {
         let broadcast_row = match argument {
             EvaluatedArgument::Column(_) | EvaluatedArgument::SelectedColumn(_) => None,
@@ -74,11 +209,13 @@ impl OffsetDefault {
 
 struct OffsetPartition {
     prepared: Arc<PreparedOffset>,
-    source: ArrayRef,
-    default: Option<OffsetDefault>,
-    addresses: Box<[Option<u64>]>,
+    source: OffsetChannel,
+    default: Option<OffsetChannel>,
+    distance: Option<OffsetChannel>,
+    positions: Option<Vec<usize>>,
+    rows: usize,
     allocator: Option<Arc<dyn AggregateStateAllocator>>,
-    _address_reservation: Option<OpaqueReservation>,
+    _position_reservation: Option<OpaqueReservation>,
     retained: usize,
     closed: bool,
 }
@@ -119,6 +256,28 @@ fn copy_plan(
 }
 
 impl PreparedWindowKernel for PreparedOffset {
+    fn start_stream(
+        self: Arc<Self>,
+        _: WindowInvocationContext,
+        _: WindowClass,
+        allocator: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        control.checkpoint(0)?;
+        Ok(Box::new(OffsetCursor {
+            _body: crate::window_selection::reserve_body::<OffsetCursor>(allocator.clone())?,
+            missing: MissingPosition::new(&self.contract),
+            positions: self
+                .contract
+                .options()
+                .ignore_nulls()
+                .then(|| NonNullPositions::new(allocator)),
+            prepared: self,
+            pending_offset: None,
+            next: 0,
+        }))
+    }
+
     fn access(&self) -> novarocks_functions::WindowAccess {
         use novarocks_functions::WindowAccess;
         match (
@@ -137,9 +296,12 @@ impl PreparedWindowKernel for PreparedOffset {
         &self.contract
     }
     fn partition_retained_upper_bound(&self, rows: usize) -> Result<usize, KernelFailure> {
-        let heap = Layout::array::<Option<u64>>(rows)
-            .map_err(|_| KernelFailure::ResourceExhausted)?
-            .size();
+        let layout = Layout::array::<usize>(rows).map_err(|_| KernelFailure::ResourceExhausted)?;
+        let heap = if self.contract.options().ignore_nulls() {
+            layout.size()
+        } else {
+            0
+        };
         size_of::<OffsetPartition>()
             .checked_add(heap)
             .ok_or(KernelFailure::ResourceExhausted)
@@ -215,137 +377,47 @@ impl PreparedOffset {
                 .as_ref()
                 .map(|host| OpaqueRetainedCharge::try_new(Arc::clone(host)))
                 .transpose()?;
-            let address_reservation = charge
+            let position_reservation = charge
                 .as_ref()
                 .map(|charge| charge.reserve_operation(retained))
                 .transpose()?;
-            // Full input validation already evaluated and checked both value
-            // channels. Only their row coordinates differ during selection.
             let arguments = input.full_input().logical_arguments();
-            let source = arguments[0];
-            let mut default = arguments.get(2).copied().map(OffsetDefault::new);
-            let mut addresses = reserve::<Option<u64>>(rows, &mut work)?;
-            let ignore = self.contract.options().ignore_nulls();
-            let ignore_scratch = if ignore {
-                let slots = rows
-                    .checked_mul(2)
-                    .and_then(|count| count.checked_add(1))
-                    .ok_or(KernelFailure::ResourceExhausted)?;
-                let bytes = Layout::array::<usize>(slots)
-                    .map_err(|_| KernelFailure::ResourceExhausted)?
-                    .size();
-                charge
-                    .as_ref()
-                    .map(|charge| charge.reserve_operation(bytes))
-                    .transpose()?
+            let mut source = OffsetChannel::new(arguments[0]);
+            let mut default = arguments.get(2).copied().map(OffsetChannel::new);
+            let distance = if self.offset.is_none() {
+                Some(OffsetChannel::new(arguments[1]))
             } else {
                 None
             };
-            let mut positions = if ignore {
-                reserve::<usize>(rows, &mut work)?
-            } else {
-                Vec::new()
-            };
-            let mut prefix = if ignore {
-                let count = rows
-                    .checked_add(1)
-                    .ok_or(KernelFailure::ResourceExhausted)?;
-                reserve::<usize>(count, &mut work)?
-            } else {
-                Vec::new()
-            };
-            if ignore {
-                prefix.push(0);
-                work.step()?;
-                for row in 0..rows {
-                    let address = source.value_row(row, row);
-                    // Encoded values use the same logical NULL rule as plain values.
-                    if !novarocks_functions::kernel_input::logical_is_null(
-                        source.array().as_ref(),
-                        address,
-                        1,
-                        &mut work,
-                    )? {
-                        positions.push(row);
-                    }
-                    prefix.push(positions.len());
-                    work.step()?;
-                }
-            }
-            let dynamic_offset = if self.offset.is_none() {
-                let argument = input.full_input().logical_arguments()[1];
-                let array = argument
-                    .array()
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .ok_or_else(|| {
-                        invalid("LEAD/LAG offset requires its selected BIGINT carrier")
-                    })?;
-                Some((argument, array))
-            } else {
-                None
-            };
+            let positions = self
+                .contract
+                .options()
+                .ignore_nulls()
+                .then(|| non_null_positions(arguments[0], rows, &mut work))
+                .transpose()?;
+            // The complete-input contract checks errors for every row, even
+            // with sparse output. A repeated address has no cumulative layout
+            // until the actual output page is chosen.
+            let mut missing = false;
             for row in 0..rows {
-                let offset = if let Some((argument, array)) = dynamic_offset {
-                    let address = argument.value_row(row, row);
-                    if array.is_null(address) {
-                        return Err(invalid_function_argument(
-                            "LEAD/LAG offset must not be NULL",
-                        ));
-                    }
-                    let offset = array.value(address);
-                    if offset < 0 {
-                        return Err(invalid_function_argument(
-                            "LEAD/LAG offset must be non-negative",
-                        ));
-                    }
-                    offset
+                let offset = if let Some(channel) = &distance {
+                    checked_offset(&channel.array, channel.value_row(row))?
                 } else {
                     self.offset.expect("prepared default or constant offset")
                 };
-                let offset = usize::try_from(offset).ok();
-                let target = if ignore {
-                    if offset == Some(0) {
-                        Some(row)
-                    } else {
-                        offset.and_then(|offset| match self.operation {
-                            OffsetOperation::Lag => prefix[row]
-                                .checked_sub(offset)
-                                .and_then(|rank| positions.get(rank).copied()),
-                            OffsetOperation::Lead => prefix[row + 1]
-                                .checked_add(offset - 1)
-                                .and_then(|rank| positions.get(rank).copied()),
-                        })
-                    }
-                } else {
-                    offset.and_then(|offset| match self.operation {
-                        OffsetOperation::Lag => row.checked_sub(offset),
-                        OffsetOperation::Lead => {
-                            row.checked_add(offset).filter(|target| *target < rows)
-                        }
-                    })
-                };
-                let address = target
-                    .map(|row| u64::try_from(source.value_row(row, row)))
-                    .transpose()
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                addresses.push(address);
+                missing |= self
+                    .operation
+                    .target(row, offset, rows, positions.as_deref())
+                    .is_none();
                 work.step()?;
             }
-            if default.is_none() {
-                // Preserve the existing complete take preflight.
-                copy_plan(source.array(), &addresses, &mut work)?;
+            if missing && default.is_none() {
+                copy_plan(&source.array, &[None], &mut work)?;
             }
-            drop(positions);
-            drop(prefix);
-            drop(ignore_scratch);
-            work.flush()?;
-            let addresses = addresses.into_boxed_slice();
-            work.flush()?;
-            let source = if let (Some(default), Some(allocator)) = (&mut default, &allocator) {
+            if let (Some(default), Some(allocator)) = (&mut default, &allocator) {
                 let result = self.contract.result_type().data_type();
-                let normalized = normalize_indexed_value_in(
-                    source.array(),
+                source.array = normalize_indexed_value_in(
+                    &source.array,
                     result,
                     Arc::clone(allocator),
                     control,
@@ -356,17 +428,17 @@ impl PreparedOffset {
                     Arc::clone(allocator),
                     control,
                 )?;
-                normalized
-            } else {
-                Arc::clone(source.array())
-            };
+            }
+            work.flush()?;
             let partition = Box::new(OffsetPartition {
                 prepared: self,
                 source,
                 default,
-                addresses,
+                distance,
+                positions,
+                rows,
                 allocator,
-                _address_reservation: address_reservation,
+                _position_reservation: position_reservation,
                 retained,
                 closed: false,
             }) as Box<dyn WindowKernelPartition>;
@@ -390,13 +462,28 @@ impl OffsetPartition {
         &self,
         row: usize,
     ) -> Result<Option<(usize, &ArrayRef, usize)>, KernelFailure> {
-        let address = self
-            .addresses
-            .get(row)
-            .ok_or_else(|| invalid("window offset result row differs from its partition"))?;
-        if let Some(index) = address {
-            let index = usize::try_from(*index).map_err(|_| KernelFailure::ResourceExhausted)?;
-            return Ok(Some((0, &self.source, index)));
+        if row >= self.rows {
+            return Err(invalid(
+                "window offset result row differs from its partition",
+            ));
+        }
+        let offset = if let Some(channel) = &self.distance {
+            checked_offset(&channel.array, channel.value_row(row))?
+        } else {
+            self.prepared
+                .offset
+                .expect("prepared default or constant offset")
+        };
+        if let Some(position) =
+            self.prepared
+                .operation
+                .target(row, offset, self.rows, self.positions.as_deref())
+        {
+            return Ok(Some((
+                0,
+                &self.source.array,
+                self.source.value_row(position),
+            )));
         }
         Ok(self
             .default
@@ -432,8 +519,7 @@ impl WindowKernelPartition for OffsetPartition {
             control.checkpoint(0)?;
             let mut work = EvaluationCheckpoints::new(control);
             let result = (|| {
-                let shape = selection.batch_rows() == self.addresses.len()
-                    && selection.len() <= row_capacity;
+                let shape = selection.batch_rows() == self.rows && selection.len() <= row_capacity;
                 work.step()?;
                 if !shape {
                     return Err(invalid(
@@ -463,7 +549,7 @@ impl WindowKernelPartition for OffsetPartition {
                         work.step()?;
                     }
                     work.flush()?;
-                    let sources = [Some(&self.source), Some(&default.array)];
+                    let sources = [Some(&self.source.array), Some(&default.array)];
                     let copied = if let Some(allocator) = &self.allocator {
                         assemble_indexed_values_in(
                             result_type,
@@ -488,14 +574,20 @@ impl WindowKernelPartition for OffsetPartition {
                 } else {
                     let mut indices = reserve::<Option<u64>>(selection.len(), &mut work)?;
                     for row in selection.iter() {
-                        indices.push(self.addresses[row]);
+                        indices.push(
+                            self.result_source(row)?
+                                .map(|(_, _, index)| u64::try_from(index))
+                                .transpose()
+                                .map_err(|_| KernelFailure::ResourceExhausted)?,
+                        );
                         work.step()?;
                     }
-                    copy_plan(&self.source, &indices, &mut work)?;
+                    copy_plan(&self.source.array, &indices, &mut work)?;
                     work.flush()?;
                     let indices = UInt64Array::from(indices);
                     work.flush()?;
-                    let copied = arrow_select::take::take(self.source.as_ref(), &indices, None);
+                    let copied =
+                        arrow_select::take::take(self.source.array.as_ref(), &indices, None);
                     work.flush()?;
                     copied.map_err(|_| internal("window offset Arrow take failed"))?
                 };

@@ -15,15 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Selected NTILE emission from the original complete partition length.
+//! NTILE uses the closed partition length and the current logical row.
 //! Geometry and input backing stay borrowed under their original host owners.
 
 use arrow_array::{ArrayRef, Int64Array};
 use novarocks_functions::kernel_control::{internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use novarocks_functions::opaque_memory::OpaqueReservation;
 use novarocks_functions::{
-    KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
-    WindowCallContract, WindowKernelPartition, WindowPartitionInput,
+    AggregateStateAllocator, KernelEvaluationControl, KernelFailure, PreparedWindowKernel,
+    SelectedValues, Selection, WindowArgument, WindowCallContract, WindowClass,
+    WindowEvaluationFailure, WindowHistory, WindowInputView, WindowInvocationContext,
+    WindowKernelPartition, WindowPartitionInput, WindowProgress, WindowRow, WindowRowCursor,
+    WindowRowResult, WindowWork,
 };
 use std::{alloc::Layout, sync::Arc};
 
@@ -36,10 +40,7 @@ pub(super) struct PreparedNtile {
 struct NtilePartition<'a> {
     prepared: Arc<PreparedNtile>,
     input: WindowPartitionInput<'a>,
-    small: i64,
-    large: i64,
-    large_buckets: i64,
-    large_rows: i64,
+    sizes: (i64, i64, i64, i64),
     closed: bool,
 }
 
@@ -67,7 +68,71 @@ fn partition_sizes(rows: usize, buckets: i64) -> Result<(i64, i64, i64, i64), Ke
     Ok((small, large, large_buckets, large_rows))
 }
 
+fn bucket(
+    row: usize,
+    (small, large, large_buckets, large_rows): (i64, i64, i64, i64),
+) -> Result<i64, KernelFailure> {
+    let position = i64::try_from(row).map_err(|_| KernelFailure::ResourceExhausted)?;
+    if position < large_rows {
+        return Ok(position / large + 1);
+    }
+    // When buckets exceed rows, all positions are in the large region.
+    if small == 0 {
+        return Err(internal(
+            "ntile selected row escaped its complete partition",
+        ));
+    }
+    Ok((position - large_rows) / small + large_buckets + 1)
+}
+
+struct NtileCursor {
+    buckets: i64,
+    sizes: Option<(i64, i64, i64, i64)>,
+    _body: OpaqueReservation,
+}
+
+impl WindowRowCursor for NtileCursor {
+    fn advance(
+        &mut self,
+        input: &dyn WindowInputView,
+        row: WindowRow,
+        _: &mut WindowWork<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<WindowProgress<WindowRowResult>, WindowEvaluationFailure> {
+        control.checkpoint(1)?;
+        let sizes = match self.sizes {
+            Some(sizes) => sizes,
+            None => *self
+                .sizes
+                .insert(partition_sizes(input.rows(), self.buckets)?),
+        };
+        Ok(WindowProgress::Complete(WindowRowResult::Int64(bucket(
+            row.position,
+            sizes,
+        )?)))
+    }
+
+    fn history(&self, _: WindowArgument) -> WindowHistory {
+        WindowHistory::default()
+    }
+}
+
 impl PreparedWindowKernel for PreparedNtile {
+    fn start_stream(
+        self: Arc<Self>,
+        _: WindowInvocationContext,
+        _: WindowClass,
+        allocator: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        control.checkpoint(0)?;
+        Ok(Box::new(NtileCursor {
+            _body: crate::window_selection::reserve_body::<NtileCursor>(allocator)?,
+            buckets: self.buckets,
+            sizes: None,
+        }))
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
@@ -91,17 +156,13 @@ impl PreparedWindowKernel for PreparedNtile {
             }
             // Original geometry/input checking is already complete. Setup performs
             // only this actual required length/arithmetic check even for no output.
-            let (small, large, large_buckets, large_rows) =
-                partition_sizes(input.full_input().partition_rows(), self.buckets)?;
+            let sizes = partition_sizes(input.full_input().partition_rows(), self.buckets)?;
             work.step()?;
             work.flush()?;
             let partition = Box::new(NtilePartition {
                 prepared: self,
                 input,
-                small,
-                large,
-                large_buckets,
-                large_rows,
+                sizes,
                 closed: false,
             }) as Box<dyn WindowKernelPartition>;
             work.flush()?;
@@ -145,21 +206,7 @@ impl WindowKernelPartition for NtilePartition<'_> {
                     .map_err(|_| KernelFailure::ResourceExhausted)?;
                 work.flush()?;
                 for row in selection.iter() {
-                    let position =
-                        i64::try_from(row).map_err(|_| KernelFailure::ResourceExhausted)?;
-                    let id = if position < self.large_rows {
-                        position / self.large + 1
-                    } else {
-                        // When buckets exceed rows, all real rows belong to the
-                        // large region. No zero-sized small bucket is evaluated.
-                        if self.small == 0 {
-                            return Err(internal(
-                                "ntile selected row escaped its complete partition",
-                            ));
-                        }
-                        (position - self.large_rows) / self.small + self.large_buckets + 1
-                    };
-                    values.push(id);
+                    values.push(bucket(row, self.sizes)?);
                     work.step()?;
                 }
                 work.flush()?;

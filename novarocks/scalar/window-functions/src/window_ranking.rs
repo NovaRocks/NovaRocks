@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Selected ranking emission from the original complete partition geometry.
+//! Rank rows by their partition coordinates and adjacent peer groups.
 //! Borrowed peer/frame storage remains host-owned; these Layout facts are not grants.
 
 use arrow_array::{
@@ -24,9 +24,13 @@ use arrow_array::{
 };
 use novarocks_functions::kernel_control::{internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use novarocks_functions::opaque_memory::OpaqueReservation;
 use novarocks_functions::{
-    KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
-    WindowCallContract, WindowKernelPartition, WindowPartitionInput,
+    AggregateStateAllocator, KernelEvaluationControl, KernelFailure, PreparedWindowKernel,
+    SelectedValues, Selection, WindowArgument, WindowCallContract, WindowClass,
+    WindowEvaluationFailure, WindowHistory, WindowInputView, WindowInvocationContext,
+    WindowKernelPartition, WindowPartitionInput, WindowProgress, WindowRow, WindowRowCursor,
+    WindowRowRange, WindowRowResult, WindowWork,
 };
 use std::{alloc::Layout, sync::Arc};
 
@@ -56,7 +60,94 @@ fn output_capacity(rows: usize) -> Result<(), KernelFailure> {
     Ok(())
 }
 
+impl RankingOperation {
+    fn integer_rank(self, row: usize, start: usize, group: usize) -> Result<i64, KernelFailure> {
+        let base = match self {
+            Self::RowNumber => row,
+            Self::Rank => start,
+            Self::DenseRank => group,
+            _ => unreachable!("integer ranking operation"),
+        };
+        base.checked_add(1)
+            .and_then(|v| i64::try_from(v).ok())
+            .ok_or(KernelFailure::ResourceExhausted)
+    }
+
+    fn fraction(self, rows: usize, peer_end: usize, rank: f64) -> f64 {
+        let size = rows as f64;
+        match self {
+            Self::CumeDist => peer_end as f64 / size,
+            Self::PercentRank if rows > 1 => (rank - 1.0) / (size - 1.0),
+            Self::PercentRank => 0.0,
+            _ => unreachable!("fractional ranking operation"),
+        }
+    }
+}
+
+struct RankingCursor {
+    operation: RankingOperation,
+    previous: Option<WindowRowRange>,
+    rank: f64,
+    _body: OpaqueReservation,
+}
+
+impl WindowRowCursor for RankingCursor {
+    fn advance(
+        &mut self,
+        input: &dyn WindowInputView,
+        row: WindowRow,
+        _: &mut WindowWork<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<WindowProgress<WindowRowResult>, WindowEvaluationFailure> {
+        control.checkpoint(1)?;
+        let result = match self.operation {
+            RankingOperation::RowNumber | RankingOperation::Rank | RankingOperation::DenseRank => {
+                WindowRowResult::Int64(self.operation.integer_rank(
+                    row.position,
+                    row.peer.start,
+                    row.peer_ordinal,
+                )?)
+            }
+            RankingOperation::CumeDist | RankingOperation::PercentRank => {
+                // PERCENT_RANK has always accumulated peer sizes in f64 order.
+                if let Some(previous) = self.previous
+                    && previous.start != row.peer.start
+                {
+                    self.rank += (previous.end - previous.start) as f64;
+                }
+                self.previous = Some(row.peer);
+                WindowRowResult::Float64(self.operation.fraction(
+                    input.rows(),
+                    row.peer.end,
+                    self.rank,
+                ))
+            }
+        };
+        Ok(WindowProgress::Complete(result))
+    }
+
+    fn history(&self, _: WindowArgument) -> WindowHistory {
+        WindowHistory::default()
+    }
+}
+
 impl PreparedWindowKernel for PreparedRanking {
+    fn start_stream(
+        self: Arc<Self>,
+        _: WindowInvocationContext,
+        _: WindowClass,
+        allocator: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        control.checkpoint(0)?;
+        Ok(Box::new(RankingCursor {
+            _body: crate::window_selection::reserve_body::<RankingCursor>(allocator)?,
+            operation: self.operation,
+            previous: None,
+            rank: 1.0,
+        }))
+    }
+
     fn access(&self) -> novarocks_functions::WindowAccess {
         use novarocks_functions::WindowAccess;
         match self.operation {
@@ -210,35 +301,24 @@ impl WindowKernelPartition for RankingPartition<'_> {
                     | RankingOperation::Rank
                     | RankingOperation::DenseRank => {
                         emit::<Int64Type>(selection, target, &mut work, |row, work| {
-                            let value = match self.prepared.operation {
-                                RankingOperation::RowNumber => row.checked_add(1),
-                                RankingOperation::Rank => {
-                                    cursor.at(row, work)?.start.checked_add(1)
-                                }
-                                RankingOperation::DenseRank => {
-                                    cursor.at(row, work)?;
-                                    cursor.group.checked_add(1)
-                                }
-                                _ => unreachable!("integer ranking operation selected above"),
+                            let start = if self.prepared.operation == RankingOperation::RowNumber {
+                                row
+                            } else {
+                                cursor.at(row, work)?.start
                             };
                             work.step()?;
-                            value
-                                .and_then(|value| i64::try_from(value).ok())
-                                .ok_or(KernelFailure::ResourceExhausted)
+                            self.prepared
+                                .operation
+                                .integer_rank(row, start, cursor.group)
                         })
                     }
                     RankingOperation::CumeDist | RankingOperation::PercentRank => {
                         emit::<Float64Type>(selection, target, &mut work, |row, work| {
                             let peer = cursor.at(row, work)?;
-                            let size = rows as f64;
-                            let value = match self.prepared.operation {
-                                RankingOperation::CumeDist => peer.end as f64 / size,
-                                RankingOperation::PercentRank if size > 1.0 => {
-                                    (cursor.float_rank - 1.0) / (size - 1.0)
-                                }
-                                RankingOperation::PercentRank => 0.0,
-                                _ => unreachable!("floating ranking operation selected above"),
-                            };
+                            let value =
+                                self.prepared
+                                    .operation
+                                    .fraction(rows, peer.end, cursor.float_rank);
                             work.step()?;
                             Ok(value)
                         })
