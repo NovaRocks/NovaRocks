@@ -16,18 +16,16 @@
 # under the License.
 
 """G5 SQL clients and independent REST observations. Never persist page capabilities."""
-import base64
-import http.client
 import importlib
 import json
-import os
 from pathlib import Path
 import secrets
 import shutil
-import ssl
 import sys
 import traceback
 from urllib.parse import urlsplit
+
+from https_client import Client as HttpsClient, login
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "auth_g2"))
 from client import ALL, Client, check, table, wait_for
@@ -40,6 +38,7 @@ import stock
 class SecureClient(Client):
     def __init__(self, probe, engine, port, user="alice"):
         super().__init__(probe, engine, None, port, user, "password")
+        self.http = HttpsClient(probe.files, port, user)
 
     def as_user(self, user, auth="password"):
         check(auth == "password", "unexpected authentication method")
@@ -47,34 +46,25 @@ class SecureClient(Client):
 
     def request(self, method, url, body=None, headers=None, anonymous=False):
         parts = urlsplit(url)
-        fields = {}
-        if not anonymous:
-            password = (self.probe.files / f"{self.user}.password").read_text()
-            credential = base64.b64encode(f"{self.user}:{password}".encode()).decode()
-            fields.update({"Authorization": "Basic " + credential, "X-Trino-User": self.user,
-                           "X-Trino-Catalog": self.probe.catalog, "X-Trino-Schema": self.probe.schema})
+        catalog = "lake" if self.nova else self.probe.catalog
+        schema = self.probe.schema
+        if self.user == "gateway_monitor":
+            catalog, schema = "lake", "g5_probe"
+        # Credential and requested user are independent for impersonation.
+        fields = {} if anonymous else {
+            "Authorization": login(self.probe.files, self.user), "X-Trino-User": self.user,
+            "X-Trino-Catalog": catalog, "X-Trino-Schema": schema}
         fields.update(headers or {})
-        # Connect to the isolated loopback socket, retaining DNS SNI and
-        # hostname verification for the public certificate on the same port.
-        context = ssl.create_default_context(cafile=str(self.probe.files / "ca.pem"))
-        conn = http.client.HTTPSConnection("auth.test", self.secure, context=context, timeout=60)
-        conn._create_connection = lambda addr, *args: http.client.socket.create_connection(
-            ("127.0.0.1", self.secure), *args)
-        try:
-            path = parts.path + (("?" + parts.query) if parts.query else "")
-            conn.request(method, path, body, fields)
-            r = conn.getresponse()
-            data = r.read()
-            result = json.loads(data) if data.lstrip().startswith(b"{") else {}
-            if result.get("error"):
-                self.error = result["error"]
-            self.probe.log(engine=self.engine, actor=self.user, method=method, status=r.status,
-                           query=result.get("id"), error=result.get("error", {}).get("errorName"),
-                           data=result.get("data") if "columns" in result else None)
-            changed = {k.lower(): v for k, v in r.getheaders() if k.lower().startswith("x-trino-")}
-            return r.status, result, changed
-        finally:
-            conn.close()
+        path = parts.path + (("?" + parts.query) if parts.query else "")
+        code, response, data = self.http.request(method, path, body, fields, auth=False)
+        result = json.loads(data) if data.lstrip().startswith(b"{") else {}
+        if result.get("error"):
+            self.error = result["error"]
+        self.probe.log(engine=self.engine, actor=self.user, method=method, status=code,
+                       query=result.get("id"), error=result.get("error", {}).get("errorName"),
+                       data=result.get("data") if len(data) <= 16384 else None)
+        changed = {k.lower(): v for k, v in response.items() if k.lower().startswith("x-trino-")}
+        return code, result, changed
 
 
 def rule(schema, name, user="alice", rights=("SELECT",), where=None, masks=None, **kwargs):
@@ -82,7 +72,11 @@ def rule(schema, name, user="alice", rights=("SELECT",), where=None, masks=None,
     if where is not None:
         item["filter"] = where
     for column, mask in (masks or {}).items():
-        item["columns"].append({"name": column, "mask": mask})
+        entry = {"name": column}
+        if isinstance(mask, tuple):
+            mask, user = mask
+            entry["mask_environment"] = {"user": user}
+        item["columns"].append(dict(entry, mask=mask))
     return item
 
 
@@ -95,6 +89,7 @@ class Lake(Probe):
         super().__init__("protected", files, root)
         self.label = phase if not name else f"{name}-{phase}"
         self.receipt = self.root / f"{self.label}.json"
+        self.namespaces = name or "g5_.*|sales"
         self.schema, self.catalog = name or "g5_probe", "lake"
         self.fixture = json.loads((self.files / "fixture.json").read_text())
         who = name or "primary"
@@ -144,13 +139,12 @@ class Lake(Probe):
             control = rule("g5_probe", "rules", user="gateway_monitor",
                            masks={column: f"BIGINT '{marker}'"})
             doc["tables"] = [control, *doc.get("tables", []),
-                             rule("sales|g5_.*|reset|transfer|replace|east_to_all|all_to_east|east_to_east",
-                                  ".*", user="etl", rights=ALL),
-                             rule("g5_.*|sales", ".*", user="alice|scheduler|bob", rights=ALL)]
+                             rule(self.namespaces, ".*", user="etl|alice|scheduler|bob", rights=ALL)]
             if local == "system":
                 doc["system_information"] = [{"user": "monitor", "allow": ["read"]}]
                 if "queries" in doc:
                     doc["queries"] = [dict(user="gateway_monitor", allow=["execute"]), *doc["queries"]]
+            self.log(layer=local, rules=doc)
             write(self.files / (local + ".json"), doc)
             if hasattr(self, "stock"):
                 path = self.files / "stock" / (key + ".json")
@@ -185,15 +179,16 @@ class Lake(Probe):
         check(len(states) <= 1, "ambiguous state table")
         return storage(self, name), states[0] if states else None
 
-    def bindings(self, name, pair, marked, state_marked=None):
+    def bindings(self, name, pair, marked, *, published=None, source=None, freshness=1):
         s, t = pair
         result = self.metadata(s, self.schema)["metadata"]
         row = {"view": name, "properties": result["properties"],
-               "result": {"snapshot": snapshot(result), "marked": marked}}
+               "result": {"snapshot": snapshot(result), "marked": marked, "uuid": result["table-uuid"]},
+               "source": source, "freshness": freshness}
         if t:
             state = self.metadata(t, self.schema)["metadata"]
-            row["state"] = {"snapshot": snapshot(state),
-                            "marked": marked if state_marked is None else state_marked}
+            row["state"] = {"snapshot": snapshot(state), "marked": marked, "uuid": state["table-uuid"]}
+            row["published"] = published or row["state"]["snapshot"]["snapshot-id"]
         with (self.files / f"{self.label}-bindings.jsonl").open("a") as output:
             print(json.dumps(row), file=output)
         return tuple(row[k]["snapshot"]["snapshot-id"] for k in ("result", "state") if k in row)
@@ -205,6 +200,9 @@ def main():
         stock.cleanup(Path(root))
         return
     p = Lake(files, root, phase, names[0] if names else None)
+    if phase == "fixed":
+        importlib.import_module("objects").fixed(p)
+        return
     if names:
         module = importlib.import_module("policies" if "_to_" in p.schema else "views_mv")
         if phase == "refresh":

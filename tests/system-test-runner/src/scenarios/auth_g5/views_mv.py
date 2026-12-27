@@ -19,16 +19,96 @@
 from contextlib import nullcontext
 import json
 
-from client import ALL, PROVIDE, check
+from client import ALL, PROVIDE, check, wait_for
+import stock
 from g4_common import EAST
 from lake import rule, snapshot
 from mvs import (at, catalog, ddl, head, lake, refresh as refresh_sql, rest, set_owner,
-                 storage, totals, transfer, unchanged, version)
+                 totals, transfer, unchanged, version)
 
 SYSTEM = rule("jdbc|runtime|metadata", ".*", user="etl|bob", catalog="system")
 TRANSFER = [dict(original_user="etl", new_user="bob")]
 PUBLICATION = "novarocks.doc.v2.record.novarocks.mv~publication"
 RESET = "novarocks.doc.v2.record.novarocks.mv~storage-reset"
+
+
+def owner_groups(p, db):
+    path = p.files / "groups"
+    current = path.read_text()
+    memberships = "analysts:alice\n"
+    check(memberships in current, "missing analyst group")
+    p.policy(dict(tables=[
+        rule(p.schema, "orders", group="analysts", rights=PROVIDE),
+        rule(p.schema, "orders", rights=[])]))
+    direct = f"SELECT id FROM {db}.orders ORDER BY id"
+    through = f"SELECT id FROM {db}.inner_v ORDER BY id"
+    initial = [(c, c.submit(direct), c.submit(through)) for c in p.clients]
+
+    def change(groups, expected):
+        revised = path.with_suffix(".revised")
+        revised.write_text(groups)
+        revised.replace(path)
+        stock.install(p.stock, "groups", path)
+        for actor in p.clients:
+            wait_for(lambda: actor.sql("SELECT current_groups()") == [[expected]],
+                     "group provider did not publish updated memberships")
+    try:
+        change(current.replace(memberships, ""), [])
+        for c, table, view in initial:
+            check(c.finish(table) == [[1], [2], [3]], "statement lost its original groups")
+            c.finish(view, "PERMISSION_DENIED")
+            c.denied(direct)
+    finally:
+        change(current, ["analysts"])
+    for c in p.clients:
+        c.expect(through, [[1], [2], [3]])
+    p.policy()
+
+
+def delegated_function(p):
+    # Use known real commits for a catalog function with a grant option.
+    # The function arguments see the definer. The expression in its output
+    # still sees the user who submitted the statement.
+    p.schema = "g5_function"
+    table = p.orders(p.nova)
+    first = head(p, "orders")
+    owner = p.nova.as_user("etl")
+    owner.sql(f"INSERT INTO {table} VALUES (4,'east',40,'4444')")
+    second = head(p, "orders")
+    owner.sql(f"INSERT INTO {table} VALUES (5,'west',50,'5555')")
+    end = head(p, "orders")
+    check(len({first, second, end}) == 3, "missing separate function inputs")
+    db = f"lake.{p.schema}"
+    body = ("SELECT current_user AS who,id FROM TABLE(lake.system.table_changes("
+            f"CURRENT_SCHEMA,'orders',IF(current_user='alice',BIGINT '{first}',"
+            f"BIGINT '{second}'),BIGINT '{end}'))")
+
+    def privileges(grant):
+        fn = dict(user="alice", schema="system", function="table_changes",
+                  privileges=["GRANT_EXECUTE"] if grant else ["EXECUTE"])
+        protected = [rule(p.schema, "orders", rights=["GRANT_SELECT"]),
+                     rule(p.schema, "orders|inv", user="bob", rights=[])]
+        p.policy(dict(tables=protected, functions=[dict(fn, catalog="lake")]),
+                 dict(tables=protected, functions=[fn]))
+
+    privileges(True)
+    author = p.clients[1]
+    author.sql(f"CREATE VIEW {db}.inv SECURITY INVOKER AS {body}")
+    author.sql(f"CREATE VIEW {db}.delegated SECURITY DEFINER AS SELECT * FROM {db}.inv")
+    p.view("inv", None, p.schema)
+    p.view("delegated", "alice", p.schema)
+    sql = f"SELECT who,id FROM {db}.delegated ORDER BY id"
+    for grant in (True, False, True):
+        privileges(grant)
+        for c in p.clients:
+            c.expect(sql, [["alice", 4], ["alice", 5]])
+            reader = c.as_user("bob")
+            if grant:
+                reader.expect(sql, [["bob", 4], ["bob", 5]])
+            else:
+                reader.reject(sql, "table_changes",
+                              error="PERMISSION_DENIED" if c.nova else "INVALID_VIEW")
+    p.policy()
 
 
 def ordinary(p):
@@ -76,6 +156,7 @@ def ordinary(p):
                 bob.expect(query, [[1], [2], [3]])
             else:
                 bob.denied(query)
+    owner_groups(p, db)
     p.policy(dict(authorization=TRANSFER))
     target = f"{db}.handoff"
     p.nova.as_user("etl").sql(f"CREATE VIEW {target} AS SELECT id FROM {t}")
@@ -208,6 +289,7 @@ def nested(p):
 
 def run(p):
     ordinary(p)
+    delegated_function(p)
     for c in p.clients:
         materialized(p, c)
     nested(p)

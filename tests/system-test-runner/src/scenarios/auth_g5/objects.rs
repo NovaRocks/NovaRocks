@@ -17,13 +17,38 @@
 
 use super::{deployment::Deployment, lake};
 use crate::scenario::ScenarioContext;
+use crate::scenarios::mv_recovery::control_plan::with_cleanup;
 use anyhow::Result;
+use serde_json::json;
+use std::fs;
 
 pub(super) fn run(cx: &mut ScenarioContext, d: &Deployment) -> Result<()> {
     let spark = d.rest.rest_fixture()?.runtime_env_file()?;
-    std::fs::write(
+    fs::write(
         d.private.join("spark"),
         spark.as_os_str().as_encoded_bytes(),
     )?;
-    lake::compare(cx, d, "objects")
+    lake::compare(cx, d, "objects")?;
+    // Start a second cluster from the unmodified template. Its policy files
+    // are separate so the live cluster does not take part in this observation.
+    let mut cfg = d.launch()?;
+    let grants = json!({"tables":[{"schema":"g5_probe","user":"gateway_monitor",
+        "table":"rules","privileges":["SELECT"]}]});
+    let mut system = grants.clone();
+    system["system_information"] = json!([{"user":"monitor","allow":["read"]}]);
+    for (key, file, policy) in [
+        ("NR_SYSTEM_RULES", "fixed-system.json", system),
+        ("NR_LAKE_RULES", "fixed-lake.json", grants),
+    ] {
+        let path = d.private.join(file);
+        fs::write(&path, serde_json::to_vec(&policy)?)?;
+        for env in [&mut cfg.child_environment.fe, &mut cfg.child_environment.be] {
+            env.insert(key.into(), path.display().to_string());
+        }
+    }
+    let mut cluster = cx.launch_peer_cluster("fixed", cfg)?;
+    let fixed = d
+        .record(&mut cluster, "fixed")
+        .and_then(|()| d.invoke("lake.py", &["fixed", "fixed"], cx.deadline()));
+    with_cleanup(fixed, cluster.shutdown())
 }

@@ -93,7 +93,7 @@ mkdir catalog
 cp /auth/lake.properties catalog/lake.properties
 printf 'group-provider.name=file\\nfile.group-file=/auth/groups\\n' > group-provider.properties
 """
-    if stage.startswith(("view-", "g4-")):
+    if stage == "protected" or stage.startswith(("view-", "g4-")):
         command += """cp /auth/groups /tmp/rules/groups.json
 printf 'group-provider.name=file\\nfile.group-file=/tmp/rules/groups.json\\nfile.refresh-period=100ms\\n' > group-provider.properties
 """

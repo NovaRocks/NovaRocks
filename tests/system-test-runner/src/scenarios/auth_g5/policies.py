@@ -16,14 +16,13 @@
 # under the License.
 
 """Actual order snapshots, independent rewrite economics and interrupted aggregate state."""
-from contextlib import nullcontext
 import json
 import http.client
 
 from client import ALL, check, wait_for
 from g4_common import EAST, unchanged
 from lake import rule
-from mvs import at, catalog, ddl, head, lake, refresh as refresh_sql, rows, storage, totals, version
+from mvs import at, catalog, ddl, head, refresh as refresh_sql, rows, totals, version
 
 
 def orders_grant(p, where=EAST, **values):
@@ -76,7 +75,14 @@ def orders(p, c):
     scheduler.sql(sql)
     etl.expect(read, [["east", 10], ["west", 20], [None, 30]])
     if c.nova:
-        p.bindings("mv_region", pair, False)
+        prior = p.bindings("mv_region", pair, False)
+    for restriction in [rule(p.schema, "mv_region", rights=ALL, where=EAST),
+                        rule(p.schema, "mv_region", rights=ALL, masks={"s": "0"})]:
+        restrict(p, restriction)
+        c.sql(f"ALTER MATERIALIZED VIEW {rel} EXECUTE optimize", "NOT_SUPPORTED")
+        if c.nova:
+            check(p.bindings("mv_region", pair, False) == prior, "maintenance changed S or T")
+    restrict(p, grant)
     c.expect(sql, [[0]])
     etl.sql(f"INSERT INTO {base} VALUES (4,'east',40,'4444')")
     if c.nova:
@@ -158,6 +164,19 @@ def writes(p, c):
     p.catalog, p.schema = "lake", "g5_dml_" + c.engine
     etl = c.as_user("etl")
     base = p.orders(c)
+    db = f"lake.{p.schema}"
+    for name, mode in [("inv", "INVOKER"), ("defv", "DEFINER")]:
+        etl.sql(f"CREATE VIEW {db}.{name} SECURITY {mode} AS SELECT id,region FROM {base}")
+    restrict(p, orders_grant(p, denied=["region"]))
+    c.denied(f"SELECT id FROM {base}")
+    restrict(p, rule(p.schema, "orders", user="bob", group="auditors"),
+             orders_grant(p, EAST + " AND current_user='alice'", denied=["region"],
+                          filter_environment={"user": "bob"}, masks={"phone": ("region", "bob")}))
+    c.expect(f"SELECT id,phone FROM {base}", [[1, "east"]])
+    restrict(p, orders_grant(p), orders_grant(p, "id>=2", user="etl", group="loaders"),
+             rule(p.schema, "inv", where="id>0"), rule(p.schema, "defv", where="id<=2"))
+    for name, expected in [("inv", 1), ("defv", 2)]:
+        c.expect(f"SELECT id FROM {db}.{name}", [[expected]])
     first = orders_grant(p, "id<3", masks={"id": "amount", "amount": "id"})
     p.policy(dict(tables=[first]), dict(tables=[orders_grant(p, "id>1")]))
     c.expect(f"SELECT id,amount FROM {base}", [[20, 2]])
@@ -172,11 +191,18 @@ def writes(p, c):
     c.sql(f"CREATE TABLE {masked} AS SELECT id FROM {base}")
     etl.expect(f"SELECT count(id),count(*) FROM {masked}", [[2, 3]])
     restrict(p, orders_grant(p))
+    before = head(p, "orders")
     c.sql(f"INSERT INTO {base} (id,region) VALUES (4,'east')")
+    check(head(p, "orders") != before, "missing INSERT commit")
     for region in ("'west'", "NULL"):
         with unchanged(p):
             c.denied(f"INSERT INTO {base}(id,region) VALUES (5,'east'), (6,{region})")
     etl.expect(f"SELECT id FROM {base} ORDER BY id", [[1], [2], [3], [4]])
+    projected = db + ".visible"
+    etl.sql(f"CREATE TABLE {projected} (id bigint, phone varchar)")
+    restrict(p, orders_grant(p, masks={"phone": "'****'"}))
+    c.sql(f"INSERT INTO {projected} SELECT id,phone FROM {base}")
+    etl.expect(f"SELECT id,phone FROM {projected} ORDER BY id", [[1, "****"], [4, "****"]])
     if c.nova:
         defaults = f"lake.{p.schema}.defaults"
         etl.sql(f"CREATE TABLE {defaults} (id bigint) WITH (format_version=3)")
@@ -237,24 +263,37 @@ def append(p, c):
     etl.expect(read, [[n] for n in range(1, 7)])
     if c.nova:
         p.bindings(name, pair, False)
+    restrict(p, orders_grant(p, None, masks={"id": "NULL"}))
+    etl.sql(f"INSERT INTO {base} VALUES (7,'east',70,'7777')")
+    c.sql(sql, headers={"X-Trino-Session": f"{p.catalog}.incremental_refresh_enabled=false"})
+    etl.expect(f"SELECT count(*),count(id) FROM {at(c,name)}", [[7, 0]])
+    if c.nova:
+        p.bindings(name, pair, True)
+    p.policy()
     allowed = at(c, "allowed")
     etl.sql(f"CREATE TABLE {allowed} (k bigint)")
     etl.sql(f"INSERT INTO {allowed} VALUES (1)")
-    etl.sql(ddl(c, "by_id", rows(c, "orders")))
+    deps = p.create_mv(c, ddl(c, "by_id", rows(c, "orders")), "by_id")
     restrict(p, orders_grant(p, "id IN (SELECT k FROM allowed)"))
     etl_read = f"SELECT id FROM {at(c, 'by_id')} ORDER BY id"
     c.sql(refresh_sql(c, "by_id"))
     etl.expect(etl_read, [[1]])
+    if c.nova:
+        p.bindings("by_id", deps, True, source=head(p, "allowed"))
     etl.sql(f"INSERT INTO {allowed} VALUES (2)")
     c.sql(refresh_sql(c, "by_id"))
     etl.expect(etl_read, [[1], [2]])
-    for other, expression, count in [("random_each", "random()>=0", 6),
+    if c.nova:
+        p.bindings("by_id", deps, True, source=head(p, "allowed"))
+    for other, expression, count in [("random_each", "random()>=0", 7),
                                      ("today", "current_date IS NOT NULL", 0)]:
         p.policy()
-        etl.sql(ddl(c, other, rows(c, "orders")))
+        dynamic = p.create_mv(c, ddl(c, other, rows(c, "orders")), other)
         restrict(p, orders_grant(p, expression))
         c.sql(refresh_sql(c, other))
         c.expect(refresh_sql(c, other), [[count]])
+        if c.nova:
+            p.bindings(other, dynamic, True, freshness=2 if count else 1)
     p.policy()
 
 
@@ -272,6 +311,7 @@ def state_policy(p):
 
 
 def seed(p):
+    p.policy()
     etl = p.nova.as_user("etl")
     base = p.orders(p.nova)
     etl.sql(f"INSERT INTO {base} SELECT 1000+i,'bulk',i*7919%100003,'0000' "
@@ -302,7 +342,7 @@ def refresh(p):
 
 def held(p):
     pair, old, writer = state(p)
-    served, current = p.bindings("regional", pair, writer == "alice")
+    served, current = p.bindings("regional", pair, writer == "alice", published=old[1])
     check(served == old[0] and current != old[1], "expected only T to advance")
     (p.files / f"{p.schema}.ahead").write_text(str(current))
 

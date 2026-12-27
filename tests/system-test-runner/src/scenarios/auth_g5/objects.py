@@ -17,13 +17,13 @@
 
 """Independent object permission, disclosure and snapshot-window assertions."""
 from collections import Counter
-import json
 import re
+import time
 
 from client import ALL, check, wait_for
 from g4_common import EAST, unchanged
 from lake import rule
-from mvs import storage
+from probe import write
 from query_visibility import cancel, kill_sql, list_query, target_url, view
 
 RUNTIME = rule("runtime|metadata|jdbc", ".*", user="alice|bob", catalog="system")
@@ -58,12 +58,12 @@ def queries(p):
     failed, _ = alice.submit("SELECT 1", {"X-Trino-User": "bob"})
     check(failed["id"] and "nextUri" not in failed and failed["stats"]["state"] == "FAILED"
           and failed["error"]["errorName"] == "PERMISSION_DENIED", "impersonation failure")
-    alice.status("GET", target_url(alice, failed), 410)
+    alice.status("GET", "/v1/query/" + failed["id"], 410)
 
     for method, reason in [("DELETE", "USER_CANCELED"), ("PUT", "ADMINISTRATIVELY_KILLED"),
                            ("SQL", "ADMINISTRATIVELY_KILLED")]:
         authorize(["execute", "view"])
-        original = bob.submit("SELECT i, rpad('',65536,'x') FROM TABLE(sequence(1,2048)) t(i)")
+        original = bob.submit("SELECT sleep(60)")
         page = original[0]
         cursor = original
 
@@ -95,17 +95,65 @@ def queries(p):
     p.policy()
 
 
+def analyze(p, c):
+    # No statistics on write. The first Theta blobs must be the result of
+    # ANALYZE, including the unmasked values of rows hidden from its caller.
+    table = f"lake.{p.schema}.facts"
+    owner = p.nova.as_user("etl")
+    owner.sql(f"CREATE TABLE {table} (id BIGINT,region varchar,amount BIGINT) "
+              "WITH (format_version=3,statistics_collect_on_write=false)")
+    owner.sql(f"INSERT INTO {table} VALUES (1,'east',10),(2,'west',20),(3,'west',30)")
+    start = p.snapshot("facts", p.schema)
+    check(not p.metadata("facts", p.schema)["metadata"].get("statistics"), "unexpected initial Theta")
+    stmt = f"ANALYZE {table} WITH (columns=ARRAY['amount'])"
+    for layer in ("system", "catalog"):
+        for denied, grants in [([], ["SELECT"]), (["_row_id", "$row_id"], ["SELECT", "INSERT"])]:
+            permission = rule(p.schema, "facts", rights=grants, denied=denied)
+            p.policy(**{layer: dict(tables=[permission])})
+            with unchanged(p, "facts"):
+                c.denied(stmt)
+    p.policy(dict(tables=[rule(p.schema, "facts", rights=["SELECT", "INSERT"], where=EAST,
+                                    masks={"amount": "CAST(0 AS bigint)"})]))
+    c.sql(stmt)
+    after = p.snapshot("facts", p.schema)
+    check(start[0] != after[0] and start[1] == after[1], "ANALYZE publication")
+    doc = p.metadata("facts", p.schema)["metadata"]
+    schema = next(s for s in doc["schemas"] if s["schema-id"] == doc["current-schema-id"])
+    field = next(f["id"] for f in schema["fields"] if f["name"] == "amount")
+    observed = {b["fields"][0]: int(b["properties"]["ndv"])
+                for entry in doc["statistics"] if entry["snapshot-id"] == start[1]
+                for b in entry["blob-metadata"] if b["snapshot-id"] == start[1]
+                and b["type"] == "apache-datasketches-theta-v1"}
+    check(observed == {field: 3}, "ANALYZE collected filtered or masked statistics")
+    p.log(theta=observed, snapshot=start[1])
+    p.policy()
+
+
 def columns(p, c):
     p.schema = "g5_objects_" + c.engine
     t = p.orders(c, partitioned=True)
+    dest = f"lake.{p.schema}.copied"
+    c.as_user("etl").sql(f"CREATE TABLE {dest} (id bigint)")
+    analyze(p, c)
     for system in (True, False):
-        def change(entry):
+        def change(*entries):
             if system:
-                p.policy(dict(tables=[entry, RUNTIME]))
+                p.policy(dict(tables=[*entries, RUNTIME]))
             else:
-                p.policy(dict(tables=[RUNTIME]), dict(tables=[entry]))
+                p.policy(dict(tables=[RUNTIME]), dict(tables=list(entries)))
 
         actor = c.as_user("etl")
+        copy = f"INSERT INTO {dest} SELECT id FROM {t} WHERE id=1"
+        for source, target in [([], ["INSERT"]), (["SELECT"], []), (["SELECT"], ["INSERT"])]:
+            change(rule(p.schema, "orders", rights=source), rule(p.schema, "copied", rights=target))
+            if not (source and target):
+                with unchanged(p, "copied"):
+                    c.denied(copy)
+            else:
+                c.expect(copy, [[1]])
+                actor.expect(f"SELECT id FROM {dest}", [[1]])
+                actor.sql(f"TRUNCATE TABLE {dest}")
+
         change(rule(p.schema, "orders", denied=["phone"]))
         for stmt in ["SELECT * FROM " + t, f"SELECT id FROM {t} WHERE phone='1234'",
                      f"EXPLAIN SELECT phone FROM {t}", "SHOW STATS FOR " + t]:
@@ -142,6 +190,9 @@ def columns(p, c):
             c.sql("SELECT 1", error, {"X-Trino-Session": statement})
             c.sql("SET SESSION " + statement, error)
             check(("x-trino-set-session" in c.changes) == allowed, "session mutation")
+            c.sql("WITH SESSION " + statement + " SELECT 1", error)
+            c.sql("RESET SESSION " + key)
+            check("x-trino-clear-session" in c.changes, "RESET SESSION did not clear the value")
     c.sql(f"PREPARE by_id FROM SELECT id FROM {t} WHERE id>=?")
     headers = {"X-Trino-Prepared-Statement": c.changes["x-trino-added-prepare"]}
     for where, n in [(EAST, 1), ("id=2", 2)]:
@@ -242,7 +293,42 @@ def windows(p):
             check(sorted(c.sql(sql), key=lambda r: r[-1]) == expected, "restored historical read")
 
 
+def fixed(p):
+    actor = p.nova.as_user("gateway_monitor")
+    query = "SELECT sys_id,local_id FROM lake.g5_probe.rules"
+    actor.expect(query, [[0, 0]])
+    for key in ("system", "lake"):
+        write(p.files / f"fixed-{key}.json", {"tables": []})
+    # Cross the same expiration used by the reloadable peer.
+    time.sleep(.15)
+    actor.expect(query, [[0, 0]])
+
+
+def expiration(p):
+    actor = p.nova.as_user("gateway_monitor")
+    query = "SELECT sys_id,local_id FROM lake.g5_probe.rules"
+    for key in ("system", "lake"):
+        path = p.files / f"{key}.json"
+        before = actor.sql(query)
+        original = path.read_bytes()
+        write(path, {"tables": "invalid"})
+        try:
+            # Both sources expire at 100 ms. The HTTP and statement error
+            # surfaces differ and must not be satisfied by a stale grant.
+            time.sleep(.15)
+            if key == "system":
+                actor.submit(query, status=503)
+            else:
+                actor.sql(query, "GENERIC_INTERNAL_ERROR")
+        finally:
+            restore = path.with_suffix(".restored")
+            restore.write_bytes(original)
+            restore.replace(path)
+        actor.expect(query, before)
+
+
 def run(p):
+    expiration(p)
     queries(p)
     for client in p.clients:
         columns(p, client)
