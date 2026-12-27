@@ -51,15 +51,15 @@ id1	id2
 -- query 13
 -- types	integer	integer	varchar	integer	varchar	decimal(10, 2)	varchar	varchar	decimal(8, 2)
 id1	id2	name	age	city	salary	status	dept	bonus
-3	300	Charlie	35	Chicago	7000.00	Inactive	NULL	NULL
-4	NULL	David	28	Denver	5500.00	Active	NULL	NULL
-5	500	Eve	32	Seattle	6500.00	Active	NULL	NULL
-6	600	Frank	40	NULL	8000.00	Inactive	NULL	NULL
 1	100	Alice	25	New York	5000.00	Active	Engineering	1000.00
 9	900	NULL	NULL	NULL	NULL	NULL	Finance	NULL
 8	NULL	NULL	NULL	NULL	NULL	NULL	HR	900.00
 2	200	Bob	30	Boston	6000.00	Active	Marketing	800.00
 7	700	NULL	NULL	NULL	NULL	NULL	Sales	1200.00
+3	300	Charlie	35	Chicago	7000.00	Inactive	NULL	NULL
+4	NULL	David	28	Denver	5500.00	Active	NULL	NULL
+5	500	Eve	32	Seattle	6500.00	Active	NULL	NULL
+6	600	Frank	40	NULL	8000.00	Inactive	NULL	NULL
 
 -- query 14
 -- types	integer	varchar	integer	varchar	integer	decimal(10, 2)	varchar	varchar	decimal(8, 2)	integer
@@ -130,15 +130,15 @@ id1	name	age	city	id2	salary	status	dept	bonus	id2
 -- query 23
 -- types	integer	varchar	integer	varchar	integer	decimal(10, 2)	varchar	varchar	decimal(8, 2)	integer
 id1	name	age	city	id2	salary	status	dept	bonus	id2
-3	Charlie	35	Chicago	300	7000.00	Inactive	NULL	NULL	NULL
-4	David	28	Denver	NULL	5500.00	Active	NULL	NULL	NULL
-5	Eve	32	Seattle	500	6500.00	Active	NULL	NULL	NULL
-6	Frank	40	NULL	600	8000.00	Inactive	NULL	NULL	NULL
 1	Alice	25	New York	100	5000.00	Active	Engineering	1000.00	100
 9	NULL	NULL	NULL	NULL	NULL	NULL	Finance	NULL	900
 8	NULL	NULL	NULL	NULL	NULL	NULL	HR	900.00	NULL
 2	Bob	30	Boston	200	6000.00	Active	Marketing	800.00	200
 7	NULL	NULL	NULL	NULL	NULL	NULL	Sales	1200.00	700
+3	Charlie	35	Chicago	300	7000.00	Inactive	NULL	NULL	NULL
+4	David	28	Denver	NULL	5500.00	Active	NULL	NULL	NULL
+5	Eve	32	Seattle	500	6500.00	Active	NULL	NULL	NULL
+6	Frank	40	NULL	600	8000.00	Inactive	NULL	NULL	NULL
 
 -- query 24
 -- types	integer	varchar	integer	varchar	integer	decimal(10, 2)	varchar
@@ -176,20 +176,20 @@ join_key
 -- query 30
 -- types	integer
 l_id1
-NULL
-NULL
-NULL
 100
 200
+NULL
+NULL
+NULL
 
 -- query 31
 -- types	integer
 l_id1
-NULL
 100
 200
 700
 900
+NULL
 
 -- query 32
 -- types	integer	integer
