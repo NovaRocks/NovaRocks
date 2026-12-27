@@ -124,6 +124,25 @@ fn ids(order: &[SortItem]) -> Vec<ColumnId> {
 }
 
 #[test]
+fn row_bounds_without_width_only_price_sort_cpu_and_local_network() {
+    let mut input = plan("SELECT a FROM t", 4, true).stats;
+    input.rows_known = true;
+    input.output_row_count = 8.0;
+    input.output_size_bytes = None;
+    let gather = local_exchange_cost(&input, &LocalExchange::Gather);
+    assert!(!gather.known.cpu && !gather.known.memory && gather.known.network);
+    let sort = local_sort_cost(&input, &[]);
+    assert!(sort.known.cpu && !sort.known.memory && sort.known.network);
+    assert_eq!(sort.cpu_cost, 24.0);
+
+    input.output_size_bytes = Some(72.0);
+    let gather = local_exchange_cost(&input, &LocalExchange::Gather);
+    assert_eq!(gather.known, KnownCosts::ALL);
+    assert_eq!(gather.cpu_cost, 72.0);
+    assert_eq!(local_sort_cost(&input, &[]).memory_cost, 72.0);
+}
+
+#[test]
 fn ordered_final_topn_is_single_and_stable_routing_keeps_its_order() {
     for requested in [1, 4] {
         let tree = plan(

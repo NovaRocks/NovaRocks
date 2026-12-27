@@ -555,14 +555,15 @@ fn shared_suffix<'a>(
     extra
 }
 
-fn local_cost(input: &PhysicalPlanStats, cpu: f64, memory: f64) -> PlannerCostEstimate {
+fn local_cost(cpu: Option<f64>, memory: Option<f64>) -> PlannerCostEstimate {
+    // EXPLAIN consults each known bit before exposing the numeric slot.
     PlannerCostEstimate {
-        cpu_cost: finite_non_negative_dimension(cpu),
-        memory_cost: finite_non_negative_dimension(memory),
+        cpu_cost: cpu.map_or(0.0, finite_non_negative_dimension),
+        memory_cost: memory.map_or(0.0, finite_non_negative_dimension),
         network_cost: 0.0,
         known: KnownCosts {
-            cpu: input.rows_known,
-            memory: input.rows_known,
+            cpu: cpu.is_some(),
+            memory: memory.is_some(),
             network: true,
         },
     }
@@ -575,8 +576,9 @@ fn local_exchange_cost(input: &PhysicalPlanStats, action: &LocalExchange) -> Pla
     };
     // One local movement of the payload plus one hash per row and key.
     local_cost(
-        input,
-        input.output_size_bytes + input.output_row_count * hashes as f64,
+        input
+            .output_size_bytes
+            .map(|bytes| bytes + input.output_row_count * hashes as f64),
         input.output_size_bytes,
     )
 }
@@ -593,9 +595,8 @@ fn local_sort_cost(input: &PhysicalPlanStats, prefix: &[SortItem]) -> PlannerCos
         .min(rows);
     let range = rows / groups;
     local_cost(
-        input,
-        rows * range.log2().max(1.0),
-        input.output_size_bytes / groups,
+        input.rows_known.then(|| rows * range.log2().max(1.0)),
+        input.output_size_bytes.map(|bytes| bytes / groups),
     )
 }
 
