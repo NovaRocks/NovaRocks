@@ -117,7 +117,7 @@ def prepare(run):
     return statement(GUIDE, "first-query")[1]
 
 
-def query(sql, *, source="SQL", columns=None, error=None):
+def query(sql, *, source="SQL", columns=None):
     url = FE + "/v1/statement"
     data = sql.encode()
     rows = []
@@ -126,16 +126,11 @@ def query(sql, *, source="SQL", columns=None, error=None):
         with urlopen(Request(url, data=data, headers=HEADERS), timeout=30) as response:
             page = json.load(response)
         if page.get("error"):
-            result = page["error"]
-            if error and result["errorName"] == error and "regexp_like" in result["message"]:
-                return []
-            raise AssertionError(f"{source}: expected {error or 'success'}, got {result}")
+            raise AssertionError(f"{source}: expected success, got {page['error']}")
         if page.get("columns"):
             actual_columns = [(c["name"], c["type"]) for c in page["columns"]]
         rows.extend(page.get("data", []))
         url, data = page.get("nextUri"), None
-    if error:
-        raise AssertionError(f"{source}: expected {error}, query succeeded")
     if columns is not None and actual_columns != columns:
         raise AssertionError(f"{source}: expected columns {columns}, got {actual_columns}")
     return rows
@@ -143,13 +138,12 @@ def query(sql, *, source="SQL", columns=None, error=None):
 
 def verify_report():
     # The February ledger and goals are independent of the SQL and rendered tables.
-    location, sql = statement(MIGRATION, "report-source")
-    query(sql, source=location, error="FUNCTION_NOT_FOUND")
+    columns = [("id", "integer"), ("valid", "boolean"), ("amount", "integer"), ("running", "bigint")]
+    ledger = [[1, True, 100, 100], [2, True, 200, 300], [3, True, 300, 600],
+              [4, True, 50, 650], [5, True, None, 650]]
     examples = [
-        (MIGRATION, "report-target",
-         [("id", "integer"), ("valid", "boolean"), ("amount", "integer"), ("running", "bigint")],
-         [[1, True, 100, 100], [2, True, 200, 300], [3, True, 300, 600],
-          [4, True, 50, 650], [5, True, None, 650]]),
+        (MIGRATION, "report-source", columns, ledger),
+        (MIGRATION, "report-target", columns, ledger),
         (REPORT, "report-totals",
          [("region", "varchar(7)"), ("orders_seen", "bigint"), ("invalid_amounts", "bigint"),
           ("revenue", "bigint"), ("goal", "integer"), ("pct", "double")],
@@ -161,7 +155,7 @@ def verify_report():
         actual = query(sql, source=location, columns=columns)
         if actual != expected:
             raise AssertionError(f"{location}: expected {expected}, got {actual}")
-    print("Sales report: source rejection, typed ledger and totals passed")
+    print("Sales report: both typed ledgers and totals passed")
 
 
 def wait_for_workers(processes, count):

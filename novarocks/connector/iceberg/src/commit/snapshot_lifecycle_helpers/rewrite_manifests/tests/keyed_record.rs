@@ -441,7 +441,6 @@ async fn exercise_record_carry(managed: bool) {
     })
     .unwrap();
     let preparer = RewriteManifestsPreparer {
-        sql_execute: managed,
         result_maintenance: managed,
         ..RewriteManifestsPreparer::new()
     };

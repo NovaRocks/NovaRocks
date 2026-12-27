@@ -2469,6 +2469,13 @@ fn validate_values_owned<E: PoolFailure>(
         if let Some(temporal) = semantic.and_then(novarocks_scalar_types::ValueTypeRef::temporal) {
             crate::selected_scalar::read_temporal(row, temporal)?;
         }
+        if semantic.and_then(|ty| ty.domain()) == Some(ValueLogicalType::Color)
+            && (row.data.data_type() != &DataType::Int32
+                || novarocks_scalar_types::Color::from_raw(row.data.buffer::<i32>(0)[row.index])
+                    .is_none())
+        {
+            return Err(ConstantError::Invalid("invalid COLOR constant").into());
+        }
         validate_decimal_value(row)?;
         match row.data.data_type() {
             DataType::Struct(fields) => {

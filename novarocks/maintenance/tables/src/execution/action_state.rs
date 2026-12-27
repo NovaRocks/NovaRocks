@@ -178,50 +178,15 @@ impl MaintenanceActionState {
             Err(error) => return Poll::Ready(Err(error.into())),
         };
         let body = loan.body.as_mut().unwrap();
-        let engine = body
-            .engine
-            .as_ref()
-            .expect("original exact engine installed");
         // Only this borrowed tail is reconstructed: all I/O F/lease/session/
         // outcome live in body.call. The whole Product F/gate is NOT rebuilt.
         // The inner Future drops before the loan restores the original call.
         {
             let mut borrowed = std::pin::pin!(super::iceberg::execute_action_with_ports(
                 &mut body.call,
-                engine.kernel.connector_control().as_ref(),
                 request,
-                engine.connector_context.clone(),
             ));
             borrowed.as_mut().poll(cx)
         }
-    }
-
-    pub(super) async fn execute_automatic(
-        &self,
-        request: MaintenanceActionRequest,
-        effect: MaintenanceEffectId,
-    ) -> Result<crate::AutomaticMaintenanceOutcome, TerminalError> {
-        std::future::poll_fn(|cx| {
-            let mut loan = match self.loan() {
-                Ok(loan) => loan,
-                Err(error) => return Poll::Ready(Err(TerminalError::pre_effect_failed(error))),
-            };
-            let body = loan.body.as_mut().unwrap();
-            let engine = body
-                .engine
-                .as_ref()
-                .expect("original exact engine installed");
-            let mut borrowed = std::pin::pin!(
-                super::iceberg::execute_automatic_metadata_action_with_ports(
-                    &mut body.call,
-                    engine.kernel.connector_control().as_ref(),
-                    request.clone(),
-                    effect,
-                    engine.connector_context.clone(),
-                )
-            );
-            borrowed.as_mut().poll(cx)
-        })
-        .await
     }
 }

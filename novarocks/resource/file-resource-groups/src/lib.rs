@@ -24,6 +24,8 @@
 // Design: ADR-0395 (docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)
 mod fields;
 mod groups;
+// Design: ADR-0418 (docs/adr/ADR-0418-keep-resource-group-paths-and-template-bindings-together.md)
+mod selection;
 mod selectors;
 
 use std::fmt;
@@ -32,17 +34,20 @@ use novarocks_config_value::DurationValue;
 
 pub use groups::{GroupId, GroupTemplate, SchedulingPolicy, Segment, SegmentPart, SoftMemoryLimit};
 pub use novarocks_resource_group_types::QueryType;
-pub use selectors::{PatternField, Range, ResourceEstimates, Selector, Target, VariableSource};
+pub use selection::{ExpansionError, FileSelection, GroupSettings};
+pub use selectors::{
+    PatternField, QueryTypeCondition, Range, ResourceEstimates, Selector, Target, VariableSource,
+};
 
 /// A complete and checked file.
 #[derive(Debug)]
 pub struct FileConfiguration {
-    pub cpu_quota_period: Option<DurationValue>,
-    pub physical_data_scan_quota_period: Option<DurationValue>,
+    cpu_quota_period: Option<DurationValue>,
+    physical_data_scan_quota_period: Option<DurationValue>,
     /// Every group of the tree. [`GroupId`] refers to this list.
     groups: Vec<GroupTemplate>,
     roots: Vec<GroupId>,
-    pub selectors: Vec<Selector>,
+    selectors: Vec<Selector>,
 }
 
 impl FileConfiguration {
@@ -70,6 +75,18 @@ impl FileConfiguration {
             .map(|selector| selectors::read(&configuration, selector))
             .collect::<Result<_, _>>()?;
         Ok(configuration)
+    }
+
+    pub fn selectors(&self) -> &[Selector] {
+        &self.selectors
+    }
+
+    pub fn cpu_quota_period(&self) -> Option<DurationValue> {
+        self.cpu_quota_period
+    }
+
+    pub fn physical_data_scan_quota_period(&self) -> Option<DurationValue> {
+        self.physical_data_scan_quota_period
     }
 
     pub fn group(&self, id: GroupId) -> &GroupTemplate {

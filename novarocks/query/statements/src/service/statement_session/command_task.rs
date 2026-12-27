@@ -29,8 +29,6 @@ impl CoordinatorQuerySession {
 
             identity: self.identity.clone(),
             selection_inputs: self.selection_inputs.clone(),
-            #[cfg(any(test, feature = "test-support"))]
-            selected_queries: Mutex::default(),
             admission: Default::default(),
             output_shape: Mutex::new(Some(admission.shape)),
         }

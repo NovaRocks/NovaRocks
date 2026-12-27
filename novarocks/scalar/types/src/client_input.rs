@@ -143,11 +143,13 @@ fn matches_field(
         | (N::Variant, ValueKind::Nominal(V::Variant))
         | (N::LargeInt, ValueKind::Nominal(V::LargeInt))
         | (N::Uuid, ValueKind::Nominal(V::Uuid))
+        | (N::Color, ValueKind::Nominal(V::Color))
         | (N::HyperLogLog, ValueKind::Nominal(V::HyperLogLog))
         | (N::QDigestBigint, ValueKind::Nominal(V::QDigestBigint))
         | (N::QDigestReal, ValueKind::Nominal(V::QDigestReal))
         | (N::QDigestDouble, ValueKind::Nominal(V::QDigestDouble))
         | (N::TDigest, ValueKind::Nominal(V::TDigest))
+        | (N::SetDigest, ValueKind::Nominal(V::SetDigest))
         | (N::Opaque(O::Object), ValueKind::Nominal(V::Object))
         | (N::Opaque(O::Percentile), ValueKind::Nominal(V::Percentile)) => true,
         (N::Null, ValueKind::Scalar(D::Null))

@@ -59,7 +59,7 @@ mod dependency_projection_tests {
                 None,
                 None,
                 ResultWindowClass::Local,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();

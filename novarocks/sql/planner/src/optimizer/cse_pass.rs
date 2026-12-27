@@ -530,22 +530,7 @@ fn available_output_ids(node: &OptimizedOperatorNode) -> HashSet<ColumnId> {
             .map(|column| column.column_id)
             .collect(),
         Operator::PhysicalHashJoin(_) | Operator::PhysicalNestLoopJoin(_) => {
-            let child_ids = node
-                .children
-                .iter()
-                .flat_map(available_output_ids)
-                .collect::<HashSet<_>>();
-            let declared = node
-                .output_columns
-                .iter()
-                .map(|column| column.column_id)
-                .filter(|column_id| child_ids.contains(column_id))
-                .collect::<HashSet<_>>();
-            if declared.is_empty() {
-                child_ids
-            } else {
-                declared
-            }
+            output_column_set(node)
         }
         Operator::PhysicalTableFunction(table_function) => {
             let mut ids = node
@@ -695,13 +680,15 @@ fn candidates_for_input(
         .collect()
 }
 
-// A CSE projection computes extra columns locally. It preserves its
-// input's distribution, while its child and join metadata belong to this node.
-fn projection_props(input: &OptimizedOperatorNode) -> super::optimized_tree::PlanExecutionProps {
-    let output_property = input.execution_props.output_property.clone();
+fn projection_props(
+    input: &OptimizedOperatorNode,
+    op: &Operator,
+    scalars: &ScalarArena,
+) -> super::optimized_tree::PlanExecutionProps {
+    let child = &input.execution_props.output_property;
     super::optimized_tree::PlanExecutionProps {
-        child_output_properties: vec![output_property.clone()],
-        output_property,
+        child_output_properties: vec![child.clone()],
+        output_property: super::derive::derive_output(op, scalars, &[child]),
         ..Default::default()
     }
 }
@@ -817,7 +804,7 @@ fn wrap_project_around_child(
     });
     let mut stats = original.stats.clone();
     append_common_stats(&mut stats, &prelude, scalars);
-    let execution_props = projection_props(&original);
+    let execution_props = projection_props(&original, &op, scalars);
     let explain_stats =
         synthetic_project_explain_stats(&op, &stats, &original, scalars, cost_options);
 
@@ -985,14 +972,14 @@ fn rewrite_project(
 
         is_internal: true,
     }));
-    let mut stats = child.stats.clone();
-    append_common_stats(&mut stats, &prelude, scalars);
     child_project_items.extend(prelude);
+    let stats =
+        super::stats::project_statistics(scalars, child.stats.clone(), &child_project_items);
     let op = Operator::PhysicalProject(crate::optimizer::operator::ProjectOp {
         items: child_project_items,
         output_qualifier: None,
     });
-    let execution_props = projection_props(&child);
+    let execution_props = projection_props(&child, &op, scalars);
     let explain_stats = synthetic_project_explain_stats(&op, &stats, &child, scalars, cost_options);
 
     let cse_project = OptimizedOperatorNode {
@@ -1049,7 +1036,7 @@ fn rewrite_filter(
         cost_options,
         control,
     )?;
-    node.explain_stats = rewritten_node_explain_stats(node, scalars, cost_options);
+    restore_output(node, None, scalars, cost_options, control)?;
 
     Ok(())
 }
@@ -1129,8 +1116,9 @@ fn rewrite_join(
     if node.children.len() != 2 {
         return Ok(());
     }
-    let (condition, demand) = match &node.op {
+    let (kind, condition, demand) = match &node.op {
         Operator::PhysicalHashJoin(join) => (
+            join.join_type,
             *join.condition.residual(),
             if join.condition.is_null_aware() {
                 EvaluationDemand::Value
@@ -1139,6 +1127,7 @@ fn rewrite_join(
             },
         ),
         Operator::PhysicalNestLoopJoin(join) => (
+            join.join_type,
             join.condition,
             if matches!(
                 join.join_type,
@@ -1221,8 +1210,69 @@ fn rewrite_join(
         Operator::PhysicalNestLoopJoin(join) => join.condition = Some(new_condition),
         _ => unreachable!("checked join operator above"),
     }
-    node.explain_stats = rewritten_node_explain_stats(node, scalars, cost_options);
+    if let crate::common::JoinKind::LeftMark { .. } = kind
+        && !left_commons.is_empty()
+    {
+        restore_output(node, kind.mark_output(), scalars, cost_options, control)?;
+    } else {
+        node.explain_stats = rewritten_node_explain_stats(node, scalars, cost_options);
+    }
+    Ok(())
+}
 
+/// A pass-through operator emits its entire input. A mark join emits the
+/// entire probe plus the mark. End temporary values at their last consumer
+/// so that a later join or exchange sees the original public layout.
+fn restore_output(
+    node: &mut OptimizedOperatorNode,
+    mark: Option<OutputColumn>,
+    scalars: &mut ScalarArena,
+    cost_options: &CostOptions,
+    control: &dyn PureCompileControl,
+) -> Result<(), SqlCompileError> {
+    let mut items = Vec::with_capacity(node.output_columns.len());
+    for column in &node.output_columns {
+        items.push(ScalarProjectItem {
+            expr: scalars.intern_observed(
+                ScalarNode::ColumnRef(column.column_id),
+                column.value_type.clone(),
+                control,
+            )?,
+            output_name: column.name.clone(),
+            output_column_id: column.column_id,
+            expr_display: None,
+        });
+    }
+    let op = Operator::PhysicalProject(crate::optimizer::operator::ProjectOp {
+        items,
+        output_qualifier: None,
+    });
+    let execution_props = projection_props(node, &op, scalars);
+    let stats = node.stats.clone();
+    let mut expanded = node.children[0].output_columns.clone();
+    expanded.extend(mark);
+    let output_columns = std::mem::replace(&mut node.output_columns, expanded);
+    node.stats.row_layout = node.output_columns.iter().map(|c| c.column_id).collect();
+    for (&id, stat) in &node.children[0].stats.column_statistics {
+        node.stats
+            .column_statistics
+            .entry(id)
+            .or_insert_with(|| stat.clone());
+    }
+    node.explain_stats = rewritten_node_explain_stats(node, scalars, cost_options);
+    let explain_stats = synthetic_project_explain_stats(&op, &stats, node, scalars, cost_options);
+    let join = std::mem::replace(
+        node,
+        OptimizedOperatorNode {
+            op,
+            stats,
+            explain_stats,
+            execution_props,
+            output_columns,
+            children: Vec::new(),
+        },
+    );
+    node.children.push(join);
     Ok(())
 }
 
@@ -1269,7 +1319,7 @@ fn rewrite_sort(
         cost_options,
         control,
     )?;
-    node.explain_stats = rewritten_node_explain_stats(node, scalars, cost_options);
+    restore_output(node, None, scalars, cost_options, control)?;
 
     Ok(())
 }
@@ -1313,7 +1363,7 @@ fn rewrite_topn(
         cost_options,
         control,
     )?;
-    node.explain_stats = rewritten_node_explain_stats(node, scalars, cost_options);
+    restore_output(node, None, scalars, cost_options, control)?;
 
     Ok(())
 }

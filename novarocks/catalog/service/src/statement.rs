@@ -231,6 +231,8 @@ pub fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataType, Str
         SqlType::QDigestReal => return Err(unsupported("qdigest(real)")),
         SqlType::QDigestDouble => return Err(unsupported("qdigest(double)")),
         SqlType::TDigest => return Err(unsupported("tdigest")),
+        SqlType::SetDigest => return Err(unsupported("setdigest")),
+        SqlType::Color => return Err(unsupported("color")),
         SqlType::Uuid => return Err("UUID is an external source domain, not a SQL DDL type".into()),
     })
 }

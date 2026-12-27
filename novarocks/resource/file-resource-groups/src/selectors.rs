@@ -37,7 +37,7 @@ pub struct Selector {
     pub authenticated_user: Option<JavaPattern>,
     pub source: Option<JavaPattern>,
     pub query_text: Option<JavaPattern>,
-    pub query_type: Option<QueryType>,
+    pub query_type: Option<QueryTypeCondition>,
     /// The request must have all of these tags.
     pub client_tags: Vec<String>,
     pub resource_estimates: Option<ResourceEstimates>,
@@ -45,6 +45,7 @@ pub struct Selector {
     pub variables: BTreeMap<String, VariableSource>,
     /// The target group from its root down.
     pub target: Vec<Target>,
+    capture_fields: [bool; PatternField::ALL.len()],
 }
 
 #[derive(Debug)]
@@ -64,7 +65,7 @@ pub enum PatternField {
 }
 
 impl PatternField {
-    const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::User,
         Self::OriginalUser,
         Self::AuthenticatedUser,
@@ -94,8 +95,16 @@ pub enum VariableSource {
     },
 }
 
-fn parse_query_type(text: &str) -> Option<QueryType> {
-    Some(match text.to_uppercase().as_str() {
+/// Trino validates the uppercased spelling, then matches the original spelling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryTypeCondition {
+    Is(QueryType),
+    /// An uppercase expansion passed validation but cannot match character by character.
+    Never,
+}
+
+fn parse_query_type(text: &str) -> Option<QueryTypeCondition> {
+    let kind = match text.to_uppercase().as_str() {
         "SELECT" => QueryType::Select,
         "EXPLAIN" => QueryType::Explain,
         "DESCRIBE" => QueryType::Describe,
@@ -107,6 +116,11 @@ fn parse_query_type(text: &str) -> Option<QueryType> {
         "ALTER_TABLE_EXECUTE" => QueryType::AlterTableExecute,
         "MERGE" => QueryType::Merge,
         _ => return None,
+    };
+    Some(if text.chars().all(|c| c.to_uppercase().len() == 1) {
+        QueryTypeCondition::Is(kind)
+    } else {
+        QueryTypeCondition::Never
     })
 }
 
@@ -127,6 +141,10 @@ pub struct Range<T> {
 }
 
 impl Selector {
+    pub(crate) fn needs_capture(&self, field: PatternField) -> bool {
+        self.capture_fields[field as usize]
+    }
+
     pub fn pattern(&self, field: PatternField) -> Option<&JavaPattern> {
         match field {
             PatternField::User => &self.user,
@@ -162,6 +180,7 @@ pub(crate) fn read(
         resource_estimates: resource_estimates(&mut fields)?,
         variables: BTreeMap::new(),
         target: Vec::new(),
+        capture_fields: [false; PatternField::ALL.len()],
     };
     let target = fields.required_text("group")?;
     fields.finish()?;
@@ -177,11 +196,14 @@ pub(crate) fn read(
             None => {
                 return Err(fields.error("group", format!("Variable {name} is not defined")));
             }
-            Some(VariableSource::Capture { field, group }) => selector
-                .pattern(*field)
-                .expect("the condition defined this variable")
-                .check_capture(*group)
-                .map_err(|error| fields.error(field.name(), error.to_string()))?,
+            Some(VariableSource::Capture { field, group }) => {
+                selector
+                    .pattern(*field)
+                    .expect("the condition defined this variable")
+                    .check_capture(*group)
+                    .map_err(|error| fields.error(field.name(), error.to_string()))?;
+                selector.capture_fields[*field as usize] = true;
+            }
             Some(VariableSource::User | VariableSource::Source) => {}
         }
     }

@@ -451,6 +451,7 @@ impl BackendRoutingShard {
             BackendEnvelopeKind::Contribution
                 | BackendEnvelopeKind::ProducerClosed
                 | BackendEnvelopeKind::ProducerUnavailable
+                | BackendEnvelopeKind::TaskMembership
         ) {
             return Err(BackendRoutingError::ForbiddenInboundKind {
                 channel: channel_id,

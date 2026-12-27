@@ -19,6 +19,7 @@ test-support = [
 ]
 
 [dependencies]
+async-trait.workspace = true
 novarocks-resource-api = { workspace = true, optional = true }
 novarocks-cluster-types = { workspace = true, optional = true }
 arrow.workspace = true

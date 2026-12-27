@@ -38,6 +38,25 @@ const NS: &str = "aggregate_retention";
 
 #[test]
 fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication() {
+    for (replace, previous, supplied, max) in [
+        (true, Some("false"), Some("true"), None),
+        (true, Some("false"), None, Some("19")),
+        (true, Some("true"), Some("false"), Some("29")),
+        (true, Some("false"), None, None),
+        (true, None, None, None),
+        (false, Some("false"), None, None),
+        (false, None, None, None),
+    ] {
+        exercise_result_storage_reset(replace, previous, supplied, max);
+    }
+}
+
+fn exercise_result_storage_reset(
+    replace: bool,
+    previous: Option<&str>,
+    supplied: Option<&str>,
+    max: Option<&str>,
+) {
     use novarocks_connector_api::connector::{
         CommitConclusion, CommitProof, ConnectorMvStorageResetBase,
         ConnectorMvStorageResetDefinition, ConnectorStagedMvStorageProperties, KeyedCreate,
@@ -83,10 +102,12 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
         .versions
         .extend([old_mapping.clone(), old_layout.clone()]);
     let mut properties = keyed::write::create_properties(&old_documents).unwrap();
-    properties.insert(
-        "write.metadata.delete-after-commit.enabled".into(),
-        "true".into(),
-    );
+    let cleanup = "write.metadata.delete-after-commit.enabled";
+    let limit = "write.metadata.previous-versions-max";
+    if let Some(value) = previous {
+        properties.insert(cleanup.into(), value.into());
+        properties.insert(limit.into(), "11".into());
+    }
     properties.insert(
         "history.expire.max-snapshot-age-ms".into(),
         "7200000".into(),
@@ -161,8 +182,29 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
         metadata: observation::committed_version(&table).unwrap(),
         root: original.identity(),
     };
+    let mut properties: Vec<(Arc<str>, DdlPropertyValue)> = vec![
+        ("format".into(), DdlPropertyValue::Varchar("PARQUET".into())),
+        ("format_version".into(), DdlPropertyValue::Integer(3)),
+        (
+            "partitioning".into(),
+            DdlPropertyValue::ArrayVarchar(vec![Some("region".into())]),
+        ),
+    ];
+    let mut extra = Vec::new();
+    if let Some(value) = supplied {
+        extra.push((cleanup.into(), Some(value.into())));
+    }
+    if let Some(value) = max {
+        extra.push((limit.into(), Some(value.into())));
+    }
+    if !extra.is_empty() {
+        properties.push((
+            "extra_properties".into(),
+            DdlPropertyValue::MapVarcharVarchar(extra),
+        ));
+    }
     let definition = ConnectorMvStorageResetDefinition {
-        replace_properties: true,
+        replace_properties: replace,
         columns: vec![ConnectorColumnDefinition {
             name: "region".into(),
             data_type: ConnectorDataType::BigInt,
@@ -172,15 +214,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
         storage: Arc::new(ConnectorStagedMvStorageProperties::new(
             vec!["region".into()],
             None,
-            vec![
-                ("format".into(), DdlPropertyValue::Varchar("PARQUET".into())),
-                ("format_version".into(), DdlPropertyValue::Integer(3)),
-                (
-                    "partitioning".into(),
-                    DdlPropertyValue::ArrayVarchar(vec![Some("region".into())]),
-                ),
-            ]
-            .into(),
+            properties.into(),
             Default::default(),
         )),
         sort_columns: Some(vec![Some("region".into())]),
@@ -226,8 +260,12 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
     );
     assert_eq!(metadata.default_sort_order().fields.len(), 1);
     assert_eq!(
-        metadata.properties()["write.metadata.delete-after-commit.enabled"],
-        "false"
+        metadata.properties().get(cleanup).map(String::as_str),
+        supplied.or(previous)
+    );
+    assert_eq!(
+        metadata.properties().get(limit).map(String::as_str),
+        max.or(previous.map(|_| "11"))
     );
     assert_eq!(
         metadata.properties()["history.expire.max-snapshot-age-ms"],
@@ -295,16 +333,38 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     let private_name = aggregate_state_table_name(
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
     );
-    let state = table(
-        &connector,
-        &private_name,
+    let mut state_properties =
         keyed::write::create_properties(&aggregate_state_create_documents(&s_object).unwrap())
-            .unwrap(),
+            .unwrap();
+    let cleanup = "write.metadata.delete-after-commit.enabled";
+    let limit = "write.metadata.previous-versions-max";
+    state_properties.insert(cleanup.into(), "false".into());
+    state_properties.insert(limit.into(), "17".into());
+    let state = table(&connector, &private_name, state_properties);
+    let mut change = crate::commit::staging::PreparedChange::default();
+    let preview = crate::catalog_control::staged_create::enable_state_metadata_cleanup(
+        &mut change,
+        state.metadata().clone(),
+    )
+    .unwrap();
+    assert_eq!(preview.properties()[cleanup], "true");
+    assert_eq!(preview.properties()[limit], "17");
+    let mut replay = state.metadata().clone().into_builder(None);
+    for update in change.updates {
+        replay = update.apply(replay).unwrap();
+    }
+    assert_eq!(
+        replay.build().unwrap().metadata.properties(),
+        preview.properties()
     );
     let document_lease = document_storage_lease(&connector);
     let s_request = observation_request(&document_lease, &result);
     let t_request = observation_request(&document_lease, &state);
 
+    assert_eq!(
+        load(&connector, &t_request.target).metadata().properties()[cleanup],
+        "false"
+    );
     let branch_layout = layout(b"layout at the protected branch");
     let tag_layout = layout(b"layout at the protected tag");
     let orphan_layout = layout(b"layout reachable only from snapshot 7");
@@ -313,6 +373,10 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     publish_state(&connector, &t_request.target, 6, &tag_layout);
     publish_state(&connector, &t_request.target, 7, &orphan_layout);
     let latest_record = publish_state(&connector, &t_request.target, 8, &latest_layout);
+    assert_eq!(
+        load(&connector, &t_request.target).metadata().properties()[cleanup],
+        "false"
+    );
     let branch = SnapshotRetention::Branch {
         min_snapshots_to_keep: None,
         max_snapshot_age_ms: None,

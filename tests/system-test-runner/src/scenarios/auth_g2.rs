@@ -56,7 +56,7 @@ use std::{
 use tempfile::TempDir;
 
 const SRC: &str = "tests/system-test-runner/src/scenarios";
-const CASES: [(&str, &str, &[&str]); 13] = [
+const CASES: [(&str, &str, &[&str]); 26] = [
     (
         "auth-g2/rule-lifecycle",
         "role.configuration",
@@ -118,6 +118,31 @@ const CASES: [(&str, &str, &[&str]); 13] = [
             "view-mv-maintenance-read-only",
         ],
     ),
+    ("auth-g4/policy-read", "filter", &["g4-read"]),
+    ("auth-g4/policy-context", "catalog.view", &["g4-context"]),
+    (
+        "auth-g4/policy-errors",
+        "role.configuration",
+        &["g4-errors"],
+    ),
+    ("auth-g4/policy-insert", "iceberg.dml", &["g4-insert"]),
+    (
+        "auth-g4/policy-mutations",
+        "iceberg.delete",
+        &["g4-mutations", "g4-branch"],
+    ),
+    (
+        "auth-g4/policy-metadata",
+        "iceberg.metadata",
+        &["g4-metadata"],
+    ),
+    ("auth-g4/policy-events", "table-function", &["g4-events"]),
+    ("auth-g4/policy-refresh", "mv.refresh", &["g4-refresh"]),
+    ("auth-g4/policy-append", "mv.storage", &["g4-append"]),
+    ("auth-g4/policy-sources", "mv.refresh", &["g4-sources"]),
+    ("auth-g4/policy-rewrite", "mv.rewrite", &["g4-rewrite"]),
+    ("auth-g4/policy-state", "mv.recovery", &["g4-state"]),
+    ("auth-g4/policy-nested", "mv.admission", &["g4-nested"]),
 ];
 
 /// A refresh paused after its computation, and the statement another session
@@ -220,6 +245,50 @@ impl HeldRefresh {
     }
 }
 
+const STATE_PHASE: &str = "aggregate-state-committed";
+const STATE_HOLDS: [(&str, &str); 3] = [
+    ("east_to_all", "alice"),
+    ("all_to_east", "admin"),
+    ("east_to_west", "alice"),
+];
+
+/// The original statement must fail with its FE still held. A second FE
+/// observes both private heads before it attempts to refresh the public view.
+fn interrupt_after_state(cx: &mut ScenarioContext, view: &str, user: &str) -> Result<()> {
+    let directory = cx.scenario_root().join(view);
+    fs::create_dir(&directory)?;
+    let trigger = directory.join(format!("mv-refresh-at-{STATE_PHASE}.trigger"));
+    fs::write(&trigger, format!("token={view}\n"))?;
+    let deadline = cx.deadline();
+    let mut session = SqlSession::new(user, cx.trino_port(), deadline)?;
+    let sql = format!("REFRESH MATERIALIZED VIEW lake.g4_state.{view}");
+    let refresh = thread::spawn(move || session.execute(sql).map(drop));
+    let marker = format!("{MV_RECOVERY_PHASE} phase={STATE_PHASE} token={view}");
+    let original = (|| -> Result<()> {
+        while !cx.handle().fe_log_contents()?.contains(&marker) {
+            ensure!(!refresh.is_finished(), "refresh ended before {marker}");
+            cx.remaining("wait for committed aggregate state")?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        ensure!(!refresh.is_finished(), "refresh left its original hold");
+        cx.handle().kill_fe()?;
+        Ok(())
+    })();
+    let release = fs::remove_file(trigger);
+    let outcome = refresh.join();
+    original?;
+    release?;
+    ensure!(
+        matches!(outcome, Ok(Err(_))),
+        "held refresh must fail after coordinator exit"
+    );
+    cx.action(format!(
+        "Interrupted {view} after T committed and joined the original client"
+    ));
+    cx.handle().restart_fe_until(deadline)?;
+    Ok(())
+}
+
 struct AuthorizationScenario {
     name: &'static str,
     feature: &'static str,
@@ -300,6 +369,19 @@ impl Scenario for AuthorizationScenario {
                     "trino.interop",
                     "trino.protocol",
                 ],
+                "policy-read" => &["projection", "iceberg.ddl", "trino.interop"],
+                "policy-context" => &["sql.prepared", "subquery"],
+                "policy-errors" => &["projection", "filter"],
+                "policy-insert" => &["iceberg.defaults", "subquery", "trino.protocol"],
+                "policy-mutations" => &["iceberg.refs", "table-maintenance", "iceberg.dml"],
+                "policy-metadata" => &["statistics", "catalog.listing"],
+                "policy-events" => &["trino.interop", "iceberg.read"],
+                "policy-refresh" => &["mv.aggregate", "mv.publication"],
+                "policy-append" => &["mv.refresh", "mv.publication"],
+                "policy-sources" => &["subquery", "mv.publication"],
+                "policy-rewrite" => &["filter", "mv.publication"],
+                "policy-state" => &["mv.aggregate", "mv.publication"],
+                "policy-nested" => &["mv.storage", "mv.rewrite"],
                 _ => unreachable!("unknown authorization scenario"),
             },
         }
@@ -319,7 +401,10 @@ impl Scenario for AuthorizationScenario {
                 ScenarioFixture::PrivateRest
             });
         // Every mv-transition phase uses only the candidate deployment.
-        if self.case() != "mv-transition" {
+        if !matches!(
+            self.case(),
+            "mv-transition" | "policy-state" | "policy-rewrite" | "policy-nested"
+        ) {
             d = d.with_references(&[ReferenceInput::TrinoImage]);
         }
         let shared = |file: &str| OwnedInput {
@@ -337,13 +422,19 @@ impl Scenario for AuthorizationScenario {
             .map(shared),
         );
         d.owned_inputs.push(OwnedInput {
-            path: format!("{SRC}/auth_g2/{}.py", self.case().replace('-', "_")),
+            path: format!(
+                "{SRC}/auth_g2/{}.py",
+                self.case().replace("policy-", "g4_").replace('-', "_")
+            ),
             kind: InputKind::Member,
         });
-        if self.name.starts_with("auth-g3/mv-") {
+        if self.name.starts_with("auth-g4/") {
+            d.owned_inputs.push(shared("auth_g2/g4_common.py"));
+        }
+        if self.name.starts_with("auth-g3/mv-") || self.name.starts_with("auth-g4/") {
             d.owned_inputs.push(shared("auth_g2/mvs.py"));
         }
-        if self.case() == "mv-refresh" {
+        if matches!(self.case(), "mv-refresh" | "policy-state") {
             d.owned_inputs.push(shared("mv_control_plan.rs"));
         }
         if self.case() == "query-visibility" {
@@ -353,6 +444,7 @@ impl Scenario for AuthorizationScenario {
             d.owned_inputs.extend(
                 [
                     "auth_g1/IdentityProbe.java",
+                    "auth_g2/query_controls.py",
                     "trino_protocol/query_observation.rs",
                 ]
                 .map(shared),
@@ -441,6 +533,22 @@ impl Scenario for AuthorizationScenario {
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         // Only the roles launched by the runner can carry these grants.
+        if self.case() == "policy-state" {
+            let mut launches = Vec::new();
+            for (view, _) in STATE_HOLDS {
+                launches.push(FeLaunchIntent::MvActions(vec![control_plan::recovery(
+                    view,
+                    "lake",
+                    "g4_state",
+                    view,
+                    STATE_PHASE,
+                    view,
+                    &scenario_root.join(view),
+                )?]));
+            }
+            launches.push(FeLaunchIntent::Ordinary);
+            return control_plan::plan(cluster_size, deadline, launches).map(Some);
+        }
         if self.case() != "mv-refresh" {
             return Ok(None);
         }
@@ -511,6 +619,12 @@ impl Scenario for AuthorizationScenario {
             }
             fixture.run("view-mv-held", cx.handle(), deadline)?;
             cx.action("Verified held refreshes on original roles");
+        }
+        if self.case() == "policy-state" {
+            for (view, user) in STATE_HOLDS {
+                interrupt_after_state(cx, view, user)?;
+                fixture.run(&format!("g4-resume-{view}"), cx.handle(), deadline)?;
+            }
         }
         for &stage in &self.stages[1..] {
             let config = fixture.launch(stage)?;
@@ -708,6 +822,9 @@ impl Fixture {
                         | "view-catalog"
                         | "view-changes"
                         | "view-mv-catalog"
+                        | "g4-read"
+                        | "g4-errors"
+                        | "g4-branch"
                 )
             };
             if file {
@@ -766,7 +883,7 @@ impl Fixture {
                 "file.group-file",
                 path("groups"),
             );
-            if stage.starts_with("view-") {
+            if stage.starts_with("view-") || stage.starts_with("g4-") {
                 overlay.set(
                     target,
                     RoleFile::GroupProvider,
@@ -804,7 +921,7 @@ impl Fixture {
             let source = match stage {
                 "read-only" | "view-mv-maintenance-read-only" => Some(path("readonly.properties")),
                 "connector" | "catalog-only" | "view-catalog" | "view-mv-catalog" | "default"
-                | "seed" | "mv-seed" | "other-file" | "other-read-only" => None,
+                | "seed" | "mv-seed" | "other-file" | "other-read-only" | "g4-branch" => None,
                 "sources" => Some(format!(
                     "{},{}",
                     path("http.properties"),
@@ -845,7 +962,7 @@ impl Fixture {
 #[test]
 fn authorization_stages_use_distinct_roles_and_require_all_three_workers() {
     let cases = scenarios();
-    assert_eq!(cases.len(), 13);
+    assert_eq!(cases.len(), 26);
     let maintenance = cases
         .iter()
         .find(|case| case.name() == "auth-g3/mv-maintenance")
@@ -895,13 +1012,29 @@ fn authorization_stages_use_distinct_roles_and_require_all_three_workers() {
 }
 
 #[test]
-fn only_mv_refresh_requests_three_finite_holds() {
+fn only_held_refresh_and_cold_policy_recovery_request_finite_holds() {
     let root = tempfile::tempdir().unwrap();
     for case in scenarios() {
         let deadline = Instant::now() + Duration::from_secs(5);
         let plan = case
             .test_session_plan(&ScenarioLaunchConfig::default(), root.path(), 3, deadline)
             .unwrap();
+        if case.name() == "auth-g4/policy-state" {
+            let launches = plan.unwrap().planned_launch_summaries();
+            let fe: Vec<_> = launches
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|l| l["role"] == "fe")
+                .collect();
+            assert_eq!(fe.len(), 4);
+            for launch in &fe[..3] {
+                assert_eq!(launch["grants"].as_array().unwrap().len(), 1);
+                assert_eq!(launch["grants"][0]["action"], "recovery-hold");
+            }
+            assert!(fe[3]["grants"].as_array().unwrap().is_empty());
+            continue;
+        }
         if case.name() != "auth-g3/mv-refresh" {
             assert!(plan.is_none(), "{} requested a control", case.name());
             continue;

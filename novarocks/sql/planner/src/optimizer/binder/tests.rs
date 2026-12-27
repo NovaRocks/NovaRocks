@@ -62,6 +62,7 @@ fn mk_join_mexpr(memo: &mut Memo, children: Vec<GroupId>) -> MExpr {
     MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: None,

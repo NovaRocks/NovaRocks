@@ -107,12 +107,7 @@ impl CreatePublicationInput {
                 storage: CreateStorageDeclarations {
                     visible_partition_sources: plan.storage.visible_partition_sources.clone(),
                     properties: plan.storage.properties.clone(),
-                    stateless_output_declarations: Some(
-                        plan.stateless_output_declarations()
-                            .iter()
-                            .map(|output| output.value_type().clone())
-                            .collect(),
-                    ),
+                    stateless_output_declarations: Some(plan.storage_output_types()?),
                 },
                 application_properties: BTreeMap::new(),
             }),

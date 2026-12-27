@@ -28,6 +28,7 @@ pub mod hll;
 pub mod min_max_predicate;
 pub mod node;
 pub mod operators;
+pub(crate) mod ordered_merge;
 pub mod percentile;
 pub(crate) mod phased_work;
 pub mod pipeline;

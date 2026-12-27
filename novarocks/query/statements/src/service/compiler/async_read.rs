@@ -29,8 +29,10 @@ pub enum ReadCompilerInput {
 }
 
 pub struct ReadStatementInput {
-    pub query: ReadCompilerInput,
-    pub timing: Option<crate::session_control::ClientQueryTiming>,
+    pub(crate) query: ReadCompilerInput,
+    pub(crate) timing: Option<crate::session_control::ClientQueryTiming>,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
 struct ReadSqlInput {
@@ -107,7 +109,13 @@ impl CoordinatorQueryCompiler {
             cpu: planning_cpu,
         } = ports;
         let ReadSqlInput {
-            statement: ReadStatementInput { query, timing },
+            statement:
+                ReadStatementInput {
+                    query,
+                    timing,
+                    #[cfg(novarocks_dev_controls)]
+                    observation,
+                },
             current_catalog,
             current_database,
             family,
@@ -131,6 +139,10 @@ impl CoordinatorQueryCompiler {
                 }),
             ReadCompilerInput::Show(_) => None,
         };
+        #[cfg(novarocks_dev_controls)]
+        let statistics_requests = observation
+            .as_ref()
+            .map(|_| Arc::new(std::sync::atomic::AtomicUsize::new(0)));
         let install = (|| {
             let connector_context = connector_planning_context.request();
             let facts = crate::read_catalog::ReadScope::governed_read_io(
@@ -157,7 +169,9 @@ impl CoordinatorQueryCompiler {
                 Arc::clone(planning_cpu),
             );
             #[cfg(novarocks_dev_controls)]
-            let facts = facts.with_rewrite_observation(rewrite.clone());
+            let facts = facts
+                .with_rewrite_observation(rewrite.clone())
+                .with_statistics_requests(statistics_requests.clone());
             crate::read_catalog::install_read(
                 connector_source,
                 facts,
@@ -170,10 +184,10 @@ impl CoordinatorQueryCompiler {
         if let Err(error) = install {
             return Ok(Err(error));
         }
-        let (query, statement) = match query {
+        let (query, statement, is_show) = match query {
             ReadCompilerInput::Query(query) => {
                 let statement = execution.sql_statement_input(query.clone(), true);
-                (query, statement)
+                (query, statement, false)
             }
             ReadCompilerInput::Show(show) => {
                 let prepared = connector_source
@@ -202,7 +216,7 @@ impl CoordinatorQueryCompiler {
                     }
                     None => SqlStatementInput::query_with_admitted_session(prepared.query.clone()),
                 };
-                (prepared.query, statement)
+                (prepared.query, statement, true)
             }
         };
         let pipeline_dop = match Self::pipeline_dop_domain(query_options.as_ref()) {
@@ -228,6 +242,7 @@ impl CoordinatorQueryCompiler {
             pipeline_dop,
             novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
         );
+        let request = if is_show { request.for_show() } else { request };
         drop(query);
         let encoding_control = request.control().clone();
         bindings.install_qualification_source(planning_cpu);
@@ -253,6 +268,12 @@ impl CoordinatorQueryCompiler {
                 .await?;
             if let Some(error) = connector_source.completed_error() {
                 return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+            }
+            #[cfg(novarocks_dev_controls)]
+            if let (Some(observer), Some(requests)) = (&observation, &statistics_requests) {
+                observer.observe_planned_statistics_requests(
+                    requests.load(std::sync::atomic::Ordering::Relaxed),
+                );
             }
             if let Err(error) = connector_source.handoff_completed_in(
                 planning_cpu,

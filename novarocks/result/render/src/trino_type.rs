@@ -179,6 +179,8 @@ pub fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>,
         N::QDigestReal => TypeInfo::QDigest("real"),
         N::QDigestDouble => TypeInfo::QDigest("double"),
         N::TDigest => plain("tdigest"),
+        N::SetDigest => plain("SetDigest"),
+        N::Color => plain("color"),
         N::Uuid => plain("uuid"),
         N::Date => plain("date"),
         N::Time { unit } | N::Timestamp { unit, .. } => {

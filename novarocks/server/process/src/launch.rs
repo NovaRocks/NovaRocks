@@ -531,6 +531,7 @@ fn prepare_role_config(
         )
     })?;
     slot.catalog_preparation_started = true;
+    config.prepared_resource_groups = crate::deployment_config::prepare_role_plugins(&mut input)?;
     config.prepared_catalogs = Some(crate::deployment_config::prepare_role_catalogs(&mut input)?);
     let report = input.finish()?;
     let process = ProcessCompatibilityProjection::from_config(&config)?;

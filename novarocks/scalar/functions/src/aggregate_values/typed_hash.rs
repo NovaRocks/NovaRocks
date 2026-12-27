@@ -331,6 +331,11 @@ impl<'a> HashNode<'a> {
             (ValueKind::Temporal(temporal), layout) if layout == &temporal.carrier() => {
                 HashShape::Temporal(*temporal)
             }
+            // Trino ColorType inherits AbstractIntType's signed hash. Keep the
+            // sketch profile distinct from INTEGER even though the hash agrees.
+            (ValueKind::Nominal(ValueLogicalType::Color), DataType::Int32) => {
+                HashShape::Leaf(20, Kind::Int32)
+            }
             (ValueKind::Nominal(ValueLogicalType::Uuid), DataType::FixedSizeBinary(16)) => {
                 HashShape::Leaf(15, Kind::Uuid)
             }

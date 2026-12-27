@@ -259,10 +259,14 @@ impl CoordinatorExecutionRuntimeOwner {
         coordination: &novarocks_coordination_runtime::CoordinationExecutor,
         connector_blocking_io: ConnectorBlockingIoSupervisor,
         coordinator_process_id: CoordinatorProcessId,
-        supervisor_config: LogicalExecutionSupervisorConfig,
-        workload_config: AdmissionConfig,
-        capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
+        logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
     ) -> Result<Self, CoordinatorApplicationError> {
+        let CoordinatorLogicalExecutionRuntimeConfig {
+            supervisor: supervisor_config,
+            workload: workload_config,
+            capacity_profile,
+            resource_groups,
+        } = logical_runtime;
         let cpu_config = capacity_profile.inputs().cpu_capacity();
         capacity_profile
             .validate_pool_declarations(&workload_config, cpu_config)
@@ -273,13 +277,15 @@ impl CoordinatorExecutionRuntimeOwner {
                 )
             })?;
         let (dispatch, notifications) = CoordinatorWorkloadDeadlineSupervisor::channel();
-        let mut statements =
-            StatementService::new(workload_config.clone(), dispatch).map_err(|error| {
+        let mut statements = match resource_groups {
+            Some(manager) => StatementService::with_manager(manager, dispatch),
+            None => StatementService::new(workload_config.clone(), dispatch).map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::WorkloadControlOpen,
                     error,
                 )
-            })?;
+            })?,
+        };
         let result_capacity = statements.results.clone();
         let dispatcher = DispatchExecutorOwner::new();
         let mut cpu = CoordinatorCpuExecutorOwner::try_new(cpu_config).map_err(|error| {
@@ -623,6 +629,7 @@ pub struct CoordinatorLogicalExecutionRuntimeConfig {
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     supervisor: LogicalExecutionSupervisorConfig,
     workload: AdmissionConfig,
+    resource_groups: Option<Arc<dyn novarocks_query_admission::ConfigurationManager>>,
 }
 
 impl CoordinatorLogicalExecutionRuntimeConfig {
@@ -635,7 +642,16 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
             capacity_profile,
             supervisor,
             workload,
+            resource_groups: None,
         }
+    }
+
+    pub fn with_resource_groups(
+        mut self,
+        manager: Option<Arc<dyn novarocks_query_admission::ConfigurationManager>>,
+    ) -> Self {
+        self.resource_groups = manager;
+        self
     }
 
     #[cfg(test)]
@@ -669,7 +685,7 @@ pub(crate) use novarocks_query::service::statement_clock::test_statement_time;
 pub struct CoordinatorExecutionConfig {
     memory_policy: crate::LowMemoryKillerPolicy,
     termination_timeout: Duration,
-    capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
+    logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::CoordinatorTestSessionConfig>,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -693,8 +709,6 @@ pub struct CoordinatorExecutionConfig {
     task_update_retry_policy: TaskUpdateRetryPolicy,
     /// RPC message limits validated and frozen at coordinator startup.
     transport_budget: CoordinatorTaskTransportBudget,
-    logical_execution_supervisor: LogicalExecutionSupervisorConfig,
-    workload: AdmissionConfig,
     /// Connector split enumeration's bounded, server-owned initial feedback
     /// wait. This is frozen at startup and deliberately has no SQL override.
     connector_split_initial_dynamic_filter_wait_cap: Duration,
@@ -750,9 +764,7 @@ impl CoordinatorExecutionConfig {
             query_control_timeouts: CoordinatorQueryControlTimeouts::default(),
             task_update_retry_policy: TaskUpdateRetryPolicy::default(),
             transport_budget: CoordinatorTaskTransportBudget::DEFAULT,
-            capacity_profile: logical_runtime.capacity_profile,
-            logical_execution_supervisor: logical_runtime.supervisor,
-            workload: logical_runtime.workload,
+            logical_runtime,
             connector_split_initial_dynamic_filter_wait_cap:
                 DEFAULT_CONNECTOR_SPLIT_INITIAL_DYNAMIC_FILTER_WAIT_CAP,
             catalog_materialization: CatalogMaterializationConfig::default(),
@@ -773,7 +785,7 @@ impl CoordinatorExecutionConfig {
 
     #[cfg(test)]
     pub(crate) fn with_statement_limits(mut self, workload: AdmissionConfig) -> Self {
-        self.workload = workload;
+        self.logical_runtime.workload = workload;
         self.try_with_empty_connector_read_profile_for_test()
             .expect("consistent statement test profile")
     }
@@ -809,10 +821,15 @@ impl CoordinatorExecutionConfig {
         mut self,
     ) -> Result<Self, novarocks_query::statement_error::StatementError> {
         use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
-        let inputs = CoordinatorCapacityInputs::new(self.capacity_profile.inputs().cpu_capacity());
-        self.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
+        let inputs = CoordinatorCapacityInputs::new(
+            self.logical_runtime
+                .capacity_profile
+                .inputs()
+                .cpu_capacity(),
+        );
+        self.logical_runtime.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
             inputs,
-            &self.workload,
+            &self.logical_runtime.workload,
             self.transport_budget,
         )?;
         Ok(self)
@@ -1045,12 +1062,16 @@ impl CoordinatorApplicationHost {
                 )
             })?;
         let query_runtime = data_runtime.clone();
-        execution.workload.validate().map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::CoordinatorOpen,
-                error.to_string(),
-            )
-        })?;
+        execution
+            .logical_runtime
+            .workload
+            .validate()
+            .map_err(|error| {
+                CoordinatorApplicationError::new(
+                    CoordinatorApplicationErrorKind::CoordinatorOpen,
+                    error.to_string(),
+                )
+            })?;
         let data_runtime = CoordinatorDataRuntime::new_with_rpc_trust(
             data_runtime,
             coordination.transport(),
@@ -1065,9 +1086,9 @@ impl CoordinatorApplicationHost {
             )
         })?;
         // Same original owners, checked before any logical-role service.
-        let capacity_profile = execution
+        let mut logical_runtime = execution.logical_runtime.clone();
+        logical_runtime.capacity_profile = logical_runtime
             .capacity_profile
-            .clone()
             .with_sources(&data_runtime)
             .map_err(|error| {
                 CoordinatorApplicationError::new(
@@ -1080,9 +1101,7 @@ impl CoordinatorApplicationHost {
             &coordination,
             data_runtime.connector_blocking_io().clone(),
             coordinator_process_id,
-            execution.logical_execution_supervisor,
-            execution.workload.clone(),
-            capacity_profile,
+            logical_runtime,
         )?;
         let catalog_runtime_projection =
             crate::catalog_application::CatalogRuntimeProjection::new();
@@ -2124,16 +2143,18 @@ mod tests {
             ),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
-            LogicalExecutionSupervisorConfig::new(
-                std::time::Duration::from_secs(60),
-                novarocks_execution_types::OperationWaitCaps::DEFAULT,
-                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
-            ),
-            crate::workload::original_owner_test_workload(),
-            super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                CoordinatorCpuExecutorConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
+            super::CoordinatorLogicalExecutionRuntimeConfig::new(
+                LogicalExecutionSupervisorConfig::new(
+                    std::time::Duration::from_secs(60),
+                    novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
+                ),
+                crate::workload::original_owner_test_workload(),
+                super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
+                    CoordinatorCpuExecutorConfig::new(
+                        NonZeroUsize::new(1).unwrap(),
+                        NonZeroUsize::new(1).unwrap(),
+                    ),
                 ),
             ),
         )
@@ -2143,7 +2164,7 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_millis(20),
         ));
         work.submit(
-            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            novarocks_query_admission::StatementScheduling::for_default_group(),
             None,
         )
         .unwrap()
@@ -2175,16 +2196,18 @@ mod tests {
             ),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
-            LogicalExecutionSupervisorConfig::new(
-                std::time::Duration::from_secs(60),
-                novarocks_execution_types::OperationWaitCaps::DEFAULT,
-                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
-            ),
-            crate::workload::original_owner_test_workload(),
-            super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                CoordinatorCpuExecutorConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
+            super::CoordinatorLogicalExecutionRuntimeConfig::new(
+                LogicalExecutionSupervisorConfig::new(
+                    std::time::Duration::from_secs(60),
+                    novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
+                ),
+                crate::workload::original_owner_test_workload(),
+                super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
+                    CoordinatorCpuExecutorConfig::new(
+                        NonZeroUsize::new(1).unwrap(),
+                        NonZeroUsize::new(1).unwrap(),
+                    ),
                 ),
             ),
         )

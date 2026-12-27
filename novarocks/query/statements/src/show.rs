@@ -360,8 +360,12 @@ impl StatementShow<'_> {
                 };
                 // Trino lists global scalars/aggregates/windows separately
                 // from schema-scoped table functions.
+                let published =
+                    novarocks_sql::StatementFunctions::try_new(&functions).map_err(|message| {
+                        show_connector_error(SystemTableError::Internal(message.into()))
+                    })?;
                 let overloads = || {
-                    functions.public_function_overloads().filter(|entry| {
+                    published.overloads().filter(|entry| {
                         global || (builtin_scope && entry.kind == FunctionKind::Table)
                     })
                 };

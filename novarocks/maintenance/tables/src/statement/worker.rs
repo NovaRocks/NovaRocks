@@ -19,10 +19,7 @@
 
 use crate::product::{DistributedRewriteSession, RewriteIntent, TableMaintenanceEffectPort};
 use crate::runtime::TerminalError as OptimizeTerminalError;
-use crate::{
-    AutomaticMaintenanceOutcome, MaintenanceActionOutcome, MaintenanceActionRequest,
-    MaintenanceEffectId, MaintenanceTarget,
-};
+use crate::{MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget};
 
 use crate::execution::TableMaintenanceEngine;
 
@@ -82,24 +79,6 @@ impl TableMaintenanceEffectPort for LegacyMaintenanceEffects<'_> {
                 OptimizeTerminalError::pre_effect_failed("rewrite effect cannot dispatch metadata")
             })?;
             self.engine.execute_action(state, request).await
-        })
-    }
-
-    fn execute_metadata_with_id<'a>(
-        &'a self,
-        request: MaintenanceActionRequest,
-        effect_id: MaintenanceEffectId,
-    ) -> crate::product::MaintenanceFuture<
-        'a,
-        Result<AutomaticMaintenanceOutcome, OptimizeTerminalError>,
-    > {
-        Box::pin(async move {
-            let state = self.state.ok_or_else(|| {
-                OptimizeTerminalError::pre_effect_failed("rewrite effect cannot dispatch metadata")
-            })?;
-            self.engine
-                .execute_automatic_metadata_action(state, request, effect_id)
-                .await
         })
     }
 

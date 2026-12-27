@@ -434,6 +434,8 @@ pub(crate) fn awaited_channel(
             plan_node_id: scan.plan_node_id(),
             binding_id: FILTER,
             data_type: arrow::datatypes::DataType::Int64,
+            connector_type: novarocks_connector_types::ConnectorValueType::BigInt,
+            null_safe: false,
         }],
         wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
         content_demand: true,

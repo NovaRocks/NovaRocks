@@ -13,7 +13,7 @@ use crate::service::{
 
 use crate::service::{
     prepared_description::WriteSyntax,
-    writes::{ExplainDeleteInput, TruncateCommand, TruncateTarget, WriteInput},
+    writes::{ExplainDeleteInput, TruncateCommand, WriteInput},
 };
 use crate::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -95,14 +95,18 @@ impl CoordinatorQuerySession {
             query_text: raw,
             query_type,
         };
-        #[cfg(any(test, feature = "test-support"))]
-        self.selected_queries
-            .lock()
-            .unwrap()
-            .push((criteria.query_text.to_owned(), criteria.query_type));
-        let group = novarocks_query_admission::select_resource_group(criteria);
         let source = statement_source.sql().clone();
         let result = async {
+            let group = self
+                .service
+                .statement_service
+                .admission
+                .select(criteria)
+                .map_err(|error| {
+                    QueryServiceError::from_failure_cause(
+                        novarocks_failure_types::SharedFailureCause::new(error),
+                    )
+                })?;
             match action {
                 TrinoStatementAction::Query(action) => {
                     let kind = match &action {
@@ -424,7 +428,6 @@ impl CoordinatorQuerySession {
                         .execute_trino_truncate(
                             TruncateCommand {
                                 target_parts: table.parts,
-                                target: TruncateTarget::Main,
                             },
                             None,
                             CommandEntry { statement, input },
@@ -782,33 +785,6 @@ impl CoordinatorQuerySession {
                     )
                     .await;
             }
-            Prep::DeleteEntireBranch { table, branch } => {
-                let projection = self
-                    .state
-                    .lock()
-                    .map_err(poisoned_state)?
-                    .presentation()
-                    .copied()
-                    .map(|family| {
-                        StatementCompletionProjection::new(StatementOutputShape::Rows, family)
-                    });
-                let Some(projection) = projection else {
-                    return Ok(self.governed_typed_error(
-                        internal_error("client statement requires an explicit presentation"),
-                        statement,
-                    ));
-                };
-                return self
-                    .execute_trino_truncate(
-                        TruncateCommand {
-                            target_parts: table.parts,
-                            target: TruncateTarget::WholeBranch(branch),
-                        },
-                        Some(projection),
-                        CommandEntry { statement, input },
-                    )
-                    .await;
-            }
             Prep::Delete(node) => {
                 return self
                     .execute_trino_write(
@@ -955,7 +931,7 @@ impl CoordinatorQuerySession {
                     .service
                     .materialized_views
                     .prepare(
-                        MvCommand::Refresh(node, explain_refresh),
+                        MvCommand::Refresh(node, explain_refresh, input.statement_started_at),
                         &input.request,
                         &input.command,
                     )
@@ -1528,9 +1504,10 @@ impl CoordinatorQuerySession {
             window.clone(),
         );
         let mv = self.service.materialized_views.clone();
+        let access = self.access.clone();
         let (result, _window) = self
             .prepare_command_stage(&mut statement, window, move || {
-                mv.maintenance(&source, &node, input, cpu_context)
+                mv.maintenance(access, &source, &node, input, cpu_context)
                     .map_err(product_command_error)
             })
             .await?;
@@ -1557,6 +1534,24 @@ impl CoordinatorQuerySession {
                 statement,
             ));
         };
+        let session = input.request.session();
+        if let Err(error) = operation_access::while_active(
+            &input,
+            self.service
+                .maintenance_command
+                .catalog
+                .check_procedure_policies(
+                    &self.access,
+                    &node,
+                    session.current_catalog(),
+                    session.current_database(),
+                    input.command.connector_context(),
+                ),
+        )
+        .await
+        {
+            return Ok(self.governed_typed_error(error, statement));
+        }
         let control = novarocks_sql::compiler::SqlCompileControl::new(
             input.deadline,
             crate::preparation::planning::sql_cancellation_observation(input.cancellation.clone()),

@@ -18,4 +18,11 @@
 pub(crate) mod build;
 pub(crate) mod write;
 
+// A canonical task result can carry every representable feedback domain.
+// The BE materializes its own, independently bounded representation.
+pub(crate) const RUNTIME_FILTER_TASK_RESULT_BYTES: u64 = 64 * 1024;
+// The ordinary join budget covers exact artifacts for the connector's
+// full 4,096-value Int32 set (16,820 resident bytes) and small text sets.
+// It is enforced against resident data and wire bytes independently.
+pub(crate) const JOIN_MEMBERSHIP_ARTIFACT_BYTES: u64 = 64 * 1024;
 pub(crate) const RUNTIME_FILTER_ARTIFACT_BYTES: u64 = 4096;

@@ -23,6 +23,7 @@ pub(crate) use control::{
     observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
 };
 mod control_create;
+mod expiry;
 pub use control::{MvControlRequest, PublicMvDdl};
 mod rpc;
 mod step;
@@ -175,6 +176,7 @@ pub enum MvCommandRequest {
     Refresh {
         statement: MvRefreshRequest,
         requested: SqlMvTarget,
+        statement_started_at: std::time::SystemTime,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     },
     Repartition {
@@ -301,6 +303,7 @@ struct MvCommandOriginal {
     health: Option<StatementBackendHealthFailure>,
     completion: MvCommandCompletionReceiving,
     performed_publication: bool,
+    expiry: expiry::RefreshExpiry,
     refresh_rows: Option<u64>,
     refresh_proved_no_change: bool,
     #[cfg(novarocks_dev_controls)]
@@ -410,6 +413,7 @@ pub fn prepare_in(
             health: None,
             completion,
             performed_publication: false,
+            expiry: expiry::RefreshExpiry::default(),
             refresh_rows: None,
             refresh_proved_no_change: false,
             #[cfg(novarocks_dev_controls)]
@@ -428,6 +432,9 @@ fn original_error(
 impl MvCommandOriginal {
     fn selected_value(&self) -> Option<Result<StatementActionValue, QueryServiceError>> {
         let result = self.sequence.selected.as_ref()?;
+        if result.is_ok() && !self.expiry.done() {
+            return None;
+        }
         if result.is_ok() {
             let observed = self
                 .completion
@@ -585,10 +592,9 @@ impl MvCommandOriginal {
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         self.wake.0.register(cx.waker());
-        if let Some(result) = self.selected_value() {
-            return Poll::Ready(result);
-        }
-        if let Poll::Ready(Err(error)) = self.poll_initialize(owner, cx) {
+        if self.sequence.selected.is_none()
+            && let Poll::Ready(Err(error)) = self.poll_initialize(owner, cx)
+        {
             self.sequence.selected = Some(Err(error.into()));
         }
         if !self.initialized {
@@ -611,6 +617,9 @@ impl MvCommandOriginal {
             if self.local_health_failure().is_some() {
                 return Poll::Pending;
             }
+            if self.sequence.selected.is_some() {
+                break;
+            }
             if self
                 .sequence
                 .poll_step(
@@ -626,7 +635,19 @@ impl MvCommandOriginal {
                     |active| {
                         active.poll_business(owner, cx).map(|result| {
                             result.and_then(|()| {
-                                self.performed_publication |= active.performed_publication();
+                                let published = active.performed_publication();
+                                self.performed_publication |= published;
+                                if let Some(start) =
+                                    expiry::refresh_start(&self.input.request, published)
+                                {
+                                    match active.expiry_targets() {
+                                        Ok(targets) => self.expiry.decide(start, targets),
+                                        Err(error) => expiry::RefreshExpiry::missing_binding(
+                                            owner.decision().map(|decision| decision.query_id()),
+                                            &error,
+                                        ),
+                                    }
+                                }
                                 self.refresh_proved_no_change = active.refresh_proved_no_change();
                                 if let Some(rows) = active.refresh_rows() {
                                     let total = self
@@ -650,11 +671,34 @@ impl MvCommandOriginal {
             {
                 return Poll::Pending;
             }
-            if self.sequence.selected.is_some() {
-                break;
-            }
             // Earlier actual cleanup remains in retired; it is never used as
             // an admission condition for the next independent business step.
+        }
+        if matches!(&self.sequence.selected, Some(Ok(()))) {
+            let io = self
+                .io
+                .as_ref()
+                .expect("initialized MV command has original I/O");
+            let polled = self.expiry.poll_business(
+                self.input.services.connector_control.as_ref(),
+                owner.decision().map(|decision| decision.query_id()),
+                &self.sequence.context_for_next,
+                io,
+                || {
+                    owner.query_cancellation().reason().is_none()
+                        && io.health_failure().is_none()
+                        && self
+                            .sequence
+                            .retired
+                            .iter()
+                            .all(|step| step.local_health_failure().is_none())
+                },
+                cx,
+            );
+            if let Err(error) = std::task::ready!(polled) {
+                self.health = Some(error);
+                return Poll::Pending;
+            }
         }
         Poll::Ready(self.selected_value().expect("selected original MV result"))
     }
@@ -679,7 +723,11 @@ impl MvCommandOriginal {
         cx: &mut Context<'_>,
     ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
-        self.poll_original_progress(cx);
+        if let Some(io) = &self.io
+            && let Err(error) = io.poll_actual_progress_continuing(cx)
+        {
+            self.progress_refusal.get_or_insert(error);
+        }
         if let Some(error) = self.local_health_failure() {
             return Poll::Ready(Err(error));
         }
@@ -698,6 +746,9 @@ impl MvCommandOriginal {
         for original in &mut self.sequence.retired {
             receive(original.poll_closed(cx));
         }
+        let expiry = self.expiry.poll_retirement(cx);
+        let expiry_pending = expiry.is_pending();
+        receive(expiry);
         if let Some(error) = failed {
             self.health = Some(error.clone());
             return Poll::Ready(Err(error));
@@ -715,7 +766,7 @@ impl MvCommandOriginal {
                 .retired
                 .iter()
                 .all(step::MvStepOriginal::physical_exit_observed);
-        if pending && !physical_closed {
+        if expiry_pending || (pending && !physical_closed) {
             return Poll::Pending;
         }
         if !self.initialized
@@ -747,6 +798,7 @@ impl MvCommandOriginal {
         }
         // Unknown effects retain their original evidence after the last
         // physical request exits. They do not keep local objects occupied.
+        self.expiry.release_after_io();
         self.activity.take();
         if pending {
             Poll::Ready(Ok(ResidualDisposition::Retained))

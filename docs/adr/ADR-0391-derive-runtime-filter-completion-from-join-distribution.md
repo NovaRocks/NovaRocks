@@ -19,6 +19,9 @@ partially-supersedes:
     scope: "Coverage and progress as planned facts. SQL-owned placement, activation and wait proofs remain active."
     link: "ADR-0027-sql-runtime-filter-planning-ownership.md"
 partially-superseded-by:
+  - id: ADR-0426
+    scope: "Rules 1 and 5 for ordinary Join collection capabilities and coverage units only. Distribution still decides which inputs are necessary."
+    link: "ADR-0426-collect-join-membership-by-task.md"
   - id: ADR-0415
     scope: "Rule 3 only for broadcast membership feedback to the coordinator. Backend artifact routing, coverage and wait eligibility remain active."
     link: "ADR-0415-deliver-runtime-filter-feedback-by-original-task.md"
@@ -29,8 +32,8 @@ code-anchors:
   - "novarocks/execution/physical-plan/src/plan.rs (RuntimeFilter)"
   - "novarocks/server/coordinator/src/query_execution/attempt_runtime_filter_facts.rs (producer_wait)"
   - "novarocks/server/coordinator/src/runtime_filter/compiler.rs (build_roles, feedback_publishers)"
-  - "novarocks/worker/src/runtime_filter/domain/session.rs (close_partition, abandon)"
-  - "novarocks/worker/src/runtime_filter/domain/reduction_state.rs (StreamReplay)"
+  - "novarocks/execution/worker/src/runtime_filter/domain/session.rs (close_partition, abandon)"
+  - "novarocks/execution/worker/src/runtime_filter/domain/reduction_state.rs (StreamReplay)"
 ---
 
 ## 问题

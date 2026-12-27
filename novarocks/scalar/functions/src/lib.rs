@@ -59,6 +59,7 @@ mod aggregate_state_column;
 pub mod aggregate_values;
 pub use aggregate_values::public_hll;
 pub use aggregate_values::public_qdigest;
+pub use aggregate_values::public_setdigest;
 pub use aggregate_values::public_tdigest;
 pub mod allocation_failure;
 pub mod approx_percentile_aggregate_core;
@@ -120,6 +121,7 @@ mod higher_order_call;
 mod higher_order_kernel;
 pub mod invocation_arity;
 mod invocation_scalar_resources;
+pub mod joni_unicode;
 pub mod json_canonical;
 #[cfg(test)]
 mod json_object_core;

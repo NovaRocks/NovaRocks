@@ -165,6 +165,9 @@ impl Default for DistinctValueCount {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum GroundedRows {
     Known(f64),
+    /// A semantic row bound over an input with no reported row count.
+    /// It cannot turn a placeholder column width into a byte estimate.
+    UpperBound(f64),
     MissingBase,
     #[default]
     Unbounded,
@@ -180,22 +183,42 @@ impl GroundedRows {
     }
     pub(crate) fn value(self) -> Option<f64> {
         match self {
-            Self::Known(n) => Some(n),
+            Self::Known(n) | Self::UpperBound(n) => Some(n),
             _ => None,
         }
     }
     pub(crate) fn map(self, f: impl FnOnce(f64) -> f64) -> Self {
-        self.value().map_or(self, |n| Self::known(f(n)))
+        self.value().map_or(self, |n| self.with_value(f(n)))
+    }
+    /// Losing the current bound must not turn an unreported base count
+    /// into reported input evidence when a later LIMIT supplies another one.
+    pub(crate) fn without_bound(inputs: &[Self]) -> Self {
+        if inputs
+            .iter()
+            .any(|input| matches!(input, Self::MissingBase | Self::UpperBound(_)))
+        {
+            Self::MissingBase
+        } else {
+            Self::Unbounded
+        }
     }
     pub(crate) fn combine(self, other: Self, f: impl FnOnce(f64, f64) -> f64) -> Self {
-        match (self, other) {
-            (Self::Known(l), Self::Known(r)) => Self::known(f(l, r)),
-            (Self::MissingBase, _) | (_, Self::MissingBase) => Self::MissingBase,
-            _ => Self::Unbounded,
+        let base = Self::without_bound(&[self, other]);
+        match (self.value(), other.value()) {
+            (Some(l), Some(r)) => base.with_value(f(l, r)),
+            _ => base,
         }
     }
     pub(crate) fn limited(self, bound: f64) -> Self {
-        Self::known(self.value().map_or(bound, |rows| rows.min(bound)))
+        self.with_value(self.value().map_or(bound, |rows| rows.min(bound)))
+    }
+
+    fn with_value(self, rows: f64) -> Self {
+        match (self, Self::known(rows)) {
+            (Self::MissingBase | Self::UpperBound(_), Self::Known(n)) => Self::UpperBound(n),
+            (Self::MissingBase | Self::UpperBound(_), _) => Self::MissingBase,
+            (_, result) => result,
+        }
     }
 }
 
@@ -366,9 +389,36 @@ pub struct Statistics {
 impl Statistics {
     const MAX_FINITE_SIZE: f64 = 1.0e300;
 
+    /// A cost placeholder cannot tighten a semantic upper bound.
+    pub(crate) fn apply_row_bound(&mut self, bound: f64) {
+        self.output_row_count = if self.rows_known() {
+            self.output_row_count.min(bound).max(0.)
+        } else {
+            bound
+        };
+        self.grounded_rows = self.grounded_rows.limited(bound);
+    }
+
     /// False when the row count stands in for a base table count nobody reported.
     pub(crate) fn rows_known(&self) -> bool {
         self.grounded_rows != GroundedRows::MissingBase
+    }
+
+    pub(crate) fn bytes_known(&self) -> bool {
+        match self.grounded_rows {
+            GroundedRows::MissingBase => false,
+            GroundedRows::UpperBound(_) => {
+                !self.row_layout.is_empty()
+                    && self.row_layout.iter().all(|id| {
+                        self.column_statistics.get(id).is_some_and(|column| {
+                            matches!(column.width, ColumnWidth::Fixed(_))
+                                || column.reported_width_source.is_some()
+                        })
+                    })
+            }
+            // Preserve the cost model's variable-width estimate for reported inputs.
+            GroundedRows::Known(_) | GroundedRows::Unbounded => true,
+        }
     }
 
     pub fn avg_row_size(&self) -> f64 {

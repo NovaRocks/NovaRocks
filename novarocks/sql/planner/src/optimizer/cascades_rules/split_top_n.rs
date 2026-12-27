@@ -27,6 +27,11 @@ use crate::optimizer::topn_proof::TopNWindow;
 
 pub(crate) struct SplitTopN;
 
+pub(crate) fn split_window(limit: Option<i64>, offset: Option<i64>) -> Option<TopNWindow> {
+    // Only UNION ALL computes a branch prefix for a non-zero offset.
+    TopNWindow::from_limit_offset(limit, offset).filter(|window| window.offset == 0)
+}
+
 impl Rule for SplitTopN {
     fn name(&self) -> &str {
         "SplitTopN"
@@ -54,11 +59,10 @@ impl Rule for SplitTopN {
         let Operator::LogicalTopN(src) = &expr.op else {
             return Ok(vec![]);
         };
-        let Some(window) = TopNWindow::from_limit_offset(src.limit, src.offset) else {
+        let Some(window) = split_window(src.limit, src.offset) else {
             return Ok(vec![]);
         };
-        // Only UNION ALL computes a branch prefix for a non-zero offset.
-        if !self.matches(&expr.op) || window.offset != 0 {
+        if !self.matches(&expr.op) {
             return Ok(vec![]);
         }
 

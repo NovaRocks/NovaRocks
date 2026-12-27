@@ -60,3 +60,73 @@ SELECT COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_co_dist_probe p
 JOIN ${case_db}.rf_co_dist_build b ON p.k = b.k
 WHERE b.flag = 'Y';
+
+-- An empty build, a NULL-only build and a mixed build must distinguish
+-- ordinary equality from null-safe equality, including duplicate probe keys.
+CREATE TABLE ${case_db}.rf_null_probe (id INTEGER, k INTEGER);
+CREATE TABLE ${case_db}.rf_null_build (k INTEGER);
+INSERT INTO ${case_db}.rf_null_probe VALUES (1, NULL), (2, NULL), (3, 1), (4, 230);
+
+SET SESSION enable_dynamic_filtering = true;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k = b.k
+ORDER BY p.id;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k IS NOT DISTINCT FROM b.k
+ORDER BY p.id;
+
+SET SESSION enable_dynamic_filtering = false;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k = b.k
+ORDER BY p.id;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k IS NOT DISTINCT FROM b.k
+ORDER BY p.id;
+
+INSERT INTO ${case_db}.rf_null_build VALUES (CAST(NULL AS INTEGER));
+
+SET SESSION enable_dynamic_filtering = true;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k = b.k
+ORDER BY p.id;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k IS NOT DISTINCT FROM b.k
+ORDER BY p.id;
+
+SET SESSION enable_dynamic_filtering = false;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k = b.k
+ORDER BY p.id;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k IS NOT DISTINCT FROM b.k
+ORDER BY p.id;
+
+INSERT INTO ${case_db}.rf_null_build VALUES (CAST(1 AS INTEGER));
+
+SET SESSION enable_dynamic_filtering = true;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k = b.k
+ORDER BY p.id;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k IS NOT DISTINCT FROM b.k
+ORDER BY p.id;
+
+SET SESSION enable_dynamic_filtering = false;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k = b.k
+ORDER BY p.id;
+SELECT CAST(p.id AS BIGINT) AS probe_id
+FROM ${case_db}.rf_null_probe p
+JOIN ${case_db}.rf_null_build b ON p.k IS NOT DISTINCT FROM b.k
+ORDER BY p.id;

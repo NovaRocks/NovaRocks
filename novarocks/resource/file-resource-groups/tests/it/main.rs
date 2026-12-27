@@ -15,8 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod fixtures;
 mod group_tree;
 mod official_samples;
+mod selection;
 mod selectors;
 mod values;
 

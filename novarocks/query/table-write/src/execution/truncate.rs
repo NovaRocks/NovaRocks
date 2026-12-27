@@ -45,7 +45,7 @@ use novarocks_execution_types::query_options::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_sql::semantic::ObjectName;
 
-pub use novarocks_query::service::writes::{TruncateCommand, TruncateTarget};
+pub use novarocks_query::service::writes::TruncateCommand;
 pub struct PlanTruncateRequest {
     pub command: TruncateCommand,
     pub current_catalog: Option<String>,
@@ -206,12 +206,6 @@ impl TruncateEngine for DmlExecutionKernel {
         &self,
         request: PlanTruncateRequest,
     ) -> Result<PreparedTruncate, TruncatePlanError> {
-        if request.command.target.ref_name().is_empty() {
-            return Err(TruncatePlanError::KnownUncommitted(TruncateFailure {
-                kind: TruncateFailureKind::InvalidRequest,
-                message: "TRUNCATE target ref must not be empty".to_string(),
-            }));
-        }
         let target = novarocks_catalog::resolver::resolve_existing_table_target(
             self,
             &ObjectName {
@@ -266,10 +260,7 @@ impl TruncateEngine for DmlExecutionKernel {
                 namespace: target.namespace.clone().into(),
                 table: target.table.clone().into(),
             },
-            match &request.command.target {
-                TruncateTarget::Main => DataMutationIntent::TruncateMain,
-                TruncateTarget::WholeBranch(name) => DataMutationIntent::truncate(name.as_str()),
-            },
+            DataMutationIntent::TruncateMain,
             connector_context,
         )
         .map_err(project_plan_error)?;
@@ -277,7 +268,7 @@ impl TruncateEngine for DmlExecutionKernel {
             catalog: target.catalog,
             namespace: target.namespace,
             table: target.table,
-            target_ref: request.command.target.ref_name().to_owned(),
+            target_ref: "main".to_owned(),
         };
         Ok(PreparedTruncate {
             facts,

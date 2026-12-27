@@ -24,6 +24,7 @@ use novarocks_functions::KernelFailure;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 
+pub(super) mod joni;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -76,8 +77,18 @@ pub(super) enum PatternRejection {
     Capability(&'static str),
 }
 
+#[cfg(test)]
 pub(super) fn parse<'p>(
     pattern: &'p str,
+    allocator: &HostAggregateAllocator,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Result<Parsed<'p>, PatternRejection>, KernelFailure> {
+    parse_with_width(pattern, None, allocator, work)
+}
+
+pub(super) fn parse_with_width<'p>(
+    pattern: &'p str,
+    pattern_width: Option<usize>,
     allocator: &HostAggregateAllocator,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Result<Parsed<'p>, PatternRejection>, KernelFailure> {
@@ -85,7 +96,7 @@ pub(super) fn parse<'p>(
     let mut names = HostVec::new_in(allocator.clone());
     push_observed(&mut names, None, work)?;
     let parser = Parser {
-        input: Cursor { remaining: pattern },
+        input: Cursor::new(pattern, pattern_width, work)?,
         parsed: Parsed {
             nodes: HostVec::new_in(allocator.clone()),
             terms: HostVec::new_in(allocator.clone()),
@@ -123,11 +134,38 @@ type ParseResult<T> = Result<T, ParseFailure>;
 #[derive(Clone, Copy)]
 struct Cursor<'p> {
     remaining: &'p str,
+    padding: usize,
 }
 
 impl<'p> Cursor<'p> {
+    fn new(
+        pattern: &'p str,
+        pattern_width: Option<usize>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Self, KernelFailure> {
+        // Supply CHAR padding to the lexer, including after a trailing escape.
+        // No padded copy is needed and capture names still borrow the actual cell.
+        let padding = if let Some(width) = pattern_width {
+            let mut count = 0;
+            for _ in pattern.chars() {
+                work.step()?;
+                count += 1;
+            }
+            novarocks_functions::character_value::fixed_char_padding(width, count)?
+        } else {
+            0
+        };
+        Ok(Self {
+            remaining: pattern,
+            padding,
+        })
+    }
+
     fn peek(self) -> Option<char> {
-        self.remaining.chars().next()
+        self.remaining
+            .chars()
+            .next()
+            .or((self.padding > 0).then_some(' '))
     }
 
     fn next(
@@ -138,7 +176,11 @@ impl<'p> Cursor<'p> {
             return Ok(None);
         };
         work.step()?;
-        self.remaining = &self.remaining[ch.len_utf8()..];
+        if self.remaining.is_empty() {
+            self.padding -= 1;
+        } else {
+            self.remaining = &self.remaining[ch.len_utf8()..];
+        }
         Ok(Some(ch))
     }
 

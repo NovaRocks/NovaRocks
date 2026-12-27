@@ -19,6 +19,7 @@ test-support = [
 ]
 
 [dependencies]
+novarocks-access-control.workspace = true
 novarocks-resource-api = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
@@ -57,7 +58,6 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
-novarocks-access-control.workspace = true
 novarocks-expression-types.workspace = true
 futures.workspace = true
 novarocks-resource-api.workspace = true

@@ -77,7 +77,16 @@ pub struct ProcedureStart<'a> {
 pub type PreparedProcedure =
     Box<dyn FnOnce(ProcedureStart<'_>) -> Result<CommandWork, QueryServiceError> + Send>;
 pub type ProcedureResult = Result<PreparedProcedure, CommandError>;
+#[async_trait::async_trait]
 pub trait ProcedureCatalog: Send + Sync {
+    async fn check_procedure_policies(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        statement: &TrinoTableExecute,
+        current_catalog: Option<&str>,
+        database: &str,
+        connector: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), crate::session_error::QueryServiceError>;
     fn resolve(
         &self,
         statement: &TrinoTableExecute,

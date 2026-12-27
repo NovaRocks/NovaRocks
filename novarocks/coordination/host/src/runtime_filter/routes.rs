@@ -57,7 +57,7 @@ pub struct ParticipantTopology {
 #[derive(Clone, Copy)]
 pub enum RouteKind {
     Direct,
-    ToAggregator,
+    ToAggregator { membership: bool },
     FromAggregator,
 }
 
@@ -74,6 +74,7 @@ pub struct Route {
 #[derive(Default)]
 pub struct RoleChannel {
     pub producer_binding: u32,
+    pub feedback_bounds: bool,
     /// Participants that host a producer task.
     pub producers: BTreeSet<u32>,
     pub consumers: BTreeMap<u32, BTreeSet<u32>>,
@@ -277,16 +278,25 @@ pub fn materialize_bindings(
 }
 
 pub fn build_roles(
-    channels: impl IntoIterator<Item = (u32, RuntimeFilterProducerWait)>,
+    channels: impl IntoIterator<Item = (u32, RuntimeFilterProducerWait, bool)>,
     bindings: &ChannelBindings<'_>,
     instances: &Instances,
 ) -> Result<BTreeMap<u32, RoleChannel>, DeploymentError> {
     let mut all = BTreeMap::new();
     let mut next_edge = 1u32;
-    for (channel_id, producer_wait) in channels {
-        let mut role = RoleChannel::default();
-
+    for (channel_id, producer_wait, join_membership) in channels {
         let bindings = &bindings[&channel_id];
+        use super::facts::{feedback_connector_type, feedback_supports_bounds};
+        let mut role = RoleChannel {
+            feedback_bounds: bindings.iter().all(|binding| match &binding.role {
+                BindingRole::Consumer {
+                    feedback_scan_type: Some(ty),
+                    ..
+                } => feedback_connector_type(ty).is_some_and(feedback_supports_bounds),
+                _ => true,
+            }),
+            ..RoleChannel::default()
+        };
         let requires_scope = bindings.iter().any(|binding| binding.required_scope);
         // Binding order followed by participant order is also the edge allocation order.
         let mut consumers = Vec::new();
@@ -343,7 +353,9 @@ pub fn build_roles(
             for participant in producers {
                 role.add_route(Route {
                     edge_id: allocate_edge(&mut next_edge)?,
-                    kind: RouteKind::ToAggregator,
+                    kind: RouteKind::ToAggregator {
+                        membership: join_membership,
+                    },
                     from_participant: participant,
                     from_binding: producer,
                     to_participant: aggregator,
@@ -393,7 +405,7 @@ pub fn feedback_publisher(
     let participant = role
         .routes
         .iter()
-        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator))
+        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator { .. }))
         .map(|route| route.from_participant)
         .min()?;
     let owner = if role.aggregator.is_some() {
@@ -472,8 +484,8 @@ mod tests {
             aggregator: Some(1),
             ..Default::default()
         };
-        gathered.add_route(route(1, RouteKind::ToAggregator, 1, 1));
-        gathered.add_route(route(2, RouteKind::ToAggregator, 2, 1));
+        gathered.add_route(route(1, RouteKind::ToAggregator { membership: true }, 1, 1));
+        gathered.add_route(route(2, RouteKind::ToAggregator { membership: true }, 2, 1));
         assert_eq!(feedback_publisher(&gathered), None);
         gathered.add_route(route(3, RouteKind::FromAggregator, 1, 3));
         assert_eq!(

@@ -27,7 +27,7 @@ use crate::runtime::task::ExecutionFailure;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 mod paged;
-pub(crate) use paged::{CanonicalJoinOutput, JoinPairRow, PagedJoinGather, ProjectedJoinGather};
+pub(crate) use paged::{JoinPairRow, PagedJoinGather, ProjectedJoinGather};
 
 #[derive(Debug)]
 pub(crate) enum JoinGatherError {
@@ -140,9 +140,6 @@ impl novarocks_failure_types::FailureProjection for GatherKernelFailure {
 pub(super) fn gather_kernel(cause: arrow::error::ArrowError) -> ExecutionFailure {
     ExecutionFailure::from_domain(GatherKernelFailure(cause))
 }
-fn copy_failure(cause: novarocks_functions::selected_copy::CopyError) -> JoinGatherError {
-    JoinGatherError::Kernel(cause.into_kernel())
-}
 impl From<crate::exec::chunk::ChunkConstructionFailure> for JoinGatherError {
     fn from(cause: crate::exec::chunk::ChunkConstructionFailure) -> Self {
         Self::Source(cause.into())
@@ -212,4 +209,13 @@ fn strict_record_batch(
     .map_err(JoinGatherError::Source)
 }
 
-pub(super) use paged::copy_column as copy_payload_column;
+impl From<crate::exec::operators::row_gather::RowGatherError> for JoinGatherError {
+    fn from(cause: crate::exec::operators::row_gather::RowGatherError) -> Self {
+        use crate::exec::operators::row_gather::RowGatherError;
+        match cause {
+            RowGatherError::Source(cause) => Self::Source(cause),
+            RowGatherError::Construction(cause) => Self::Construction(cause),
+            RowGatherError::Kernel(cause) => Self::Kernel(cause),
+        }
+    }
+}

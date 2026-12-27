@@ -46,6 +46,19 @@ impl Form {
     }
 }
 
+// The distribution policy can force a single path. Mark joins retain the
+// singleton/broadcast choice under the partitioned policy as well.
+pub(in crate::optimizer) fn may_choose_distribution(
+    kind: JoinKind,
+    policy: JoinDistributionType,
+) -> bool {
+    !crate::optimizer::derive::hash_join::hash_join_only_shuffle(kind)
+        && kind != JoinKind::NullAwareLeftAnti
+        && (policy == JoinDistributionType::Automatic
+            || (policy == JoinDistributionType::Partitioned
+                && matches!(kind, JoinKind::LeftMark { .. })))
+}
+
 fn original_input(memo: &Memo, group: GroupId, private: bool) -> GroupId {
     if !private {
         return group;

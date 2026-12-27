@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::{CatalogName, ConnectorError, ConnectorErrorKind};
+use super::{CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableObjectId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTableHandle {
@@ -124,7 +124,9 @@ pub const MAX_CONNECTOR_PINNED_FILES: usize = 4096;
 pub struct ConnectorPinnedFileSet {
     namespace: Arc<str>,
     table: Arc<str>,
+    object_id: ConnectorTableObjectId,
     version_ordinal: i64,
+    schema_id: i32,
     files: Vec<Arc<str>>,
 }
 
@@ -136,12 +138,18 @@ impl ConnectorPinnedFileSet {
     /// `version_ordinal` is the connector's own version identity, exactly as
     /// `ConnectorWritePreparation::base_version_ordinal` reports it.
     ///
+    /// The schema is the projection selected for this object when the
+    /// cohort was planned. It can differ from the schema of its data version.
+    /// Both identifiers are connector facts, carried unchanged by the engine.
+    ///
     /// An empty set is legal and reads no rows. The files are sorted and
     /// deduplicated here so one pinned read has one spelling everywhere.
     pub fn try_new<F: AsRef<str>>(
         namespace: impl AsRef<str>,
         table: impl AsRef<str>,
+        object_id: ConnectorTableObjectId,
         version_ordinal: i64,
+        schema_id: i32,
         files: impl IntoIterator<Item = F>,
     ) -> Result<Self, ConnectorError> {
         let namespace = namespace.as_ref();
@@ -181,7 +189,9 @@ impl ConnectorPinnedFileSet {
         Ok(Self {
             namespace: Arc::from(namespace),
             table: Arc::from(table),
+            object_id,
             version_ordinal,
+            schema_id,
             files: sorted,
         })
     }
@@ -192,6 +202,14 @@ impl ConnectorPinnedFileSet {
 
     pub fn table(&self) -> &str {
         &self.table
+    }
+
+    pub fn object_id(&self) -> &ConnectorTableObjectId {
+        &self.object_id
+    }
+
+    pub const fn schema_id(&self) -> i32 {
+        self.schema_id
     }
 
     pub const fn version_ordinal(&self) -> i64 {

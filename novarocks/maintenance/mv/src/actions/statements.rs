@@ -65,13 +65,14 @@ impl MaterializedViewStatements for MvStatements {
                 .executor
                 .prepare_trino_mv_authorization(node, request, context),
             MvCommand::Drop(node) => self.executor.prepare_trino_drop(node, request, context),
-            MvCommand::Refresh(node, explain) => self
+            MvCommand::Refresh(node, explain, started) => self
                 .executor
-                .prepare_trino_refresh(node, explain, request, context),
+                .prepare_trino_refresh(node, explain, started, request, context),
         }
     }
     fn maintenance(
         &self,
+        access: novarocks_access_control::StatementAccess,
         source: &str,
         node: &ast::TrinoMaterializedViewExecute,
         input: CommandContextInput,
@@ -79,6 +80,7 @@ impl MaterializedViewStatements for MvStatements {
     ) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
         mv_maintenance_action::prepare(
             self.maintenance.clone(),
+            access,
             &self.executor,
             source,
             node,

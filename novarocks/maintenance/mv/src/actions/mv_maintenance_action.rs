@@ -48,6 +48,7 @@ type Observation<T> = Pin<Box<dyn Future<Output = Result<T, QueryServiceError>> 
 
 pub fn prepare(
     executor: MaintenanceCommandExecutor,
+    access: novarocks_access_control::StatementAccess,
     mv: &MvCommandExecutor,
     source: &str,
     node: &novarocks_sql_parser::ast::TrinoMaterializedViewExecute,
@@ -91,7 +92,30 @@ pub fn prepare(
     .map_err(crate::domain::application::connector_application_error)
     .map_err(procedure_command_error)?;
     let resolve = Box::pin(async move {
-        OwnedStorage::resolve(pin, public, context, procedure.kind(), activity)
+        let view = crate::domain::maintenance::maintenance_view(&pin, &public, context.clone())
+            .await
+            .map_err(document_application_error)?;
+        novarocks_query::sql::table_operation::check_target_policies(
+            &access,
+            public.catalog_name.as_str(),
+            novarocks_access_control::TableName::new(
+                public.namespace.as_ref(),
+                public.view.as_ref(),
+            ),
+            async {
+                let metadata = view.metadata.as_ref().map_err(|error| {
+                    crate::domain::application::connector_application_error(error.clone())
+                })?;
+                Ok(metadata
+                    .definition
+                    .columns
+                    .iter()
+                    .map(|column| column.name.to_string())
+                    .collect())
+            },
+        )
+        .await?;
+        OwnedStorage::resolve(pin, view, context, procedure.kind(), activity)
             .await
             .map_err(document_application_error)
     });

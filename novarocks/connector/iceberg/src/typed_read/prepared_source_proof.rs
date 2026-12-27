@@ -45,7 +45,7 @@ pub(crate) struct PreparedIntegerDomains {
 }
 
 /// Check only this endpoint. In a Delta the caller completes the From proof
-/// and frozen From discovery before invoking this for To. The domain's query
+/// and checks its frozen spec inventory before invoking this for To. The domain's query
 /// schema is the already-frozen To interpretation, including when checking From.
 ///
 /// No comparison with observed Current, location, or unrelated properties/specs

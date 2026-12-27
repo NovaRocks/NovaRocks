@@ -22,8 +22,10 @@ use novarocks_access_control_rules::{FileConfig, SystemPolicy};
 use novarocks_http_security::config::{
     GroupCase, GroupFile, LdapBind, LdapConfig, LdapSearch, PasswordConfig, PasswordFile,
 };
+use novarocks_query_admission::ConfigurationManager;
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::Arc;
 use std::time::Duration;
 
 use std::io::{self, Read};
@@ -33,9 +35,7 @@ use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_list;
 use novarocks_connector_types::CatalogManagementMode;
 
-use super::declarations::{
-    DeclarationRegistry, PathSelection, PluginActivation, PluginFile, PluginSelector, TrinoRole,
-};
+use super::declarations::{PathSelection, PluginActivation, PluginFile, PluginSelector, TrinoRole};
 use super::properties;
 use super::references::References;
 use super::report::{
@@ -65,11 +65,12 @@ fn record(report: &mut EffectiveReport, rule: &PluginFile, source: Source, state
     });
 }
 
-/// Observe only the files selected for the already admitted S4 role.
-pub(super) fn inspect_role(
+/// Prepare the selected role's plugins before any catalogs are opened.
+pub(crate) fn prepare_role_plugins(
     directory: &mut RoleDirectory,
-    registry: &DeclarationRegistry,
-) -> Result<(), Diagnostic> {
+) -> Result<Option<Arc<dyn ConfigurationManager>>, Diagnostic> {
+    let registry = directory.registry();
+    let mut manager = None;
     let role = match directory.role() {
         ClusterRole::Coordinator => TrinoRole::Coordinator,
         ClusterRole::Worker => TrinoRole::Worker,
@@ -160,6 +161,7 @@ pub(super) fn inspect_role(
                     &path,
                     path_source(&path),
                     rule.activation == PluginActivation::RequiredWhenSelected,
+                    &mut manager,
                 )?;
             }
             continue;
@@ -180,10 +182,10 @@ pub(super) fn inspect_role(
             let source = private_source
                 .cloned()
                 .unwrap_or_else(|| path_source(&path));
-            inspect_selected_role_plugin(directory, rule, &path, source, true)?;
+            inspect_selected_role_plugin(directory, rule, &path, source, true, &mut manager)?;
         }
     }
-    Ok(())
+    Ok(manager)
 }
 
 fn inspect_selected_role_plugin(
@@ -192,6 +194,7 @@ fn inspect_selected_role_plugin(
     path: &Path,
     source: Source,
     required: bool,
+    manager: &mut Option<Arc<dyn ConfigurationManager>>,
 ) -> Result<(), Diagnostic> {
     let state = match open_role_plugin(path) {
         Ok(None) if required => {
@@ -206,7 +209,9 @@ fn inspect_selected_role_plugin(
             PluginState::ActiveNoEffect
         }
         Ok(Some(file)) if rule.id == "resource-groups" => {
-            return resource_groups::inspect(directory, file, &source);
+            *manager = Some(resource_groups::load(directory, file, &source)?);
+            directory.disable_default_group_limits();
+            PluginState::Active
         }
         Ok(Some(_)) => {
             return Err(directory.error(

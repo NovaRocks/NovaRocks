@@ -60,6 +60,27 @@ novarocks.internal-communication.transport=automatic
 | 公告可达但身份一直未验证 | 尚无合格的 Control 核验 | Control 端口、主机名、部署身份和版本。仅 Data 可达不足以放置任务 |
 | 已合格却读表失败 | 还需要目录一致性和实际读权限 | 分别核查 Catalog、Data 地址和[外部服务拒绝](../storage/verify.md#从首个失败点继续) |
 
+## 准备公开证书
+
+[四台主机的密码部署](../deployment/linux-cluster.md#四台主机启用密码与加密)使用独立的公开 DNS 证书。向证书服务申请各自的主机名和完整中间链，将签发方的根证书单独交给客户端。服务端的 `public.pem` 应包含叶证书、中间证书和匹配的未加密私钥。不要把私钥交给客户端。
+
+已有 JKS 时在受保护目录按别名导出一个私钥条目，按提示输入库密码。已有仅含目标密钥和证书链的 PKCS#12 时从 `openssl` 步骤开始。为每台机器使用单独的目录和别名。下例假定别名为 `orders-fe`，`ca.pem` 为受信根。
+
+```bash
+set -euo pipefail
+umask 077
+keytool -importkeystore -srckeystore server.jks -srcstoretype JKS \
+  -srcalias orders-fe -destkeystore server.p12 -deststoretype PKCS12
+openssl pkcs12 -in server.p12 -clcerts -nokeys -out leaf.pem
+openssl pkcs12 -in server.p12 -cacerts -nokeys -out chain.pem
+openssl pkcs12 -in server.p12 -nocerts -noenc -out key.pem
+openssl verify -CAfile ca.pem -untrusted chain.pem -verify_hostname orders-fe.example.org leaf.pem
+cat leaf.pem chain.pem key.pem > public.pem
+chmod 600 public.pem
+```
+
+以上使用 OpenSSL 3，假定库中包含中间证书。由根证书直接签发时，跳过 `chain.pem` 提取，校验时去掉 `-untrusted chain.pem`，合并时也省略该文件。按叶证书到签发方的顺序核实链，限制输出及中间文件权限，交付后清理临时副本。`http-server.https.keystore.path` 指向最终 PEM，不保留 Java 库密码选项。重启或等待证书刷新后从客户端按真实主机名验证新证书，并重新检查节点公告。
+
 ## 企业证书与回退
 
 使用[PEM RPC](internal-communication.md#pem-tls)时，所有角色指定 RPC 出站信任根，BE 安装与公布地址匹配的服务端证书链和私钥。另行配置主监听 HTTPS。BE 访问使用公开 PEM 的 FE 时，公告客户端应有合适的原生信任根，检查进程的 `SSL_CERT_FILE`、`SSL_CERT_DIR` 或平台信任库。仅修改 RPC 的根文件不能配置这个客户端。证书链、有效期、用途和精确 SAN 要逐项核实。

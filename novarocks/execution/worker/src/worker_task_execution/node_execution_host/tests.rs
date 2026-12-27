@@ -210,6 +210,9 @@ fn participant_contribution(attempt: u64) -> proto::RuntimeFilterContribution {
         policy: Some(filter::RuntimeFilterPolicyRequirement {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 4096,
+            collection: filter::RuntimeFilterCollection::Contributions as i32,
+            max_feedback_bytes: 0,
+            feedback_bounds: false,
         }),
         producer: Some(filter::RuntimeFilterProducerDeployment {
             binding_id: FILTER_BINDING,

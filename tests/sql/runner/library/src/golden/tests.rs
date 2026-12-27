@@ -105,6 +105,7 @@ fn qdigest_and_tdigest_retain_their_domains_and_raw_bytes_in_golden_cells() {
         "qdigest(real)",
         "qdigest(double)",
         "tdigest",
+        "SetDigest",
     ] {
         check(ty, V::Binary(vec![0, 255]), "AP8=");
         check(
@@ -118,9 +119,33 @@ fn qdigest_and_tdigest_retain_their_domains_and_raw_bytes_in_golden_cells() {
         "qdigest(integer)",
         "qdigest(real, double)",
         "tdigest(double)",
+        "SetDigest(bigint)",
     ] {
         assert!(parse_type(invalid).is_err());
     }
+}
+
+#[test]
+fn color_cells_keep_nominal_text_in_arrays_and_histograms() {
+    check("color", V::Text("#ff0000".into()), "#ff0000");
+    check(
+        "array(color)",
+        V::Array(vec![
+            V::Text("black".into()),
+            V::Text("#000000".into()),
+            V::Null,
+        ]),
+        r##"["black","#000000",null]"##,
+    );
+    check(
+        "map(color, bigint)",
+        V::Map(vec![
+            (V::Text("#ff0000".into()), V::Integer(1)),
+            (V::Text("red".into()), V::Integer(2)),
+        ]),
+        r##"{"#ff0000":1,"red":2}"##,
+    );
+    assert!(parse_cell(&parse_type("color").unwrap(), "#f00").is_err());
 }
 
 #[test]

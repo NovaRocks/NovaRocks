@@ -19,7 +19,7 @@ mod f10;
 
 use f10::RegexpOperation;
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionCatalogError,
+    EngineFunctionCatalogBuilder, FunctionCatalogError, FunctionPublicSignature,
     authoring::{
         CharacterKind, CharacterWidth, Signature, TypeSpec,
         control::{ControlOperation, definition},
@@ -61,6 +61,28 @@ pub(super) fn register(
                 nullable,
             )?)
         };
+    for (name, operation, result, public, description) in [
+        (
+            "regexp_like",
+            RegexpOperation::Like,
+            TypeSpec::Boolean,
+            "boolean",
+            "Returns whether the pattern is contained within the string",
+        ),
+        (
+            "regexp_split",
+            RegexpOperation::Split,
+            TypeSpec::List(Box::new(source.clone())),
+            "array(varchar(x))",
+            "Returns array of strings split by pattern",
+        ),
+    ] {
+        let mut typed = signature(vec![], result);
+        let mut form = FunctionPublicSignature::new("varchar(x), joniregexp", public, description);
+        form.deterministic = Some(true);
+        typed.set_public_forms(vec![form]);
+        register(name, operation, vec![typed], Nullability::Any)?;
+    }
     register(
         "regexp_count",
         RegexpOperation::Count,

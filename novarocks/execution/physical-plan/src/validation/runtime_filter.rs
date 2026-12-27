@@ -245,7 +245,11 @@ pub(crate) fn validate_runtime_filter_shape(
             "runtime filter policy has a zero byte budget",
         ));
     }
-    if filter.policy.max_contribution_bytes > filter.policy.max_artifact_bytes {
+    if !matches!(
+        filter.producer.target,
+        crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
+    ) && filter.policy.max_contribution_bytes > filter.policy.max_artifact_bytes
+    {
         errors.push(ValidationError::new(
             path,
             "runtime filter contribution budget exceeds its artifact budget",

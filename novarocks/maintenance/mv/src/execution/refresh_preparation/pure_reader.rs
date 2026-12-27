@@ -57,12 +57,14 @@ pub(crate) struct MvRefreshPreparationInput {
 pub(crate) struct MvRefreshPrepared {
     pub(crate) prepared: PreparedMvRefresh,
     pub(crate) target_binding: Option<MvTargetBinding>,
+    pub(crate) state_binding: Option<(MvTargetBinding, ConnectorTableObjectId)>,
     pub(crate) rewrite: Option<Arc<IcebergMvRewriteContext>>,
     pub(crate) strategy: Option<RefreshStrategyDecision>,
 }
 #[derive(Default)]
 struct CapturedPreparation {
     target: Option<MvTargetBinding>,
+    state: Option<(MvTargetBinding, ConnectorTableObjectId)>,
     rewrite: Option<Arc<IcebergMvRewriteContext>>,
     strategy: Option<RefreshStrategyDecision>,
 }
@@ -226,6 +228,12 @@ async fn prepare_refresh_inner(
             "{}", novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED,
         );
 
+        captured.state = private.state_target.as_ref().map(|target| {
+            (
+                target.clone(),
+                private.observation.current.object_id.clone(),
+            )
+        });
         match private.publication {
             AggregateResultPublication::NoChange => PreparedMvRefreshWork::NoChange,
             AggregateResultPublication::AdvanceProgress { state_snapshot } => {
@@ -379,6 +387,29 @@ async fn prepare_refresh_inner(
         }
     };
     if !private_aggregate
+        && let PreparedMvRefreshWork::DataProducing { write, admitted } = &mut work
+        && let Some(policies) = io.captured_sources().policies()
+    {
+        let append =
+            write.publication_intent().technique() == MvRefreshPublicationTechnique::Incremental;
+        let mut dependencies = policies.sources.clone();
+        if append
+            && let Some(previous) = refresh
+                .nonaggregate_definition
+                .as_ref()
+                .and_then(|projection| projection.publication())
+        {
+            dependencies.extend(previous.policy_sources.iter().cloned());
+            dependencies.sort_unstable();
+            dependencies.dedup();
+        }
+        admitted.bind_policy_inputs(
+            policies.applied || append,
+            dependencies,
+            policies.freshness,
+        )?;
+    }
+    if !private_aggregate
         && let PreparedMvRefreshWork::DataProducing { admitted, .. }
         | PreparedMvRefreshWork::MetadataOnly { admitted, .. } = &mut work
     {
@@ -399,6 +430,7 @@ async fn prepare_refresh_inner(
             work,
         },
         target_binding: captured.target,
+        state_binding: captured.state,
         rewrite: captured.rewrite,
         strategy: captured.strategy,
     })
@@ -518,7 +550,13 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ports.connector_control_host().access_control(),
     )?
     .subject;
-    let captured_catalog = super::async_original::capture_catalog_with_source_history(
+    use super::async_original::CapturePurpose;
+    let purpose = if public.is_some() {
+        CapturePurpose::Refresh
+    } else {
+        CapturePurpose::Generated
+    };
+    let mut captured_catalog = super::async_original::capture_catalog_with_source_history(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(visible_query.clone())),
             ports: ports.clone(),
@@ -535,7 +573,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
             )?,
         },
         io,
-        true,
+        purpose,
     )
     .await?;
     if let Some(saved) = saved_binding {
@@ -546,10 +584,14 @@ pub(crate) async fn capture_visible_refresh_analysis(
     }
     let mut analysis = crate::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
-        captured_catalog.catalog.provider(),
+        captured_catalog
+            .declaration
+            .as_ref()
+            .unwrap_or(&captured_catalog.catalog)
+            .provider(),
         current_database,
         visible_query,
-        novarocks_sql::compiler::CheckSubject::Explicit(caller),
+        novarocks_sql::compiler::CheckSubject::Explicit(caller.clone()),
         ports.function_catalog().as_ref(),
         ports.sealed_functions().clone(),
         ports.constant_policy(),
@@ -558,6 +600,51 @@ pub(crate) async fn capture_visible_refresh_analysis(
         ),
     )
     .map_err(PreparationError::from)?;
+    // Layout reanalysis reads the captured definition, including its
+    // original policy identities. Only a new definition round selects rules.
+    if public.is_none() {
+        io.captured_sources()
+            .inherit_policies(&mut captured_catalog.catalog)?;
+    }
+    let inherited = captured_catalog
+        .bindings
+        .mv
+        .mv_nested_view_reads()
+        .values()
+        .any(|upstream| upstream.policy_applied);
+    let applied = captured_catalog.catalog.policy_applied() || inherited;
+    let previous = saved_binding
+        .and_then(|binding| binding.view.as_ref())
+        .is_some_and(|view| view.policy_applied);
+    let mut policies = None;
+    if applied || previous {
+        let policy = super::definition_access::policy_analysis(
+            ports,
+            &captured_catalog.catalog,
+            current_database,
+            visible_query,
+            caller,
+            connector_context,
+        )?;
+        if public.is_some() {
+            let (sources, freshness) = crate::domain::persistence::source_bindings::policy_sources(
+                &policy,
+                &captured_catalog.bindings,
+            )?;
+            policies = Some(super::captured_sources::RefreshPolicies {
+                catalog: captured_catalog.catalog,
+                bindings: (!policy.bindings.is_empty()).then(|| captured_catalog.bindings.clone()),
+                sources,
+                freshness,
+                simple_scan: policy.simple_scan,
+                applied,
+            });
+        }
+        analysis.access = policy.access;
+    }
+    if public.is_some() {
+        io.captured_sources().replace_policies(policies);
+    }
     // Stored SQL positions do not refer to the submitted refresh statement.
     for record in &mut analysis.access {
         record.span = novarocks_sql_parser::SYNTHETIC;
@@ -1334,7 +1421,7 @@ pub(crate) async fn prepare_aggregate_result(
     committed_state: Option<i64>,
     context: &ConnectorRequestContext,
 ) -> Result<PreparedMvRefreshWork, PreparationError> {
-    use crate::aggregate_refresh::{AggregateResultPublication, AggregateStateWrite};
+    use crate::aggregate_refresh::AggregateResultPublication;
     use crate::execution::aggregate_state_write::capture_private_aggregate_state_input;
     use crate::execution::aggregate_state_write::prepare_aggregate_delta_write;
     use crate::execution::aggregate_state_write::prepare_aggregate_full_write;
@@ -1345,23 +1432,12 @@ pub(crate) async fn prepare_aggregate_result(
             "Aggregate MV repartition has no committed exact state snapshot",
         )));
     }
-    let continuation = match (private.write, committed_state) {
-        (AggregateStateWrite::Complete, None) => {
-            return Err(PreparationError::user(
-                "Aggregate state recomputation requires a committed snapshot",
-            ));
-        }
-        (AggregateStateWrite::None, Some(_)) => {
-            return Err(PreparationError::user(
-                "Read-only aggregate state has no commit",
-            ));
-        }
-        (AggregateStateWrite::Incremental, None) => private
-            .baseline
-            .effects(AggregateStateWrite::None, false, false)
-            .map_err(|error| PreparationError::user(error.to_string()))?,
-        _ => private.publication,
-    };
+    let continuation = aggregate_result_continuation(
+        private.write,
+        private.publication,
+        &private.baseline,
+        committed_state,
+    )?;
     if let AggregateResultPublication::AdvanceProgress { state_snapshot } = continuation {
         let (write, admitted) = prepare_aggregate_metadata_publication(
             io,
@@ -1547,6 +1623,17 @@ async fn prepare_aggregate_result_admission(
     }
     let mut admitted =
         AdmittedMvDataPublication::try_new(admission, &private.candidate.observed.revisions)?;
+    admitted.bind_policy_inputs(
+        private
+            .candidate
+            .observed
+            .document
+            .view
+            .as_ref()
+            .is_some_and(|view| view.policy_applied),
+        private.inputs.policy_sources().to_vec(),
+        private.inputs.policy_freshness(),
+    )?;
     admitted.bind_aggregate_snapshot(AggregatePublicationSnapshot {
         snapshot_id: state_snapshot,
     })?;
@@ -1626,8 +1713,23 @@ async fn prepare_metadata_only_publication(
         "MV metadata-only refresh",
     )
     .await?;
-    let admitted =
+    let mut admitted =
         AdmittedMvDataPublication::try_new(admitted, &pin.exact_revisions_by_occurrence())?;
+    // This publication advances progress without changing any row. Its
+    // dependencies belong to the caller that produced the previous result.
+    if let Some(previous) = projection.publication()
+        && projection
+            .binding()
+            .view
+            .as_ref()
+            .is_some_and(|view| view.policy_applied)
+    {
+        admitted.bind_policy_inputs(
+            true,
+            previous.policy_sources.clone(),
+            previous.policy_freshness,
+        )?;
+    }
     // The session opens against the target itself, so it declares the same
     // handle and input shape a data publication does. Both are read from the
     // exact installed binding, so a metadata-only publication cannot declare a
@@ -1841,6 +1943,10 @@ pub(crate) async fn choose_content_strategy(
         partition_admitted: false,
         complete_to_available: true,
     };
+    if io.captured_sources().policies().is_some() {
+        return Ok((facts.decide_for_policy()?, None));
+    }
+    let _comparison = io.compare_refresh_costs();
     let admission = if facts.can_locate_content() {
         estimate_content_admission(
             io, source, rewrite, target, context, &windows, is_join, budget,
@@ -1934,6 +2040,34 @@ async fn cost_candidates(
         .await
 }
 
+/// Fallback widths are known only after checking the target. Collect them
+/// per captured observation while retaining the mapping for each alias.
+struct SourceWidths {
+    source: Arc<super::captured_sources::CapturedRefreshSource>,
+    occurrences: Vec<u32>,
+    metrics: std::collections::BTreeSet<novarocks_connector_types::StatisticsMetric>,
+}
+
+impl SourceWidths {
+    fn collect(
+        groups: &mut Vec<Self>,
+        source: Arc<super::captured_sources::CapturedRefreshSource>,
+        occurrence: u32,
+        metrics: std::collections::BTreeSet<novarocks_connector_types::StatisticsMetric>,
+    ) {
+        if let Some(group) = groups.iter_mut().find(|g| Arc::ptr_eq(&g.source, &source)) {
+            group.occurrences.push(occurrence);
+            group.metrics.extend(metrics);
+        } else {
+            groups.push(Self {
+                source,
+                occurrences: vec![occurrence],
+                metrics,
+            });
+        }
+    }
+}
+
 async fn estimate_content_admission(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
@@ -1968,7 +2102,7 @@ async fn estimate_content_admission(
         ));
     }
 
-    let target_metrics = fields
+    let mut target_metrics = fields
         .iter()
         .zip(&declarations)
         .filter(|(_, declaration)| needs_average_size(declaration))
@@ -1979,6 +2113,7 @@ async fn estimate_content_admission(
     let target_statistics = if target_metrics.is_empty() {
         None
     } else {
+        target_metrics.extend([StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]);
         io.content_statistics(
             target.planning_pin(),
             target.metadata(),
@@ -2037,25 +2172,42 @@ async fn estimate_content_admission(
             coordinates[index] = Some((reference.occurrence_id, name));
         }
     }
-    let mut source_statistics = BTreeMap::new();
+    let mut groups = Vec::new();
     for (occurrence_id, metrics) in source_metrics {
         let base = rewrite
             .base_refs
             .iter()
             .find(|base| base.occurrence_id.get() == occurrence_id)
             .ok_or("MV content statistics lost its exact source occurrence")?;
-        let pinned = captured.require(&base.table)?;
-        let metadata = pinned.metadata()?;
+        SourceWidths::collect(
+            &mut groups,
+            captured.require(&base.table)?,
+            occurrence_id,
+            metrics,
+        );
+    }
+    let mut source_statistics = BTreeMap::new();
+    for SourceWidths {
+        source,
+        occurrences,
+        mut metrics,
+    } in groups
+    {
+        metrics.extend([StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]);
+        let metadata = source.metadata()?;
         if let Some(evidence) = io
             .content_statistics(
-                &pinned.planning_pin,
+                &source.planning_pin,
                 &metadata,
                 StatisticsMetricRequest::try_new(metrics.into_iter().collect())?,
                 context,
             )
             .await?
         {
-            source_statistics.insert(occurrence_id, evidence);
+            let evidence = Arc::new(evidence);
+            for occurrence in occurrences {
+                source_statistics.insert(occurrence, Arc::clone(&evidence));
+            }
         }
     }
     let columns = fields
@@ -2759,6 +2911,31 @@ async fn prepare_canonical_incremental_write(
     .map_err(PreparationError::from)
 }
 
+fn aggregate_result_continuation(
+    write: crate::aggregate_refresh::AggregateStateWrite,
+    publication: crate::aggregate_refresh::AggregateResultPublication,
+    baseline: &crate::aggregate_refresh::AggregateRefreshBaseline,
+    committed_state: Option<i64>,
+) -> Result<crate::aggregate_refresh::AggregateResultPublication, PreparationError> {
+    use crate::aggregate_refresh::AggregateStateWrite;
+    Ok(match (write, committed_state) {
+        (AggregateStateWrite::Complete, None) => {
+            return Err(PreparationError::user(
+                "Aggregate state recomputation requires a committed snapshot",
+            ));
+        }
+        (AggregateStateWrite::None, Some(_)) => {
+            return Err(PreparationError::user(
+                "Read-only aggregate state has no commit",
+            ));
+        }
+        (AggregateStateWrite::Incremental, None) => baseline
+            .effects(AggregateStateWrite::None, false, false)
+            .map_err(|error| PreparationError::user(error.to_string()))?,
+        _ => publication,
+    })
+}
+
 fn result_read_window(
     publication: crate::aggregate_refresh::AggregateResultPublication,
     head: Option<i64>,
@@ -2788,6 +2965,117 @@ fn result_read_window(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(novarocks_dev_controls)]
+    #[test]
+    fn direct_progress_and_empty_incremental_use_the_same_observed_state_head() {
+        use crate::{
+            aggregate_refresh::{
+                AggregateRefreshBaseline, AggregateRefreshTarget,
+                AggregateResultPublication as Publication, AggregateStateWrite as Write,
+            },
+            persistence::{
+                aggregate_state::{
+                    AggregateStateGeneration, AggregateStateHash, AggregateStateLayout,
+                    AggregateStateLayoutReference, AggregateStateRecord, AggregateStateRelation,
+                    AggregateStateUpdate, build_aggregate_state_layout_version,
+                    build_aggregate_state_publication,
+                },
+                keyed_documents::{keyed_view_fixture, resolve_current_view_documents},
+            },
+        };
+        use novarocks_connector_api::connector::{
+            ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+            ConnectorAggregateStateObservation, ConnectorAggregateStateSnapshot, DocumentIdentity,
+        };
+        let (catalog, mut current, public) = keyed_view_fixture(Some(7), true);
+        let observed = resolve_current_view_documents(current.clone(), catalog, &public).unwrap();
+        let mut previous = observed.servable_publication().unwrap().clone();
+        previous.state_snapshot = Some(6);
+        let layout = build_aggregate_state_layout_version(&AggregateStateLayout {
+            hash: AggregateStateHash::ExchangeV1,
+            relation_id_field: 1,
+            group_hash_field: 2,
+            relations: vec![AggregateStateRelation {
+                relation_id: 1,
+                group_keys: Vec::new(),
+                calls: Vec::new(),
+                row_count_field: 3,
+            }],
+        })
+        .unwrap();
+        let record = AggregateStateRecord {
+            generation: AggregateStateGeneration {
+                reset_operation_id: None,
+            },
+            view_version_id: 1,
+            operation: novarocks_connector_types::ConnectorMutationOperationId::from_bytes([2; 16]),
+            update: AggregateStateUpdate::Complete,
+            binding: DocumentIdentity::from_bytes([7; 32]),
+            layout: AggregateStateLayoutReference::from_version(&layout).unwrap(),
+            from: None,
+            to: previous.inputs.clone(),
+        };
+        let state = build_aggregate_state_publication(&record, &layout).unwrap();
+        current.versions.insert(layout.identity(), layout);
+        let baseline = AggregateRefreshBaseline::observe(
+            AggregateRefreshTarget::Published(&previous),
+            &ConnectorAggregateStateObservation {
+                current,
+                head: ConnectorAggregateStateHead::Proven(ConnectorAggregateStateSnapshot {
+                    snapshot_id: 6,
+                    record: state.records[0].clone(),
+                }),
+                history: ConnectorAggregateStateHistory::Unchanged,
+            },
+        )
+        .unwrap();
+        let direct = baseline.effects(Write::None, false, true).unwrap();
+        assert_eq!(direct, Publication::AdvanceProgress { state_snapshot: 7 });
+        let incremental = baseline.effects(Write::Incremental, false, true).unwrap();
+        assert_eq!(
+            incremental,
+            Publication::ApplyChanges {
+                from_state_snapshot: 7
+            }
+        );
+        assert_eq!(
+            aggregate_result_continuation(Write::Incremental, incremental, &baseline, None)
+                .unwrap(),
+            direct
+        );
+        assert_eq!(
+            aggregate_result_continuation(Write::Incremental, incremental, &baseline, Some(8))
+                .unwrap(),
+            incremental
+        );
+        assert_eq!(
+            baseline.effects(Write::None, true, true).unwrap(),
+            Publication::NoChange
+        );
+    }
+
+    #[test]
+    fn fallback_widths_combine_only_the_same_capture_and_keep_aliases() {
+        use super::super::captured_sources::tests::{observed, planning_pin};
+        use super::SourceWidths;
+        use novarocks_connector_types::StatisticsMetric;
+        use std::sync::Arc;
+        let first = Arc::new(observed(planning_pin(7), 17));
+        let separate = Arc::new(observed(planning_pin(7), 17));
+        let width = |name: &'static str| StatisticsMetric::AverageSize {
+            column: Arc::from(name),
+        };
+        let mut groups = Vec::new();
+        SourceWidths::collect(&mut groups, first.clone(), 1, [width("a")].into());
+        SourceWidths::collect(&mut groups, separate, 2, [width("c")].into());
+        SourceWidths::collect(&mut groups, first, 3, [width("a"), width("b")].into());
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].occurrences, [1, 3]);
+        assert_eq!(groups[0].metrics, [width("a"), width("b")].into());
+        assert_eq!(groups[1].occurrences, [2]);
+        assert_eq!(groups[1].metrics, [width("c")].into());
+    }
+
     #[test]
     fn result_read_uses_the_observed_head_only_for_an_aligned_delta() {
         use crate::aggregate_refresh::AggregateResultPublication::*;
@@ -2848,7 +3136,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Local,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();

@@ -32,8 +32,9 @@ use novarocks_query::admitted_query_context::QueryExecutionContext;
 /// The authored WHERE and target facts retained by the original DELETE action.
 #[derive(Clone, Debug)]
 pub struct PreparedPredicateDelete {
-    pub target: super::mutation::RowMutationTarget,
-    pub selection: Option<Arc<novarocks_sql_parser::ast::Expr>>,
+    pub(crate) policies: novarocks_sql::compiler::RelationPolicyFacts,
+    pub(crate) target: super::mutation::RowMutationTarget,
+    pub(crate) selection: Option<Arc<novarocks_sql_parser::ast::Expr>>,
 }
 
 /// The admitted statement retained by the supervised write action.
@@ -164,6 +165,7 @@ impl PreparedDeleteWrite {
             &self.target.namespace,
             Arc::clone(&self.delete_query),
             sql_write_input,
+            None,
             Arc::clone(&self.table_bindings),
             query_options,
             novarocks_sql::compiler::RootDistributionRequirement::Any,
@@ -353,7 +355,8 @@ impl DeleteEngine for DmlExecutionKernel {
             &target.catalog,
         )?;
         let (query, overlay) = standard::describe_predicate_delete(
-            self.protection(),
+            self,
+            input.request.execution(),
             statement,
             &target,
             &reference,

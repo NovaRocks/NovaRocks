@@ -32,18 +32,127 @@ query.max-concurrent-queries=1000
 query.max-queued-queries=5000
 ```
 
-两项均接受 1 到 2147483647 的整数。一个 coordinator 的客户端语句共用 `global` 组。
-首次 GET 前不占运行或排队名额。解析和确定原期限后按先到先服务排队，获准后才查表。
-队满报告 `QUERY_QUEUE_FULL`（131074）。原语句期限包含等待时间，超时报
-`EXCEEDED_TIME_LIMIT`（131075）。当前不支持文件资源组管理器，不要部署 `resource-groups.properties`。
-部署后 coordinator 会先检查文件内容并报告其中的错误。内容正确时仍然拒绝启动。
+两项均接受 1 到 2147483647 的整数。未部署 `resource-groups.properties` 时，一个 coordinator
+的所有客户端语句共用 `global` 组，按先到先服务（FIFO）排队。启用[文件资源组](#启用文件资源组)后，
+这两个参数仍须合法，但不再限制任何组，即使文件里的根组也叫 `global`。
+
+两种模式都只为原语句申请一次名额。首次 GET 前不占位，准备、选组、处理会话属性与授权后才申请。
+获准后再查表和规划。等待时间计入原语句期限，超时报 `EXCEEDED_TIME_LIMIT`（131075）。
+[等待 worker 上线](#等待-worker-上线)时已占运行位，缺少 worker 时先核对可用台数及语句要求。
 
 尚有未发布行时，停读会阻止继续拉取。HEAD 和同页重放可以维持联系。
 最后一行发布且根结束与业务结论都已确定时归还名额。客户端继续取到终页，核对最终状态、
 统计和会话效果。大于分页目标的合法单行可以独占一页，物理内存和格式限制仍然生效。
-命令与读写共享队列。SQL `CALL system.runtime.kill_query(...)` 也可能遇到满队。
+会话命令、读写和 SQL `CALL system.runtime.kill_query(...)` 都参与准入，满队时也可能被拒。
 沿原 SQL 端点以有权操作该查询的身份调用 `PUT /v1/query/{id}/killed`（正文为原因）
-或 `DELETE /v1/query/{id}` 可以独立申请取消。不要据此推断所有远端工作已退出或已提交的写入已撤回。
+或 `DELETE /v1/query/{id}` 可以独立申请取消。等待者实际出队才释放等待位。
+取消回执不能证明所有远端工作已退出或已提交的写入已撤回。
+
+## 启用文件资源组
+
+只在 coordinator 部署。下例允许交互查询和批处理各运行一条，合计最多再等两条。
+从安装根执行，假设已有可用的 coordinator 配置目录 `etc`。自定义目录时，把两个文件放在同一
+`--etc-dir` 下。`etc/` 前缀指向该目录，其他相对路径从[数据根](launcher.md#数据目录与日志)解析。
+
+在 `etc/resource-groups.properties` 中指定管理器和文件。
+
+```properties
+resource-groups.configuration-manager=file
+resource-groups.config-file=etc/resource-groups.json
+```
+
+将以下内容保存为 `etc/resource-groups.json`，使用不带 BOM 的 UTF-8。
+
+```json
+{
+  "rootGroups": [{
+    "name": "global",
+    "hardConcurrencyLimit": 2, "maxQueued": 2, "schedulingPolicy": "fair",
+    "subGroups": [
+      {"name": "interactive", "hardConcurrencyLimit": 1, "maxQueued": 2},
+      {"name": "batch", "hardConcurrencyLimit": 1, "maxQueued": 2}
+    ]
+  }],
+  "selectors": [
+    {"source": "jdbc.*", "group": "global.interactive"},
+    {"group": "global.batch"}
+  ]
+}
+```
+
+用与服务相同的身份和环境预览。预览只检查配置，不启动服务。
+
+```bash
+bin/launcher run --etc-dir etc --print-config --format json
+```
+
+确认 `outcome` 为 `prepared`，在 `roles[].plugins` 查找 `id` 为 `resource-groups` 的记录。
+coordinator 启用文件时 `state` 为 `active`，上面两个默认组参数在 `roles[].properties` 中的
+`status` 为 `accepted-no-effect`。未部署 properties 时插件状态为 `absent`，worker 为 `not-applicable`。
+预览或启动失败时按[配置诊断](../configuration/lookup.md#发布静态改动)修正，不会自动改用默认组。
+
+预览通过后[重启 coordinator](launcher.md#管理进程)。运行期间不重新读取配置，修改任何一份都要重启。
+分别以 `X-Trino-Source: jdbc-demo` 和 `X-Trino-Source: batch` 提交 `SELECT 1` 并取完页面。
+按原查询 ID 查看[查询详情](queries.md#查询详情与历史)，`resourceGroupId` 应分别为
+`["global","interactive"]` 和 `["global","batch"]`。撤销时移走 `resource-groups.properties`，
+核对两个默认组参数并预览，确认插件为 `absent` 后再重启。单独保留 JSON 不会启用文件模式。
+进程重启后重新创建运行组。
+
+### 文件可设置的范围
+
+选择器按文件顺序取首个匹配项。`source` 使用[全串正则匹配](../configuration/patterns.md)。
+本例第一条匹配以小写 `jdbc` 开头的来源，第二条匹配其余请求。选组使用原请求正文和准备后的类别，
+发生在顶层会话属性生效前。命中后若变量展开失败，查询直接失败，不会改用后面的规则。
+
+各根独立。叶组及其所有祖先都还有 `hardConcurrencyLimit` 名额时直接启动，即使等待队列已满。
+否则每一级都须有 `maxQueued` 余量，语句只在叶组排一次队。硬并发为 0 时语句不能启动，等待上限省略或为 0 时不能排队。
+只有确实需要且允许排队时才要求 [`query_priority`](../configuration/session-usage.md#query_priority) 为正。
+
+例如交互组和批处理组各运行一条，随后交互请求先排队，批处理请求后排队。父组已有两条等待者，
+此时再来一条交互请求会因父组队满被拒。批处理先取完结果并归还时，交互组仍满，后到的批处理先启动。
+
+| `schedulingPolicy` | 父组选合格子组 | 叶组选等待语句 |
+|---|---|---|
+| `fair` | 按取得资格的顺序轮转 | 先到先服务 |
+| `weighted` | 按权重抽取，子组运行数低于自身软并发时大幅提高被选概率 | 按优先级加权抽取 |
+| `weighted_fair` | 优先选择运行份额相对权重份额最低的组 | 高优先级先，同值按入队顺序 |
+| `query_priority` | 比较直接子组本地最高等待优先级，只有后代在等时按 0 比较 | 高优先级先，同值按入队顺序 |
+
+加权策略下，同级子组的 `schedulingWeight` 应全部填写正整数或全部省略，默认 1。
+`softConcurrencyLimit` 默认取本组硬并发，只影响 `weighted` 的抽取权重。
+省略策略时采用 `fair`，但父组为 `query_priority` 时子组会继承该策略，显式指定其他策略会在首次建组时冲突。
+建议只向叶组分流。运行组按实际名称分段共享首次成功的配置，挂接子组后父组不再接受直接提交，
+即使这次子组配置失败也一样。动态名称越多，进程保留的组越多。
+
+预览和启动都会检查所有组，包括选择器未引用的组。以下可选字段写 `null` 等同省略。
+
+| 字段 | 当前行为 |
+|---|---|
+| `softCpuLimit`、`hardCpuLimit`、`hardPhysicalDataScanLimit` | 配置格式与关联字段校验通过后，仍会因尚不支持限额而被拒，诊断标明 `RG-06`。只写 `cpuQuotaPeriod`、`physicalDataScanQuotaPeriod` 不执行配额 |
+| `softMemoryLimit` | 拒绝固定字节数及 100% 以外的比例。与 Trino 484 不同，省略或填 `"100%"` 都**不执行组内存软线** |
+| `jmxExport` | 拒绝 `true`，省略或填 `false` 不导出组统计 |
+
+例如给样例的根组加上 `"softMemoryLimit": "80%"`，诊断会指向 `rootGroups[0].softMemoryLimit`，
+并标明 `RG-07`，启用统计导出也会提示该标识。按需移除 JSON 中未开放的字段，再次预览。
+保留文件模式时，`resource-groups.properties` 中的两个键都必须保留。
+
+### 按查询 ID 排查拒绝
+
+文件模式的准入错误只描述原因，避免把组名里的 SQL 捕获写入错误和日志。
+通过原查询 ID 在有查看权限的详情或 [`system.runtime.queries`](../sql-statements/system-tables.md#systemruntimequeries)
+中查所选路径。详情字段为 `resourceGroupId`，系统表列为 `resource_group_id`。分段数组中的点号可能属于名称，不能把各段拼起来再拆分。
+
+| 终页错误 | 核对内容 |
+|---|---|
+| `QUERY_REJECTED`（31） | 没有匹配的选择器，无路径。检查规则顺序、来源与请求条件 |
+| `GENERIC_INTERNAL_ERROR`（65536），缺少捕获或展开为空段 | 规则已命中但路径生成失败，无路径。检查可选捕获和组模板 |
+| `GENERIC_INTERNAL_ERROR`（65536），已显示路径 | 检查父组是否仍有本地等待者、子组策略是否冲突，或入队时优先级是否非正 |
+| `INVALID_RESOURCE_GROUP`（65561） | 直接提交到了已经挂接子组的组 |
+| `QUERY_QUEUE_FULL`（131074） | 从所选叶组向上检查每一级等待上限。详情仍显示所选叶组，即使满队的是祖先 |
+
+默认模式队满提示 `Too many queued queries for resource group 'global'`。
+文件模式固定提示 `Too many queued queries for the selected resource group`。
+[语句拒绝指标](metrics-migration.md#语句准入拒绝)按原决定计数，不能用同一个错误码推算增量。
 
 ## 等待 worker 上线
 
@@ -57,7 +166,7 @@ query-manager.required-workers-max-wait=5m
 单个会话可以用[会话属性](../configuration/session.md) `required_workers_count` 和 `required_workers_max_wait_time` 覆盖它们。不想等待时，把最长等待设为 `0s`。
 
 - **报错。** 等满时长仍不够时返回 `GENERIC_INSUFFICIENT_RESOURCES`（131072），并写明要求台数和当时台数。等到之后 worker 又全部离开时返回 `NO_NODES_AVAILABLE`，重新提交即可。
-- **占用名额。** 等待发生在语句获准之后，会占用一个运行名额，也计入 `query.max-run-time`，但不计入规划时间。
+- **占用名额。** 等待发生在语句获准之后，会占用叶组及每一级祖先的运行名额，也计入 `query.max-run-time`，但不计入规划时间。
 - **不等待的语句。** 普通 EXPLAIN、DDL、会话命令和只改元数据的语句不需要 worker。只查系统表、`information_schema` 或 Iceberg 元数据表的查询只要求 1 台。
 - **对计划的影响。** 优化器按等到时的台数估算代价。集群重启后先到的语句可能只看到 1 台。想让计划至少按几台估算，就把 `query-manager.required-workers` 设为几。
 

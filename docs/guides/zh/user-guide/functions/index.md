@@ -117,6 +117,7 @@
 | [`cardinality`](collections.md#cardinality) | scalar | `HyperLogLog` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `array(T)` | `bigint` |
 | [`cardinality`](collections.md#cardinality) | scalar | `map(K,V)` | `bigint` |
+| [`cardinality`](collections.md#cardinality) | scalar | `setdigest` | `bigint` |
 | [`cbrt`](math.md#cbrt) | scalar | `double` | `double` |
 | [`ceil`](math.md#ceil) | scalar | `bigint` | `bigint` |
 | [`ceil`](math.md#ceil) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
@@ -136,6 +137,9 @@
 | [`chr`](strings.md#chr) | scalar | `bigint` | `varchar(1)` |
 | [`coalesce`](../sql-language/predicates.md#coalesce) | scalar | `T...` | `T` |
 | [`codepoint`](strings.md#codepoint) | scalar | `varchar(1)` | `integer` |
+| [`color`](scalar.md#color) | scalar | `double, color, color` | `color` |
+| [`color`](scalar.md#color) | scalar | `double, double, double, color, color` | `color` |
+| [`color`](scalar.md#color) | scalar | `varchar(x)` | `color` |
 | [`combinations`](collections.md#combinations) | scalar | `array(T), integer` | `array(array(T))` |
 | [`concat`](collections.md#concat-数组) | scalar | `T, array(T)` | `array(T)` |
 | [`concat`](collections.md#concat-数组) | scalar | `array(T), T` | `array(T)` |
@@ -282,6 +286,7 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`hamming_distance`](strings.md#hamming_distance) | scalar | `varchar(x), varchar(y)` | `bigint` |
+| [`hash_counts`](statistics.md#hash_counts) | scalar | `setdigest` | `map(bigint,smallint)` |
 | [`histogram`](aggregate.md#histogram) | aggregate | `T` | `map(T,bigint)` |
 | [`hmac_md5`](binary.md#hmac_md5) | scalar | `varbinary, varbinary` | `varbinary` |
 | [`hmac_sha1`](binary.md#hmac_sha1) | scalar | `varbinary, varbinary` | `varbinary` |
@@ -301,6 +306,7 @@
 | [`if`](../sql-language/predicates.md#if) | scalar | `boolean, T, T` | `T` |
 | [`ifnull`](../sql-language/predicates.md#ifnull) | scalar | `T, T` | `T` |
 | [`infinity`](math.md#infinity) | scalar | — | `double` |
+| [`intersection_cardinality`](statistics.md#intersection_cardinality) | scalar | `setdigest, setdigest` | `bigint` |
 | [`inverse_beta_cdf`](math.md#inverse_beta_cdf) | scalar | `double, double, double` | `double` |
 | [`inverse_normal_cdf`](math.md#inverse_normal_cdf) | scalar | `double, double, double` | `double` |
 | [`is_finite`](math.md#is_finite) | scalar | `double` | `boolean` |
@@ -318,6 +324,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`jaccard_index`](statistics.md#jaccard_index) | scalar | `setdigest, setdigest` | `double` |
 | [`json_array_contains`](json.md#json_array_contains) | scalar | `json, bigint` | `boolean` |
 | [`json_array_contains`](json.md#json_array_contains) | scalar | `json, boolean` | `boolean` |
 | [`json_array_contains`](json.md#json_array_contains) | scalar | `json, double` | `boolean` |
@@ -398,6 +405,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`make_set_digest`](statistics.md#make_set_digest) | aggregate | `T` | `setdigest` |
 | [`map`](collections.md#map) | scalar | — | `map(unknown,unknown)` |
 | [`map`](collections.md#map) | scalar | `array(K), array(V)` | `map(K,V)` |
 | [`map_agg`](aggregate.md#map_agg) | aggregate | `K, V` | `map(K,V)` |
@@ -416,6 +424,7 @@
 | [`merge`](statistics.md#merge) | aggregate | `HyperLogLog` | `HyperLogLog` |
 | [`merge`](statistics.md#merge) | aggregate | `qdigest(V)` | `qdigest(V)` |
 | [`merge`](statistics.md#merge) | aggregate | `tdigest` | `tdigest` |
+| [`merge_set_digest`](statistics.md#merge_set_digest) | aggregate | `setdigest` | `setdigest` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `interval day to second` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p)` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p) with time zone` | `bigint` |
@@ -518,21 +527,28 @@
 | [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p), bigint` | `varchar(x)` |
 | [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p)` | `array(varchar(x))` |
 | [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p), bigint` | `array(varchar(x))` |
+| [`regexp_like`](strings.md#regexp_like) | scalar | `varchar(x), joniregexp` | `boolean` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p)` | `integer` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer` | `integer` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer, integer` | `integer` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p), varchar(y)` | `varchar(x+max(x*y/2,y)*(x+1))` |
+| [`regexp_split`](strings.md#regexp_split) | scalar | `varchar(x), joniregexp` | `array(varchar(x))` |
 | [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `double, double` | `double` |
 | [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `real, real` | `real` |
 | [`regr_slope`](statistics.md#regr_slope) | aggregate | `double, double` | `double` |
 | [`regr_slope`](statistics.md#regr_slope) | aggregate | `real, real` | `real` |
+| [`render`](scalar.md#render) | scalar | `bigint, color` | `varchar(35)` |
+| [`render`](scalar.md#render) | scalar | `boolean` | `varchar(16)` |
+| [`render`](scalar.md#render) | scalar | `double, color` | `varchar(41)` |
+| [`render`](scalar.md#render) | scalar | `varchar(x), color` | `varchar(x+15)` |
 | [`repeat`](collections.md#repeat) | scalar | `T, bigint` | `array(T)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
 | [`reverse`](collections.md#reverse-数组) | scalar | `array(T)` | `array(T)` |
 | [`reverse`](binary.md#reverse-字节) | scalar | `varbinary` | `varbinary` |
 | [`reverse`](strings.md#reverse-文本) | scalar | `varchar(x)` | `varchar(x)` |
+| [`rgb`](scalar.md#rgb) | scalar | `bigint, bigint, bigint` | `color` |
 | [`round`](math.md#round) | scalar | `bigint` | `bigint` |
 | [`round`](math.md#round) | scalar | `bigint, integer` | `bigint` |
 | [`round`](math.md#round) | scalar | `decimal(p,s)` | `decimal(rp,0)` |

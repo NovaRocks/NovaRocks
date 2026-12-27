@@ -30,7 +30,7 @@ use crate::exec::{
         local_exchange::LocalExchange,
     },
     pipeline::{
-        builder::{with_hash_probe, with_open_nested_mark_probe},
+        builder::{run_selected_hash_join, with_hash_probe, with_open_nested_mark_probe},
         driver_step::{DriverStep, DriverTurn, WorkPages},
         operator::{ExitReason, Operator},
         operator_exit::test_support::{ExitProbe, exit_now},
@@ -90,6 +90,53 @@ fn drain_after_eos(
         }
     }
     panic!("hash probe cursor did not reach EOS");
+}
+
+// Run the compiler's output layout through the private probe and tail pipelines.
+#[test]
+fn selected_hash_results_keep_matches_predicate_inputs_and_unmatched_build_rows() {
+    let left = [(Some(1), Some(10)), (Some(2), Some(20)), (None, Some(30))];
+    let right = [(Some(1), Some(7)), (Some(1), Some(9)), (Some(3), Some(11))];
+    let run =
+        |kind, ordinals: &[usize]| run_selected_hash_join(kind, false, &left, &right, ordinals);
+    assert_eq!(run(JoinKind::Inner, &[1]), [vec![Some(10)], vec![Some(10)]]);
+    assert_eq!(run(JoinKind::Inner, &[]), [vec![], vec![]]);
+    assert_eq!(
+        run(JoinKind::FullOuter, &[1]),
+        [
+            vec![None],
+            vec![Some(10)],
+            vec![Some(10)],
+            vec![Some(20)],
+            vec![Some(30)],
+        ]
+    );
+    assert_eq!(
+        run(JoinKind::FullOuter, &[3, 1]),
+        [
+            vec![None, Some(20)],
+            vec![None, Some(30)],
+            vec![Some(7), Some(10)],
+            vec![Some(9), Some(10)],
+            vec![Some(11), None],
+        ]
+    );
+    assert_eq!(
+        run(JoinKind::RightSemi, &[1]),
+        [vec![Some(7)], vec![Some(9)]]
+    );
+    assert_eq!(run(JoinKind::RightAnti, &[1]), [vec![Some(11)]]);
+
+    // Only the predicate left.v < right.x reads right.x.
+    let filtered = [(Some(1), Some(7)), (Some(1), Some(19))];
+    assert_eq!(
+        run_selected_hash_join(JoinKind::Inner, true, &left, &filtered, &[1]),
+        [vec![Some(10)]]
+    );
+    assert_eq!(
+        run_selected_hash_join(JoinKind::Inner, true, &left, &filtered, &[]),
+        [vec![]]
+    );
 }
 
 #[test]

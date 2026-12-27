@@ -20,11 +20,12 @@
 use crate::{
     AggregateStateAllocator, FunctionCallContract, FunctionId, FunctionResultType,
     FunctionSpecializationFailure, KernelEvaluationControl, KernelFailure, RowDataError,
-    kernel_control::invalid, selected_strings::SelectedStrings,
+    kernel_control::invalid,
 };
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_scalar_types::ArgumentControl;
+use novarocks_value_arrays::{ByteLayout, access::BoundByteSource};
 use std::sync::Arc;
 
 /// A family binds its algorithm once, before the first demand for a pattern.
@@ -34,6 +35,7 @@ pub trait RegexpImplementation: std::fmt::Debug + Send + Sync {
     fn start<'p>(
         &self,
         result: &DataType,
+        pattern_width: Option<usize>,
         allocator: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn RegexpBatchImplementation<'p> + 'p>, KernelFailure>;
@@ -50,7 +52,7 @@ pub trait RegexpBatchImplementation<'p> {
     fn evaluate(
         &mut self,
         ordinal: usize,
-        source: &str,
+        source: RegexpText<'_>,
         late: &[RegexpArgument<'_>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<Option<RowDataError>, KernelFailure>;
@@ -110,8 +112,18 @@ impl PreparedRegexp {
         allocator: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<RegexpBatch<'p>, KernelFailure> {
+        let Some(crate::FunctionArgumentType::Value(pattern)) =
+            self.call.selected().argument_types.get(1)
+        else {
+            return Err(invalid("missing selected regexp pattern type"));
+        };
         self.operation
-            .start(self.result_type(), allocator, control)
+            .start(
+                self.result_type(),
+                crate::character_value::fixed_char_width(pattern),
+                allocator,
+                control,
+            )
             .map(RegexpBatch)
     }
 }
@@ -120,23 +132,30 @@ impl PreparedRegexp {
 /// Only the visible text of this cell is exposed to the matching engine.
 #[derive(Clone, Copy)]
 pub struct RegexpText<'a> {
-    values: SelectedStrings<'a>,
-    row: usize,
+    pub(crate) values: BoundByteSource<'a>,
+    pub(crate) row: usize,
+    text: &'a str,
 }
 
 impl<'a> RegexpText<'a> {
     pub fn try_new(array: &'a ArrayRef, row: usize) -> Result<Self, KernelFailure> {
-        let values = SelectedStrings::bind(array)?;
-        if row >= values.len() || values.is_null(row) {
+        if row >= array.len() || !matches!(array.data_type(), DataType::Utf8 | DataType::Utf8View) {
             return Err(invalid(
                 "ordered regexp requires a visible non-null text cell",
             ));
         }
-        Ok(Self { values, row })
+        let layout = ByteLayout::from_data_type(array.data_type())
+            .ok_or_else(|| invalid("invalid regexp text layout"))?;
+        let values = BoundByteSource::bind(array, layout).map_err(KernelFailure::from_domain)?;
+        let text = values
+            .text(row)
+            .map_err(KernelFailure::from_domain)?
+            .ok_or_else(|| invalid("ordered regexp requires non-null text"))?;
+        Ok(Self { values, row, text })
     }
 
-    fn text(self) -> &'a str {
-        self.values.value(self.row)
+    pub fn text(self) -> &'a str {
+        self.text
     }
 }
 
@@ -217,7 +236,6 @@ impl RegexpRow<'_, '_> {
         late: &[RegexpArgument<'_>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<Option<RowDataError>, KernelFailure> {
-        self.row
-            .evaluate(self.ordinal, source.text(), late, control)
+        self.row.evaluate(self.ordinal, source, late, control)
     }
 }

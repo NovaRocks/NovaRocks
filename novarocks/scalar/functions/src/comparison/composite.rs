@@ -136,7 +136,10 @@ impl PreparedCompositeComparisonRecipe {
         Self::is_composite(ty)
             || matches!(
                 ty.logical_type(),
-                ValueLogicalType::Json | ValueLogicalType::Variant | ValueLogicalType::Number
+                ValueLogicalType::Color
+                    | ValueLogicalType::Json
+                    | ValueLogicalType::Variant
+                    | ValueLogicalType::Number
             )
     }
 

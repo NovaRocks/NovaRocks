@@ -906,7 +906,7 @@ fn decode_core_channel(
         .policy
         .as_ref()
         .ok_or_else(|| missing(path.clone().field("policy"), "policy is required"))?;
-    validate_runtime_filter_policy(policy_wire)?;
+    let collection = validate_runtime_filter_policy(policy_wire, path.clone().field("policy"))?;
     let channel_id = RuntimeFilterChannelId::new(wire.channel_id);
     let producer = wire
         .producer
@@ -916,12 +916,11 @@ fn decode_core_channel(
                 producer,
                 channel_id,
                 contract.clone(),
-                usize::try_from(policy_wire.max_contribution_bytes).map_err(|_| {
-                    invalid(
-                        path.clone().field("policy"),
-                        "max contribution bytes does not fit usize",
-                    )
-                })?,
+                allocatable_usize(
+                    policy_wire.max_contribution_bytes,
+                    path.clone().field("policy").field("max_contribution_bytes"),
+                    "max contribution bytes",
+                )?,
                 path.clone().field("producer"),
             )
         })
@@ -962,6 +961,43 @@ fn decode_core_channel(
         install = install
             .with_coordinator_feedback_publication(publication)
             .map_err(|error| invalid(path.clone(), error.to_string()))?;
+    }
+    use filter::RuntimeFilterCollection;
+    if collection != RuntimeFilterCollection::Contributions {
+        if !matches!(
+            install.execution_contract(),
+            RuntimeFilterExecutionContract::Membership(_)
+        ) {
+            return Err(
+                inconsistent(path, "membership collection requires a membership contract").into(),
+            );
+        }
+        let remote = collection == RuntimeFilterCollection::RemoteMembership;
+        if install.producer().is_some() {
+            install = install
+                .with_membership_collection(
+                    collection == RuntimeFilterCollection::BroadcastMembership,
+                    remote,
+                    allocatable_usize(
+                        policy_wire.max_feedback_bytes,
+                        path.clone().field("policy").field("max_feedback_bytes"),
+                        "max feedback bytes",
+                    )?,
+                    policy_wire.feedback_bounds,
+                )
+                .map_err(|error| invalid(path.clone(), error.to_string()))?;
+        } else if remote || policy_wire.max_feedback_bytes != 0 || policy_wire.feedback_bounds {
+            return Err(inconsistent(path, "membership collection requires a producer").into());
+        }
+    } else if install
+        .coordinator_feedback_publication()
+        .is_some_and(|publication| !publication.publishes_exact_empty_membership())
+    {
+        return Err(inconsistent(
+            path,
+            "ordinary feedback requires task membership collection",
+        )
+        .into());
     }
     let _ = participant;
     Ok(install)
@@ -1569,6 +1605,9 @@ fn decode_envelope_kind(raw: i32, path: FieldPath) -> CodecResult<BackendEnvelop
         Ok(filter::RuntimeFilterEnvelopeKind::ProducerClosed) => {
             Ok(BackendEnvelopeKind::ProducerClosed)
         }
+        Ok(filter::RuntimeFilterEnvelopeKind::TaskMembership) => {
+            Ok(BackendEnvelopeKind::TaskMembership)
+        }
         Ok(filter::RuntimeFilterEnvelopeKind::ProducerUnavailable) => {
             Ok(BackendEnvelopeKind::ProducerUnavailable)
         }
@@ -1593,20 +1632,40 @@ fn decode_envelope_kind(raw: i32, path: FieldPath) -> CodecResult<BackendEnvelop
 
 fn validate_runtime_filter_policy(
     policy: &filter::RuntimeFilterPolicyRequirement,
-) -> CodecResult<()> {
+    path: FieldPath,
+) -> CodecResult<filter::RuntimeFilterCollection> {
+    use filter::RuntimeFilterCollection;
     if policy.max_contribution_bytes == 0 || policy.max_artifact_bytes == 0 {
         return Err(invalid(
-            FieldPath::root("install_runtime_filter_deployment_request").field("policy"),
+            path,
             "runtime filter byte budgets must be non-zero",
         ));
     }
-    if policy.max_contribution_bytes > policy.max_artifact_bytes {
-        return Err(invalid(
-            FieldPath::root("install_runtime_filter_deployment_request").field("policy"),
-            "runtime filter contribution budget exceeds its artifact budget",
-        ));
+    let collection = match RuntimeFilterCollection::try_from(policy.collection) {
+        Ok(RuntimeFilterCollection::Unspecified) | Err(_) => {
+            return Err(codec_error(
+                path.field("collection"),
+                ProtocolErrorKind::InvalidEnum,
+                "runtime filter collection must specify a supported producer protocol",
+            ));
+        }
+        Ok(collection) => collection,
+    };
+    if collection == RuntimeFilterCollection::Contributions {
+        if policy.max_contribution_bytes > policy.max_artifact_bytes {
+            return Err(invalid(
+                path,
+                "runtime filter contribution budget exceeds its artifact budget",
+            ));
+        }
+        if policy.max_feedback_bytes != 0 || policy.feedback_bounds {
+            return Err(inconsistent(
+                path,
+                "stream contributions cannot declare task collection uses",
+            ));
+        }
     }
-    Ok(())
+    Ok(collection)
 }
 
 pub fn validate_participant_install(install: &BackendParticipantInstall) -> Result<(), String> {
@@ -1948,6 +2007,76 @@ mod tests {
             error.detail(),
             "runtime filter participant id must be nonzero"
         );
+    }
+
+    #[test]
+    fn membership_collection_distinguishes_result_size_and_feedback_authority() {
+        use filter::RuntimeFilterCollection;
+        use novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
+        use novarocks_proto::common;
+
+        let decode = |policy: filter::RuntimeFilterPolicyRequirement| {
+            let contract = super::typed_domain_creation_tests::domain(
+                &novarocks_functions::FunctionValueType::new(DataType::Int64, false),
+            );
+            let channel = filter::RuntimeFilterChannelDeployment {
+                channel_id: 11,
+                logical_domain: Some(filter::RuntimeFilterLogicalDomain {
+                    value_type: contract.logical_domain.as_ref().unwrap().value_type,
+                    contract: Some(contract),
+                    execution_types: None,
+                }),
+                policy: Some(policy),
+                producer: Some(filter::RuntimeFilterProducerDeployment {
+                    binding_id: 7,
+                    expected_tasks: vec![common::UniqueId { hi: 5, lo: 6 }],
+                }),
+                ..Default::default()
+            };
+            super::with_fixture_resources(|resources| {
+                super::decode_core_channel(
+                    &channel,
+                    WorkerRuntimeFilterFixture::membership().identity(),
+                    FieldPath::root("runtime_filter"),
+                    &mut super::InstallTypeMode::Strong(resources),
+                )
+            })
+            .map_err(super::fixture_protocol)
+        };
+        let mut policy = filter::RuntimeFilterPolicyRequirement {
+            collection: RuntimeFilterCollection::RemoteMembership as i32,
+            max_contribution_bytes: 16384,
+            max_artifact_bytes: 4096,
+            max_feedback_bytes: 8192,
+            feedback_bounds: true,
+        };
+        let install = decode(policy).unwrap();
+        assert!(install.coordinator_feedback_publication().is_none());
+        let uses = install.membership_collection().unwrap();
+        assert!(uses.remote_aggregator && uses.feedback_bounds);
+        assert!(!uses.broadcast);
+        assert_eq!(uses.max_feedback_bytes, 8192);
+        assert_eq!(uses.max_artifact_bytes, 4096);
+        assert_eq!(uses.max_result_bytes, 16384);
+        policy.max_feedback_bytes = MAX_FEEDBACK_DOMAIN_BYTES as u64 + 1;
+        assert!(decode(policy).is_err());
+        policy.collection = RuntimeFilterCollection::BroadcastMembership as i32;
+        policy.max_feedback_bytes = 8192;
+        assert!(decode(policy).is_err());
+        policy.max_feedback_bytes = 0;
+        assert!(decode(policy).is_err());
+        policy.feedback_bounds = false;
+        let uses = decode(policy).unwrap().membership_collection().unwrap();
+        assert!(uses.broadcast && !uses.remote_aggregator);
+        assert_eq!(uses.max_feedback_bytes, 0);
+        policy.collection = RuntimeFilterCollection::Contributions as i32;
+        assert!(decode(policy).is_err());
+        policy.max_contribution_bytes = 1024;
+        assert!(decode(policy).unwrap().membership_collection().is_none());
+        for unsupported in [RuntimeFilterCollection::Unspecified as i32, -1] {
+            policy.collection = unsupported;
+            assert!(decode(policy).is_err());
+        }
     }
 
     #[test]

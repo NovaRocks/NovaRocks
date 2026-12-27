@@ -65,7 +65,9 @@ mod window_inputs;
 pub(crate) use resolve_expr::{
     unsupported_call_facts, unsupported_control_expression_reason, unsupported_predicate_reason,
 };
+mod policy;
 mod resolve_from;
+pub(crate) mod table_expansion;
 mod value_conversion;
 mod view;
 pub(crate) mod write_assignment;
@@ -215,6 +217,66 @@ impl AdmittedMvDefinition {
 
 /// Analyze the defining query of a materialized view with its binding diagnostics.
 /// Reads outside view bodies are recorded for `subject`.
+pub(crate) fn analyze_mv_policies(
+    query: &ast::Query,
+    catalog: &dyn PlannerTableProvider,
+    current_database: &str,
+    subject: access_columns::CheckSubject,
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
+    constant_policy: novarocks_functions::ConstantValidation,
+    control: &crate::compiler::SqlCompileControl,
+) -> Result<crate::compiler::SqlMvPolicyAnalysis, AnalyzeError> {
+    let mut factory = crate::column_id::ColumnRefFactory::new();
+    factory.access = Box::new(access_columns::AccessColumns::starting_as(subject));
+    factory.access.mv_policy = Some(Default::default());
+    let (resolved, _, mut factory) =
+        analyze_with_factory_and_function_catalog_and_assignments_inner(
+            query,
+            catalog,
+            current_database,
+            factory,
+            function_catalog,
+            &crate::sql_mode::SqlSemanticSettings::default(),
+            constant_policy,
+            control,
+            None,
+            None,
+            false,
+            None,
+            None,
+            QueryAnalysisPurpose::Ordinary,
+            None,
+            Default::default(),
+        )?;
+    fn simple(query: &ResolvedQuery) -> bool {
+        let QueryBody::Select(select) = &query.body else {
+            return false;
+        };
+        query.order_by.is_empty()
+            && query.limit.is_none()
+            && query.offset.is_none()
+            && query.local_cte_ids.is_empty()
+            && !select.has_aggregation
+            && !select.distinct
+            && select.group_by.is_empty()
+            && select.having.is_none()
+            && select.apply_specs.is_empty()
+            && select.predicate_apply_specs.is_empty()
+            && match &select.from {
+                Some(Relation::Scan(_)) => true,
+                Some(Relation::Subquery { query, .. }) => simple(query),
+                _ => false,
+            }
+    }
+    let mut report = factory.access.mv_policy.take().expect("MV policy analysis");
+    report.access = factory.access.take().into();
+    report.simple_scan = simple(&resolved)
+        && report.bindings.is_empty()
+        && report.views.is_empty()
+        && !report.unversioned;
+    Ok(report)
+}
+
 pub(crate) fn analyze_mv_definition(
     query: &ast::Query,
     catalog: &dyn PlannerTableProvider,
@@ -628,7 +690,9 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
     let ctx = AnalyzerContext {
         grouping_scope: std::cell::RefCell::new(None),
         purpose,
-        effects: if purpose.is_mv_definition() {
+        effects: if factory.borrow().access.mv_policy.is_some() {
+            DefinitionEffects::policy()
+        } else if purpose.is_mv_definition() {
             DefinitionEffects::materialized_view()
         } else {
             DefinitionEffects::default()
@@ -665,6 +729,9 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
     };
     ctx.check_control()?;
     ctx.effects.admit_definition()?;
+    if let Some(report) = &mut factory.borrow_mut().access.mv_policy {
+        report.non_deterministic = ctx.effects.non_deterministic();
+    }
     let registry = ctx.cte_registry.into_inner();
     let col_factory = std::rc::Rc::try_unwrap(factory)
         .map(|cell| cell.into_inner())
@@ -2840,6 +2907,36 @@ fn cube_grouping_sets<'s>(groups: &[&'s [ast::Expr]]) -> Vec<Vec<&'s ast::Expr>>
         );
     }
     grouping_sets
+}
+
+fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQuery {
+    let projection = output_columns
+        .iter()
+        .map(|field| ProjectItem {
+            expr: field.column_ref(),
+            output_name: field.name.clone(),
+            output_column_id: field.column_id,
+        })
+        .collect();
+    ResolvedQuery {
+        body: QueryBody::Select(ResolvedSelect {
+            from: Some(from),
+            filter: None,
+            group_by: vec![],
+            having: None,
+            projection,
+            has_aggregation: false,
+            distinct: false,
+            repeat: None,
+            apply_specs: Vec::new().into(),
+            predicate_apply_specs: Vec::new().into(),
+        }),
+        order_by: vec![],
+        limit: None,
+        offset: None,
+        output_columns,
+        local_cte_ids: vec![],
+    }
 }
 
 fn sync_output_columns_from_projection(

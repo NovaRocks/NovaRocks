@@ -362,7 +362,7 @@ async fn emit_query(
         .admission
         .as_ref()
         .filter(|_| request.requires(5))
-        .map(|admission| [admission.admission.group().as_str().to_owned()]);
+        .and_then(|admission| admission.group());
     batches
         .push_values(&[
             V::Utf8(row.query_id.as_str()),
@@ -370,7 +370,7 @@ async fn emit_query(
             row.user.as_ref().map(|value| value.as_str()).into(),
             row.source.as_ref().map(|value| value.as_str()).into(),
             row.query.as_ref().map(|value| value.as_str()).into(),
-            group.as_ref().map_or(V::Null, |path| V::Utf8List(path)),
+            group.map_or(V::Null, |path| V::Utf8List(path.segments())),
             selected(request, 6, Some(row.queued), millis)?,
             selected(request, 7, row.analysis, millis)?,
             selected(request, 8, row.planning, millis)?,

@@ -73,6 +73,32 @@ impl MvRefreshPreparationIo {
     }
 }
 
+pub(crate) fn policy_analysis(
+    ports: &IcebergMvCorePorts,
+    catalog: &novarocks_sql::compiler::SqlCapturedCatalog,
+    current_database: &str,
+    query: &novarocks_sql_parser::ast::Query,
+    caller: novarocks_access_control::AccessSubject,
+    context: &ConnectorRequestContext,
+) -> Result<novarocks_sql::compiler::SqlMvPolicyAnalysis, MvApplicationError> {
+    novarocks_sql::compiler::analyze_mv_policy_input(
+        novarocks_sql::compiler::SqlMvRefreshAnalysisContext {
+            query: Box::new(query.clone()),
+            current_database: current_database.to_owned(),
+            catalog,
+            functions: ports.function_catalog().as_ref(),
+            sealed_functions: ports.sealed_functions().clone(),
+            constant_policy: ports.constant_policy(),
+            control:
+                novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                    context,
+                ),
+            subject: novarocks_sql::compiler::CheckSubject::Explicit(caller),
+        },
+    )
+    .map_err(MvApplicationError::from_compile)
+}
+
 fn not_supported(message: String) -> MvApplicationError {
     connector_error(ConnectorError::from_domain(
         ConnectorErrorKind::Unsupported,

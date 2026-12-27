@@ -157,9 +157,19 @@ impl CapturedRefreshSource {
     }
 }
 
+pub(crate) struct RefreshPolicies {
+    pub(crate) catalog: novarocks_sql::compiler::SqlCapturedCatalog,
+    pub(crate) bindings: Option<Arc<crate::bindings::QueryTableBindingStore>>,
+    pub(crate) sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+    pub(crate) freshness: crate::persistence::codec::keyed::PolicyFreshness,
+    pub(crate) simple_scan: bool,
+    pub(crate) applied: bool,
+}
+
 /// No CPU source, pending future, resource grant or cross-attempt cache is stored here.
 #[derive(Default)]
 pub(crate) struct CapturedRefreshSources {
+    policies: Mutex<Option<Arc<RefreshPolicies>>>,
     views: std::sync::OnceLock<crate::bindings::FrozenStatementViews>,
     analyzed_fields: std::sync::OnceLock<
         std::collections::BTreeMap<
@@ -179,6 +189,38 @@ pub(crate) struct CapturedRefreshSources {
     >,
 }
 impl CapturedRefreshSources {
+    pub(crate) fn policies(&self) -> Option<Arc<RefreshPolicies>> {
+        self.policies.lock().expect("MV policy capture").clone()
+    }
+
+    pub(super) fn replace_policies(&self, value: Option<RefreshPolicies>) {
+        *self.policies.lock().expect("MV policy capture") = value.map(Arc::new);
+    }
+
+    pub(crate) fn execution_bindings(
+        &self,
+    ) -> Result<Arc<crate::bindings::QueryTableBindingStore>, String> {
+        if let Some(bindings) = self
+            .policies()
+            .and_then(|policies| policies.bindings.clone())
+        {
+            return Ok(bindings);
+        }
+        crate::bindings::QueryTableBindingStore::try_new().map(Arc::new)
+    }
+
+    pub(crate) fn inherit_policies(
+        &self,
+        catalog: &mut novarocks_sql::compiler::SqlCapturedCatalog,
+    ) -> Result<(), crate::domain::application::MvApplicationError> {
+        if let Some(policies) = self.policies() {
+            catalog
+                .inherit_policies(&policies.catalog)
+                .map_err(crate::domain::application::MvApplicationError::from_compile)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_analyzed_fields(
         &self,
         binding: &crate::domain::persistence::source_bindings::MvObservedBinding,
@@ -329,7 +371,7 @@ impl CapturedRefreshSources {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
@@ -338,7 +380,10 @@ mod tests {
         ConnectorTablePlanningFacts,
     };
 
-    fn observed(planning_pin: ConnectorControlPlanningPin, snapshot: i64) -> CapturedRefreshSource {
+    pub(in super::super) fn observed(
+        planning_pin: ConnectorControlPlanningPin,
+        snapshot: i64,
+    ) -> CapturedRefreshSource {
         let context = novarocks_catalog::test_support::test_request_context();
         let identity = ConnectorTableIdentity {
             catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
@@ -394,7 +439,7 @@ mod tests {
             revision,
         )
     }
-    fn planning_pin(epoch: u8) -> ConnectorControlPlanningPin {
+    pub(in super::super) fn planning_pin(epoch: u8) -> ConnectorControlPlanningPin {
         ConnectorControlPlanningPin::new(
             Arc::new(novarocks_catalog::test_support::test_control_binding_for(
                 CatalogName::parse("ice").unwrap(),

@@ -648,6 +648,7 @@ mod tests {
             &SqlMvViewDependency::try_from_definition(&stored, 1).unwrap(),
         ));
         published.view = Some(ViewBindingFacts {
+            policy_applied: false,
             view_uuid: Some([1; 16]),
             reset_operation_id: None,
             uses: Vec::new(),

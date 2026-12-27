@@ -55,7 +55,10 @@ pub(crate) fn node_estimates(
     Some(format!(
         "{{rows: {} ({}), cpu: {}, memory: {}, network: {}}}",
         OrUnknown(rows.map(|(rows, _)| whole(rows))),
-        OrUnknown(rows.map(|(_, bytes)| DataSize(whole(bytes)))),
+        OrUnknown(
+            rows.and_then(|(_, bytes)| bytes)
+                .map(|bytes| DataSize(whole(bytes)))
+        ),
         OrUnknown(cpu.map(|cpu| CpuCost(whole(cpu)))),
         OrUnknown(memory.map(|bytes| DataSize(whole(bytes)))),
         OrUnknown(network.map(|bytes| DataSize(whole(bytes)))),

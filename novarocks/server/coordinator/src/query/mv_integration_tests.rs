@@ -215,7 +215,7 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
             None,
             None,
             ResultWindowClass::Internal,
-            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+            novarocks_query_admission::StatementScheduling::for_default_group(),
         )
         .await
         .unwrap();
@@ -232,7 +232,7 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
                 admission
                     .statement(None)
                     .submit(
-                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                        novarocks_query_admission::StatementScheduling::for_default_group(),
                         None
                     )
                     .is_err()

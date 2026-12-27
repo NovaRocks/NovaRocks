@@ -106,6 +106,10 @@ pub(crate) fn collect_cte_counts(
     Ok(ctx)
 }
 
+pub(crate) fn shared_producer(consume_count: usize) -> bool {
+    consume_count > 1
+}
+
 pub(crate) fn inline_single_use_ctes(
     expr: OptExpr,
     ctx: &CTEContext,
@@ -133,7 +137,7 @@ fn inline_ctes(
             let consumer = inline_ctes(children.remove(0), ctx, scalars, work)?;
             let consume_count = ctx.consume_count.get(&cte_id).copied().unwrap_or(0);
             // Preserve the existing single-use versus MultiCast decision.
-            if ctx.produces.contains(&cte_id) && consume_count <= 1 {
+            if ctx.produces.contains(&cte_id) && !shared_producer(consume_count) {
                 let produce_input = if matches!(&produce.op,
                     Operator::LogicalCTEProduce(node) if node.cte_id == cte_id)
                 {
@@ -274,6 +278,9 @@ fn opt_expr_output_columns(
         }
         Operator::LogicalAggregate(node) => clone_columns(&node.output_columns, work),
         Operator::LogicalJoin(node) => {
+            if let Some(output) = &node.output_columns {
+                return clone_columns(output, work);
+            }
             let left = opt_expr_output_columns(expr.left(), scalars, work)?;
             let right = opt_expr_output_columns(expr.right(), scalars, work)?;
             join_output_columns(node.join_type, left, right, work)

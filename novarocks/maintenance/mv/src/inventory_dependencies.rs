@@ -108,7 +108,7 @@ fn upstream_view_storage(
     Ok(namespaces)
 }
 
-// Design: ADR-0419 (docs/adr/ADR-0419-resolve-upstream-materialized-views-from-state-bindings.md)
+// Design: ADR-0428 (docs/adr/ADR-0428-resolve-upstream-materialized-views-from-state-bindings.md)
 pub struct InventoryDependencies(BTreeMap<(String, String), UpstreamViewStorage>);
 impl InventoryDependencies {
     pub fn from_binding(binding: &BindingDocument) -> Result<Self, SystemTableError> {

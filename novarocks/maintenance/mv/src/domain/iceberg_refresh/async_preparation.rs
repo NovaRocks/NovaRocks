@@ -79,6 +79,7 @@ pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) result: MvKeyedDocumentProjection,
     pub(crate) result_target: MvTargetBinding,
     pub(crate) result_schema: crate::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+    // The exact observation also belongs to progress-only work without a T write.
     pub(crate) state_target: Option<MvTargetBinding>,
     pub(crate) binding: crate::persistence::aggregate_state::AggregateStateBinding,
     pub(crate) observation: novarocks_connector_api::connector::ConnectorAggregateStateObservation,
@@ -140,6 +141,8 @@ pub(crate) struct PlannedNonaggregateCandidate {
 }
 
 pub(crate) struct RefreshBindingCandidate {
+    pub(crate) previous_policy_current: bool,
+    pub(crate) policy_requires_full: bool,
     query: Arc<ast::Query>,
     source_mappings: MvSourceMappings,
     pub(crate) mapping_changed: Option<u32>,
@@ -255,6 +258,7 @@ pub(crate) fn fresh_result(
 ) -> bool {
     ordinary
         && unchanged_binding
+        && candidate.previous_policy_current
         && !refresh_view_version_changed(current, candidate.public_view.version.version_id)
         && refresh_sources_unchanged(current, &candidate.observed)
 }
@@ -354,6 +358,22 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         },
     )
     .map_err(|error| definition_error(error.into()))?;
+    let policies = io.captured_sources().policies();
+    let previous_policy_current = crate::domain::policy_sources::policy_sources_current(
+        stored.publication(),
+        source.connector_control(),
+        context,
+        Some(io),
+    )
+    .await?;
+    let policy_requires_full = !previous_policy_current
+        || policies.as_ref().is_some_and(|p| {
+            !p.simple_scan
+                || p.freshness != crate::persistence::codec::keyed::PolicyFreshness::Comparable
+        });
+    if let Some(view) = observed.document.view.as_mut() {
+        view.policy_applied |= policies.as_ref().is_some_and(|p| p.applied);
+    }
     let binding = observed.document.digests();
     if binding.outputs != stored.binding().digests().outputs {
         return Ok(RefreshBindingObservation::ChangedOutput(binding));
@@ -447,6 +467,8 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         .capture_views(bindings.freeze_statement_views().await?)?;
     Ok(RefreshBindingObservation::Complete(Box::new(
         RefreshBindingCandidate {
+            previous_policy_current,
+            policy_requires_full,
             query: Arc::new(query),
             source_mappings,
             mapping_changed,
@@ -535,14 +557,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 message,
             ))
         })?;
-    let full_overwrite = force_source || unattributed_full || version_changed;
     let ordinary_refresh = !full_sources && !stmt.is_full();
-    let full_statement = (full_sources || full_overwrite).then(|| {
-        let mut full = stmt.clone();
-        full.mode = crate::domain::application::MvRefreshRequestMode::Full;
-        full
-    });
-    let stmt = full_statement.as_ref().unwrap_or(stmt);
     let refresh_state_baseline = build_refresh_state_baseline(&mv_definition, &target_binding)?;
     let target_schema_observation = crate::domain::storage_observation::observe_schema_validation(
         source.storage_observation(),
@@ -575,7 +590,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let needs_rebuild = current_binding(&observed_current, &analyzed)
         .map_err(refresh_binding_error)?
         == CurrentBinding::FullRefresh;
-    let can_incrementally_refresh = !version_changed && !unattributed_full;
     let RefreshBindingObservation::Complete(candidate) = analyzed? else {
         return Err(RefreshError::user(
             "MV refresh classification has no admitted storage layout",
@@ -604,6 +618,16 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         .await;
     }
     let candidate: Arc<RefreshBindingCandidate> = Arc::from(candidate);
+
+    let can_incrementally_refresh =
+        !version_changed && !unattributed_full && !candidate.policy_requires_full;
+    let full_overwrite = force_source || !can_incrementally_refresh;
+    let full_statement = full_overwrite.then(|| {
+        let mut full = stmt.clone();
+        full.mode = crate::domain::application::MvRefreshRequestMode::Full;
+        full
+    });
+    let stmt = full_statement.as_ref().unwrap_or(stmt);
     let no_change = fresh_result(
         &observed_current,
         &candidate,

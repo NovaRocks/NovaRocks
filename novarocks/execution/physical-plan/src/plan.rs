@@ -122,6 +122,8 @@ pub enum ResultValueDomain {
     QDigestReal,
     QDigestDouble,
     TDigest,
+    SetDigest,
+    Color,
 }
 
 // Design: ADR-0325 (docs/adr/ADR-0325-select-root-formats-by-consumer.md)
@@ -130,13 +132,15 @@ impl ResultValueDomain {
         use arrow_schema::DataType as D;
         match self {
             Self::Plain => true,
+            Self::Color => matches!(data_type, D::Int32),
             Self::Json => matches!(data_type, D::LargeBinary),
             Self::Variant => matches!(data_type, D::LargeBinary),
             Self::HyperLogLog
             | Self::QDigestBigint
             | Self::QDigestReal
             | Self::QDigestDouble
-            | Self::TDigest => {
+            | Self::TDigest
+            | Self::SetDigest => {
                 matches!(data_type, D::Binary)
             }
             Self::Object | Self::Percentile => {
@@ -159,6 +163,8 @@ impl ResultValueDomain {
             V::QDigestReal => Self::QDigestReal,
             V::QDigestDouble => Self::QDigestDouble,
             V::TDigest => Self::TDigest,
+            V::SetDigest => Self::SetDigest,
+            V::Color => Self::Color,
         }
     }
 }
@@ -1808,11 +1814,11 @@ impl RuntimeFilterConsumer {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterPolicy {
-    /// Maximum accepted bytes from one producer contribution.
+    /// Maximum encoded size of one producer handoff. A JoinBuildKey contributes
+    /// one complete task result. Other sources contribute individual batches.
     pub max_contribution_bytes: u64,
-    /// Maximum materialized artifact bytes. Exceeding either byte limit or
-    /// losing a producer closes an optional filter without an artifact. A RequiredScopeScan instead
-    /// projects unavailability through its original attempt failure port.
+    /// Maximum materialized BE artifact bytes, independent of logical feedback.
+    /// A RequiredScopeScan projects unavailability through its original failure port.
     pub max_artifact_bytes: u64,
 }
 

@@ -2274,11 +2274,7 @@ mod original_stage_tests {
             },
         };
         let (plan, _) = plan_from_statement(&context, &statement, "iceberg", "db");
-        let expected_outputs = plan
-            .stateless_output_declarations()
-            .iter()
-            .map(|output| output.value_type().clone())
-            .collect::<Vec<_>>();
+        let expected_outputs = plan.create_persistence_facts.outputs().to_vec();
         let state = plan.aggregate_state_layout.as_ref().unwrap();
         assert!(
             state
@@ -2302,7 +2298,19 @@ mod original_stage_tests {
             panic!("typed stage declarations");
         };
         assert!(Arc::ptr_eq(&properties, &staged_properties));
-        assert_eq!(stateless_output_declarations, Some(expected_outputs));
+        let staged_types = stateless_output_declarations.unwrap();
+        assert_eq!(staged_types.len(), expected_outputs.len());
+        for (staged, logical) in staged_types.iter().zip(&expected_outputs) {
+            assert!(staged.nullable());
+            assert_eq!(
+                staged,
+                logical
+                    .function_value_type()
+                    .with_nullable(true)
+                    .unwrap()
+                    .value_type()
+            );
+        }
         let visible = visible_partition_sources
             .iter()
             .map(AsRef::as_ref)
@@ -2315,7 +2323,7 @@ mod original_stage_tests {
                 .collect::<Vec<_>>(),
             [
                 ("id", &ConnectorDataType::BigInt, true),
-                ("n", &ConnectorDataType::BigInt, false),
+                ("n", &ConnectorDataType::BigInt, true),
             ]
         );
         assert!(!application_properties.contains_key("format-version"));

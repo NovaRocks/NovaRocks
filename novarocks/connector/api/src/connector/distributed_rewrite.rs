@@ -192,7 +192,9 @@ impl ConnectorRewriteCohortRead {
         hash.update([0]);
         digest_bytes(hash, pinned.namespace().as_bytes());
         digest_bytes(hash, pinned.table().as_bytes());
+        digest_bytes(hash, pinned.object_id().as_bytes());
         hash.update(pinned.version_ordinal().to_be_bytes());
+        hash.update(pinned.schema_id().to_be_bytes());
         hash.update((pinned.files().len() as u64).to_be_bytes());
         for file in pinned.files() {
             digest_bytes(hash, file.as_bytes());
@@ -1046,7 +1048,10 @@ mod tests {
             ConnectorPinnedFileSet::try_new(
                 "db",
                 "orders",
+                novarocks_connector_types::ConnectorTableObjectId::try_new("orders".into())
+                    .unwrap(),
                 1,
+                0,
                 ["s3://warehouse/orders/data.parquet"],
             )
             .unwrap(),

@@ -119,9 +119,22 @@ fn frozen_roundtrip(
     )
     .build()
     .unwrap();
-    let inputs =
+    let mut inputs =
         MvPublicationInputs::freeze(facts.binding(), &BTreeMap::from([(7, revision(11, 9))]))
             .unwrap();
+    let standard = inputs
+        .refresh_state(facts.binding(), 1, 1_700_000_020_000)
+        .unwrap();
+    let source = ConnectorMvSourceState::View {
+        source: ConnectorMvSourceName {
+            catalog: "ice".into(),
+            namespace: vec!["auth".into()],
+            name: "rules".into(),
+            uuid: Uuid::from_bytes([17; 16]),
+        },
+        version_id: 3,
+    };
+    inputs.set_policy_sources(vec![source.clone()], PolicyFreshness::Unversioned);
     let mut frozen = freeze_keyed_publication_document(
         facts.source_revision(),
         novarocks_connector_types::testkit::lake_publication_id(),
@@ -135,6 +148,9 @@ fn frozen_roundtrip(
             .refresh_state(facts.binding(), 1, frozen.publication_prepared_at_ms)
             .unwrap(),
     );
+    assert_eq!(frozen.policy_sources, vec![source]);
+    assert_eq!(frozen.policy_freshness, PolicyFreshness::Unversioned);
+    assert_eq!(frozen.refresh_state.as_ref(), Some(&standard));
     let mut missing = frozen.clone();
     missing.logical_result_rows = None;
     assert!(encode_publication_payload(&missing, facts.binding()).is_err());

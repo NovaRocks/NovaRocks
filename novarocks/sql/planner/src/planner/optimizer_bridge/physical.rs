@@ -350,6 +350,10 @@ impl BridgeCtx<'_> {
                 }
                 let execution_mode = join_execution_mode(node.execution_props.join_distribution);
                 Ok(PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+                    output_hash_keys: match &node.execution_props.output_property.distribution {
+                        DistributionSpec::HashPartitioned { cols, .. } => Some(cols.clone()),
+                        _ => None,
+                    },
                     join_type: op.join_type,
                     build_side: map_hash_join_build_side(op.build_side),
                     distribution: map_join_distribution(op.distribution.clone()),
@@ -1017,7 +1021,7 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
         row_layout: node.stats.row_layout.clone(),
         output_row_count: node.stats.output_row_count,
-        output_size_bytes: node.stats.compute_size(),
+        output_size_bytes: node.stats.bytes_known().then(|| node.stats.compute_size()),
         rows_known: node.stats.rows_known(),
         row_count_confidence: planner_confidence(node.stats.row_count_confidence),
         column_statistics: node

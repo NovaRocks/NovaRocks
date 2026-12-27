@@ -113,4 +113,6 @@ pub struct CoordinatorRuntimeFilterFeedbackScanBinding {
     pub plan_node_id: i32,
     pub binding_id: u32,
     pub data_type: DataType,
+    pub connector_type: novarocks_connector_types::ConnectorValueType,
+    pub null_safe: bool,
 }

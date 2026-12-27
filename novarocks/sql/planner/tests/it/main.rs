@@ -31,6 +31,7 @@ mod completion;
 mod constant_folding;
 mod constant_limits;
 mod cte_multicast;
+mod exclude_columns;
 mod fixtures;
 mod fold_observation;
 mod function_catalogue;

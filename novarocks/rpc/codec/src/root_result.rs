@@ -174,7 +174,9 @@ fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::Ren
         RenderType::QDigestReal => K::QDigestReal,
         RenderType::QDigestDouble => K::QDigestDouble,
         RenderType::TDigest => K::TDigest,
+        RenderType::SetDigest => K::SetDigest,
         RenderType::Uuid => K::Uuid,
+        RenderType::Color => K::Color,
         RenderType::Date => K::Date,
         RenderType::Temporal(temporal) => {
             let temporal = (*temporal)
@@ -525,7 +527,9 @@ fn decode_type(
         K::QDigestReal => RenderType::QDigestReal,
         K::QDigestDouble => RenderType::QDigestDouble,
         K::TDigest => RenderType::TDigest,
+        K::SetDigest => RenderType::SetDigest,
         K::Uuid => RenderType::Uuid,
+        K::Color => RenderType::Color,
         K::Date => RenderType::Date,
         K::Temporal => RenderType::Temporal(
             crate::temporal_type::decode(src.temporal_type.as_ref().expect("validated presence"))

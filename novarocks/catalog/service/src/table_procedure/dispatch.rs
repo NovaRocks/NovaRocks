@@ -56,7 +56,78 @@ fn original(
         ),
     )
 }
+use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
+#[async_trait::async_trait]
 impl ProcedureCatalog for CatalogProcedures {
+    async fn check_procedure_policies(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        statement: &TrinoTableExecute,
+        current_catalog: Option<&str>,
+        database: &str,
+        connector: &ConnectorRequestContext,
+    ) -> Result<(), QueryServiceError> {
+        use novarocks_access_control::TableName;
+        use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+        use novarocks_connector_types::ConnectorTableIdentity;
+        let target = crate::resolver::resolve_existing_table_target(
+            self,
+            &lower_object_name(&statement.table.name),
+            current_catalog,
+            database,
+        )
+        .map_err(crate::resolver::TargetResolutionError::into_service)?;
+        let catalog = &target.catalog;
+        let table = TableName::new(&target.namespace, &target.table);
+        novarocks_query::sql::table_operation::check_target_policies(
+            access,
+            catalog,
+            table,
+            async {
+                let project = |cause| {
+                    QueryServiceError::from_failure_cause(
+                        novarocks_failure_types::SharedFailureCause::new(cause),
+                    )
+                };
+                let pin = crate::connector::acquire_metadata_planning_pin(
+                    self.controls.as_ref(),
+                    catalog,
+                )
+                .map_err(|e| {
+                    QueryServiceError::new(QueryServiceErrorKind::Internal, e.to_string())
+                })?;
+                let context =
+                    novarocks_query::preparation::request::context_for_planning_pin_typed(
+                        &pin,
+                        connector.clone(),
+                    )
+                    .map_err(project)?;
+                let metadata = crate::connector::schema_creation::load_coordinator_table_async(
+                    pin.binding().metadata().as_ref(),
+                    ConnectorTableRequest {
+                        table: ConnectorTableIdentity {
+                            catalog_name: pin.binding().descriptor().catalog_name.clone(),
+                            namespace: target.namespace.into(),
+                            table: target.table.into(),
+                        },
+                        resolution: ConnectorTableResolution::StrictBaseTable,
+                        context,
+                    },
+                )
+                .await
+                .map_err(project)?;
+                let columns = metadata
+                    .schema()
+                    .fields()
+                    .iter()
+                    .map(|field| field.name().clone())
+                    .collect();
+                Ok(columns)
+            },
+        )
+        .await
+    }
+
     fn resolve(
         &self,
         statement: &TrinoTableExecute,

@@ -636,6 +636,10 @@ impl<'a> super::AnalyzerContext<'a> {
         // Build scope
         let mut scope = self.new_scope();
         let crate::planner::table::ScanSource::Sql(source) = &mut table_def.source;
+        self.factory
+            .borrow_mut()
+            .access
+            .policy_source(Some(source.binding));
         let mv_view_columns = source.mv_view.take().map(|view| view.storage_ordinals);
         let qualifier = alias_name.as_deref().unwrap_or_else(|| {
             if mv_view_columns.is_some() {
@@ -734,10 +738,10 @@ impl<'a> super::AnalyzerContext<'a> {
             .map(|alias| alias.columns.to_vec())
             .unwrap_or_default();
         let alias_span = alias.map(|alias| alias.span).unwrap_or(name_span);
-        scope.apply_column_aliases(&column_aliases, alias_span)?;
+        let qualifier = qualifier.to_owned();
         self.factory.borrow_mut().access.bind_ordinary_table();
         let relation = Relation::Scan(ScanRelation {
-            column_aliases,
+            column_aliases: column_aliases.clone(),
             alias_span,
             database: if mv_view_columns.is_some() {
                 source.table.namespace.clone()
@@ -749,6 +753,9 @@ impl<'a> super::AnalyzerContext<'a> {
             column_ids,
         });
 
+        let (relation, mut scope) =
+            self.protect_relation(relation, scope, occurrence, name.span, &qualifier)?;
+        scope.apply_column_aliases(&column_aliases, alias_span)?;
         Ok((relation, scope))
     }
 
@@ -783,7 +790,11 @@ impl<'a> super::AnalyzerContext<'a> {
             .map(|column| scope.add_table_column(Some(qualifier), column, self.control))
             .collect::<Result<Vec<_>, AnalyzeError>>()?;
         let crate::planner::table::ScanSource::Sql(source) = &table.source;
-        self.factory.borrow_mut().access.bind(
+        self.factory
+            .borrow_mut()
+            .access
+            .policy_source(Some(source.binding));
+        let occurrence = self.factory.borrow_mut().access.bind(
             novarocks_catalog_types::naming::TableIdentity::new(
                 &source.table.catalog,
                 &database,
@@ -803,6 +814,7 @@ impl<'a> super::AnalyzerContext<'a> {
             );
             self.describe_table_origin(&column_ids, &origin);
         }
+        let qualifier = qualifier.to_owned();
         let relation = Relation::IcebergMetadataScan(IcebergMetadataScanRelation {
             database,
             table,
@@ -810,7 +822,7 @@ impl<'a> super::AnalyzerContext<'a> {
             alias,
             column_ids,
         });
-        Ok((relation, scope))
+        self.protect_relation(relation, scope, occurrence, span, &qualifier)
     }
 
     pub(super) fn bind_cte_reference(
@@ -880,6 +892,16 @@ impl<'a> super::AnalyzerContext<'a> {
             self.check_control()?;
             scope.add_field(Some(&alias_name), col);
         }
+        // A CTE consume owns new IDs. Recheck visible names after aliases
+        // so star retains occurrences but a single reference stays ambiguous.
+        if producer_column_ids.iter().any(|id| {
+            self.factory
+                .borrow()
+                .ambiguous_table_function_columns()
+                .contains(id)
+        }) {
+            scope.mark_table_function_name_collisions();
+        }
         Ok((
             Relation::CTEConsume {
                 cte_id: entry_id,
@@ -905,9 +927,6 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut required_columns = Vec::new();
         for (ordinal, column) in declaration.columns.iter().enumerate() {
             self.check_control()?;
-            if column.hidden && alias.is_some_and(|alias| !alias.columns.is_empty()) {
-                continue;
-            }
             output_columns.push(OutputColumn {
                 aliased: false,
                 column_id: self.alloc_column_id(
@@ -924,27 +943,25 @@ impl<'a> super::AnalyzerContext<'a> {
             });
             required_columns.push(ordinal);
         }
-        if statement_relation.is_none() {
+        let occurrence = if statement_relation.is_none() {
+            self.factory.borrow_mut().access.policy_source(None);
             let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 declaration.binding.catalog_name(),
                 &declaration.schema,
                 &declaration.table,
             );
-            self.factory.borrow_mut().access.bind(
-                origin,
-                span,
-                output_columns
-                    .iter()
-                    .map(|field| (field.column_id, field.name.as_str())),
-            );
-        }
-        if let Some(alias) = alias {
-            crate::analysis::schema::apply_column_aliases(
-                &mut output_columns,
-                alias.columns,
-                alias.span,
-            )?;
-        }
+            Some(
+                self.factory.borrow_mut().access.bind(
+                    origin,
+                    span,
+                    output_columns
+                        .iter()
+                        .map(|field| (field.column_id, field.name.as_str())),
+                ),
+            )
+        } else {
+            None
+        };
         if self.factory.borrow().prepared_description.is_some() {
             let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 declaration.binding.catalog_name(),
@@ -965,16 +982,21 @@ impl<'a> super::AnalyzerContext<'a> {
             &output_columns,
             &required_columns,
         )?;
-        Ok((
-            Relation::SystemTable {
-                declaration,
-                alias: alias_name,
-                output_columns,
-                required_columns,
-                statement_relation,
-            },
-            scope,
-        ))
+        let relation = Relation::SystemTable {
+            declaration,
+            alias: alias_name.clone(),
+            output_columns,
+            required_columns,
+            statement_relation,
+        };
+        let (relation, mut scope) = match occurrence {
+            Some(id) => self.protect_relation(relation, scope, id, span, &alias_name)?,
+            None => (relation, scope),
+        };
+        if let Some(alias) = alias {
+            scope.apply_system_column_aliases(alias.columns, alias.span)?;
+        }
+        Ok((relation, scope))
     }
 
     pub(super) fn add_system_table_scope_fields(
@@ -1182,6 +1204,7 @@ impl<'a> super::AnalyzerContext<'a> {
             let resolved =
                 self.catalog
                     .resolve_table_changes(invocation, None, None, &context.subject)?;
+            self.factory.borrow_mut().access.policy_source(None);
             self.factory.borrow_mut().access.table_changes(&resolved);
             let alias_name = alias.map(|alias| alias.name.value.clone());
             let column_aliases = alias
@@ -1195,7 +1218,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.control,
             )?;
             scope.apply_column_aliases(&column_aliases, alias_span)?;
-            scope.mark_table_changes_name_collisions();
+            scope.mark_table_function_name_collisions();
             self.factory.borrow_mut().access.bind_ordinary_table();
             return Ok((
                 Relation::Scan(ScanRelation {
@@ -1208,6 +1231,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 }),
                 scope,
             ));
+        }
+        if let Some(entry) = super::table_expansion::Expansion::lookup(&invocation.name)? {
+            return self.expand_table_function(entry, invocation, alias);
         }
         if !invocation.copartitioning.is_empty() {
             return Err(AnalyzeError::unsupported_expression(

@@ -23,7 +23,7 @@
 
 pub(crate) mod async_original;
 pub mod catalog_reader;
-mod definition_access;
+pub(super) mod definition_access;
 pub mod io_gate;
 pub(crate) mod turn_custody;
 

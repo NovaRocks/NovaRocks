@@ -26,6 +26,7 @@ use novarocks_sql_parser::{SYNTHETIC, Span};
 use crate::analyze_error::AnalyzeError;
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
 use crate::column_id::ColumnId;
+use crate::compiler::{BoundPolicy, PolicyOccurrence, PolicyParent};
 use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 
 /// Equal usernames can represent different group snapshots.
@@ -96,7 +97,9 @@ impl CheckSubject {
 }
 
 #[derive(Debug, Clone)]
-struct ViewFrame {
+pub(super) struct ViewFrame {
+    parent: PolicyParent,
+    policy_input: Option<usize>,
     occurrence: usize,
     context: CheckContext,
     argument_settings: Option<SqlSemanticSettings>,
@@ -167,6 +170,8 @@ pub(crate) struct AccessColumns {
     generated_targets: Vec<usize>,
     views: Vec<ViewFrame>,
     ordinary_table: bool,
+    policy_applied: bool,
+    pub(super) mv_policy: Option<crate::compiler::SqlMvPolicyAnalysis>,
     /// The identity in effect outside every view body.
     root: CheckContext,
 }
@@ -174,6 +179,17 @@ pub(crate) struct AccessColumns {
 impl AccessColumns {
     /// Record a scan whose rows a worker reads from a table. System and
     /// metadata relations are answered elsewhere and do not call this.
+    pub(super) fn policy_source(&mut self, binding: Option<crate::binding::SqlTableBindingId>) {
+        if let Some(report) = &mut self.mv_policy
+            && self.views.iter().any(|frame| frame.policy_input.is_some())
+        {
+            if let Some(id) = binding {
+                report.bindings.push(id);
+            } else {
+                report.unversioned = true;
+            }
+        }
+    }
     pub(super) fn bind_ordinary_table(&mut self) {
         self.ordinary_table = true;
     }
@@ -241,6 +257,65 @@ impl AccessColumns {
     }
 
     // Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
+    pub(super) fn policy_site<'a>(
+        &self,
+        catalog: &'a dyn PlannerTableProvider,
+        index: usize,
+        span: Span,
+    ) -> Result<Option<&'a PolicyOccurrence>, AnalyzeError> {
+        let Some(bindings) = catalog.policy_bindings() else {
+            return Ok(None);
+        };
+        let read = &self.reads[index];
+        let relation = &read.relation().expect("policy on a relation").relation;
+        bindings.lookup(
+            self.views
+                .last()
+                .map_or(&PolicyParent::Root, |frame| &frame.parent),
+            relation,
+            span,
+            &read.context,
+        )
+    }
+
+    pub(crate) fn policy_applied(&self) -> bool {
+        self.policy_applied
+    }
+
+    pub(super) fn enter_policy(&mut self, input: usize, policy: &BoundPolicy) {
+        self.policy_applied = true;
+        let mut record = self.reads[input].clone();
+        record.context = policy.context.clone();
+        record.bound_relation_mut().columns.clear();
+        let occurrence = self.reads.len();
+        self.reads.push(record);
+        // Like a synthetic DML input, a constant expression records no
+        // access to the raw row. Actual references are always retained.
+        self.generated_targets.push(occurrence);
+        self.views.push(ViewFrame {
+            occurrence,
+            parent: policy.parent.clone(),
+            policy_input: Some(input),
+            context: policy.context.clone(),
+            argument_settings: None,
+        });
+    }
+
+    pub(super) fn resume_policy(&mut self, frame: ViewFrame) {
+        self.views.push(frame);
+    }
+
+    pub(super) fn leave_policy(&mut self) -> ViewFrame {
+        self.views.pop().expect("policy expression frame")
+    }
+
+    pub(super) fn policy_columns(&self, frame: &ViewFrame) -> &Names {
+        &self.reads[frame.occurrence]
+            .relation()
+            .expect("raw input")
+            .columns
+    }
+
     pub(super) fn enter_view(
         &mut self,
         view: &SqlViewDefinition,
@@ -263,7 +338,10 @@ impl AccessColumns {
             || parent.subject.identity(settings).map(|s| s.user())
                 != subject.identity(settings).map(|s| s.user());
         let occurrence = self.bind(view.identity.clone(), span, []);
+        let site = self.policy_site(catalog, occurrence, span)?;
         self.views.push(ViewFrame {
+            parent: site.map_or(PolicyParent::Root, |s| PolicyParent::View(s.id)),
+            policy_input: None,
             occurrence,
             argument_settings: Some(subject.argument_settings(view, settings)),
             context: CheckContext { subject, delegated },
@@ -271,13 +349,22 @@ impl AccessColumns {
         Ok(())
     }
 
-    pub(super) fn enter_derived_view(&mut self, identity: &TableIdentity, span: Span) {
+    pub(super) fn enter_derived_view(
+        &mut self,
+        identity: &TableIdentity,
+        span: Span,
+        catalog: &dyn PlannerTableProvider,
+    ) -> Result<(), AnalyzeError> {
         let occurrence = self.bind(identity.clone(), span, []);
+        let site = self.policy_site(catalog, occurrence, span)?;
         self.views.push(ViewFrame {
+            parent: site.map_or(PolicyParent::Root, |s| PolicyParent::View(s.id)),
+            policy_input: None,
             occurrence,
             context: self.context(),
             argument_settings: None,
         });
+        Ok(())
     }
 
     /// Direct calls have already been checked while acquiring the description.
@@ -305,13 +392,14 @@ impl AccessColumns {
     pub(super) fn expose_view<'a>(
         &mut self,
         columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
-    ) {
+    ) -> usize {
         let occurrence = self
             .views
             .pop()
             .expect("view binding precedes its columns")
             .occurrence;
         self.extend(occurrence, columns);
+        occurrence
     }
 
     pub(super) fn set_branch(&mut self, occurrence: usize, branch: &str) {
@@ -326,6 +414,7 @@ impl AccessColumns {
 
     pub(super) fn reference(&mut self, id: ColumnId, span: Span) {
         if span == SYNTHETIC
+            && !self.views.iter().any(|frame| frame.policy_input.is_some())
             && self
                 .origins
                 .get(&id)
@@ -338,7 +427,13 @@ impl AccessColumns {
 
     pub(super) fn user_reference(&mut self, id: ColumnId) {
         if let Some((index, name)) = self.origins.get(&id) {
-            self.reads[*index]
+            let target = self
+                .views
+                .iter()
+                .rev()
+                .find(|frame| frame.policy_input == Some(*index))
+                .map_or(*index, |frame| frame.occurrence);
+            self.reads[target]
                 .bound_relation_mut()
                 .columns
                 .insert(name.clone());
@@ -347,6 +442,7 @@ impl AccessColumns {
 
     pub(crate) fn take(&mut self) -> Vec<AccessRecord> {
         let mut state = std::mem::take(self);
+        self.policy_applied = state.policy_applied;
         for index in state.generated_targets.into_iter().rev() {
             if state.reads[index].bound_relation_mut().columns.is_empty() {
                 state.reads.remove(index);

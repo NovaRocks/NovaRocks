@@ -340,20 +340,15 @@ fn standard_decimal_overflow_remains_an_unfolded_call_in_both_sql_modes() {
     }
 }
 
-#[test]
-fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation() {
+fn assert_ordered_regexp_kept(sql: &str, id: &str) {
     let probe = Arc::new(FoldProbe::default());
-    let owner = compile(
-        installed![Text],
-        "SELECT regexp_count('test string','[0-9')",
-        &probe,
-    );
+    let owner = compile(installed![Text], sql, &probe);
     let receipts = probe.receipts.lock().unwrap();
     let calls = receipts
         .iter()
-        .filter(|receipt| receipt.is_call("builtin.scalar/regexp_count/v1"))
+        .filter(|receipt| receipt.is_call(id))
         .collect::<Vec<_>>();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 1, "{sql}");
     let receipt = calls[0];
     assert_eq!(
         receipt.unit.claims()[&receipt.root_use()]
@@ -361,13 +356,85 @@ fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation()
             .argument_control,
         ArgumentControl::OrderedRegexp,
     );
-    assert!(receipt.result.is_none());
+    assert!(receipt.result.is_none(), "{sql}");
+    let ExprKind::FunctionCall {
+        function: selected, ..
+    } = &receipt.root().kind
+    else {
+        unreachable!()
+    };
     assert!(
         expression_sources(&owner).any(|(_, _, expression)| matches!(
             &expression.kind, ExprKind::FunctionCall { function, .. }
-                if function.function_id.as_str() == "builtin.scalar/regexp_count/v1"
-        ))
+                if function.signature_matches(selected) && expression.ty == selected.result_type
+        )),
+        "{sql}"
     );
+}
+
+#[test]
+fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation() {
+    assert_ordered_regexp_kept(
+        "SELECT regexp_count('test string','[0-9')",
+        "builtin.scalar/regexp_count/v1",
+    );
+}
+
+#[test]
+fn regexp_like_and_split_keep_valid_and_invalid_patterns_for_hosted_evaluation() {
+    for name in ["regexp_like", "regexp_split"] {
+        for pattern in [",", "["] {
+            assert_ordered_regexp_kept(
+                &format!("SELECT {name}('a,b', '{pattern}')"),
+                &format!("builtin.scalar/{name}/v1"),
+            );
+        }
+    }
+}
+
+#[test]
+fn regexp_like_and_split_fold_null_sources_to_typed_nulls_before_pattern_conversion() {
+    use novarocks_scalar_types::{CompileCheckpoints, FunctionValueType};
+
+    let probe = Arc::new(FoldProbe::default());
+    let owner = compile(
+        installed![Text],
+        "SELECT regexp_like(CAST(NULL AS VARCHAR), '['), regexp_split(CAST(NULL AS VARCHAR), '[')",
+        &probe,
+    );
+    assert!(!expression_sources(&owner).any(|(_, _, node)| {
+        matches!(&node.kind, ExprKind::FunctionCall { function, .. }
+            if function.function_id.as_str().starts_with("builtin.scalar/regexp_"))
+    }));
+    let control = SqlCompileControl::unbounded();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let fields = &owner.plan().result_port().unwrap().fields;
+    for (index, ty) in [
+        DataType::Boolean,
+        DataType::List(Arc::new(arrow::datatypes::Field::new_list_field(
+            DataType::Utf8View,
+            true,
+        ))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected = FunctionValueType::new(ty, true);
+        assert_eq!(fields[index].ty, expected);
+        let reference = expression_sources(&owner)
+            .find_map(|(_, _, node)| match node.kind {
+                ExprKind::Constant(reference) if node.ty == expected => Some(reference),
+                _ => None,
+            })
+            .expect("typed NULL constant in the physical plan");
+        let value = owner
+            .plan()
+            .constants()
+            .resolve_observed(reference, &expected, &mut work)
+            .unwrap();
+        assert!(is_null(&value));
+    }
+    work.finish().unwrap();
 }
 
 #[test]

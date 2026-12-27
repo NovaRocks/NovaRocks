@@ -937,6 +937,7 @@ fn encode_domain(domain: p::ResultValueDomain) -> i32 {
     (match domain {
         P::Plain => W::Plain,
         P::Json => W::Json,
+        P::Color => W::Color,
         P::Variant => W::Variant,
         P::Object => W::Object,
         P::Percentile => W::Percentile,
@@ -945,6 +946,7 @@ fn encode_domain(domain: p::ResultValueDomain) -> i32 {
         P::QDigestReal => W::QDigestReal,
         P::QDigestDouble => W::QDigestDouble,
         P::TDigest => W::TDigest,
+        P::SetDigest => W::SetDigest,
     }) as i32
 }
 fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultValueDomain, Error> {
@@ -955,6 +957,7 @@ fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultVa
     Ok(match decoded? {
         W::Plain => P::Plain,
         W::Json => P::Json,
+        W::Color => P::Color,
         W::Variant => P::Variant,
         W::Object => P::Object,
         W::Percentile => P::Percentile,
@@ -963,5 +966,6 @@ fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultVa
         W::QDigestReal => P::QDigestReal,
         W::QDigestDouble => P::QDigestDouble,
         W::TDigest => P::TDigest,
+        W::SetDigest => P::SetDigest,
     })
 }

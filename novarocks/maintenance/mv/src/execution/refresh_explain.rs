@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use super::refresh_preparation::async_facts::PreparationError;
-use crate::bindings::QueryTableBindingStore;
 use crate::domain::application::MvRefreshRequest;
 use crate::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::domain::iceberg_refresh::async_preparation::refresh_binding_error;
@@ -291,7 +290,8 @@ async fn explain_original_inner(
         }
         return Ok(lines);
     }
-    let can_incrementally_refresh = !unattributed_full && !version_changed;
+    let can_incrementally_refresh =
+        !unattributed_full && !version_changed && !candidate.policy_requires_full;
     if let Some(reason) = change {
         return Ok(vec![
             "MV refresh: FullReplace".into(),
@@ -302,6 +302,7 @@ async fn explain_original_inner(
     if fresh_result(&current, &candidate, !input.statement.is_full(), true) {
         return Ok(vec!["MV refresh: NoChange".into()]);
     }
+    let full = full || candidate.policy_requires_full;
     let runtime_bindings =
         crate::domain::refresh::schema_contract::validate_projection_target(&projection, &schema)?;
     let baseline =
@@ -470,7 +471,7 @@ async fn explain_original_inner(
     if current_binding.table_uuid() != rewrite.target_table_uuid {
         return Err("EXPLAIN REFRESH target UUID differs from its rewrite context".into());
     }
-    let bindings = Arc::new(QueryTableBindingStore::try_new()?);
+    let bindings = io.captured_sources().execution_bindings()?;
     let target_binding_id =
         super::query_local_bindings::bind_imv_target_query_table_in_store_from_rewrite_original(
             io, &rewrite, &bindings, &lease, context, None,
@@ -479,7 +480,7 @@ async fn explain_original_inner(
     let overlays = super::query_local_bindings::freeze_imv_base_query_local_overlays_from_captured_inputs_original(
         io, ports.connector_control(), context, &rewrite,
     ).await?;
-    let captured = capture_catalog(
+    let mut captured = capture_catalog(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(
                 (*rewrite.canonical_select_query).clone(),
@@ -498,6 +499,8 @@ async fn explain_original_inner(
         io,
     )
     .await?;
+    io.captured_sources()
+        .inherit_policies(&mut captured.catalog)?;
     use novarocks_sql::compiler::{SqlImvPlanningInput, SqlImvRewriteValidation};
     let sql_snapshot = match &content_strategy {
         Some(RefreshStrategy::ContentLocate(_)) => {

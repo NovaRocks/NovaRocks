@@ -108,14 +108,25 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
         (R::Json, _) | (_, ValueKind::Nominal(ValueLogicalType::Json)) => false,
         (R::Uuid, ValueKind::Nominal(ValueLogicalType::Uuid)) => true,
         (R::Uuid, _) | (_, ValueKind::Nominal(ValueLogicalType::Uuid)) => false,
+        (R::Color, ValueKind::Nominal(ValueLogicalType::Color)) => true,
+        (R::Color, _) | (_, ValueKind::Nominal(ValueLogicalType::Color)) => false,
         (R::Number, ValueKind::Nominal(ValueLogicalType::Number)) => true,
         (R::Number, _) | (_, ValueKind::Nominal(ValueLogicalType::Number)) => false,
         (R::HyperLogLog, ValueKind::Nominal(ValueLogicalType::HyperLogLog))
         | (R::QDigestBigint, ValueKind::Nominal(ValueLogicalType::QDigestBigint))
         | (R::QDigestReal, ValueKind::Nominal(ValueLogicalType::QDigestReal))
         | (R::QDigestDouble, ValueKind::Nominal(ValueLogicalType::QDigestDouble))
-        | (R::TDigest, ValueKind::Nominal(ValueLogicalType::TDigest)) => true,
-        (R::HyperLogLog | R::QDigestBigint | R::QDigestReal | R::QDigestDouble | R::TDigest, _)
+        | (R::TDigest, ValueKind::Nominal(ValueLogicalType::TDigest))
+        | (R::SetDigest, ValueKind::Nominal(ValueLogicalType::SetDigest)) => true,
+        (
+            R::HyperLogLog
+            | R::QDigestBigint
+            | R::QDigestReal
+            | R::QDigestDouble
+            | R::TDigest
+            | R::SetDigest,
+            _,
+        )
         | (
             _,
             ValueKind::Nominal(
@@ -123,7 +134,8 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
                 | ValueLogicalType::QDigestBigint
                 | ValueLogicalType::QDigestReal
                 | ValueLogicalType::QDigestDouble
-                | ValueLogicalType::TDigest,
+                | ValueLogicalType::TDigest
+                | ValueLogicalType::SetDigest,
             ),
         ) => false,
         (R::BoundedCharacter(render), ValueKind::BoundedCharacter(declared)) => render == declared,
@@ -176,7 +188,7 @@ fn render_carrier_matches(
         | (R::Boolean, D::Boolean)
         | (R::SignedInteger(8), D::Int8)
         | (R::SignedInteger(16), D::Int16)
-        | (R::SignedInteger(32), D::Int32)
+        | (R::SignedInteger(32) | R::Color, D::Int32)
         | (R::SignedInteger(64), D::Int64)
         | (R::UnsignedInteger(8), D::UInt8)
         | (R::UnsignedInteger(16), D::UInt16)
@@ -193,6 +205,7 @@ fn render_carrier_matches(
             | R::QDigestReal
             | R::QDigestDouble
             | R::TDigest
+            | R::SetDigest
             | R::Opaque(_),
             D::Binary,
         )

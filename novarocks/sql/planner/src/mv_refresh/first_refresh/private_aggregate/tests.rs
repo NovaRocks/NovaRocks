@@ -47,6 +47,7 @@ impl Catalog {
             "fact" | "fact_east" | "fact_west" => vec![
                 field("k", DataType::Int64, true),
                 field("integer_key", DataType::Int32, true),
+                field("required_key", DataType::Int64, false),
                 field("value", DataType::Int64, true),
                 field("flag", DataType::Boolean, true),
                 field("precise", DataType::Decimal128(10, 2), false),
@@ -487,6 +488,31 @@ fn private_aggregate_result_window_projects_through_one_exact_signed_state_scan(
         }
     );
     optimize(analyzed);
+}
+
+#[test]
+fn required_key_writes_nullable_private_state_on_build_and_change() {
+    let sql = "SELECT required_key, count(*) AS n FROM ice.db.fact GROUP BY required_key";
+    let (query, catalog, layout) = fixture_with_sql(sql);
+    let key = layout.relations[0].group_keys[0].column;
+    assert!(layout.state_columns[key].value_type.nullable());
+    let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Mv, Aggregate],
+        &query,
+        &SqlMvSnapshotPin::default().with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let analyzed = super::super::analyze_private_aggregate_producer(
+        artifact.physical,
+        artifact.private_aggregate.unwrap(),
+        context(&SqlPlannerTableSnapshot::new(&catalog)),
+    )
+    .unwrap();
+    optimize(analyzed);
+    check_incremental_state_plan((query, catalog, layout));
 }
 
 #[test]

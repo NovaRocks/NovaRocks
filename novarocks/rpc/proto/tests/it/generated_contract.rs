@@ -414,6 +414,46 @@ fn retired_query_option_fields_remain_reserved() {
 }
 
 #[test]
+fn runtime_filter_collection_is_distinct_from_feedback_publication() {
+    use novarocks_proto::filter::{RuntimeFilterCollection, RuntimeFilterPolicyRequirement};
+    assert_eq!(
+        novarocks_proto::filter::RuntimeFilterEnvelopeKind::TaskMembership as i32,
+        10
+    );
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let policy = pool
+        .get_message_by_name("novarocks.filter.RuntimeFilterPolicyRequirement")
+        .unwrap();
+    for (field, number) in [
+        ("collection", 5),
+        ("max_feedback_bytes", 6),
+        ("feedback_bounds", 7),
+    ] {
+        assert_eq!(policy.get_field_by_name(field).unwrap().number(), number);
+    }
+    for (collection, number) in [
+        (RuntimeFilterCollection::Contributions, 1),
+        (RuntimeFilterCollection::LocalMembership, 2),
+        (RuntimeFilterCollection::RemoteMembership, 3),
+        (RuntimeFilterCollection::BroadcastMembership, 4),
+    ] {
+        assert_eq!(collection as i32, number);
+        let policy = RuntimeFilterPolicyRequirement {
+            collection: number,
+            max_contribution_bytes: 8192,
+            max_artifact_bytes: 4096,
+            max_feedback_bytes: 0,
+            feedback_bounds: false,
+        };
+        let encoded = policy.encode_to_vec();
+        assert_eq!(
+            RuntimeFilterPolicyRequirement::decode(encoded.as_slice()).unwrap(),
+            policy
+        );
+    }
+}
+
+#[test]
 fn runtime_filter_membership_contract_is_closed_and_legacy_fields_stay_reserved() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");

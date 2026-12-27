@@ -137,6 +137,7 @@ struct Body {
     precommit_result: Option<Result<MvWriteActivationOutput, MvApplicationError>>,
     kind: Option<StepPreparedKind>,
     target: Option<MvTargetBinding>,
+    expiry_state: Option<super::super::expiry::Target>,
     product_target: Option<ProductMvTarget>,
     planning: Option<ConnectorControlPlanningPin>,
     exact_write: Option<ConnectorWrite>,
@@ -230,8 +231,9 @@ impl StepSource {
             runtime: runtime.clone(),
             wake: wake.clone(),
         };
-        let gate =
-            MvRefreshPreparationIo::new(services, original).with_activity(input.activity.clone());
+        let gate = MvRefreshPreparationIo::new(services, original)
+            .with_statement_time(execution.sql_semantics().statement_time())
+            .with_activity(input.activity.clone());
         #[cfg(novarocks_dev_controls)]
         let gate =
             gate.with_source_window_control(input.services.controls.clone(), target.clone())?;
@@ -292,6 +294,7 @@ impl StepSource {
                 precommit_result: None,
                 kind: None,
                 target: None,
+                expiry_state: None,
                 product_target: None,
                 planning: None,
                 exact_write: None,
@@ -551,6 +554,11 @@ impl StepSource {
             source: self,
             normal: false,
         };
+        // Only this admitted P decides whether the observed T participates.
+        // The admission itself is consumed by record_terminal.
+        if admitted.aggregate_snapshot().is_none() {
+            body.expiry_state = None;
+        }
         let result = admitted.mark_send_possible(id);
         guard.normal = true;
         result.map_err(service)
@@ -594,6 +602,23 @@ impl StepSource {
         })();
         body.commit_result = Some(result.clone());
         result
+    }
+
+    pub(super) fn expiry_targets(
+        &self,
+        published: &MvRefreshPublicationFinalizationFacts,
+    ) -> Result<super::super::expiry::Targets, QueryServiceError> {
+        let mut loan = self.loan()?;
+        let body = loan.body.as_mut().unwrap();
+        let storage = body
+            .target
+            .as_ref()
+            .ok_or_else(|| service("MV publication lost its storage binding"))?;
+        Ok(super::super::expiry::Targets::new(
+            storage,
+            published.intent().target_object_id().clone(),
+            body.expiry_state.take(),
+        ))
     }
 
     pub(super) fn published_facts(
@@ -847,6 +872,10 @@ impl Body {
         self.planning = Some(planning);
         self.exact_write = Some(exact);
         self.target = prepared.target_binding.take();
+        self.expiry_state = prepared
+            .state_binding
+            .take()
+            .map(|(target, object)| super::super::expiry::Target::state(&target, object));
         self._rewrite = prepared.rewrite.take();
         if let Some(decision) = prepared.strategy.as_ref() {
             self.requires_content_verification = matches!(

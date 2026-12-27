@@ -36,6 +36,7 @@ pub fn prepare_trino_delete_shape(
         ));
     }
     let delete = PreparedPredicateDelete {
+        policies: Default::default(),
         target: RowMutationTarget::from_trino(statement.table.name, statement.table.branch),
         selection: statement.predicate.map(std::sync::Arc::new),
     };

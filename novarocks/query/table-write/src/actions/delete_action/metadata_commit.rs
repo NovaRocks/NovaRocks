@@ -42,14 +42,15 @@ use crate::data_mutation::{
 use crate::kernel::DmlExecutionKernel;
 use crate::write_target::ConnectorWriteTargetBinding;
 
-pub struct DeleteCommitInput {
-    pub kernel: DmlExecutionKernel,
-    pub target: ConnectorWriteTargetBinding,
-    pub context: ConnectorRequestContext,
-    pub condition: ConnectorDeleteCondition,
-    pub payload: Option<ConnectorProcessLocalPayload>,
-    pub operation: ConnectorMutationOperationId,
-    pub attempt: Arc<Mutex<DmlPublicationAttempt>>,
+pub(crate) struct DeleteCommitInput {
+    pub(crate) branch: Option<String>,
+    pub(crate) kernel: DmlExecutionKernel,
+    pub(crate) target: ConnectorWriteTargetBinding,
+    pub(crate) context: ConnectorRequestContext,
+    pub(crate) condition: ConnectorDeleteCondition,
+    pub(crate) payload: Option<ConnectorProcessLocalPayload>,
+    pub(crate) operation: ConnectorMutationOperationId,
+    pub(crate) attempt: Arc<Mutex<DmlPublicationAttempt>>,
 }
 
 impl DeleteCommitInput {
@@ -77,10 +78,13 @@ impl DeleteCommitInput {
                     lease,
                     self.operation,
                     self.target.identity().clone(),
-                    DataMutationIntent::DeleteByCondition {
-                        original_table: self.target.handle().clone(),
-                        condition: self.condition,
-                        process_local: self.payload.take(),
+                    match &self.branch {
+                        Some(branch) => DataMutationIntent::truncate(branch.as_str()),
+                        None => DataMutationIntent::DeleteByCondition {
+                            original_table: self.target.handle().clone(),
+                            condition: self.condition,
+                            process_local: self.payload.take(),
+                        },
                     },
                     self.context.clone(),
                 )

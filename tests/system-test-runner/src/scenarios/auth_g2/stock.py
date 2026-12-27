@@ -80,8 +80,8 @@ s3.aws-secret-key={cfg['secret']}
             target.write("iceberg.add-files-procedure.enabled=true\n")
     rules = ("iceberg.security=FILE\nsecurity.config-file=/tmp/rules/catalog.json\n"
              "security.json-pointer=/rules\nsecurity.refresh-period=100ms\n")
-    if stage in ("local", "connector", "actions", "metadata", "catalog-only", "changes",
-                 "view-catalog", "view-changes", "view-mv-catalog"):
+    if stage in ("protected", "local", "connector", "actions", "metadata", "catalog-only", "changes",
+                 "view-catalog", "view-changes", "view-mv-catalog", "g4-read", "g4-errors"):
         with cat.open("a") as target:
             target.write(rules)
     command = """mkdir /tmp/warehouse /tmp/rules
@@ -93,14 +93,14 @@ mkdir catalog
 cp /auth/lake.properties catalog/lake.properties
 printf 'group-provider.name=file\\nfile.group-file=/auth/groups\\n' > group-provider.properties
 """
-    if stage.startswith("view-"):
+    if stage == "protected" or stage.startswith(("view-", "g4-")):
         command += """cp /auth/groups /tmp/rules/groups.json
 printf 'group-provider.name=file\\nfile.group-file=/tmp/rules/groups.json\\nfile.refresh-period=100ms\\n' > group-provider.properties
 """
     if stage == "local":
         # With refresh configured the stock catalog defers loading until first access.
         command += "printf '{}' > /tmp/rules/catalog.json\n"
-    if stage == "metadata" or stage.startswith("view-mv-"):
+    if stage in ("protected", "metadata", "g4-refresh", "g4-append", "g4-sources") or stage.startswith("view-mv-"):
         # Replacement rewrites the owner only while the storage table is visible.
         command += """cat >catalog/mv.properties <<'EOF'
 connector.name=iceberg
@@ -135,6 +135,20 @@ EOF
 printf 'password-authenticator.name=file\\nfile.password-file=/auth/passwords\\n' > password-authenticator.properties
 export G2_INTERNAL=$(cat /auth/jwt.key)
 """.replace("$ENV_SECRET", "$" + "{ENV:G2_INTERNAL}")
+    if stage == "protected":
+        # Use the same password identities without granting HTTP self-report.
+        command += """cat >>config.properties <<'EOF'
+
+http-server.authentication.type=PASSWORD
+http-server.authentication.allow-insecure-over-http=false
+http-server.https.enabled=true
+http-server.https.port=8443
+http-server.https.keystore.path=/auth/server.pem
+internal-communication.shared-secret=$ENV_SECRET
+EOF
+printf 'password-authenticator.name=file\\nfile.password-file=/auth/passwords\\n' > password-authenticator.properties
+export G5_INTERNAL=$(cat /auth/deployment-secret)
+""".replace("$ENV_SECRET", "$" + "{ENV:G5_INTERNAL}")
     if stage == "queries":
         command += "printf '\\nquery.max-history=0\\nquery.min-expire-age=15s\\n' >> config.properties\n"
     if stage == "view-mv-maintenance-read-only":

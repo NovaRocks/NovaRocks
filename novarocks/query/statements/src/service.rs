@@ -262,11 +262,7 @@ pub fn preparation_plan(
         Prep::DropBranch(_) => local(DropBranch),
         Prep::FastForwardBranch(_) | Prep::ShowBranches(_) => local(Call),
         Prep::Insert(_) => CommandPlan::write(Insert),
-        Prep::Delete(node) if node.predicate.is_none() => {
-            CommandPlan::local(Delete, StatementOutputShape::Rows)
-        }
         Prep::Delete(_) => CommandPlan::write(Delete),
-        Prep::DeleteEntireBranch { .. } => CommandPlan::local(Delete, StatementOutputShape::Rows),
         Prep::Update(_) => CommandPlan::write(Update),
         Prep::Merge(_) => CommandPlan::write(Merge),
         #[cfg(novarocks_dev_controls)]

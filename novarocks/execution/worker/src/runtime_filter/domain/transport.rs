@@ -39,6 +39,7 @@ pub enum BackendEnvelopeKind {
     Artifact,
     ProducerClosed,
     ProducerUnavailable,
+    TaskMembership,
     Unavailable,
     CompletedWithoutArtifact,
     DegradedLogical,
@@ -74,6 +75,7 @@ impl BackendEnvelopeKind {
                 | Self::Artifact
                 | Self::FinalArtifact
                 | Self::ProducerUnavailable
+                | Self::TaskMembership
                 | Self::Unavailable
                 | Self::DegradedLogical
         )
@@ -451,7 +453,7 @@ fn validate_route(
         BackendEnvelopeKind::Contribution | BackendEnvelopeKind::ProducerClosed => {
             matches!(route, BackendRouteIdentity::Contribution(route) if route.sequence().get() != 0)
         }
-        BackendEnvelopeKind::ProducerUnavailable => {
+        BackendEnvelopeKind::ProducerUnavailable | BackendEnvelopeKind::TaskMembership => {
             matches!(route, BackendRouteIdentity::ProducerInstance(_))
         }
         BackendEnvelopeKind::Artifact

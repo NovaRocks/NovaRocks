@@ -34,22 +34,6 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncateCommand {
     pub target_parts: Vec<String>,
-    pub target: TruncateTarget,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TruncateTarget {
-    Main,
-    WholeBranch(String),
-}
-
-impl TruncateTarget {
-    pub fn ref_name(&self) -> &str {
-        match self {
-            Self::Main => "main",
-            Self::WholeBranch(name) => name,
-        }
-    }
 }
 
 pub struct WriteInput<'a> {

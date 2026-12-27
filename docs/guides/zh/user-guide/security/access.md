@@ -97,7 +97,7 @@ security.refresh-period=1m
 
 ## 核对列和清单
 
-以下均为规则片段。将各段合并进所在层的同一个 JSON 对象，再按业务补齐其他用户和操作。缺段、空数组和无匹配含义不同。表规则取第一个匹配项，正则匹配全名，支持的写法见[配置文件里的正则](../configuration/patterns.md)，具体对象写在宽泛规则前。未知字段、行过滤和列掩码会导致加载失败。
+以下均为规则片段。将各段合并进所在层的同一个 JSON 对象，再按业务补齐其他用户和操作。缺段、空数组和无匹配含义不同。表规则取第一个匹配项，正则匹配全名，支持的写法见[配置文件里的正则](../configuration/patterns.md)，具体对象写在宽泛规则前。未知字段和结构错误会导致加载失败。规则中的 SQL 在访问对应对象时分析。
 
 在 lake 实例文件中，以下规则允许 alice 读 sales.orders 的部分列。路径可能含分区值，禁止分区列不会自动禁止 `_file`。`orders$files` 是独立关系，须另外限制文件路径和计数。列只在 WHERE、排序或连接中出现也要检查。星号包括被禁业务列时整句失败。
 
@@ -128,6 +128,123 @@ security.refresh-period=1m
     {"user":"alice","privileges":["SELECT"]}
   ]
 }
+```
+
+## 行过滤与列掩码
+
+把下面的片段合并到 Iceberg Catalog 的 FILE 规则中。系统级 file 也支持相同字段，可以额外用 `catalog` 限定实例。
+
+```json
+{
+  "tables": [
+    {
+      "group": "analysts",
+      "schema": "sales",
+      "table": "orders",
+      "privileges": ["SELECT"],
+      "filter": "region = 'east'",
+      "columns": [
+        {"name": "phone", "mask": "'****'"}
+      ]
+    }
+  ]
+}
+```
+
+假设 Alice 属于 analysts。订单 1、2、3 的地区分别为 east、west、NULL，电话分别为 1234、5678、9999。Alice 执行 `SELECT id, phone FROM lake.sales.orders` 只得到 `(1, '****')`。用 `WHERE phone = '1234'` 查询得到零行。连接、分组、排序也使用掩码后的值。
+
+### 如何选择规则
+
+- 每层按顺序取第一条匹配的表规则。两层过滤都必须为 TRUE，FALSE 或 NULL 都排除该行。两层给同一列配置掩码会报 `INVALID_COLUMN_MASK`。
+- 每个掩码都能引用本行的原始列，其他掩码不会改变它的输入。结果会按原列类型转换。把非空列掩成 NULL 后，`count(列名)` 会跳过这些值。
+- 掩码不会授予 SELECT 权。即使查询没有输出某个可读列，其掩码也要通过分析。单个不可读列的掩码不参与分析，重复掩码仍会报错。
+- 默认用进入这次引用的身份检查策略所读的列、函数和子查询。若 Alice 无权读取 region，可以在表规则上加 `"filter_environment": {"user": "policy_reader"}`，让具有相应权限的账号检查过滤。列规则上的 `mask_environment` 同理。表达式里的 `current_user` 仍是语句用户。未限定的表名从受保护对象的 Catalog 和 Schema 查找。
+- 语法错误和同一身份的递归引用会报 `INVALID_ROW_FILTER` 或 `INVALID_COLUMN_MASK`。顶层聚合、窗口或 GROUPING 不可用。子查询可以使用自己的聚合。类型不匹配、缺列和无权访问保留各自的错误。
+
+### 不同对象和操作的边界
+
+| 操作 | 行为 |
+|---|---|
+| 读历史快照、普通视图或物化视图 | 每次实际读取的关系单独匹配。视图展开后，定义中的表和视图输出可分别受限 |
+| 读元数据 | `orders$files` 和 `orders$partitions` 要分别配置。只限制 orders 仍可由文件计数推断总行数。分区聚合还受文件表输入策略影响 |
+| 读系统表 | 按系统表自己的名字匹配。`information_schema` 沿用可发现性检查 |
+| 执行 `system.table_changes` | **返回原始变更，包括不可见的行和未掩码的列。** 执行权默认不授予。还要检查终点快照所有输出列和四个事件列的 SELECT 权 |
+| INSERT | 按补齐默认值和转换类型后的每一行检查过滤。一行不符合就整句失败。需要目标文件路径等尚不存在的值时报 `NOT_SUPPORTED` |
+| DELETE | 只删除符合行过滤和 WHERE 的行。省略 WHERE 仍受过滤限制 |
+| 目标有列掩码 | INSERT 和 DELETE 均拒绝，省略被掩码的列也无效 |
+| UPDATE、MERGE、表过程和物化视图维护 | 目标有行过滤或列掩码时返回 `NOT_SUPPORTED`。维护物化视图时检查公开视图的策略 |
+| TRUNCATE TABLE | **有 DELETE 权即可清空全表，包括不可见的行。** 需要按行限制删除时请勿授予此权限 |
+| ANALYZE、SHOW STATS、EXPLAIN | ANALYZE 采集原表。受限 SHOW STATS 展示计划输出的估计，缺失值为 NULL。EXPLAIN 可显示策略表达式 |
+
+## 从订单到区域汇总
+
+沿用[四机部署](../deployment/linux-cluster.md#用外部客户端读取订单)的三条初始订单和同一终端中的 `orders_sql`。表中电话按字符串存储。每次实验都从这份初始数据开始。
+
+| 账号 | 组 | 示例授权 |
+|---|---|---|
+| `alice` | `analysts` | 订单只读东区，电话显示为 `****`。可以读汇总 |
+| `bob` | `auditors` | 可以读全部订单和汇总 |
+| `etl` | `loaders` | 拥有示例 schema 和表，可写入、建立和刷新汇总 |
+| `scheduler` | `jobs` | 读取源表，读取和更新汇总。生产中固定使用具有完整源访问权的调度账号 |
+| `monitor` / `ops` | `observers` / `operators` | 前者管理读，后者管理写，均不授予执行 SQL 的权限 |
+| `gateway_monitor` | `routing` | 执行监控 SQL、查看他人查询及读取 `system.runtime.queries`，无需 KILL 或管理写 |
+
+示例中组文件提供成员关系，`lake.json` 的首条表规则按 `analysts` 组选择，其他多项权限直接按用户名选择。改组会改变命中的规则，请先核对两层规则的顺序。审查所有可以改写目录定义、上游视图和授权文件的账号。
+
+```bash
+orders_sql etl 'CREATE MATERIALIZED VIEW lake.sales.mv_region AS SELECT region, sum(amount) AS total FROM lake.sales.orders GROUP BY region'
+orders_sql scheduler 'REFRESH MATERIALIZED VIEW lake.sales.mv_region'
+orders_sql bob 'SELECT * FROM lake.sales.mv_region ORDER BY region NULLS LAST'
+```
+
+首次汇总应有 `(east,10)`、`(west,20)`、`(NULL,30)`。`alice` 此时只有目标 SELECT，不能刷新。下面的临时授权仅用于隔离实验。在 FE 的 `system.json` 和 `lake.json` 的 `tables` 数组开头分别插入以下两条中的对应一条，保留已有规则。不要把第二条写进系统文件。系统层需要限定 catalog，实例层已由 `lake` 选择。
+
+```json
+{"catalog":"lake","user":"alice","schema":"sales","table":"mv_region","privileges":["SELECT","UPDATE"]}
+```
+
+```json
+{"user":"alice","schema":"sales","table":"mv_region","privileges":["SELECT","UPDATE"]}
+```
+
+按[两层规则](#部署两层规则)使改动生效。模板没有设置刷新周期，须预检并重启 FE，重新核对三台 BE。`alice` 已有定义所需的源列 SELECT，仍受订单策略约束。先确认没有其他写入，再逐句核对。
+
+```bash
+orders_sql alice 'REFRESH MATERIALIZED VIEW lake.sales.mv_region'
+orders_sql etl "INSERT INTO lake.sales.orders VALUES (4,'east',40,'4444')"
+orders_sql alice 'REFRESH MATERIALIZED VIEW lake.sales.mv_region'
+orders_sql bob 'SELECT * FROM lake.sales.mv_region'
+orders_sql bob 'SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region ORDER BY region NULLS LAST'
+orders_sql scheduler 'REFRESH MATERIALIZED VIEW lake.sales.mv_region'
+orders_sql etl "INSERT INTO lake.sales.orders VALUES (5,'west',50,'5555')"
+orders_sql scheduler 'REFRESH MATERIALIZED VIEW lake.sales.mv_region'
+orders_sql bob 'SELECT * FROM lake.sales.mv_region ORDER BY region NULLS LAST'
+```
+
+1. 首次由 `alice` 刷新，源未变，计数为 0。追加第 4 行后再刷新，实际写出的汇总仅有 `(east,50)`。`bob` 直接读汇总也只有这一组，查基表仍有东区 50、西区 20 和空地区 30。
+2. `scheduler` 立即刷新仍返回 0。更换执行账号、组或规则不会自动使发布过期。第 5 行提交后再由它刷新，这张受策略影响的聚合视图重新计算，恢复为东区 50、西区 70 和空地区 30。撤销 `alice` 的临时 UPDATE 并确认生效。
+3. 需要恢复完整数据时，先等来源实际变化。使用有完整源权限的账号在同一会话设置 `SET SESSION lake.incremental_refresh_enabled = false` 并刷新，核对新发布与完整基表查询的结果。关闭增量不会让仍然新鲜的发布自动过期。尤其要防止[扫描型视图只追加新行](../connectors/iceberg/materialized-views.md#策略如何影响刷新结果)而未补回历史行。必要时先撤读权限，恢复完成后再开放。
+
+公开定义和所有者可以始终不变。排查时分别检查结果表 S 当前发布所引用的计算依据及聚合状态表 T 最新记录的计算依据。`policy_applied` 表示该批内容可能受策略限制，受限发布不得用于透明改写。若 T 已提交而 S 尚未提交，T 不能证明读者已读到新结果。首次授权失败不会改变存储，重建后再次分析失败却可能已经清空结果表。先核实当前定义、两份实际快照和剩余工作，恢复权限后重刷并从公开视图读回，勿手工修改私有表。
+
+### 订单之外还能看到什么
+
+以下各项要分别授权。四机模板没有为业务读者开放全部清单、元数据表和变更函数。在隔离环境临时授予某一项时，核对披露范围后撤销并用独立请求确认。
+
+| 入口 | 订单例中的披露 |
+|---|---|
+| `information_schema.views.view_definition`、`system.metadata.materialized_views.definition` | 读者能列出相应视图且能读清单时可能看到原 SQL，标准物化视图清单还能显示真实存储名。即使点名 `SHOW CREATE` 被拒也须检查。对象不可列出时没有该行 |
+| `system.runtime.materialized_view_states` | 即使撤去 `bob` 对源表的可见性，他若仍能列出汇总、读到这些列，`base_tables` 仍可能列出订单表。`target_uuid`、上游依赖、管理状态、原因和 `last_refresh_rows` 按原值显示，包含 NULL 或空数组。用系统规则限制这些列，检查投影和谓词。只改 Iceberg 规则无法隐藏系统列 |
+| `system.runtime.materialized_view_storage_orphans` | 先核实归属再按候选物理对象的可见性过滤。隐藏所属对象不会制造孤儿，候选仍可显示存储名和 UUID。清单可见本身不授权读取或删除 |
+| `lake.sales."orders$files"` | 在最初三行且没有删除记录时，额外获准的 `alice` 执行 `SELECT sum(record_count) FROM lake.sales."orders$files"` 仍可看到 3。文件路径、上下界、`$entries` 和 `$manifests` 的历史分区摘要也应单独限制。删除 region 后旧摘要仍可能显示 east |
+| `lake.system.table_changes` | 从初始快照之后到第 5 行提交的快照为止，`alice` 直接查 `id > 3` 只见第 4 行和 `****`。若另获函数与完整列权限，原始变更会给出第 4、5 行和 `4444`、`5555` |
+
+核对变更时用真实快照号替换下面的起止值，起点不含、终点包含。每次追加后单独查验对应版本。窗口按终点列投影，历史文件按字段 ID 对齐。窄投影或 `count(*)` 也要求函数 EXECUTE、终点表全部顶层列和 `_change_type`、`_change_version_id`、`_change_timestamp`、`_change_ordinal` 的 SELECT。需要限制原值的用户不应获得此组合。
+
+```sql
+SELECT id, phone, _change_version_id
+FROM TABLE(lake.system.table_changes('sales', 'orders', BIGINT '101', BIGINT '103'))
+ORDER BY id;
 ```
 
 ## 普通视图的受托权限
@@ -175,6 +292,8 @@ security.refresh-period=1m
 | 查询，存储结果可用 | 所选列的 `SELECT` | 不检查定义 |
 | 查询，展开定义 | 所选列的 `SELECT` | 按 DEFINER 视图检查。读者与所有者不同名时，所有者需要受托权限 |
 | 转让所有者 | `OWNERSHIP`，并由 `authorization` 放行 | 不检查定义 |
+
+**刷新账号会影响所有读者看到的结果。** 如果调度账号只能看到东区，按地区汇总并全量刷新后，即使管理员直查该物化视图也只有东区。切换账号或调整策略不会自动重算已有结果。请同时检查刷新账号、物化视图读者和私有表的权限，参见[刷新与恢复](../connectors/iceberg/materialized-views.md#策略如何影响刷新结果)。
 
 ### 调度账号刷新日报
 

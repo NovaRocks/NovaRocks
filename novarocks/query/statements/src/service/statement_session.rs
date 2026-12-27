@@ -272,8 +272,6 @@ impl CoordinatorQueryService {
 
             identity: statement,
             selection_inputs,
-            #[cfg(any(test, feature = "test-support"))]
-            selected_queries: Mutex::default(),
             admission: Mutex::new(admission),
             output_shape: Mutex::new(None),
         }))
@@ -323,8 +321,6 @@ pub struct CoordinatorQuerySession {
 
     identity: Arc<crate::identity::StatementIdentity>,
     selection_inputs: Arc<crate::session::StatementSelectionInputs>,
-    #[cfg(any(test, feature = "test-support"))]
-    selected_queries: Mutex<Vec<(String, Option<novarocks_resource_group_types::QueryType>)>>,
     admission: Mutex<crate::session::StatementAdmissionPublisher>,
     output_shape: Mutex<Option<crate::session::StatementOutputShape>>,
 }
@@ -836,6 +832,9 @@ impl CoordinatorQueryService {
     pub fn query_reaper(&self) -> &Arc<crate::query_reaper::QueryReaper> {
         &self.query_reaper
     }
+    pub fn set_test_admission(&mut self, admission: novarocks_query_admission::QueryAdmission) {
+        self.statement_service.admission = admission;
+    }
     pub fn set_test_topology(&mut self, topology: WorkerTopologyService) {
         self.topology = topology;
     }
@@ -859,11 +858,6 @@ impl CoordinatorQuerySession {
     }
     pub fn current_admission(&self) -> StatementAdmission {
         self.admission.lock().unwrap().current().unwrap()
-    }
-    pub fn selected_queries(
-        &self,
-    ) -> Vec<(String, Option<novarocks_resource_group_types::QueryType>)> {
-        self.selected_queries.lock().unwrap().clone()
     }
     pub fn original_token(&self) -> Result<SessionToken, QueryServiceError> {
         self.token()

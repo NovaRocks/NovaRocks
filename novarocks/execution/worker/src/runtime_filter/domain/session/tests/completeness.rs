@@ -15,14 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A membership is published only when every expected task closed and every
-//! partition delivered the batches it announced. These tests observe one
-//! session's local slot, outbound deliveries, and feedback sink, because a
-//! lost batch is only visible as a gap inside the session.
-
+//! Join memberships require one complete result from each partition and
+//! Task. Content demand still requires each batch named by the close.
 use novarocks_execution::runtime_filter::{BlockingSnapshotSubscription, LivePollOutcome};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::filter_domain::MembershipValues;
+use novarocks_execution_types::filter_domain::ValueDomainDelta;
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, lane::CoverageError,
 };
@@ -86,6 +84,26 @@ impl Filter {
         other: ArtifactKind,
         memory: Option<RuntimeFilterMemoryDelivery>,
     ) -> Self {
+        Self::install(owner, tasks, other, memory, None)
+    }
+
+    fn join(tasks: &[UniqueId]) -> Self {
+        Self::install(
+            BackendMaterializationOwner::Aggregator,
+            tasks,
+            ArtifactKind::ValueSet,
+            None,
+            Some(false),
+        )
+    }
+
+    fn install(
+        owner: BackendMaterializationOwner,
+        tasks: &[UniqueId],
+        other: ArtifactKind,
+        memory: Option<RuntimeFilterMemoryDelivery>,
+        broadcast: Option<bool>,
+    ) -> Self {
         let fixture = WorkerRuntimeFilterFixture::membership();
         let schema = fixture.producer_contract().contract().clone();
         let RuntimeFilterExecutionContract::Membership(membership) = &schema else {
@@ -144,6 +162,13 @@ impl Filter {
                 .unwrap(),
         )
         .unwrap();
+        let channel = if let Some(broadcast) = broadcast {
+            channel
+                .with_membership_collection(broadcast, false, FEEDBACK_BUDGET, true)
+                .unwrap()
+        } else {
+            channel
+        };
         let session = Arc::new(
             WorkerRuntimeFilterSession::from_channel_install(
                 fixture.identity(),
@@ -154,7 +179,7 @@ impl Filter {
             .with_memory_delivery(memory),
         );
         let deliveries = Arc::new(CollectingMaterializedDeliveries::default());
-        session.set_materialized_delivery_sink(deliveries.clone());
+        session.set_filter_delivery_sink(deliveries.clone());
         let feedback = Arc::new(CollectingFeedback::default());
         let sink: Arc<dyn WorkerCoordinatorFeedbackSink> = feedback.clone();
         session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
@@ -204,6 +229,43 @@ impl Filter {
             ProducerSequence::new(sequence),
             self.fixture
                 .membership_contribution_with_values([KEYS[sequence as usize]]),
+        )
+    }
+
+    fn part(
+        &self,
+        producer: &SharedRuntimeFilterProducer,
+        partition: u32,
+        keys: &[i64],
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        let RuntimeFilterExecutionContract::Membership(schema) =
+            self.fixture.producer_contract().contract().clone()
+        else {
+            unreachable!()
+        };
+        let members = MembershipCollector::from_domain(
+            schema,
+            producer.membership_limits().unwrap(),
+            domain(keys),
+        )
+        .unwrap();
+        producer.finish_membership(PartitionId::new(partition), members)
+    }
+
+    fn receive(
+        &self,
+        task: UniqueId,
+        domain: RuntimeFilterFeedbackDomain,
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        let contract = self.fixture.producer_contract();
+        let RuntimeFilterExecutionContract::Membership(schema) = contract.contract() else {
+            unreachable!()
+        };
+        self.session.receive_membership(
+            contract.binding_id(),
+            task,
+            schema.digest(),
+            &domain.encode_task_result(1024).unwrap(),
         )
     }
 
@@ -726,4 +788,223 @@ fn an_ordered_bound_completes_after_a_lost_update() {
     };
     assert_eq!(snapshot.logical_version(), LogicalVersion::new(2));
     assert_eq!(terminal, Some(LiveTerminal::Completed));
+}
+
+fn domain(keys: &[i64]) -> RuntimeFilterFeedbackDomain {
+    RuntimeFilterFeedbackDomain::Exact(ValueDomainDelta::new(
+        MembershipValues::int64(keys.iter().copied()),
+        false,
+    ))
+}
+
+#[test]
+fn membership_waits_for_partitions_and_tasks_and_rejects_changed_results() {
+    let a = instance(37);
+    let b = instance(41);
+    for remote_first in [false, true] {
+        let f = Filter::join(&[a, b]);
+        let local = f.open(a, 2);
+        let remote = || {
+            f.receive(b, domain(&[19, 23])).unwrap();
+            assert_eq!(
+                f.receive(b, domain(&[19, 23])).unwrap(),
+                RuntimeFilterSubmitOutcome::Duplicate
+            );
+            assert!(f.receive(b, domain(&[42])).is_err());
+            assert!(
+                f.session
+                    .fail(
+                        f.fixture.producer_contract().binding_id(),
+                        b,
+                        RuntimeFilterProducerFailure::Cancelled
+                    )
+                    .is_err()
+            );
+        };
+        if remote_first {
+            remote();
+        }
+        f.part(&local, 0, &[7, 19]).unwrap();
+        assert_eq!(
+            f.part(&local, 0, &[7, 19]).unwrap(),
+            RuntimeFilterSubmitOutcome::Duplicate
+        );
+        assert!(f.part(&local, 0, &[]).is_err());
+        assert!(f.part(&local, 2, &[]).is_err());
+        let pending = || {
+            assert_eq!(f.local(), None);
+            assert!(f.remote().is_empty() && f.feedback().is_empty());
+        };
+        pending();
+        f.part(&local, 1, &[]).unwrap();
+        if !remote_first {
+            pending();
+            remote();
+        }
+        assert_eq!(f.local(), Some(Learned::Artifact));
+        assert_eq!(f.remote(), every_remote_group(Learned::Artifact));
+        assert_eq!(f.published_keys(), MembershipValues::int64([7, 19, 23]));
+        assert_eq!(
+            f.part(&local, 1, &[]).unwrap(),
+            RuntimeFilterSubmitOutcome::Duplicate
+        );
+        assert_eq!(f.feedback().len(), 1);
+    }
+}
+
+#[test]
+fn ordinary_empty_is_exact_only_after_complete_coverage() {
+    let a = instance(37);
+    let f = Filter::join(&[a]);
+    let producer = f.open(a, 2);
+    f.part(&producer, 1, &[]).unwrap();
+    assert!(f.feedback().is_empty());
+    f.part(&producer, 0, &[]).unwrap();
+    assert_eq!(f.local(), Some(Learned::Artifact));
+    assert_eq!(f.published_keys(), MembershipValues::int64([]));
+    assert!(
+        !f.session
+            .channel()
+            .coordinator_feedback_publication()
+            .unwrap()
+            .publishes_exact_empty_membership()
+    );
+}
+
+#[test]
+fn one_unusable_task_prevents_partial_membership_and_late_success() {
+    let a = instance(37);
+    let b = instance(41);
+    for failed in [true, false] {
+        let f = Filter::join(&[a, b]);
+        let local = f.open(a, 2);
+        f.part(&local, 0, &[7]).unwrap();
+        let binding = f.fixture.producer_contract().binding_id();
+        if failed {
+            let fail = |reason| f.session.fail(binding, b, reason);
+            fail(RuntimeFilterProducerFailure::Cancelled).unwrap();
+            assert_eq!(
+                fail(RuntimeFilterProducerFailure::Cancelled).unwrap(),
+                RuntimeFilterSubmitOutcome::Duplicate
+            );
+            assert!(fail(RuntimeFilterProducerFailure::ExecutionFailed).is_err());
+            assert!(matches!(
+                f.feedback().as_slice(),
+                [WorkerCoordinatorFeedbackOutcome::ProducerUnavailable]
+            ));
+        } else {
+            f.receive(b, RuntimeFilterFeedbackDomain::All).unwrap();
+            let feedback = f.feedback();
+            let [WorkerCoordinatorFeedbackOutcome::CanonicalDomain(bytes)] = feedback.as_slice()
+            else {
+                panic!("missing All")
+            };
+            assert_eq!(
+                RuntimeFilterFeedbackDomain::decode(bytes, &DataType::Int64, FEEDBACK_BUDGET)
+                    .unwrap(),
+                RuntimeFilterFeedbackDomain::All
+            );
+        }
+        assert!(f.receive(b, domain(&[7])).is_err());
+        f.part(&local, 1, &[19]).unwrap();
+        assert_eq!(f.feedback().len(), 1);
+        assert!(
+            f.remote()
+                .iter()
+                .all(|(_, outcome)| !matches!(outcome, Learned::Artifact))
+        );
+    }
+}
+
+#[test]
+fn broadcast_sends_complete_artifacts_but_keeps_unavailable_groups_local() {
+    let a = instance(37);
+    for broadcast in [false, true] {
+        let f = Filter::install(
+            BackendMaterializationOwner::DirectSource,
+            &[a],
+            ArtifactKind::Bitset,
+            None,
+            Some(broadcast),
+        );
+        let producer = f.open(a, 1);
+        f.part(&producer, 0, &[7]).unwrap();
+        assert_eq!(f.local(), Some(Learned::Artifact));
+        assert_eq!(f.published_keys(), MembershipValues::int64([7]));
+        let mut expected = vec![(vec![LOCAL_ROUTE, REMOTE_ROUTE], Learned::Artifact)];
+        if !broadcast {
+            expected.push((
+                vec![OTHER_REMOTE_ROUTE],
+                Learned::Unavailable(UnavailableReason::MaterializationFailed),
+            ));
+        }
+        assert_eq!(f.remote(), expected);
+    }
+}
+#[test]
+fn a_recorded_memory_failure_refuses_a_complete_partition() {
+    let manager = LocalMemoryManager::for_worker(1 << 25, 0, 1 << 24).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let memory = RuntimeFilterMemoryDelivery::for_context(
+        query
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("RuntimeFilter"),
+            )
+            .unwrap(),
+    );
+    let filter = Filter::install(
+        BackendMaterializationOwner::Aggregator,
+        &[instance(37)],
+        ArtifactKind::ValueSet,
+        Some(memory.clone()),
+        Some(false),
+    );
+    let producer = filter.open(instance(37), 1);
+
+    memory.report_context_failure(CoverageError::ScopeRefused);
+    let original = memory.failure().unwrap().failure_fact();
+
+    let error = filter.part(&producer, 0, &[7]).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        RuntimeFilterContractViolationKind::ResourceLimit
+    );
+    assert_eq!(error.failure_fact(), original);
+    // The query fails with the original cause instead of losing its filter.
+    assert_eq!(filter.local(), None);
+    assert_eq!(filter.remote(), []);
+    assert_eq!(filter.feedback(), []);
+}
+
+#[test]
+fn an_absorbing_partition_ends_only_its_own_union() {
+    let f = Filter::join(&[instance(37), instance(41)]);
+    let a = f.open(instance(37), 2);
+    let b = f.open(instance(41), 1);
+    let RuntimeFilterExecutionContract::Membership(schema) =
+        f.fixture.producer_contract().contract().clone()
+    else {
+        unreachable!()
+    };
+    let all = MembershipCollector::from_domain(
+        schema,
+        a.membership_limits().unwrap(),
+        RuntimeFilterFeedbackDomain::All,
+    )
+    .unwrap();
+    a.finish_membership(PartitionId::new(0), all).unwrap();
+    assert_eq!(
+        a.fail(RuntimeFilterProducerFailure::Cancelled).unwrap(),
+        RuntimeFilterSubmitOutcome::TerminalNoop
+    );
+    assert_eq!(
+        f.part(&b, 0, &[230]).unwrap(),
+        RuntimeFilterSubmitOutcome::TerminalNoop
+    );
+    assert_eq!(f.feedback().len(), 1);
+    assert_eq!(
+        f.local(),
+        Some(Learned::Unavailable(UnavailableReason::ResourceLimit))
+    );
 }

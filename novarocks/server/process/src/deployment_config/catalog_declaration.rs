@@ -988,6 +988,8 @@ mod tests {
                 "iceberg.rest-catalog.oauth2.credential=${ENV:SECRET}\n",
                 "iceberg.rest-catalog.oauth2.token-refresh-enabled=false\n",
                 "iceberg.max-partitions-per-writer=16385\n",
+                "iceberg.materialized-views.refresh-snapshot-retention-period=500us\n",
+                "iceberg.materialized-views.refresh-max-snapshots-to-expire=7\n",
                 "iceberg.planning-threads=7\n",
                 "iceberg.split-manager-threads=0\n",
                 "parquet.max-read-block-size=0B\n",
@@ -1007,6 +1009,16 @@ mod tests {
         assert!(local.access.uri_is_private());
         assert!(local.access.oauth2().is_some());
         assert_eq!(local.catalog.write.max_partitions_per_writer(), 16385);
+        assert_eq!(local.catalog.maintenance.refresh_snapshot_retention_ms, 1);
+        assert_eq!(local.catalog.maintenance.refresh_max_snapshots_to_expire, 7);
+        let report =
+            declaration.configuration_report(registry, &fe, &root.path().join("a.properties"));
+        for key in [
+            "iceberg.materialized-views.refresh-snapshot-retention-period",
+            "iceberg.materialized-views.refresh-max-snapshots-to-expire",
+        ] {
+            assert!(report.iter().any(|row| row.property.property == key));
+        }
         assert_eq!(local.catalog.manifest_reads.planning, 7);
         assert_eq!(local.catalog.manifest_reads.split_manager, 0);
         assert_eq!(local.catalog.read.max_read_bytes, 0);

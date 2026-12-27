@@ -181,6 +181,20 @@ fn tdigest_preserves_public_bytes_and_nulls_in_scalar_and_nested_results() {
     );
 }
 
+#[test]
+fn setdigest_preserves_public_bytes_and_nulls_in_scalar_and_nested_results() {
+    // Trino 484 make_set_digest(7).
+    check_binary_sketch(
+        N::SetDigest,
+        &[
+            0x01, 0x08, 0x00, 0x00, 0x00, 0x02, 0x0b, 0x01, 0x00, 0x81, 0x29, 0xe1, 0x30, 0x00,
+            0x20, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xb2, 0x8f, 0x7f, 0x25, 0x93, 0x29, 0xe1,
+            0x30, 0x01, 0x00,
+        ],
+        "AQgAAAACCwEAgSnhMAAgAAABAAAAso9/JZMp4TABAA==",
+    );
+}
+
 fn check_binary_sketch(ty: N, sketch: &[u8], base64: &str) {
     let values: ArrayRef = Arc::new(BinaryArray::from(vec![Some(sketch), None]));
     let list = ListArray::new(
@@ -250,6 +264,61 @@ fn bounded_varchar_values_write_the_evaluated_text_in_nested_json() {
         encode(encoder(input(vec![list, member, map]), fields), 9).0,
         row(expected.as_bytes())
     );
+}
+
+#[test]
+fn color_preserves_palette_and_rgb_identity_in_rows_lists_and_map_keys() {
+    let list = ListArray::new(
+        Arc::new(Field::new("item", DataType::Int32, true)),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 3])),
+        Arc::new(Int32Array::from(vec![Some(-1), Some(0), None])),
+        None,
+    );
+    let map = single_entry_map(
+        Arc::new(Int32Array::from(vec![0xff0000])),
+        Arc::new(Int64Array::from(vec![1])),
+    );
+    let batch = input(vec![
+        Arc::new(Int32Array::from(vec![-2])),
+        Arc::new(Int32Array::from(vec![0xff0000])),
+        Arc::new(Int32Array::from(vec![None::<i32>])),
+        Arc::new(list),
+        map,
+        Arc::new(StringArray::from(vec!["\x1b[31mred\x1b[0m"])),
+    ]);
+    let color = field(N::Color, P::TrinoValue, true);
+    let fields = vec![
+        color.clone(),
+        color.clone(),
+        color.clone(),
+        field(N::List(Box::new(color)), P::TrinoValue, true),
+        field(
+            N::Map {
+                key: Box::new(field(N::Color, P::TrinoValue, false)),
+                value: Box::new(field(N::SignedInteger(64), P::TrinoValue, true)),
+            },
+            P::TrinoValue,
+            true,
+        ),
+        field(N::String, P::TrinoValue, true),
+    ];
+    for size in [7, 128] {
+        assert_eq!(
+            encode(encoder(batch.clone(), fields.clone()), size).0,
+            row(br##"["red","#ff0000",null,["black","#000000",null],{"#ff0000":1},"\u001B[31mred\u001B[0m"]"##)
+        );
+    }
+}
+
+#[test]
+fn invalid_color_payloads_do_not_render_as_integers() {
+    for raw in [-9, 0x100_0000] {
+        let mut e = encoder(
+            input(vec![Arc::new(Int32Array::from(vec![raw]))]),
+            vec![field(N::Color, P::TrinoValue, true)],
+        );
+        assert_eq!(e.step(&mut [0; 128]).unwrap_err().kind, E::InvalidValue);
+    }
 }
 
 #[test]

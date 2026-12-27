@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::execution::truncate::{
-    PreparedTruncate, TruncateEffect, TruncateFailureKind, TruncatePrepared, TruncateTarget,
+    PreparedTruncate, TruncateEffect, TruncateFailureKind, TruncatePrepared,
 };
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::LakePublicationDisposition;
@@ -99,7 +99,7 @@ impl FakeTruncateEngine {
 impl TruncateEngine for FakeTruncateEngine {
     fn plan_truncate(
         &self,
-        request: PlanTruncateRequest,
+        _request: PlanTruncateRequest,
     ) -> Result<PreparedTruncate, TruncatePlanError> {
         self.plan_calls.fetch_add(1, Ordering::SeqCst);
         Ok(PreparedTruncate {
@@ -107,10 +107,7 @@ impl TruncateEngine for FakeTruncateEngine {
                 catalog: "ice".to_string(),
                 namespace: "db".to_string(),
                 table: "orders".to_string(),
-                target_ref: match request.command.target {
-                    TruncateTarget::Main => "main".into(),
-                    TruncateTarget::WholeBranch(name) => name,
-                },
+                target_ref: "main".into(),
             },
             handle: Arc::new(FakePrepared),
         })
@@ -160,7 +157,6 @@ fn context() -> RequestContext {
 fn command() -> TruncateCommand {
     TruncateCommand {
         target_parts: vec!["ice".to_string(), "db".to_string(), "orders".to_string()],
-        target: TruncateTarget::Main,
     }
 }
 
@@ -232,35 +228,22 @@ fn finalization_failure_preserves_known_committed_terminal() {
 }
 
 #[test]
-fn truncate_and_whole_branch_delete_preserve_definite_rejections() {
+fn truncate_preserves_definite_rejections() {
     let service = DmlService;
-    for target in [
-        TruncateTarget::Main,
-        TruncateTarget::WholeBranch("audit".into()),
-    ] {
-        let disposition = LakePublicationDisposition::KnownUncommitted;
-        let engine = FakeTruncateEngine::new(Mode::KnownUncommitted, Mode::Committed);
-        let prepared = service
-            .prepare_truncate(
-                &engine,
-                TruncateCommand {
-                    target,
-                    ..command()
-                },
-                &context(),
-                None,
-            )
-            .expect("prepare");
-        let error = service
-            .execute_prepared_truncate(&engine, prepared)
-            .unwrap_err();
-        assert_eq!(
-            error.publication_terminal().unwrap().disposition(),
-            disposition
-        );
-        assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 0);
-    }
+    let disposition = LakePublicationDisposition::KnownUncommitted;
+    let engine = FakeTruncateEngine::new(Mode::KnownUncommitted, Mode::Committed);
+    let prepared = service
+        .prepare_truncate(&engine, command(), &context(), None)
+        .expect("prepare");
+    let error = service
+        .execute_prepared_truncate(&engine, prepared)
+        .unwrap_err();
+    assert_eq!(
+        error.publication_terminal().unwrap().disposition(),
+        disposition
+    );
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 0);
 }
 
 fn authored_unknown() -> novarocks_failure_types::SharedFailureCause {

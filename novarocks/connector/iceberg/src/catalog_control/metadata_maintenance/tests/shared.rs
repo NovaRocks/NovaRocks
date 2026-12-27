@@ -140,7 +140,7 @@ fn plan(
     let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
         operation_id,
         key,
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table).expect("operation"),
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(table),
         context(),
     )
     .expect("planning request");
@@ -301,11 +301,22 @@ fn local_planning_request(
     )
     .expect("table handle");
     let operation = if expire {
-        ConnectorMetadataMaintenanceOperation::expire_table_versions(table, Some(i64::MAX), Some(1))
+        ConnectorMetadataMaintenanceOperation::expire_snapshots(
+            table,
+            i64::MAX,
+            Some(1),
+            novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                    requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                    session_minimum: None,
+                },
+                clean_expired_metadata: false,
+            },
+        )
+        .expect("valid SQL expiry")
     } else {
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table)
-    }
-    .expect("operation");
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(table)
+    };
     ConnectorMetadataMaintenancePlanningRequest::try_new(
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
         key.clone(),
@@ -677,6 +688,34 @@ fn foreign_properties(
         .unwrap();
 }
 
+fn assert_manual_rewrite_conflict(outcome: ConnectorMetadataMaintenanceOutcome) {
+    use std::error::Error;
+    let ExternalMutationOutcome::KnownUncommitted {
+        failure,
+        cleanup: ExternalMutationFinalization::Complete,
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unavailable);
+    let source = failure.connector_source().unwrap();
+    assert!(
+        source
+            .public_failure_detail()
+            .unwrap()
+            .starts_with("Failed to commit during optimize_manifests: ")
+    );
+    let mut cause: &dyn Error = source;
+    while let Some(next) = cause.source() {
+        if let Some(original) = next.downcast_ref::<ConnectorMutationFailure>() {
+            assert_eq!(original.kind(), ConnectorMutationFailureKind::Conflict);
+            return;
+        }
+        cause = next;
+    }
+    panic!("missing original catalog conflict: {failure:?}");
+}
+
 #[test]
 fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifact_leaks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -722,9 +761,7 @@ fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifac
                 ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
             ))
             .unwrap();
-    assert!(
-        matches!(outcome,ExternalMutationOutcome::KnownUncommitted{failure,..} if failure.kind()==ConnectorMutationFailureKind::Conflict)
-    );
+    assert_manual_rewrite_conflict(outcome);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     let location = novarocks_fs::FsLocation::parse(table.metadata().location()).unwrap();
     assert!(
@@ -859,14 +896,20 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
     };
     let adapter = IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
     for operation in [
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(admission_table(
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(admission_table(
             key.catalog_name.clone(),
-        ))
-        .expect("rewrite manifests"),
-        ConnectorMetadataMaintenanceOperation::expire_table_versions(
+        )),
+        ConnectorMetadataMaintenanceOperation::expire_snapshots(
             admission_table(key.catalog_name.clone()),
-            None,
+            i64::MAX,
             Some(1),
+            novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                    requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                    session_minimum: None,
+                },
+                clean_expired_metadata: false,
+            },
         )
         .expect("expire snapshots"),
     ] {
@@ -883,5 +926,86 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         assert!(error.to_string().contains("read-only compatibility entry"));
         assert_admission_left_no_io(&warehouse, &listener);
+    }
+}
+
+// Collect only this poller's structured refresh events. No process-global
+// subscriber or test-only diagnostic path is installed.
+#[derive(Clone, Default)]
+struct RefreshLog(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+
+impl tracing::Subscriber for RefreshLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && metadata.target().contains("metadata_maintenance")
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                if field.name() == "message"
+                    && let Some((marker, payload)) = format!("{value:?}").split_once(' ')
+                    && matches!(
+                        marker,
+                        novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_PREPARED
+                            | novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_RECLAMATION
+                    )
+                {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((marker.into(), serde_json::from_str(payload).unwrap()));
+                }
+            },
+        );
+    }
+}
+
+impl RefreshLog {
+    fn assert_events(
+        &self,
+        operation: ConnectorMutationOperationId,
+        prepared: &[(&str, Option<usize>)],
+        reclaimed: Option<(usize, usize)>,
+    ) {
+        let events = self.0.lock().unwrap();
+        assert_eq!(
+            events.len(),
+            prepared.len() + usize::from(reclaimed.is_some()),
+            "{events:?}"
+        );
+        for (i, (reason, count)) in prepared.iter().enumerate() {
+            let (marker, event) = &events[i];
+            assert_eq!(
+                marker,
+                novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_PREPARED
+            );
+            assert_eq!(event["operation_id"], hex_encode(operation.to_bytes()));
+            assert_eq!(event["attempt"], i + 1);
+            assert_eq!(event["reason"], *reason);
+            match count {
+                Some(n) => assert_eq!(event["planned_removed_snapshots"], *n),
+                None => assert_eq!(event["planned_removed_snapshots"], ""),
+            }
+        }
+        if let Some((deleted, failed)) = reclaimed {
+            let (marker, event) = events.last().unwrap();
+            assert_eq!(
+                marker,
+                novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_RECLAMATION
+            );
+            assert_eq!(event["operation_id"], hex_encode(operation.to_bytes()));
+            assert_eq!(event["attempt"], prepared.len());
+            assert_eq!(event["deleted_files"], deleted);
+            assert_eq!(event["failed_files"], failed);
+        }
     }
 }

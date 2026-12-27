@@ -9,6 +9,7 @@ mod private_aggregate_withdrawal;
 mod reconciliation;
 mod rewrite_projection;
 mod same_fe;
+mod snapshot_expiration;
 
 use super::mv_uea7::{ManagedMvRestFixture, status, wait_for_status_phase};
 use super::mv_uea7::{
@@ -84,6 +85,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvFirstRefreshStaging::default()),
         Box::new(MvBaseIdentityReplacement::default()),
     ];
+    entries.extend(snapshot_expiration::scenarios());
     entries.extend(manual_maintenance::scenarios());
     entries.extend(reconciliation::scenarios());
     entries
@@ -107,7 +109,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -124,9 +126,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_properties(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
@@ -904,13 +906,17 @@ impl Scenario for MvConcurrentExternalRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Freeze controls for both independent refresh actors",
             ));
         declaration.owned_inputs.extend([
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent.rs".into(),
+                kind: InputKind::Container,
+            },
             OwnedInput {
                 path: "tests/system-test-runner/src/scenarios/mv_recovery/same_fe.rs".into(),
                 kind: InputKind::Container,
@@ -932,9 +938,9 @@ impl Scenario for MvConcurrentExternalRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(
             &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
@@ -1028,8 +1034,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 context.scenario_root(),
                 "actor-b",
             )?;
-            let objects =
-                S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30))?;
+            let objects = rest.object_proxy()?;
             let mut input = rest.static_launch_with_s3(
                 &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
@@ -1412,8 +1417,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                     .as_ref()
                     .context("missing independent object oracle")?
                     .rest
-                    .rest_fixture()?
-                    .object_exists(location)
+                    .mv_object_store()
+                    .exists(location)
             };
             private_aggregate_concurrent::verify_state_commit_races(
                 context,
@@ -2969,7 +2974,7 @@ impl Scenario for MvContentRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2989,7 +2994,7 @@ impl Scenario for MvContentRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
         let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
@@ -5001,7 +5006,7 @@ impl Scenario for MvCurrentDependencyRecheck {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5020,8 +5025,12 @@ impl Scenario for MvCurrentDependencyRecheck {
     ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir)?;
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let mut launch = fixture.static_launch(
+            scenario_root,
+            "system_mv_dependency_recheck",
+            fixture.rest_uri(),
+        )?;
         super::mv_uea7_documents::install_document_diagnostics(scenario_root, &mut launch)?;
         let mut slot = self
             .fixture
@@ -5197,7 +5206,7 @@ impl Scenario for MvStagedPublishedRecovery {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5218,8 +5227,9 @@ impl Scenario for MvStagedPublishedRecovery {
         fs::create_dir_all(&fault_dir).with_context(|| {
             format!("create MV recovery fault directory {}", fault_dir.display())
         })?;
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_recovery", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let launch =
+            fixture.static_launch(scenario_root, "system_mv_recovery", fixture.rest_uri())?;
 
         let mut slot = self
             .fixture
@@ -6026,8 +6036,8 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == 5 && interpretation.format.version == 5,
-        "keyed MV did not use B5/L5"
+        binding.format.version == 6 && interpretation.format.version == 5,
+        "keyed MV did not use B6/L5"
     );
     ensure!(
         optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_none(),
@@ -6689,6 +6699,29 @@ fn remove_if_exists(path: &Path) -> Result<()> {
 mod control_plan_tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn recovery_catalogs_declare_the_selected_object_store_without_requiring_spark() {
+        for declaration in [
+            MvCurrentDependencyRecheck::default().declaration(),
+            MvContentRefresh::default().declaration(),
+            MvContentRefresh {
+                mode: ContentRecoveryMode::Budget,
+                ..Default::default()
+            }
+            .declaration(),
+            MvStagedPublishedRecovery::default().declaration(),
+        ] {
+            assert!(matches!(
+                declaration.fixture,
+                ScenarioFixture::PrivateMvRest
+            ));
+            assert!(!declaration.fixture.uses_spark());
+            assert!(declaration.env_inputs.iter().any(|input| {
+                input.name == "NOVA_ENV_OBJECT_STORE_CONFIG" && input.kind == "file-content"
+            }));
+        }
+    }
 
     struct PlanInputs {
         root: tempfile::TempDir,

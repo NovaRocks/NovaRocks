@@ -109,3 +109,42 @@ pub fn declaration_mismatch() -> QueryServiceError {
         "Table procedure value differs from its declaration",
     )
 }
+
+/// Check policies on the public target before loading columns or running a procedure.
+pub async fn check_target_policies(
+    access: &novarocks_access_control::StatementAccess,
+    catalog: &str,
+    table: novarocks_access_control::TableName,
+    columns: impl std::future::Future<
+        Output = Result<novarocks_access_control::Names, QueryServiceError>,
+    >,
+) -> Result<(), QueryServiceError> {
+    use novarocks_access_control::ColumnMaskError;
+    if !access.policy.may_supply_policies(catalog)? {
+        return Ok(());
+    }
+    let unsupported = |reason: &str| {
+        QueryServiceError::new(
+            QueryServiceErrorKind::Unsupported,
+            format!("Cannot execute table procedure on a table with {reason}"),
+        )
+    };
+    if !access
+        .policy
+        .get_row_filters(&access.subject, catalog, &table)
+        .await?
+        .is_empty()
+    {
+        return Err(unsupported("row filters"));
+    }
+    let columns = columns.await?;
+    match access
+        .policy
+        .get_column_masks(&access.subject, catalog, &table, &columns)
+        .await
+    {
+        Ok(masks) if masks.is_empty() => Ok(()),
+        Ok(_) | Err(ColumnMaskError::Duplicate { .. }) => Err(unsupported("column masks")),
+        Err(ColumnMaskError::Access(e)) => Err(e.into()),
+    }
+}

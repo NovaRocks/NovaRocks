@@ -66,6 +66,9 @@ pub const INVALID_QDIGEST: FailureReason =
 /// A QDigest rank was outside [0, 1], including NaN.
 pub const INVALID_QDIGEST_QUANTILE: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(66).unwrap());
+/// A public SetDigest value cannot be decoded.
+pub const INVALID_SETDIGEST: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(70).unwrap());
 /// A public TDigest value cannot be decoded.
 pub const INVALID_TDIGEST: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(67).unwrap());
@@ -81,3 +84,9 @@ pub const UNKNOWN_EPOCH_TIME_ZONE: FailureReason =
 
 pub const PATH_EVALUATION_ERROR: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(50).unwrap());
+
+/// An assigned INSERT row failed its target policy. This is never caught by TRY.
+pub const INSERT_ROW_FILTER_VIOLATION: FailureReason =
+    FailureReason::new(domain::KERNEL, NonZeroU16::new(423).unwrap());
+pub const INSERT_ROW_FILTER_MESSAGE: &str =
+    "Access Denied: Cannot insert row that does not match a row filter";

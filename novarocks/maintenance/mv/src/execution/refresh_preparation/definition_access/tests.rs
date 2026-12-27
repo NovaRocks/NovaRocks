@@ -671,3 +671,112 @@ async fn refresh_resolves_the_definer_of_a_referenced_view_through_the_gate() {
     assert_eq!(access.resolved(), ["view_owner"]);
     statement.close().await;
 }
+
+/// Delay both calls to ensure that policy access follows the same I/O gate
+/// as view owners. The environment user cannot read the predicate column.
+struct FilterPolicy(&'static str);
+
+#[async_trait]
+impl ConnectorAccessControl for FilterPolicy {
+    async fn get_row_filters(
+        &self,
+        subject: &AccessSubject,
+        _: &str,
+        table: &TableName,
+    ) -> AccessResult<Vec<PolicyExpression>> {
+        tokio::task::yield_now().await;
+        if table.table != "orders" || subject.user().as_ref() != "test-user" {
+            return Ok(vec![]);
+        }
+        Ok(vec![PolicyExpression {
+            sql: self.0.into(),
+            environment_user: Some("policy_reader".into()),
+        }])
+    }
+    async fn check_catalog(
+        &self,
+        subject: &AccessSubject,
+        _: &str,
+        action: &CatalogAction,
+    ) -> AccessResult {
+        if subject.user().as_ref() == "policy_reader"
+            && matches!(action, CatalogAction::SelectFromColumns { .. })
+        {
+            return Err(AccessError::Denied("Cannot read policy input".into()));
+        }
+        Ok(())
+    }
+    async fn filter_schemas(
+        &self,
+        _: &AccessSubject,
+        _: &str,
+        names: Names,
+    ) -> AccessResult<Names> {
+        Ok(names)
+    }
+    async fn filter_tables(
+        &self,
+        _: &AccessSubject,
+        _: &str,
+        names: Tables,
+    ) -> AccessResult<Tables> {
+        Ok(names)
+    }
+    async fn filter_columns(
+        &self,
+        _: &AccessSubject,
+        _: &str,
+        names: Columns,
+    ) -> AccessResult<Columns> {
+        Ok(names)
+    }
+}
+#[async_trait]
+impl SystemAccessControl for FilterPolicy {
+    async fn check_system(&self, _: &AccessSubject, _: &SystemAction) -> AccessResult {
+        Ok(())
+    }
+    async fn filter_catalogs(&self, _: &AccessSubject, names: Names) -> AccessResult<Names> {
+        Ok(names)
+    }
+    async fn filter_view_query_owned_by(
+        &self,
+        _: &AccessSubject,
+        names: Names,
+    ) -> AccessResult<Names> {
+        Ok(names)
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn refresh_and_explain_check_policy_inputs_before_freshness_and_keep_policy_errors() {
+    for (filter, expected) in [
+        ("amount IS NOT NULL", AnalyzeErrorKind::PermissionDenied),
+        (
+            "missing_column IS NOT NULL",
+            AnalyzeErrorKind::UnknownColumn,
+        ),
+    ] {
+        for explain in [false, true] {
+            let groups = Arc::new(RemoteGroups::default());
+            let source = SourceFixture::with_access(
+                None,
+                definer("mv_owner"),
+                Arc::new(FilterPolicy(filter)),
+                groups.clone(),
+            );
+            let mut statement = Statement::new().await;
+            let original = if explain {
+                statement.explain(&source)
+            } else {
+                statement.refresh(&source)
+            };
+            let Err(error) = statement.run(original).await else {
+                panic!("policy must fail before freshness")
+            };
+            assert_eq!(error.analyze_error().unwrap().kind(), expected);
+            assert_eq!(*groups.0.calls.lock().unwrap(), ["policy_reader"]);
+            statement.close().await;
+        }
+    }
+}

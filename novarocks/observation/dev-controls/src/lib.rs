@@ -206,10 +206,17 @@ pub enum QueryLifecycleFaultKind {
     ExchangeDeliverBeforeDemandHold,
     /// Holds the selected mark join at its original sole build publication point.
     JoinBuildBeforePublishHold,
+    // System-only grants. The receiver can release each original Task
+    // independently after observing its actual placement.
+    MembershipHold,
+    MembershipRange,
+    MembershipAll,
+    MembershipUnavailable,
+    MembershipLoss,
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 47] = [
         Self::RuntimeFilterContributionAckDrop,
         Self::RuntimeFilterContributionAckDropRendezvous,
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -252,6 +259,11 @@ impl QueryLifecycleFaultKind {
         Self::ExchangeDeliveryReceiverHold,
         Self::ExchangeDeliverBeforeDemandHold,
         Self::JoinBuildBeforePublishHold,
+        Self::MembershipHold,
+        Self::MembershipRange,
+        Self::MembershipAll,
+        Self::MembershipUnavailable,
+        Self::MembershipLoss,
     ];
 
     pub const fn file_stem(self) -> &'static str {
@@ -313,6 +325,11 @@ impl QueryLifecycleFaultKind {
             Self::ExchangeDeliverBeforeRpcHold => "exchange-deliver-before-rpc-hold",
             Self::ExchangeDeliveryReceiverHold => "exchange-delivery-receiver-hold",
             Self::ExchangeDeliverBeforeDemandHold => "exchange-deliver-before-demand-hold",
+            Self::MembershipHold => "membership-hold",
+            Self::MembershipRange => "membership-range",
+            Self::MembershipAll => "membership-all",
+            Self::MembershipUnavailable => "membership-unavailable",
+            Self::MembershipLoss => "membership-loss",
             Self::JoinBuildBeforePublishHold => "join-build-before-publish-hold",
         }
     }

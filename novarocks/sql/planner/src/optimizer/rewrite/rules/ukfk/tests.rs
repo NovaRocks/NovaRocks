@@ -102,6 +102,7 @@ fn empty_project(input: OptExpr) -> OptExpr {
 fn join_expr() -> OptExpr {
     OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: None,
@@ -230,6 +231,7 @@ fn join_equality_pairs_accepts_nested_or_cast_column_refs() {
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     );
     let join = LogicalJoinOp {
+        output_columns: None,
         naa_author: None,
         join_type: JoinKind::Inner,
         condition: Some(condition),
@@ -422,6 +424,7 @@ fn join_equality_pairs_keep_explicit_array_cast_boundaries_out_of_ukfk_proofs() 
             DecimalOverflowPolicy::OutputNull,
         );
         let join = LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::LeftOuter,
             condition: Some(condition),

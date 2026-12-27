@@ -25,10 +25,11 @@ use super::{
     IcebergCatalogMaintenanceConfig, IcebergCatalogManifestReadConfig, IcebergCatalogReadConfig,
     IcebergCatalogWriteConfig, IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PLANNING_THREADS,
-    REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
-    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SPLIT_MANAGER_THREADS, TARGET_MAX_FILE_SIZE,
-    parse_catalog_parquet_read_rows, parse_file_size, parse_max_partitions_per_writer,
-    parse_parquet_read_block_size, parse_thread_count,
+    REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, REMOVE_ORPHAN_FILES_MIN_RETENTION,
+    REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+    SPLIT_MANAGER_THREADS, TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
+    parse_max_partitions_per_writer, parse_parquet_read_block_size, parse_refresh_max,
+    parse_refresh_retention, parse_thread_count,
 };
 
 /// Canonical property text consumed by this deployment role.
@@ -39,6 +40,8 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub planning_threads: Option<&'a str>,
     pub split_manager_threads: Option<&'a str>,
     pub add_files_enabled: Option<&'a str>,
+    pub refresh_snapshot_retention: Option<&'a str>,
+    pub refresh_max_snapshots_to_expire: Option<&'a str>,
     pub expire_snapshots_min_retention: Option<&'a str>,
     pub remove_orphan_files_min_retention: Option<&'a str>,
     pub parquet_max_read_block_row_count: Option<&'a str>,
@@ -127,6 +130,18 @@ impl IcebergCatalogConfiguration {
             )?,
         };
         let maintenance = IcebergCatalogMaintenanceConfig {
+            refresh_snapshot_retention_ms: apply(
+                REFRESH_SNAPSHOT_RETENTION,
+                settings.refresh_snapshot_retention,
+                self.maintenance.refresh_snapshot_retention_ms,
+                parse_refresh_retention,
+            )?,
+            refresh_max_snapshots_to_expire: apply(
+                REFRESH_MAX_SNAPSHOTS,
+                settings.refresh_max_snapshots_to_expire,
+                self.maintenance.refresh_max_snapshots_to_expire,
+                parse_refresh_max,
+            )?,
             expire_snapshots_min_retention: apply(
                 EXPIRE_SNAPSHOTS_MIN_RETENTION,
                 settings.expire_snapshots_min_retention,
@@ -211,6 +226,14 @@ impl IcebergCatalogConfiguration {
             (PLANNING_THREADS, settings.planning_threads),
             (SPLIT_MANAGER_THREADS, settings.split_manager_threads),
             (ADD_FILES_ENABLED, settings.add_files_enabled),
+            (
+                REFRESH_SNAPSHOT_RETENTION,
+                settings.refresh_snapshot_retention,
+            ),
+            (
+                REFRESH_MAX_SNAPSHOTS,
+                settings.refresh_max_snapshots_to_expire,
+            ),
             (
                 EXPIRE_SNAPSHOTS_MIN_RETENTION,
                 settings.expire_snapshots_min_retention,

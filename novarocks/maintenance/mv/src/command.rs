@@ -111,6 +111,7 @@ impl MvCommandExecutor {
         &self,
         refresh: novarocks_sql_parser::ast::TrinoRefreshMaterializedView,
         explain: bool,
+        statement_started_at: std::time::SystemTime,
         context: &RequestContext,
         command_context: &CommandContext,
     ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
@@ -137,6 +138,7 @@ impl MvCommandExecutor {
         self.prepare_command_request(
             crate::actions::mv_action::MvCommandRequest::Refresh {
                 statement,
+                statement_started_at,
                 requested: novarocks_sql::planning::mv::SqlMvTarget {
                     catalog: Some(target.catalog),
                     database: target.namespace,

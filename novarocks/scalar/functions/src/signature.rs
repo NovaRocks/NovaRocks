@@ -46,6 +46,7 @@ pub enum CharacterWidth {
     Fixed(u32),
     Argument(&'static str),
     Sum(&'static str, &'static str),
+    Add(&'static str, u32),
     UrlEncode(&'static str),
     /// Trino ISO timestamp result width, derived from the selected SQL precision.
     Iso8601 {
@@ -100,8 +101,10 @@ pub enum TypeSpec {
     QDigestReal,
     QDigestDouble,
     TDigest,
+    SetDigest,
     Variant,
     Uuid,
+    Color,
     Binary,
     Date,
     Datetime,
@@ -387,8 +390,10 @@ impl TypeSpec {
             Self::QDigestReal => output.push_str("qdigest(real)"),
             Self::QDigestDouble => output.push_str("qdigest(double)"),
             Self::TDigest => output.push_str("tdigest"),
+            Self::SetDigest => output.push_str("setdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
+            Self::Color => output.push_str("color"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("timestamp(p)"),
@@ -481,6 +486,7 @@ impl TypeSpec {
                     CharacterWidth::Fixed(width) => write!(output, "({width})"),
                     CharacterWidth::Argument(name) => write!(output, "({name})"),
                     CharacterWidth::Sum(left, right) => write!(output, "({left}+{right})"),
+                    CharacterWidth::Add(name, amount) => write!(output, "({name}+{amount})"),
                     CharacterWidth::UrlEncode(name) => write!(output, "({name}*12)"),
                     CharacterWidth::Replace {
                         source,
@@ -507,8 +513,10 @@ impl TypeSpec {
             Self::QDigestReal => output.push_str("qdigest(real)"),
             Self::QDigestDouble => output.push_str("qdigest(double)"),
             Self::TDigest => output.push_str("tdigest"),
+            Self::SetDigest => output.push_str("setdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
+            Self::Color => output.push_str("color"),
             Self::Binary => output.push_str("binary"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("datetime"),
@@ -643,7 +651,7 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Boolean, DataType::Boolean) => true,
         (TypeSpec::Int8, DataType::Int8) => true,
         (TypeSpec::Int16, DataType::Int16) => true,
-        (TypeSpec::Int32, DataType::Int32) => true,
+        (TypeSpec::Int32 | TypeSpec::Color, DataType::Int32) => true,
         (TypeSpec::Int64, DataType::Int64) => true,
         (TypeSpec::Float32, DataType::Float32) => true,
         (TypeSpec::Float64, DataType::Float64) => true,
@@ -660,7 +668,8 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
             | TypeSpec::QDigestBigint
             | TypeSpec::QDigestReal
             | TypeSpec::QDigestDouble
-            | TypeSpec::TDigest,
+            | TypeSpec::TDigest
+            | TypeSpec::SetDigest,
             DataType::Binary,
         ) => true,
         (TypeSpec::Binary, DataType::LargeBinary | DataType::BinaryView) => true,
@@ -780,7 +789,8 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         | TypeSpec::QDigestBigint
         | TypeSpec::QDigestReal
         | TypeSpec::QDigestDouble
-        | TypeSpec::TDigest => DataType::Binary,
+        | TypeSpec::TDigest
+        | TypeSpec::SetDigest => DataType::Binary,
         TypeSpec::JsonText
         | TypeSpec::JsonBinary
         | TypeSpec::JsonDocument
@@ -791,7 +801,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         TypeSpec::Boolean => DataType::Boolean,
         TypeSpec::Int8 => DataType::Int8,
         TypeSpec::Int16 => DataType::Int16,
-        TypeSpec::Int32 => DataType::Int32,
+        TypeSpec::Int32 | TypeSpec::Color => DataType::Int32,
         TypeSpec::Int64 => DataType::Int64,
         TypeSpec::Float32 => DataType::Float32,
         TypeSpec::Float64 => DataType::Float64,
@@ -984,6 +994,9 @@ impl Bindings<'_> {
             CharacterWidth::Sum(left, right) => lookup(left)?
                 .zip(lookup(right)?)
                 .map(|(left, right)| left + right),
+            CharacterWidth::Add(name, amount) => {
+                lookup(name)?.map(|width| width + u64::from(amount))
+            }
             CharacterWidth::UrlEncode(name) => lookup(name)?.map(|width| width * 12),
             CharacterWidth::Replace {
                 source,
@@ -1666,6 +1679,7 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         | TypeSpec::QDigestReal
         | TypeSpec::QDigestDouble
         | TypeSpec::TDigest
+        | TypeSpec::SetDigest
             if matches!(mode, BindMode::TrinoCoercion) && ty.data_type() == &DataType::Null =>
         {
             true
@@ -1681,6 +1695,9 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::QDigestDouble => {
             ty.logical_type() == ValueLogicalType::QDigestDouble
                 && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::SetDigest => {
+            ty.logical_type() == ValueLogicalType::SetDigest && ty.data_type() == &DataType::Binary
         }
         TypeSpec::TDigest => {
             ty.logical_type() == ValueLogicalType::TDigest && ty.data_type() == &DataType::Binary
@@ -1698,6 +1715,11 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
             };
             ty.data_type() == &DataType::Null
                 || (ty.logical_type() == domain && ty.data_type() == &DataType::LargeBinary)
+        }
+        TypeSpec::Color => {
+            (matches!(mode, BindMode::TrinoCoercion) && ty.data_type() == &DataType::Null)
+                || (ty.logical_type() == ValueLogicalType::Color
+                    && ty.data_type() == &DataType::Int32)
         }
         TypeSpec::Uuid => {
             ty.data_type() == &DataType::Null

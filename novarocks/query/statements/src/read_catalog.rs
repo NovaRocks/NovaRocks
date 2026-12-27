@@ -44,6 +44,7 @@ pub struct QueryLocalTableOverlay {
     pub catalog: String,
     namespace: String,
     table: String,
+    target_policies: Option<novarocks_sql::compiler::RelationPolicyFacts>,
     mutation_target: Option<(String, Option<String>)>,
     pub key: QueryTableBindingKey,
     pub materialize:
@@ -67,6 +68,7 @@ impl QueryLocalTableOverlay {
             catalog: catalog.into(),
             namespace: namespace.into(),
             table: table.into(),
+            target_policies: None,
             mutation_target: None,
             key,
             materialize: Arc::new(materialize),
@@ -75,6 +77,28 @@ impl QueryLocalTableOverlay {
 
     /// The signed match lookup may isolate the target under a generated name
     /// and replace the branch selector with a snapshot. Retain its SQL identity.
+    pub fn with_target_policies(
+        mut self,
+        policies: novarocks_sql::compiler::RelationPolicyFacts,
+    ) -> Self {
+        self.target_policies = Some(policies);
+        self
+    }
+    pub fn mutation_policies(
+        &self,
+        request: &novarocks_sql::compiler::RelationPolicyRequest,
+    ) -> Option<novarocks_sql::compiler::RelationPolicyFacts> {
+        if !request.is_generated_target()
+            || request.relation.catalog != self.catalog
+            || request.relation.namespace != self.namespace
+            || request.relation.table != self.table
+        {
+            return None;
+        }
+        self.target_policies
+            .clone()
+            .or_else(|| self.mutation_target.as_ref().map(|_| Default::default()))
+    }
     pub fn with_mutation_target(mut self, table: &str, branch: Option<String>) -> Self {
         self.mutation_target = Some((table.to_owned(), branch));
         self
@@ -123,6 +147,8 @@ pub struct StatementFactScope<B: ?Sized> {
     pub ordinary_query_reads: bool,
     pub statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
     pub planning: Option<StatementPlanningInputs>,
+    #[cfg(novarocks_dev_controls)]
+    pub statistics_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
     #[cfg(novarocks_dev_controls)]
     pub rewrite_observation: Option<Arc<dyn crate::planning_cpu::ReadRewriteInput>>,
     pub query_local_overlays: Vec<QueryLocalTableOverlay>,
@@ -176,9 +202,19 @@ impl<B: ?Sized> StatementFactScope<B> {
             system_table_sources: SystemTableSourcePolicy::Query,
             planning: None,
             #[cfg(novarocks_dev_controls)]
+            statistics_requests: None,
+            #[cfg(novarocks_dev_controls)]
             rewrite_observation: None,
             query_local_overlays: Vec::new(),
         }
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub fn with_statistics_requests(
+        mut self,
+        n: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    ) -> Self {
+        self.statistics_requests = n;
+        self
     }
     #[cfg(novarocks_dev_controls)]
     pub fn with_rewrite_observation(
@@ -256,6 +292,8 @@ impl<B: ?Sized> Clone for StatementFactScope<B> {
             ordinary_query_reads: self.ordinary_query_reads,
             statement_start: self.statement_start,
             planning: self.planning.clone(),
+            #[cfg(novarocks_dev_controls)]
+            statistics_requests: self.statistics_requests.clone(),
             #[cfg(novarocks_dev_controls)]
             rewrite_observation: self.rewrite_observation.clone(),
             query_local_overlays: self.query_local_overlays.clone(),
@@ -342,6 +380,8 @@ impl ReadScope {
             ordinary_query_reads: self.ordinary_query_reads,
             statement_start: self.statement_start,
             planning: self.planning,
+            #[cfg(novarocks_dev_controls)]
+            statistics_requests: self.statistics_requests,
             #[cfg(novarocks_dev_controls)]
             rewrite_observation: self.rewrite_observation,
             query_local_overlays: self.query_local_overlays,

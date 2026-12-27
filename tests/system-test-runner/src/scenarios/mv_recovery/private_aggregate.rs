@@ -1056,15 +1056,11 @@ fn verify_new_window(
     original_objects: &S3WriteFault,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
+    // The mapping stops belong to binding::interrupted. Only these two
+    // windows publish a second source batch while the first FE is down.
     for (label, gate) in [
         ("leading-plus-seven", "aggregate-state-committed"),
         ("published-plus-seven", "publication-committed"),
-        ("mapping-b", "aggregate-state-committed"),
-        ("mapping-c", "aggregate-state-committed"),
-        ("mapping-a", "aggregate-state-committed"),
-        ("group-field", "aggregate-state-committed"),
-        ("mapping-twice", "aggregate-state-committed"),
-        ("mapping-resume", "data-prepared"),
     ] {
         let token = label;
         let leading = label == "leading-plus-seven";
@@ -1677,7 +1673,7 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .context("S binding version is absent")?,
     )?;
     let body = version.bytes()?;
-    ensure!(version.id == root && version.identity()? == root && version.format.version == 5);
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 6);
     binding_view_anchor(&body)?;
     let nested = proto_fields(&body)?
         .into_iter()

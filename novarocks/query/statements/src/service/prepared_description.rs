@@ -490,6 +490,14 @@ async fn run_description(
         qualifications,
     )
     .map_err(sql_error)?;
+    if let Some(assignments) = write
+        .as_ref()
+        .and_then(|write| write.assignments.as_deref())
+    {
+        preparation
+            .include_write_policies(assignments)
+            .map_err(sql_error)?;
+    }
     if sql_session
         .sql_semantics
         .has_default_computation_semantics()

@@ -621,7 +621,7 @@ fn change_event_expand_output_columns_are_declared_schema() {
         children: vec![child],
     });
 
-    let derived = derive_output_columns(&memo, expand_group);
+    let derived = derive_output_columns(&memo, expand_group).unwrap();
     assert_eq!(
         derived
             .iter()
@@ -1830,6 +1830,7 @@ fn every_inner_join_operator_gets_the_same_estimate() {
     let logical = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition,
@@ -2005,6 +2006,7 @@ fn logical_join_stats_use_shared_cardinality_estimator_for_condition() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2084,6 +2086,7 @@ fn logical_join_condition_merges_key_equivalence_and_caps_payload_ndv() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2170,6 +2173,7 @@ fn logical_join_applies_only_residual_non_equi_selectivity() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2290,6 +2294,7 @@ fn logical_join_reversed_condition_merges_key_equivalence() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2375,6 +2380,7 @@ fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
@@ -2444,6 +2450,7 @@ fn logical_join_unknown_key_ndv_does_not_collapse_real_side_to_one() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -2525,6 +2532,7 @@ fn p4_self_join_same_name_columns_keep_distinct_statistics() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(
@@ -3043,6 +3051,74 @@ fn cte_consume_remaps_produce_column_statistics_to_consume_columns() {
             .contains_key(&ColumnId::new_for_test(1)),
         "producer column id must not leak into consume stats"
     );
+}
+
+#[test]
+fn pruned_cte_consume_uses_only_the_mapped_producer_statistics() {
+    use crate::optimizer::cost::grounded_bytes;
+    use crate::optimizer::memo::LogicalProperties;
+    use crate::optimizer::operator::{CTEConsumeOp, ValuesOp};
+
+    let mut memo = Memo::new();
+    let text = OutputColumn {
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
+        ..stats_output_column(2, "txt")
+    };
+    let columns = vec![stats_output_column(1, "id"), text.clone()];
+    let producer = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalValues(ValuesOp {
+            rows: vec![],
+            columns: columns.clone(),
+        }),
+        children: vec![],
+    });
+    memo.cte_produce_groups.insert(1, producer);
+    let mut props = LogicalProperties::new(columns, 200_000.);
+    props.grounded_rows = GroundedRows::UpperBound(200_000.);
+    props.column_statistics.insert(
+        ColumnId::new_for_test(1),
+        set_op_column_stat(0., 100., 0., 9., 100., Confidence::Estimated),
+    );
+    memo.groups[producer].logical_props = Some(props);
+
+    // Another consumer needs id. This one only retained txt.
+    let output_id = ColumnId::new_for_test(7);
+    let consume = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalCTEConsume(CTEConsumeOp {
+            cte_id: 1,
+            alias: "q".into(),
+            producer_column_ids: vec![text.column_id],
+            output_columns: vec![OutputColumn {
+                column_id: output_id,
+                ..text
+            }],
+        }),
+        children: vec![],
+    };
+    let sparse = derive_statistics(&consume, &memo, &empty_stats_input());
+    assert_eq!(sparse.grounded_rows, GroundedRows::UpperBound(200_000.));
+    assert_eq!(sparse.column_statistics[&output_id].ndv_value(), None);
+    assert_eq!(grounded_bytes(&sparse), None);
+
+    let props = memo.groups[producer].logical_props.as_mut().unwrap();
+    props.column_statistics.insert(
+        ColumnId::new_for_test(2),
+        ColumnStatistic {
+            width: ColumnWidth::Variable {
+                non_null_average: 12.,
+            },
+            reported_width_source: Some(StatsSource::TestFixture),
+            ..ColumnStatistic::for_test_with_ndv(42., Confidence::Estimated)
+        },
+    );
+    let reported = derive_statistics(&consume, &memo, &empty_stats_input());
+    assert_eq!(
+        reported.column_statistics[&output_id].ndv_value(),
+        Some(42.)
+    );
+    assert_eq!(grounded_bytes(&reported), Some(200_000. * 17.));
 }
 
 #[test]
@@ -3871,6 +3947,7 @@ fn pick_representative_ffewerconj_prefers_fewer_join_conjuncts() {
     let group = memo.new_group(MExpr {
         id: id0,
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(two_conjuncts),
@@ -3883,6 +3960,7 @@ fn pick_representative_ffewerconj_prefers_fewer_join_conjuncts() {
         MExpr {
             id: id1,
             op: Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: None,
                 naa_author: None,
                 join_type: JoinKind::Inner,
                 condition: Some(one_conjunct),

@@ -410,6 +410,8 @@ impl AdmittedMvPublication {
             definition_revision: versions.definition_revision(),
             interpretation_revision: versions.interpretation_revision(),
             inputs: inputs.inputs().to_vec(),
+            policy_sources: inputs.policy_sources().to_vec(),
+            policy_freshness: inputs.policy_freshness(),
             logical_result_rows,
             state_snapshot: aggregate_state.map(|state| state.snapshot_id),
         };
@@ -524,7 +526,41 @@ impl AdmittedMvDataPublication {
         })
     }
 
-    pub fn bind_refresh_record_inputs(
+    /// Keep the original admission and its expected root until publication.
+    /// Only the version referenced by the newly committed P gets the marker.
+    pub(crate) fn bind_policy_inputs(
+        &mut self,
+        applied: bool,
+        sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+        freshness: crate::persistence::codec::keyed::PolicyFreshness,
+    ) -> Result<(), String> {
+        let publication = &mut self.publication;
+        let base = publication
+            .replacement
+            .as_ref()
+            .unwrap_or(&publication.versions);
+        let mut document = base.binding_document.clone();
+        let view = document
+            .view
+            .as_mut()
+            .ok_or("MV publication lost its view binding")?;
+        if view.policy_applied != applied {
+            view.policy_applied = applied;
+            publication.replacement = Some(
+                crate::persistence::keyed_documents::build_view_keyed_versions(
+                    &publication.interpretation,
+                    document,
+                    base.mapping_document.clone(),
+                    base.aggregate_layout.clone(),
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        self.inputs.set_policy_sources(sources, freshness);
+        Ok(())
+    }
+
+    pub(crate) fn bind_refresh_record_inputs(
         &mut self,
         start_ms: u64,
         view_sources: Vec<(
@@ -539,7 +575,12 @@ impl AdmittedMvDataPublication {
         Ok(())
     }
 
-    pub fn bind_aggregate_snapshot(
+    /// Only a state snapshot referenced by this publication is an expiry target.
+    pub(crate) fn aggregate_snapshot(&self) -> Option<i64> {
+        self.aggregate_state.map(|state| state.snapshot_id)
+    }
+
+    pub(crate) fn bind_aggregate_snapshot(
         &mut self,
         state: AggregatePublicationSnapshot,
     ) -> Result<(), String> {

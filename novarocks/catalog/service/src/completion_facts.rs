@@ -237,6 +237,7 @@ fn statement_access<V: CatalogViews>(
     )
 }
 
+pub mod policies;
 pub use novarocks_query::preparation::access_checks::caller_access;
 pub use novarocks_query::preparation::access_checks::{check_access_record, wait_for_access};
 #[async_trait]
@@ -286,7 +287,58 @@ impl<V: CatalogViews> CatalogFactPort for CoordinatorCatalogFacts<V> {
             ));
         }
 
-        V::resolve_relations(self, needs).await
+        if needs
+            .first()
+            .is_some_and(|need| need.policy_request().is_some())
+        {
+            let access = statement_access(&self.owners, &self.scope)?;
+            let groups = self.owners.connector_control.user_groups();
+            return policies::PolicyReader {
+                access: &access,
+                groups: groups.as_ref(),
+                identities: self.scope.access.view_owners(),
+                stop: self.scope.access.connector_context().stop(),
+            }
+            .resolve_with_overlays(
+                |facts, request| {
+                    let control = novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                        self.scope.access.connector_context(),
+                    );
+                    let candidates = facts.catalog_candidates(&request.relation, &control)?;
+                    if !candidates.is_empty() {
+                        facts.qualifications = self.scope.access.bindings().observe_catalog_qualifications(
+                            &candidates,
+                            self.owners.catalog_application.as_deref(),
+                        )?;
+                    }
+                    Ok(())
+                }
+                ,needs,&self.scope.query_local_overlays).await;
+        }
+        let mut facts = V::resolve_relations(self, needs).await?;
+        if let novarocks_connector_types::OperationIdentity::Statement(subject) =
+            self.scope.access.connector_context().identity()
+        {
+            use novarocks_sql::compiler::CatalogRelationOutcome;
+            let access = self.owners.connector_control.access_control();
+            for fact in &mut facts {
+                if matches!(
+                    fact.outcome(),
+                    CatalogRelationOutcome::View(_)
+                        | CatalogRelationOutcome::Resolved(_)
+                        | CatalogRelationOutcome::SystemTable(Ok(_))
+                ) && access
+                    .may_supply_policies(&fact.relation().catalog)
+                    .map_err(|error| {
+                        SqlCompileError::access(error, novarocks_sql_parser::SYNTHETIC)
+                    })?
+                {
+                    fact.request_read_policies(subject.clone());
+                    break;
+                }
+            }
+        }
+        Ok(facts)
     }
 }
 
@@ -310,6 +362,10 @@ impl<V: CatalogViews> StatisticsFactPort for CoordinatorStatisticsFacts<V> {
     ) -> Result<Vec<StatisticsFact>, String> {
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
+            #[cfg(novarocks_dev_controls)]
+            if let Some(requests) = &self.scope.statistics_requests {
+                requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             facts.push(
                 resolve_statistics_need_async(
                     self.owners.statistics.as_ref(),

@@ -54,6 +54,15 @@ use crate::optimizer::operator::Operator;
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 
+pub(crate) fn join_rule(kind: &crate::common::ApplyKind) -> &'static str {
+    use crate::common::ApplyKind;
+    match kind {
+        ApplyKind::Scalar => ScalarApplyToJoin.name(),
+        ApplyKind::Exists { .. } => ExistentialApplyToJoin.name(),
+        ApplyKind::In { .. } => QuantifiedApplyToJoin.name(),
+    }
+}
+
 pub(crate) fn subquery_rewrite_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     vec![
         Box::new(PushDownApplyAggFilter),

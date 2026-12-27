@@ -19,7 +19,6 @@
 //! participant, connector, or delivery dependencies.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
@@ -32,14 +31,15 @@ use super::{
     RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
     RuntimeFilterContribution as ExecutionContribution, RuntimeFilterContributionKind,
     RuntimeFilterExecutionContract, RuntimeFilterProducerContract, RuntimeFilterProducerKind,
+    membership::{MembershipCollector, MembershipKey, MembershipLimits},
 };
 
 const MAGIC: &[u8; 4] = b"NRFC";
 const CODEC_VERSION: u16 = 1;
 const HEADER_LEN: usize = 48;
 use novarocks_execution_types::filter_domain::{
-    CanonicalF32, CanonicalF64, ContributionCodecError, DomainReader, MembershipValues,
-    ValueDomainDelta, decode_membership, validate_decimal, value_domain_encoded_len,
+    CanonicalF32, CanonicalF64, ContributionCodecError, DomainReader, ValueDomainDelta,
+    decode_membership, validate_decimal, value_domain_encoded_len,
 };
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OrderedScalar {
@@ -1028,14 +1028,6 @@ impl novarocks_failure_types::FailureProjection for MembershipContributionEncodi
     }
 }
 
-/// The distinct keys of one Arrow column, or the refusal of a set whose
-/// contribution would exceed its frame.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum ValueDomainArrayEncodingOutcome {
-    ValueDomain(ValueDomainDelta),
-    Unavailable(MembershipContributionEncodingUnavailable),
-}
-
 /// Encode one complete Arrow membership build input against a frozen producer
 /// contract. A contribution either fits in its entirety or produces the
 /// typed unavailable outcome; the encoder never submits a partial domain.
@@ -1056,55 +1048,19 @@ pub fn encode_membership_contributions(
             "membership producer does not carry a membership execution contract",
         ));
     };
-    let key_type = schema.key_data_type();
-    if !super::evaluator::row_carrier_matches(key_type, array.data_type()) {
-        return Err(MembershipContributionEncodingError::TypeMismatch {
-            expected: type_description(key_type),
-            actual: type_description(array.data_type()),
-        });
-    }
-    let expected = schema.data_type().clone();
-    let domain = if matches!(key_type, DataType::Utf8View)
-        || matches!(array.data_type(), DataType::Dictionary(..))
-    {
-        text_domain_from_array(array, key_type, max_encoded_bytes)?
-    } else if let DataType::FixedSizeBinary(width @ (10 | 12 | 14)) = expected {
-        let ty = schema
-            .value_type()
-            .filter(|value_type| value_type.data_type() == &expected)
-            .ok_or_else(|| invalid_array(&expected, "temporal filter has no complete key type"))?;
-        let temporal = ty
-            .value_type()
-            .temporal()
-            .ok_or_else(|| invalid_array(&expected, "temporal filter has a foreign key type"))?;
-        let view = novarocks_value_arrays::decode::PreparedTemporalArray::bind(
-            temporal,
-            array.as_ref(),
-            ty.nullable(),
-        )
-        .map_err(|_| invalid_array(&expected, "invalid temporal filter key array"))?;
-        collect_members::<[u8; 12], _>(
-            array.len(),
-            max_encoded_bytes,
-            |row| {
-                view.relation_key(row)
-                    .map(|key| key.map(|key| key.order_bytes()))
-                    .map_err(|_| invalid_array(&expected, "invalid temporal filter key"))
-            },
-            |_| 0,
-            |values| MembershipValues::Temporal {
-                carrier_width: width,
-                values,
-            },
-        )?
-    } else {
-        value_domain_from_array(array.as_ref(), &expected, max_encoded_bytes)?
-    };
-    let domain = match domain {
-        ValueDomainArrayEncodingOutcome::ValueDomain(domain) => domain,
-        ValueDomainArrayEncodingOutcome::Unavailable(reason) => {
-            return Ok(MembershipContributionEncodingOutcome::Unavailable(reason));
-        }
+    // Producers that still send framed contributions preserve the physical
+    // NULL fact. Their reducer applies the binding's comparison semantics.
+    let limits = MembershipLimits::framed(max_encoded_bytes, |_, values, _, _| {
+        HEADER_LEN.checked_add(value_domain_encoded_len(values).ok()?)
+    });
+    let mut members = MembershipCollector::new(schema.clone(), limits)?;
+    members.append(array)?;
+    let novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact(domain) =
+        members.into_domain()
+    else {
+        return Ok(MembershipContributionEncodingOutcome::Unavailable(
+            MembershipContributionEncodingUnavailable::ResourceOrSize,
+        ));
     };
     if domain.values().is_empty() && !domain.contains_null() {
         return Ok(MembershipContributionEncodingOutcome::Contributions(
@@ -1114,7 +1070,7 @@ pub fn encode_membership_contributions(
     let typed = RuntimeFilterContribution::membership(domain);
     let encoded = match encode_contribution(
         &typed,
-        ContributionCodecExpectation::membership(&expected, schema.digest()),
+        ContributionCodecExpectation::membership(schema.data_type(), schema.digest()),
         max_encoded_bytes,
     ) {
         Ok(encoded) => encoded,
@@ -1145,102 +1101,66 @@ pub fn encode_membership_contributions(
     ]))
 }
 
-/// A framed contribution is all-or-nothing. Once a distinct member would
-/// exceed the frame, release the candidate but keep decoding the remaining
-/// rows. A later carrier error still belongs to the query.
-fn collect_members<K, V>(
-    rows: usize,
-    frame_limit: usize,
-    mut read: impl FnMut(usize) -> Result<Option<V>, MembershipContributionEncodingError>,
-    text_len: impl Fn(&K) -> usize,
-    wrap: impl Fn(BTreeSet<K::Owned>) -> MembershipValues,
-) -> Result<ValueDomainArrayEncodingOutcome, MembershipContributionEncodingError>
-where
-    K: Ord + ToOwned + ?Sized,
-    K::Owned: Ord,
-    V: std::borrow::Borrow<K>,
-{
-    let declaration = wrap(BTreeSet::new());
-    let mut members = Some(BTreeSet::<K::Owned>::new());
-    let mut contains_null = false;
-    let mut utf8_bytes = 0usize;
-    for row in 0..rows {
-        let Some(value) = read(row)? else {
-            contains_null = true;
-            continue;
-        };
-        let Some(values) = &mut members else {
-            continue;
-        };
-        let key = value.borrow();
-        if values.contains(key) {
-            continue;
-        }
-        let Some(bytes) = utf8_bytes.checked_add(text_len(key)) else {
-            members = None;
-            continue;
-        };
-        // At most one new key per row, so the count cannot exceed rows.
-        let encoded = declaration
-            .encoded_len_for_count(values.len() + 1, bytes)
-            .and_then(value_domain_encoded_len)
-            .ok()
-            .and_then(|body| HEADER_LEN.checked_add(body));
-        if encoded.is_none_or(|total| total > frame_limit) {
-            members = None;
-            continue;
-        }
-        utf8_bytes = bytes;
-        values.insert(key.to_owned());
-    }
-    Ok(match members {
-        Some(values) => ValueDomainArrayEncodingOutcome::ValueDomain(ValueDomainDelta::new(
-            wrap(values),
-            contains_null,
-        )),
-        None => ValueDomainArrayEncodingOutcome::Unavailable(
-            MembershipContributionEncodingUnavailable::ResourceOrSize,
-        ),
-    })
-}
-
-fn text_domain_from_array(
+/// The sink returns true when it stops collecting. A malformed trailing
+/// temporal, decimal, or text key must still fail.
+pub(super) fn visit_membership(
+    schema: &super::RuntimeFilterMembershipSchema,
     array: &ArrayRef,
-    key_type: &DataType,
-    frame_limit: usize,
-) -> Result<ValueDomainArrayEncodingOutcome, MembershipContributionEncodingError> {
-    use novarocks_value_arrays::{ByteLayout, access::ByteSource};
-    let layout = ByteLayout::from_data_type(key_type)
-        .ok_or_else(|| invalid_array(key_type, "invalid UTF-8 membership layout"))?;
-    let source = ByteSource::parse(array, layout, None)
-        .map_err(|_| invalid_array(key_type, "invalid UTF-8 membership carrier"))?;
-    collect_members::<str, _>(
-        array.len(),
-        frame_limit,
-        |row| {
-            super::evaluator::borrowed_utf8_value(&source, row)
-                .map_err(|_| invalid_array(key_type, "invalid UTF-8 membership cell"))
-        },
-        str::len,
-        MembershipValues::Utf8,
-    )
-}
-
-fn contract_error(
-    kind: RuntimeFilterContractViolationKind,
-    detail: impl Into<String>,
-) -> MembershipContributionEncodingError {
-    MembershipContributionEncodingError::ContractViolation {
-        kind,
-        detail: novarocks_failure_types::BoundedDetail::truncating(&detail.into()),
+    mut stopped: bool,
+    mut accept: impl FnMut(
+        Option<MembershipKey<&str>>,
+    ) -> Result<bool, MembershipContributionEncodingError>,
+) -> Result<(), MembershipContributionEncodingError> {
+    let key_type = schema.key_data_type();
+    if !super::evaluator::row_carrier_matches(key_type, array.data_type()) {
+        return Err(MembershipContributionEncodingError::TypeMismatch {
+            expected: type_description(key_type),
+            actual: type_description(array.data_type()),
+        });
     }
-}
-
-fn value_domain_from_array(
-    array: &dyn Array,
-    expected: &DataType,
-    frame_limit: usize,
-) -> Result<ValueDomainArrayEncodingOutcome, MembershipContributionEncodingError> {
+    let expected = schema.data_type();
+    if matches!(key_type, DataType::Utf8View)
+        || matches!(array.data_type(), DataType::Dictionary(..))
+    {
+        use novarocks_value_arrays::{ByteLayout, access::ByteSource};
+        let layout = ByteLayout::from_data_type(key_type)
+            .ok_or_else(|| invalid_array(key_type, "invalid UTF-8 membership layout"))?;
+        let source = ByteSource::parse(array, layout, None)
+            .map_err(|_| invalid_array(key_type, "invalid UTF-8 membership carrier"))?;
+        for row in 0..array.len() {
+            let value = super::evaluator::borrowed_utf8_value(&source, row)
+                .map_err(|_| invalid_array(key_type, "invalid UTF-8 membership cell"))?;
+            if !stopped {
+                stopped = accept(value.map(MembershipKey::Text))?;
+            }
+        }
+        return Ok(());
+    }
+    if let DataType::FixedSizeBinary(10 | 12 | 14) = expected {
+        let ty = schema
+            .value_type()
+            .filter(|value_type| value_type.data_type() == expected)
+            .ok_or_else(|| invalid_array(expected, "temporal filter has no complete key type"))?;
+        let temporal = ty
+            .value_type()
+            .temporal()
+            .ok_or_else(|| invalid_array(expected, "temporal filter has a foreign key type"))?;
+        let view = novarocks_value_arrays::decode::PreparedTemporalArray::bind(
+            temporal,
+            array.as_ref(),
+            ty.nullable(),
+        )
+        .map_err(|_| invalid_array(expected, "invalid temporal filter key array"))?;
+        for row in 0..array.len() {
+            let value = view
+                .relation_key(row)
+                .map_err(|_| invalid_array(expected, "invalid temporal filter key"))?;
+            if !stopped {
+                stopped = accept(value.map(|key| MembershipKey::Temporal(key.order_bytes())))?;
+            }
+        }
+        return Ok(());
+    }
     let data = array.to_data();
     if data.data_type() != expected || data.len() != array.len() {
         return Err(invalid_array(
@@ -1248,108 +1168,70 @@ fn value_domain_from_array(
             "Arrow physical array does not match its declared data type or length",
         ));
     }
-    macro_rules! collect_fixed {
-        ($key:ty, $variant:ident) => {
-            collect_fixed!(
-                $key,
-                |row| <$key>::from_ne_bytes(fixed_value(&data, row, expected)?),
-                MembershipValues::$variant
+    // Every bit pattern is a valid key for the remaining fixed-width
+    // carriers except decimals. Arrow can verify their backing in O(1).
+    let needs_values = matches!(expected, DataType::Decimal128(..) | DataType::Utf8);
+    macro_rules! visit {
+        ($key:ty) => {
+            visit!(
+                |row| MembershipKey::Signed(i128::from(<$key>::from_ne_bytes(fixed_value(
+                    &data, row, expected
+                )?)))
             )
         };
-        ($key:ty, |$row:ident| $read:expr, $wrap:expr $(,)?) => {{
-            collect_members::<$key, _>(
-                data.len(),
-                frame_limit,
-                |$row| {
-                    if row_is_null(&data, $row, expected)? {
-                        Ok(None)
-                    } else {
-                        Ok(Some($read))
-                    }
-                },
-                |_| 0,
-                $wrap,
-            )
+        (|$row:ident| $read:expr) => {{
+            for $row in 0..data.len() {
+                if stopped && !needs_values {
+                    data.validate()
+                        .map_err(|error| invalid_array(expected, error.to_string()))?;
+                    break;
+                }
+                let key = if row_is_null(&data, $row, expected)? {
+                    None
+                } else {
+                    Some($read)
+                };
+                if !stopped {
+                    stopped = accept(key)?;
+                }
+            }
         }};
     }
     match expected {
-        DataType::Boolean => {
-            collect_fixed!(
-                bool,
-                |row| boolean_value(&data, row, expected)?,
-                MembershipValues::Boolean
-            )
-        }
-        DataType::Int8 => collect_fixed!(i8, Int8),
-        DataType::Int16 => collect_fixed!(i16, Int16),
-        DataType::Int32 => collect_fixed!(i32, Int32),
-        DataType::Int64 => collect_fixed!(i64, Int64),
-        DataType::Date32 => collect_fixed!(i32, Date32),
+        DataType::Boolean => visit!(|row| MembershipKey::Signed(i128::from(u8::from(
+            boolean_value(&data, row, expected)?
+        )))),
+        DataType::Int8 => visit!(i8),
+        DataType::Int16 => visit!(i16),
+        DataType::Int32 | DataType::Date32 => visit!(i32),
+        DataType::Int64 | DataType::Timestamp(..) => visit!(i64),
         DataType::FixedSizeBinary(width) if *width == LARGEINT_BYTE_WIDTH => {
-            collect_fixed!(
-                i128,
-                |row| {
-                    let bytes = fixed_value::<16>(&data, row, expected)?;
+            visit!(|row| {
+                let bytes = fixed_value::<16>(&data, row, expected)?;
+                MembershipKey::Signed(
                     novarocks_functions::largeint::i128_from_be_bytes(&bytes)
-                        .map_err(|error| invalid_array(expected, error.to_string()))?
-                },
-                MembershipValues::LargeInt
-            )
+                        .map_err(|error| invalid_array(expected, error.to_string()))?,
+                )
+            })
         }
-        DataType::Float32 => collect_fixed!(
-            CanonicalF32,
-            |row| CanonicalF32::new(f32::from_ne_bytes(fixed_value(&data, row, expected)?)),
-            MembershipValues::Float32
-        ),
-        DataType::Float64 => collect_fixed!(
-            CanonicalF64,
-            |row| CanonicalF64::new(f64::from_ne_bytes(fixed_value(&data, row, expected)?)),
-            MembershipValues::Float64
-        ),
-        DataType::Utf8 => collect_members::<str, _>(
-            data.len(),
-            frame_limit,
-            |row| {
-                if row_is_null(&data, row, expected)? {
-                    Ok(None)
-                } else {
-                    utf8_value(&data, row, expected).map(Some)
-                }
-            },
-            str::len,
-            MembershipValues::Utf8,
-        ),
-        DataType::Timestamp(unit, timezone) => {
-            collect_fixed!(
-                i64,
-                |row| i64::from_ne_bytes(fixed_value(&data, row, expected)?),
-                |values| MembershipValues::Timestamp {
-                    unit: *unit,
-                    timezone: timezone.as_deref().map(str::to_owned),
-                    values,
-                }
-            )
-        }
+        DataType::Float32 => visit!(|row| MembershipKey::Float32(
+            CanonicalF32::new(f32::from_ne_bytes(fixed_value(&data, row, expected)?)).bits()
+        )),
+        DataType::Float64 => visit!(|row| MembershipKey::Float64(
+            CanonicalF64::new(f64::from_ne_bytes(fixed_value(&data, row, expected)?)).bits()
+        )),
+        DataType::Utf8 => visit!(|row| MembershipKey::Text(utf8_value(&data, row, expected)?)),
         DataType::Decimal128(precision, scale) => {
-            // The signed precision bound is symmetric. Keep its largest
-            // witness even after the candidate has been dropped, and check
-            // it only after the complete Arrow carrier has been read.
+            // The signed precision bound is symmetric. Even after a size
+            // refusal, the widest witness must still pass validation.
             let mut widest = 0i128;
-            let domain = collect_fixed!(
-                i128,
-                |row| {
-                    let value = i128::from_ne_bytes(fixed_value(&data, row, expected)?);
-                    if value.unsigned_abs() > widest.unsigned_abs() {
-                        widest = value;
-                    }
-                    value
-                },
-                |values| MembershipValues::Decimal128 {
-                    precision: *precision,
-                    scale: *scale,
-                    values
+            visit!(|row| {
+                let value = i128::from_ne_bytes(fixed_value(&data, row, expected)?);
+                if value.unsigned_abs() > widest.unsigned_abs() {
+                    widest = value;
                 }
-            )?;
+                MembershipKey::Signed(value)
+            });
             validate_decimal(*precision, *scale, [&widest]).map_err(|source| {
                 MembershipContributionEncodingError::InvalidDecimal {
                     precision: *precision,
@@ -1357,11 +1239,23 @@ fn value_domain_from_array(
                     source,
                 }
             })?;
-            Ok(domain)
         }
-        other => Err(MembershipContributionEncodingError::UnsupportedType(
-            type_description(other),
-        )),
+        other => {
+            return Err(MembershipContributionEncodingError::UnsupportedType(
+                type_description(other),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn contract_error(
+    kind: RuntimeFilterContractViolationKind,
+    detail: impl Into<String>,
+) -> MembershipContributionEncodingError {
+    MembershipContributionEncodingError::ContractViolation {
+        kind,
+        detail: novarocks_failure_types::BoundedDetail::truncating(&detail.into()),
     }
 }
 
@@ -1649,7 +1543,7 @@ fn compare_scalar_ref(
 #[cfg(test)]
 mod tests;
 
-fn type_description(value: &DataType) -> novarocks_failure_types::BoundedDetail {
+pub(super) fn type_description(value: &DataType) -> novarocks_failure_types::BoundedDetail {
     novarocks_failure_types::BoundedDetail::truncating_display(format_args!("{value:?}"))
 }
 #[cfg(test)]

@@ -877,6 +877,10 @@ impl WorkerNodeExecutionHost {
             close_participant(node_execution, &participant);
             return Err(sealed_participant());
         }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = self.test_controls.clone() {
+            participant.install_membership_controls(controls);
+        }
         facts.participant = Some(participant);
         Ok(())
     }

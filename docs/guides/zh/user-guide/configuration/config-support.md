@@ -177,8 +177,8 @@
 | `iceberg.idle-writer-min-file-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.incremental-refresh-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable incremental materialized-view refresh |
 | `iceberg.materialized-views.hide-storage-table` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.materialized-views.refresh-max-snapshots-to-expire` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.materialized-views.refresh-snapshot-retention-period` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.materialized-views.refresh-max-snapshots-to-expire` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Snapshot expiration batch size per materialized view storage table after refresh (zero disables expiration) |
+| `iceberg.materialized-views.refresh-snapshot-retention-period` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Retention period for materialized view storage snapshots after refresh |
 | `iceberg.materialized-views.storage-schema` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.max-commit-retry` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.max-open-sort-files` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

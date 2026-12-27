@@ -335,6 +335,7 @@ pub(crate) fn prepare_fixture_view_binding(
         }
     };
     binding.view = Some(ViewBindingFacts {
+        policy_applied: false,
         view_uuid: Some(public.version.uuid),
         reset_operation_id: None,
         uses: vec![BoundFieldUse {

@@ -57,7 +57,8 @@ pub fn read_stored_mv_query(
 pub(crate) fn is_definition_failure(error: &AnalyzeError) -> bool {
     use novarocks_failure_types::{FailureClass, FailureProjection};
 
-    if error.control_error().is_some()
+    if error.is_policy_error()
+        || error.control_error().is_some()
         || error.source_failure().is_some_and(|cause| {
             matches!(
                 cause.failure_fact().class(),

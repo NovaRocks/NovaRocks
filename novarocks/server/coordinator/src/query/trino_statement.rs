@@ -38,16 +38,11 @@ mod branch_delete_tests {
 
     #[test]
     fn delete_enters_the_original_root_before_selecting_compute() {
-        for (sql, window_class) in [
-            ("DELETE FROM lake.db.t", ResultWindowClass::Local),
-            (
-                "DELETE FROM lake.db.t WHERE FALSE",
-                ResultWindowClass::Internal,
-            ),
-            (
-                "DELETE FROM lake.db.t WHERE id = 9",
-                ResultWindowClass::Internal,
-            ),
+        // Even without WHERE a target row filter can require a worker scan.
+        for sql in [
+            "DELETE FROM lake.db.t",
+            "DELETE FROM lake.db.t WHERE FALSE",
+            "DELETE FROM lake.db.t WHERE id = 9",
         ] {
             let statement = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
             let TrinoStatementAction::Prepare(preparation) =
@@ -57,7 +52,7 @@ mod branch_delete_tests {
             };
             let plan = preparation_plan(&preparation).unwrap();
             assert_eq!(plan.admission.kind, StatementKind::Delete);
-            assert_eq!(plan.window_class, window_class);
+            assert_eq!(plan.window_class, ResultWindowClass::Internal);
         }
     }
 
@@ -73,13 +68,12 @@ mod branch_delete_tests {
         let plan = preparation_plan(&preparation).unwrap();
         assert_eq!(plan.admission.kind, StatementKind::Delete);
         assert_eq!(plan.admission.shape, StatementOutputShape::Rows);
-        assert_eq!(plan.window_class, ResultWindowClass::Local);
-
-        let TrinoStatementPreparation::DeleteEntireBranch { table, branch } = preparation else {
-            panic!("expected whole-branch delete preparation");
+        assert_eq!(plan.window_class, ResultWindowClass::Internal);
+        let TrinoStatementPreparation::Delete(node) = preparation else {
+            panic!("expected DELETE")
         };
-        assert_eq!(table.parts, ["lake", "db", "t"]);
-        assert_eq!(branch, "dev");
+        assert_eq!(node.table.branch.unwrap().value, "dev");
+        assert!(node.predicate.is_none());
     }
 }
 
@@ -427,7 +421,7 @@ async fn prepared_insert_and_table_execute_only_transfer_live_preparations() {
                         ))
                         .unwrap();
                     let (mut statement, state, _) = session
-                        .admit_for_test(&Arc::from(sql), &plan, ResourceGroup::Global)
+                        .admit_for_test(&Arc::from(sql), &plan, ResourceGroup::Default)
                         .await
                         .unwrap();
                     let decision = statement.decision().clone();

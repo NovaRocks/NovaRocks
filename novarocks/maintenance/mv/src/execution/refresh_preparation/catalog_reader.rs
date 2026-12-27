@@ -109,9 +109,22 @@ pub async fn resolve_original_relation_fact(
             let observed = if retained.is_some() {
                 retained
             } else if bindings.require_catalog_observation_allowed().is_ok() {
-                observe_mv_storage_candidate(&view, context.clone(), Some(io))
+                let mut candidate = observe_mv_storage_candidate(&view, context.clone(), Some(io))
                     .await
-                    .map_err(MvApplicationError::from_compile)?
+                    .map_err(MvApplicationError::from_compile)?;
+                if let Some(value) = &candidate
+                    && !crate::domain::policy_sources::policy_sources_current(
+                        value.current.servable_publication(),
+                        controls,
+                        &context,
+                        Some(io),
+                    )
+                    .await
+                    .map_err(crate::execution::refresh_preparation::io_gate::connector_error)?
+                {
+                    candidate = None;
+                }
+                candidate
             } else {
                 None
             };

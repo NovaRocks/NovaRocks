@@ -15,6 +15,7 @@ test-support = []
 
 [dependencies]
 arrow-schema.workspace = true
+hashbrown.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-connector-types.workspace = true

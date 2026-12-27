@@ -17,11 +17,15 @@
 
 //! Every sample keeps the decision and the values that Trino 484 gives it.
 
+use crate::{accepted, fixtures::request, group};
+use novarocks_resource_group_types::{ClientTags, SelectionCriteria};
+use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 
 use novarocks_file_resource_groups::{
-    ContentError, FileConfiguration, GroupTemplate, PatternField, QueryType, SchedulingPolicy,
-    SoftMemoryLimit, VariableSource,
+    ContentError, FileConfiguration, GroupTemplate, PatternField, QueryType, QueryTypeCondition,
+    SchedulingPolicy, SoftMemoryLimit, VariableSource,
 };
 
 fn read(name: &str) -> String {
@@ -44,7 +48,7 @@ fn at<'a>(configuration: &'a FileConfiguration, path: &str) -> &'a GroupTemplate
 }
 
 fn target(configuration: &FileConfiguration, selector: usize) -> String {
-    let target = configuration.selectors[selector].target.last().unwrap();
+    let target = configuration.selectors()[selector].target.last().unwrap();
     configuration.group_path(target.group)
 }
 
@@ -79,7 +83,7 @@ fn main_sample_keeps_values_and_omissions() {
     let configuration = load("resource_groups_config.json").unwrap();
     assert_eq!(configuration.roots().len(), 1);
     assert_eq!(
-        configuration.cpu_quota_period.unwrap().millis(),
+        configuration.cpu_quota_period().unwrap().millis(),
         3_600_000.0
     );
 
@@ -130,7 +134,7 @@ fn former_concurrency_name_and_an_omitted_parent_policy_load() {
         at(&configuration, "rootGroups[0].subGroups[1]").scheduling_weight,
         Some(5)
     );
-    let [original, authenticated] = &configuration.selectors[..] else {
+    let [original, authenticated] = configuration.selectors() else {
         panic!("two selectors");
     };
     assert!(
@@ -154,7 +158,7 @@ fn former_concurrency_name_and_an_omitted_parent_policy_load() {
 #[test]
 fn variables_query_types_and_user_groups_load() {
     let configuration = load("resource_groups_config_extract_variable.json").unwrap();
-    let selector = &configuration.selectors[1];
+    let selector = &configuration.selectors()[1];
     assert_eq!(
         selector.variables.keys().collect::<Vec<_>>(),
         ["SOURCE", "USER", "cluster", "domain", "region"]
@@ -183,23 +187,23 @@ fn variables_query_types_and_user_groups_load() {
     let configuration = load("resource_groups_config_query_type.json").unwrap();
     assert_eq!(
         configuration
-            .selectors
+            .selectors()
             .iter()
             .map(|selector| selector.query_type)
             .collect::<Vec<_>>(),
         [
-            Some(QueryType::Select),
-            Some(QueryType::Explain),
-            Some(QueryType::Insert),
-            Some(QueryType::Delete),
-            Some(QueryType::Describe),
-            Some(QueryType::DataDefinition),
+            Some(QueryTypeCondition::Is(QueryType::Select)),
+            Some(QueryTypeCondition::Is(QueryType::Explain)),
+            Some(QueryTypeCondition::Is(QueryType::Insert)),
+            Some(QueryTypeCondition::Is(QueryType::Delete)),
+            Some(QueryTypeCondition::Is(QueryType::Describe)),
+            Some(QueryTypeCondition::Is(QueryType::DataDefinition)),
             None,
         ]
     );
 
     let configuration = load("resource_groups_config_user_groups.json").unwrap();
-    let selector = &configuration.selectors[0];
+    let selector = &configuration.selectors()[0];
     assert!(selector.user_group.as_ref().unwrap().is_match("groupA"));
     assert_eq!(selector.variables.len(), 2);
 }
@@ -209,10 +213,10 @@ fn documented_example_loads_completely() {
     let configuration = load("resource-groups-example.json").unwrap();
     assert_eq!(configuration.roots().len(), 2);
     assert_eq!(configuration.groups().count(), 10);
-    assert_eq!(configuration.selectors.len(), 8);
+    assert_eq!(configuration.selectors().len(), 8);
     assert_eq!(
         configuration
-            .physical_data_scan_quota_period
+            .physical_data_scan_quota_period()
             .unwrap()
             .millis(),
         3_600_000.0
@@ -230,7 +234,7 @@ fn documented_example_loads_completely() {
         Some(SchedulingPolicy::QueryPriority)
     );
 
-    let selector = &configuration.selectors[6];
+    let selector = &configuration.selectors()[6];
     assert_eq!(selector.client_tags, ["hipri"]);
     assert_eq!(
         selector.variables.keys().collect::<Vec<_>>(),
@@ -289,4 +293,159 @@ fn mistakes_in_the_documented_example_are_located() {
         assert_eq!(error.path.as_deref(), Some(path), "{to}: {error}");
         assert!(error.reason.contains(reason), "{to}: {error}");
     }
+}
+
+fn example() -> Value {
+    serde_json::from_str(&read("resource-groups-example.json")).unwrap()
+}
+
+#[test]
+fn ordered_example_uses_the_first_complete_match() {
+    let mut document = example();
+    let config = Arc::new(accepted(&document));
+    let mut tags = ClientTags::from(["hipri".into(), "finance".into()]);
+    let selection = config.select(request(&tags)).unwrap().unwrap();
+    assert_eq!(
+        selection.path(),
+        ["global", "adhoc", "bi-bi.v2", "alice.smith"]
+    );
+    let tool = selection.parent_context().unwrap();
+    let parent = tool.shared_path();
+    let path_view = selection.shared_path();
+    assert!(parent.is_parent_of(&path_view));
+    assert_eq!(parent.segments(), tool.path());
+    assert!(std::ptr::eq(
+        parent.segments().as_ptr(),
+        path_view.segments().as_ptr()
+    ));
+    let adhoc = tool.parent_context().unwrap();
+    let root = adhoc.parent_context().unwrap();
+    assert!(root.parent_context().is_none());
+    let path = ["global", "adhoc", "bi-bi.v2", "alice.smith"];
+    for (level, depth, hard, queued, policy) in [
+        (&selection, 4, 3, 10, None),
+        (&tool, 3, 10, 100, Some(SchedulingPolicy::WeightedFair)),
+        (&adhoc, 2, 50, 1, None),
+        (&root, 1, 100, 1000, Some(SchedulingPolicy::Weighted)),
+    ] {
+        assert_eq!(level.path(), &path[..depth]);
+        let settings = level.configure();
+        assert_eq!(settings.hard_concurrency_limit, hard);
+        assert_eq!(settings.max_queued, Some(queued));
+        assert_eq!(settings.scheduling_policy, policy);
+        assert_eq!(settings.cpu_quota_period.unwrap().millis(), 3_600_000.);
+        assert_eq!(
+            settings.physical_data_scan_quota_period.unwrap().millis(),
+            3_600_000.
+        );
+    }
+    let global = root.configure();
+    assert_eq!(
+        global.soft_memory_limit,
+        Some(SoftMemoryLimit::Fraction(0.8))
+    );
+    assert_eq!(global.hard_physical_data_scan_limit, Some(50 << 40));
+    assert_eq!(global.jmx_export, Some(true));
+    let leaf = selection.configure();
+    assert_eq!(leaf.hard_concurrency_limit, 3);
+    assert_eq!(leaf.max_queued, Some(10));
+    assert!(leaf.jmx_export.is_none() && leaf.hard_physical_data_scan_limit.is_none());
+    tags.shift_remove("hipri");
+    assert_eq!(
+        config.select(request(&tags)).unwrap().unwrap().path(),
+        ["global", "adhoc", "other", "alice.smith"]
+    );
+    document["selectors"].as_array_mut().unwrap().pop();
+    assert!(
+        Arc::new(accepted(&document))
+            .select(request(&tags))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn each_identity_and_any_matching_group_can_select_admin() {
+    let mut document = example();
+    let original = Arc::new(accepted(&document));
+    let tags = ClientTags::from(["hipri".into(), "finance".into()]);
+    let groups = ["staff".to_owned(), "admin".to_owned()];
+    for index in 0..4 {
+        let name = format!("rule{index}");
+        document["rootGroups"]
+            .as_array_mut()
+            .unwrap()
+            .push(group(&name, json!({})));
+        document["selectors"][index]["group"] = json!(name);
+    }
+    let distinct = Arc::new(accepted(&document));
+    for index in 0..4 {
+        let input = || {
+            let mut input = request(&tags);
+            match index {
+                0 => input.user = "bob",
+                1 => input.original_user = "bob",
+                2 => input.authenticated_user = Some("bob"),
+                _ => input.groups = &groups,
+            }
+            input
+        };
+        assert_eq!(original.select(input()).unwrap().unwrap().path(), ["admin"]);
+        assert_eq!(
+            distinct.select(input()).unwrap().unwrap().path(),
+            [format!("rule{index}")]
+        );
+    }
+}
+
+#[test]
+fn pipeline_dispatch_keeps_the_query_type_spelling() {
+    let tags = ClientTags::new();
+    for (spelling, expected) in [
+        ("data_definition", vec!["global", "data_definition"]),
+        ("DATA_DEFıNITION", vec!["global", "data_definition"]),
+        (
+            "DATA_DEﬁNITION",
+            vec!["global", "pipeline", "pipeline_alice"],
+        ),
+    ] {
+        let mut document = example();
+        document["selectors"][4]["queryType"] = json!(spelling);
+        let config = Arc::new(accepted(&document));
+        let input = SelectionCriteria {
+            user: "alice",
+            original_user: "alice",
+            authenticated_user: Some("alice"),
+            source: Some("pipeline"),
+            query_type: Some(QueryType::DataDefinition),
+            query_text: "SET SESSION query_priority = 7",
+            ..request(&tags)
+        };
+        assert_eq!(config.select(input).unwrap().unwrap().path(), expected);
+    }
+}
+
+#[test]
+fn captures_from_two_fields_keep_their_own_group_numbers() {
+    let config = Arc::new(load("resource_groups_config_extract_variable.json").unwrap());
+    let tags = ClientTags::new();
+    let input = SelectionCriteria {
+        user: "someuser@presto.io",
+        source: Some("scheduler.us_east.12"),
+        ..request(&tags)
+    };
+    let selection = config.select(input).unwrap().unwrap();
+    assert_eq!(selection.path(), ["global", "presto:us_east:12"]);
+    let settings = selection.configure();
+    assert_eq!(settings.hard_concurrency_limit, 3);
+    assert_eq!(settings.max_queued, Some(4));
+    assert_eq!(settings.scheduling_weight, Some(5));
+    assert_eq!(
+        settings.soft_memory_limit,
+        Some(SoftMemoryLimit::Bytes(2 << 20))
+    );
+    let root = selection.parent_context().unwrap().configure();
+    assert_eq!(root.soft_cpu_limit.unwrap().millis(), 3_600_000.);
+    assert_eq!(root.hard_cpu_limit.unwrap().millis(), 86_400_000.);
+    assert!(root.physical_data_scan_quota_period.is_none());
 }

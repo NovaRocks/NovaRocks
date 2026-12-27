@@ -89,6 +89,7 @@ pub struct StatementObservationResponse<S = QueryLifecycleConvergenceSnapshot> {
     pub snapshot: Option<S>,
     pub root_status: Option<StatementRootStatusResponse>,
     pub finish_invocations: Option<usize>,
+    pub planned_statistics_requests: Option<usize>,
     pub rejected_feedback: Option<RejectedFeedback>,
 }
 
@@ -107,6 +108,7 @@ impl StatementObservationResponse {
             query_process_namespace: self.query_process_namespace,
             query_local_sequence: self.query_local_sequence,
             attempt_id: self.attempt_id,
+            planned_statistics_requests: self.planned_statistics_requests,
             snapshot: self.snapshot.map(render),
             root_status: self.root_status,
             finish_invocations: self.finish_invocations,
@@ -163,6 +165,7 @@ struct StatementObserver {
     snapshot: Option<Box<QueryLifecycleConvergenceSnapshot>>,
     root_status: Option<StatementRootStatusObservation>,
     finish_invocations: Option<usize>,
+    planned_statistics_requests: Option<usize>,
     rejected_feedback: Option<RejectedFeedback>,
 }
 
@@ -236,6 +239,7 @@ impl StatementObservers {
                 snapshot: None,
                 root_status: None,
                 finish_invocations: None,
+                planned_statistics_requests: None,
                 rejected_feedback: None,
             },
         );
@@ -402,6 +406,7 @@ impl StatementObservers {
             attempt_id: run.execution.map(|execution| execution.attempt_id().get()),
             snapshot,
             finish_invocations: run.finish_invocations,
+            planned_statistics_requests: run.planned_statistics_requests,
             rejected_feedback: run.rejected_feedback.clone(),
             root_status: run.root_status.map(|fact| {
                 let execution = fact.root.query_execution_id();
@@ -1076,6 +1081,18 @@ impl StatementObservationHandle {
             && run.statement.is_some()
         {
             run.finish_invocations.get_or_insert(count);
+        }
+    }
+
+    /// An incomplete plan never publishes a count, including zero.
+    pub(crate) fn observe_planned_statistics_requests(&self, count: usize) {
+        if let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade)
+            && let Ok(mut state) = owner.state.lock()
+            && owner.active(&mut state)
+            && let Some(run) = state.run_mut(self)
+            && run.statement.is_some()
+        {
+            run.planned_statistics_requests.get_or_insert(count);
         }
     }
 
@@ -2410,6 +2427,23 @@ mod session_owner_tests {
             None
         );
         old_handle.observe_finish_invocations(0);
+        assert_eq!(
+            fixture
+                .owner
+                .peek("reused")
+                .unwrap()
+                .planned_statistics_requests,
+            None
+        );
+        old_handle.observe_planned_statistics_requests(0);
+        assert_eq!(
+            fixture
+                .owner
+                .peek("reused")
+                .unwrap()
+                .planned_statistics_requests,
+            Some(0)
+        );
         first.finish();
         assert_eq!(
             fixture.owner.drain("reused").unwrap().finish_invocations,
@@ -2433,6 +2467,24 @@ mod session_owner_tests {
         );
         assert_ne!(next.token().session(), original_session);
         old_handle.observe_finish_invocations(0);
+        old_handle.observe_planned_statistics_requests(0);
+        assert_eq!(
+            fixture
+                .owner
+                .peek("reused")
+                .unwrap()
+                .planned_statistics_requests,
+            None
+        );
+        new_handle.observe_planned_statistics_requests(2);
+        assert_eq!(
+            fixture
+                .owner
+                .peek("reused")
+                .unwrap()
+                .planned_statistics_requests,
+            Some(2)
+        );
         assert_eq!(
             fixture.owner.peek("reused").unwrap().finish_invocations,
             None

@@ -24,7 +24,6 @@
 //! functions stay `SinglePhaseOnly`. Distinct goes through `SplitDistinctAgg`.
 
 use crate::optimizer::operator::ScalarAggregateSpec;
-#[cfg(test)]
 use crate::planner::payload::AggregateCall;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +61,10 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
                 | NumericHistogram
                 | TDigestAgg
                 | MergeTDigest
+                // The constructor fixes the sample capacity. Merging external
+                // SetDigests truncates to the left capacity at each step, so
+                // regrouping that separate operation can change retained keys.
+                | MakeSetDigest
                 | Min
                 | Max
                 | Count
@@ -75,7 +78,22 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
     )
 }
 
-#[cfg(test)]
+/// Explicit accuracy is folded in the scalar arena after completion.
+pub(crate) fn may_merge(call: &AggregateCall) -> bool {
+    aggregate_mergeability(call) == AggMergeability::TwoPhase
+        || (!call.distinct
+            && call.source.order_by().is_empty()
+            && matches!(
+                call.source.binding().aggregate_semantics(),
+                Some(
+                    novarocks_functions::AggregateSemantics::ApproximateDistinct {
+                        explicit: true,
+                        ..
+                    }
+                )
+            ))
+}
+
 pub(crate) fn aggregate_mergeability(call: &AggregateCall) -> AggMergeability {
     aggregate_mergeability_from_parts(
         call.source.binding(),
@@ -306,6 +324,7 @@ mod tests {
     #[test]
     fn order_insensitive_aggregates_split_only_after_order_pruning_and_without_distinct() {
         for name in [
+            "make_set_digest",
             "bitwise_and_agg",
             "bitwise_or_agg",
             "bitwise_xor_agg",

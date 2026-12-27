@@ -18,9 +18,18 @@
 use super::*;
 use crate::{
     compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed},
-    planner::physical::PhysicalPlanKind,
+    planner::physical::{JoinDistribution, JoinExecutionMode, PhysicalPlanKind, PhysicalPlanNode},
     planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot},
 };
+
+fn assert_singleton_hash_join(node: &PhysicalPlanNode) {
+    let PhysicalPlanKind::HashJoin(join) = &node.kind else {
+        panic!("expected a scope hash join");
+    };
+    assert_eq!(join.distribution, JoinDistribution::Singleton);
+    assert_eq!(join.execution_mode, Some(JoinExecutionMode::Singleton));
+    assert_eq!(join.output_hash_keys, None);
+}
 
 #[test]
 fn private_distinct_repair_prices_a_direct_bound_shape_only() {
@@ -176,10 +185,7 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
                 original_binding
             }
         );
-        assert!(
-            matches!(&verified.join.kind, PhysicalPlanKind::HashJoin(join)
-            if join.distribution == crate::planner::physical::JoinDistribution::Singleton)
-        );
+        assert_singleton_hash_join(verified.join);
         let [delta] = needs
             .iter()
             .filter(|need| matches!(need.relation(),
@@ -214,17 +220,19 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
         SqlMvPrivateAggregateSourceWindow, private_aggregate_distinct_join_repair_operand,
     };
 
-    for (sql, both_change) in [
+    for (sql, both_change, hash_probe) in [
         (
             r#"SELECT a.k, count(DISTINCT b."value") AS n
                FROM ice.db.fact a INNER JOIN ice.db.fact b ON a.k = b.k
                GROUP BY a.k"#,
             false,
+            true,
         ),
         (
             r#"SELECT a.k, count(DISTINCT b."value") AS n
                FROM ice.db.fact a CROSS JOIN ice.db.fact b GROUP BY a.k"#,
             true,
+            false,
         ),
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
@@ -298,6 +306,14 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         assert_eq!(verified.scans.len(), 2);
+        assert_singleton_hash_join(verified.join);
+        if hash_probe {
+            let mut probe = &verified.join.children[0];
+            while let [child] = probe.children.as_slice() {
+                probe = child;
+            }
+            assert_singleton_hash_join(probe);
+        }
         assert_ne!(
             verified.scans[0].scan_occurrence,
             verified.scans[1].scan_occurrence

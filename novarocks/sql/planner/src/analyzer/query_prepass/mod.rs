@@ -205,19 +205,29 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                         relation.span(),
                     ))
                 }
-                ast::Relation::TableFunction(node)
-                    if !node.copartitioning.is_empty()
-                        || node.arguments.iter().any(|argument| {
-                            !matches!(
-                                argument.value,
-                                ast::TableFunctionArgumentValue::Expression(_)
-                            )
-                        }) =>
-                {
-                    self.0 = Some(AnalyzeError::unsupported_expression(
-                        "table function argument profile is not supported",
-                        node.span,
-                    ))
+                ast::Relation::TableFunction(node) => {
+                    match crate::analyzer::table_expansion::Expansion::lookup(&node.name) {
+                        Err(error) => self.0 = Some(error),
+                        Ok(Some(entry)) => match entry.validate_header(node) {
+                            Ok(_) => ast::walk_relation(self, relation),
+                            Err(error) => self.0 = Some(error),
+                        },
+                        Ok(None)
+                            if !node.copartitioning.is_empty()
+                                || node.arguments.iter().any(|arg| {
+                                    !matches!(
+                                        arg.value,
+                                        ast::TableFunctionArgumentValue::Expression(_)
+                                    )
+                                }) =>
+                        {
+                            self.0 = Some(AnalyzeError::unsupported_expression(
+                                "table function argument profile is not supported",
+                                node.span,
+                            ));
+                        }
+                        Ok(None) => ast::walk_relation(self, relation),
+                    }
                 }
                 _ => ast::walk_relation(self, relation),
             }

@@ -173,6 +173,7 @@ fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
     let real = make_type(ValueKind::Nominal(ValueLogicalType::QDigestReal));
     let double = make_type(ValueKind::Nominal(ValueLogicalType::QDigestDouble));
     let tdigest = make_type(ValueKind::Nominal(ValueLogicalType::TDigest));
+    let setdigest = make_type(ValueKind::Nominal(ValueLogicalType::SetDigest));
     let mut packets = std::collections::HashSet::new();
     for (ty, other) in [
         (&hll, &binary),
@@ -181,6 +182,7 @@ fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
         (&real, &bigint),
         (&double, &real),
         (&tdigest, &double),
+        (&setdigest, &tdigest),
     ] {
         let array = BinaryArray::from(vec![&[2u8, 12, 0, 0][..]]);
         let constant = p::ConstantPool::try_new(
@@ -228,6 +230,64 @@ fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
             raw
         );
         assert!(packets.insert(raw));
+    }
+}
+
+#[test]
+fn color_constants_preserve_payloads_and_cannot_resolve_as_integer() {
+    use arrow::{
+        array::{Array, Int32Array},
+        datatypes::DataType,
+    };
+    use novarocks_scalar_types::ValueLogicalType;
+    let ty = p::ValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+        .unwrap();
+    let integer = p::ValueType::new(DataType::Int32, true);
+    for cell in [Some(-2), Some(0xff0000), None] {
+        let array = Int32Array::from(vec![cell]);
+        let constant = p::ConstantPool::try_new(
+            Arc::new(ty.try_to_field("exact").unwrap()),
+            ty.clone(),
+            array.clone().into_data(),
+            CONSTANT_POLICY_FIXTURE,
+            CompilePhase::Validate,
+            &Control,
+        )
+        .unwrap()
+        .value(0)
+        .unwrap();
+        let package = pair_with_constant(constant, false);
+        let raw = encode_fragment_package(&package, &Control)
+            .unwrap()
+            .encode_to_vec();
+        let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
+        let decoded =
+            decode_fragment_package(&raw, &model, &PackageDecodeLimits::FROZEN, &Control).unwrap();
+        let reference = p::ConstantReference {
+            pool: p::ConstantPoolId::new(u32::MAX),
+            ordinal: 0,
+        };
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        let value = decoded
+            .constants()
+            .resolve_observed(reference, &ty, &mut work)
+            .unwrap();
+        assert_eq!(value.value_type(), &ty);
+        assert_eq!(value.is_null_in(&mut work).unwrap(), cell.is_none());
+        assert_eq!(value.pool().array().to_data(), array.to_data());
+        assert!(
+            decoded
+                .constants()
+                .resolve_observed(reference, &integer, &mut work)
+                .is_err()
+        );
+        work.finish().unwrap();
+        assert_eq!(
+            encode_fragment_package(&decoded, &Control)
+                .unwrap()
+                .encode_to_vec(),
+            raw
+        );
     }
 }
 

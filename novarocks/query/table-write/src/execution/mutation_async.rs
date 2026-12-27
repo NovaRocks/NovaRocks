@@ -44,7 +44,7 @@ pub enum PreparedMutationFacts {
 }
 
 pub async fn prepare_mutation_facts_async(
-    protection: &dyn crate::protection::WriteProtection,
+    state: &crate::kernel::DmlExecutionKernel,
     statement: &OwnedMutationStatement,
     target: &Target,
     target_ref: &str,
@@ -55,7 +55,8 @@ pub async fn prepare_mutation_facts_async(
     operation_id: ConnectorWriteOperationId,
 ) -> Result<PreparedMutationFacts, crate::dml::error::DmlExecutionError> {
     let binding = load_authorized_mutation_target(
-        protection,
+        state,
+        &execution,
         statement,
         target,
         planning_pin,
@@ -93,7 +94,8 @@ pub async fn prepare_mutation_facts_async(
 }
 
 pub(super) async fn load_authorized_mutation_target(
-    protection: &dyn crate::protection::WriteProtection,
+    state: &crate::kernel::DmlExecutionKernel,
+    execution: &QueryExecutionContext,
     statement: &OwnedMutationStatement,
     target: &Target,
     planning_pin: ConnectorControlPlanningPin,
@@ -104,13 +106,19 @@ pub(super) async fn load_authorized_mutation_target(
         OwnedMutationStatement::Merge(_) => crate::protection::WriteMutation::Merge,
     };
     let binding = load_row_mutation_target(target, planning_pin, connector_context).await?;
-    protection.check_admitted(
+    state.protection().check_admitted(
         binding.planning_pin(),
         target,
         mutation,
         binding.metadata(),
         connector_context.clone(),
     )?;
+    use crate::execution::target_policy::{self, Operation};
+    let kind = match statement {
+        OwnedMutationStatement::Update(_) => Operation::Update,
+        OwnedMutationStatement::Merge(_) => Operation::Merge,
+    };
+    target_policy::select(state, target, &binding, execution, connector_context, kind).await?;
     Ok(binding)
 }
 

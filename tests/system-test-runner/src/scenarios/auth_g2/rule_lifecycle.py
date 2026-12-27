@@ -164,7 +164,7 @@ def invalid(p):
         p.log(invalid=case, exit=out.returncode, cause=reason.decode() if reason in output else None)
         check(out.returncode != 0 and reason in output, "unexpected startup outcome " + case)
 
-    for rules in [{"filter": "false"}, {"columns": [{"name": "secret", "mask": "NULL"}]}]:
+    for rules in [{"filter": False}, {"columns": [{"name": "secret", "mask": 0}]}]:
         (root / "rules.json").write_text(json.dumps(
             {"rules": {"tables": [dict(privileges=["SELECT"], **rules)]}}))
         rejected(next(iter(rules)), b"system access control")
@@ -182,6 +182,8 @@ def invalid(p):
     catalog.parent.mkdir()
     catalog.write_text(base + "\niceberg.security=SYSTEM\n")
     rejected("SYSTEM", b"iceberg.security")
+    (root / "rules.json").write_text(json.dumps(
+        {"rules": {"tables": [{"privileges": ["SELECT"], "filter_environment": {"user": 1}}]}}))
     for name, url in dict(local=root / "rules.json", **invalid_urls).items():
         catalog.write_text(base + f"\niceberg.security=FILE\nsecurity.config-file={url}\n"
                            "security.json-pointer=/rules\nsecurity.refresh-period=100ms\n")

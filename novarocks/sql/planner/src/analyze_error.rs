@@ -70,6 +70,11 @@ const UNKNOWN_FUNCTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const FUNCTION_IMPLEMENTATION_MISSING: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.function_implementation_missing"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const OPERATOR_NOT_FOUND: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.operator_not_found"),
     phase: ErrorPhase::Analyze,
@@ -92,6 +97,16 @@ const AMBIGUOUS_FUNCTION_CALL: ErrorCodeDescriptor = ErrorCodeDescriptor {
 };
 const FUNCTION_NOT_AGGREGATE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.function_not_aggregate"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_ROW_FILTER: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_row_filter"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_COLUMN_MASK: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_column_mask"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -167,6 +182,21 @@ const INVALID_LITERAL: ErrorCodeDescriptor = ErrorCodeDescriptor {
 };
 const NUMERIC_OUT_OF_RANGE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.numeric_out_of_range"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_COPARTITIONING: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_copartitioning"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const DUPLICATE_RANGE_VARIABLE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.duplicate_range_variable"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const MISSING_SCHEMA_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.missing_schema_name"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -297,12 +327,15 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNKNOWN_COLUMN,
     PERMISSION_DENIED,
     UNKNOWN_FUNCTION,
+    FUNCTION_IMPLEMENTATION_MISSING,
     OPERATOR_NOT_FOUND,
     UNKNOWN_TYPE,
     AMBIGUOUS_FUNCTION_CALL,
     AMBIGUOUS_NAME,
     TYPE_MISMATCH,
     FUNCTION_NOT_AGGREGATE,
+    INVALID_ROW_FILTER,
+    INVALID_COLUMN_MASK,
     EXPRESSION_NOT_SCALAR,
     EXPRESSION_NOT_IN_DISTINCT,
     NESTED_WINDOW,
@@ -317,6 +350,9 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     INVALID_GRACE_PERIOD,
     INVALID_LITERAL,
     NUMERIC_OUT_OF_RANGE,
+    INVALID_COPARTITIONING,
+    DUPLICATE_RANGE_VARIABLE,
+    MISSING_SCHEMA_NAME,
     INVALID_ARGUMENT,
     MISSING_ARGUMENT,
     INVALID_FUNCTION_ARGUMENT,
@@ -349,12 +385,15 @@ pub enum AnalyzeErrorKind {
     UnknownColumn,
     PermissionDenied,
     UnknownFunction,
+    FunctionImplementationMissing,
     OperatorNotFound,
     UnknownType,
     AmbiguousFunctionCall,
     AmbiguousName,
     TypeMismatch,
     FunctionNotAggregate,
+    InvalidRowFilter,
+    InvalidColumnMask,
     ExpressionNotScalar,
     ExpressionNotInDistinct,
     NestedWindow,
@@ -372,6 +411,9 @@ pub enum AnalyzeErrorKind {
     InvalidJsonPath,
     DuplicateParameterName,
     NumericOutOfRange,
+    InvalidCopartitioning,
+    DuplicateRangeVariable,
+    MissingSchemaName,
     InvalidArgument,
     MissingArgument,
     InvalidFunctionArgument,
@@ -409,12 +451,15 @@ impl AnalyzeErrorKind {
             Self::UnknownColumn => UNKNOWN_COLUMN,
             Self::PermissionDenied => PERMISSION_DENIED,
             Self::UnknownFunction => UNKNOWN_FUNCTION,
+            Self::FunctionImplementationMissing => FUNCTION_IMPLEMENTATION_MISSING,
             Self::OperatorNotFound => OPERATOR_NOT_FOUND,
             Self::UnknownType => UNKNOWN_TYPE,
             Self::AmbiguousFunctionCall => AMBIGUOUS_FUNCTION_CALL,
             Self::AmbiguousName => AMBIGUOUS_NAME,
             Self::TypeMismatch => TYPE_MISMATCH,
             Self::FunctionNotAggregate => FUNCTION_NOT_AGGREGATE,
+            Self::InvalidRowFilter => INVALID_ROW_FILTER,
+            Self::InvalidColumnMask => INVALID_COLUMN_MASK,
             Self::ExpressionNotScalar => EXPRESSION_NOT_SCALAR,
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
             Self::NestedWindow => NESTED_WINDOW,
@@ -432,6 +477,9 @@ impl AnalyzeErrorKind {
             Self::InvalidJsonPath => INVALID_JSON_PATH,
             Self::DuplicateParameterName => DUPLICATE_PARAMETER_NAME,
             Self::NumericOutOfRange => NUMERIC_OUT_OF_RANGE,
+            Self::InvalidCopartitioning => INVALID_COPARTITIONING,
+            Self::DuplicateRangeVariable => DUPLICATE_RANGE_VARIABLE,
+            Self::MissingSchemaName => MISSING_SCHEMA_NAME,
             Self::InvalidArgument => INVALID_ARGUMENT,
             Self::MissingArgument => MISSING_ARGUMENT,
             Self::InvalidFunctionArgument => INVALID_FUNCTION_ARGUMENT,
@@ -522,9 +570,46 @@ pub struct AnalyzeError {
     control: Option<novarocks_scalar_types::CompileControlError>,
     source: Option<novarocks_failure_types::SharedFailureCause>,
     view_cause: Option<Box<StoredDefinitionCause>>,
+    policy: bool,
 }
 
 impl AnalyzeError {
+    pub(crate) fn at_policy_reference(
+        mut self,
+        relation: &str,
+        column: Option<&str>,
+        span: Span,
+    ) -> Self {
+        if self.control.is_some() || self.source.is_some() {
+            return self;
+        }
+        if !self.policy {
+            self.message = match column {
+                Some(name) => format!(
+                    "Invalid column mask for '{relation}.{name}': {}",
+                    self.message
+                ),
+                None => format!("Invalid row filter for '{relation}': {}", self.message),
+            };
+        }
+        self.policy = true;
+        self.source_sql = None;
+        self.span = (!span.is_empty()).then_some(span);
+        self
+    }
+    pub fn is_policy_error(&self) -> bool {
+        self.policy
+    }
+
+    pub fn invalid_policy(mask: bool, message: impl Into<String>, span: Span) -> Self {
+        let kind = if mask {
+            AnalyzeErrorKind::InvalidColumnMask
+        } else {
+            AnalyzeErrorKind::InvalidRowFilter
+        };
+        Self::at(kind, message, span)
+    }
+
     pub(crate) fn at(kind: AnalyzeErrorKind, message: impl Into<String>, span: Span) -> Self {
         Self::at_optional(kind, message, Some(span))
     }
@@ -538,6 +623,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -861,6 +947,7 @@ impl AnalyzeError {
             control: None,
             source: Some(source),
             view_cause: None,
+            policy: false,
         }
     }
     pub fn source_failure(&self) -> Option<&novarocks_failure_types::SharedFailureCause> {
@@ -929,6 +1016,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -953,6 +1041,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -967,6 +1056,7 @@ impl AnalyzeError {
             control: Some(error),
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -997,6 +1087,7 @@ impl AnalyzeError {
                     control: None,
                     source: Some(source),
                     view_cause: None,
+                    policy: false,
                 }
             }
             novarocks_functions::FunctionBindingError::ValueType(
@@ -1022,6 +1113,7 @@ impl AnalyzeError {
                     control: None,
                     source: None,
                     view_cause: None,
+                    policy: false,
                 }
             }
             error @ novarocks_functions::FunctionBindingError::OperatorNotFound => Self {
@@ -1032,6 +1124,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error @ (novarocks_functions::FunctionBindingError::UnknownFunction
             | novarocks_functions::FunctionBindingError::HiddenFunction
@@ -1051,6 +1144,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error => Self::internal(error.to_string()),
         }

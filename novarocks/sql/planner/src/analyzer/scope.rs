@@ -364,6 +364,20 @@ impl AnalyzerScope {
             .insert(name, (column_id, value_type.clone()));
     }
 
+    /// A system table column list names only the visible fields. Policies
+    /// have already bound the complete declaration, including hidden fields.
+    pub(super) fn apply_system_column_aliases(
+        &mut self,
+        aliases: &[novarocks_sql_parser::ast::Ident],
+        span: Span,
+    ) -> Result<(), AnalyzeError> {
+        if !aliases.is_empty() {
+            self.qualified.clear();
+            self.unqualified.clear();
+        }
+        self.apply_column_aliases(aliases, span)
+    }
+
     /// Rebind visible fields only; hidden lineage lookup retains its own names.
     pub(super) fn apply_column_aliases(
         &mut self,
@@ -448,7 +462,7 @@ impl AnalyzerScope {
         name: &str,
         span: Span,
     ) -> Result<(ColumnId, FunctionValueType), AnalyzeError> {
-        self.check_table_changes_name_collision(qualifier, name, span)?;
+        self.check_table_function_name_collision(qualifier, name, span)?;
         let resolved = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
@@ -456,10 +470,10 @@ impl AnalyzerScope {
         Ok(resolved)
     }
 
-    /// A table_changes relation permits same-name result occurrences. Bind the
+    /// A table function can return same-name result occurrences. Bind the
     /// occurrences for star and aliases, and reject singular references to a
     /// name that still denotes two columns.
-    pub(super) fn mark_table_changes_name_collisions(&self) {
+    pub(super) fn mark_table_function_name_collisions(&self) {
         let mut first = HashMap::new();
         let mut collisions = Vec::new();
         for (_, _, id, _, name) in &self.ordered {
@@ -471,17 +485,17 @@ impl AnalyzerScope {
         }
         self.factory
             .borrow_mut()
-            .mark_ambiguous_table_changes_columns(collisions);
+            .mark_ambiguous_table_function_columns(collisions);
     }
 
-    pub(super) fn check_table_changes_name_collision(
+    pub(super) fn check_table_function_name_collision(
         &self,
         qualifier: Option<&str>,
         name: &str,
         span: Span,
     ) -> Result<(), AnalyzeError> {
         let factory = self.factory.borrow();
-        let marked = factory.ambiguous_table_changes_columns();
+        let marked = factory.ambiguous_table_function_columns();
         if marked.is_empty() {
             return Ok(());
         }
@@ -500,9 +514,7 @@ impl AnalyzerScope {
                     .is_some_and(|field| field.to_lowercase() == name_lower))
             .then_some(*id)
         });
-        if let Some(first) = matches.next()
-            && matches.any(|id| id != first)
-        {
+        if matches.nth(1).is_some() {
             return Err(AnalyzeError::ambiguous_name(
                 format!("Column '{name}' is ambiguous"),
                 span,
@@ -612,6 +624,50 @@ impl AnalyzerScope {
     }
 
     /// Iterate columns in declaration order (for SELECT * expansion).
+    /// All raw fields of one relation, including explicitly addressable
+    /// hidden columns. Star expansion still uses only the ordered fields.
+    pub(super) fn policy_fields(&self) -> Vec<(crate::analysis::AnalyzedOutputField, bool)> {
+        use crate::analysis::AnalyzedOutputField;
+        let mut fields: Vec<_> = self
+            .ordered
+            .iter()
+            .map(|(_, label, id, ty, name)| {
+                (
+                    AnalyzedOutputField {
+                        aliased: false,
+                        name: label.clone(),
+                        field_name: name.clone(),
+                        column_id: *id,
+                        value_type: ty.clone(),
+                        is_internal: false,
+                    },
+                    false,
+                )
+            })
+            .collect();
+        let visible: HashSet<_> = fields.iter().map(|(field, _)| field.column_id).collect();
+        let mut hidden: Vec<_> = self
+            .unqualified
+            .iter()
+            .filter(|(_, (id, _))| !visible.contains(id))
+            .collect();
+        hidden.sort_by_key(|(_, (id, _))| id.0);
+        fields.extend(hidden.into_iter().map(|(name, (id, ty))| {
+            (
+                AnalyzedOutputField {
+                    aliased: false,
+                    name: name.clone(),
+                    field_name: Some(name.clone()),
+                    column_id: *id,
+                    value_type: ty.clone(),
+                    is_internal: false,
+                },
+                true,
+            )
+        }));
+        fields
+    }
+
     pub(super) fn iter_columns(
         &self,
     ) -> impl Iterator<

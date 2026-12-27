@@ -417,15 +417,20 @@ VARCHAR 返回 Unicode 码点数，CHAR 要考虑定长填充。计算存储字�
 
 ### 先分清函数名、模式和参数错误
 
-从其他引擎复制校验表达式时，先单独调用一个已安装的函数，逐步加入模式。下表中出错的语句应单独提交。
+`regexp_like` 和 `regexp_split` 支持 Trino 484 的计数量词、环视、反向引用、内联标志、Unicode 属性、原子组和占有量词。其他五个函数仍使用较小的模式子集。下表中出错的语句应单独提交。
 
 | 单独试验 | 本版结果 | 下一步 |
 |---|---|---|
-| `regexp_like('xy123','[0-9]+')` | FUNCTION_NOT_FOUND | 若只问是否出现，可对支持的非空匹配模式用 `regexp_count(s,p)>0`，保留输入 NULL |
+| `regexp_like('xy123','[0-9]+')` | true | 找到连续数字。要校验整串，需另外限定开头与结尾 |
 | `regexp_count('aaaa','a{2,4}')` | NOT_SUPPORTED | 固定三位可重复写三个字符组。范围、贪婪性和提取长度须另验 |
-| `a(?=b)`、`(?<=a)b`、`(x)\1`、`(?i)xy` | NOT_SUPPORTED | 前后查找、模式内反向引用或标志需要单独迁移 |
+| `regexp_like('zaa','(a)\1')` | true | 捕获的 a 在原串中重复出现 |
+| `regexp_split('ab','(?=b)')` | ["a","b"] | 在 b 之前切分，保留 b |
+| `regexp_like('aaab','a{2,4}')` | true | 同一模式传给 split 得到 ["","b"] |
+| `regexp_extract('ab','a(?=b)')` | NOT_SUPPORTED | extract 的模式子集不包含环视 |
 | `regexp_count('ab','[')` | INVALID_FUNCTION_ARGUMENT | 修复未闭合的字符组，定位提供该模式的输入行 |
 | `regexp_extract('xy','[0-9]+')` | NULL | 模式合法但未命中。同一输入 count 为 0，replace 保留 xy |
+
+多行模式 `(?m)` 以 LF 为换行。默认的 `$` 也能匹配末尾 LF 之前的位置，要求严格抵达字符串末尾时使用 `\z`。内联 `(?i)` 使用 Unicode 大小写规则，`\w` 等预定义字符类仍按 ASCII 解释。复杂嵌套分支可能需要大量回溯，取消、超时和资源耗尽会终止查询。
 
 例如 `a(?=b)` 只选 a，改成 `ab` 再删除会把 b 一起删掉。要求保持捕获内容、消费长度或重叠位置时，停止这种替换。不要把大小写标志一律改成对输入做 lower，原字符和偏移也可能是输出的一部分。
 
@@ -469,6 +474,28 @@ SELECT regexp_count(s,p) FROM (VALUES ('xy123','[0-9]+'), ('xy','[')) a(s,p);
 ```
 
 动态模式逐行提供。第一句的非空来源分别得到 (1,xy!) 和 (0,xy)，空来源返回两个 NULL。第二句非法模式对应非空来源，整句报 INVALID_FUNCTION_ARGUMENT，不能假定只丢弃那一行。
+
+### `regexp_like`
+
+<!-- doc:function -->
+
+`regexp_like(varchar(x), joniregexp) → boolean`
+
+检查源串中是否有匹配，空匹配也算命中。`SELECT regexp_like('xxabyy','ab')` 得到 `true`。要让匹配覆盖整串，可写 `regexp_like('xxabyy','\Aab\z')`，结果为 `false`。
+
+`joniregexp` 表示模式参数。可以直接传 VARCHAR 或 CHAR。CHAR 模式按声明长度补空格，例如 `regexp_like('ala', CHAR 'ala  ')` 得到 `false`。模式范围和错误分类见上表。
+
+### `regexp_split`
+
+<!-- doc:function -->
+
+`regexp_split(varchar(x), joniregexp) → array(varchar(x))`
+
+用每个不重叠的匹配切分源串，保留空字段和最后一段。分隔符中的捕获组不写入数组。`SELECT regexp_split('a,,b,','(,)')` 得到 `["a","","b",""]`。没有匹配时数组只有原串。
+
+零宽匹配后搜索前进一个 Unicode 码点，这个码点仍属于下一段。`SELECT regexp_split('é','')` 得到 `["","é",""]`。源串为 NULL 时结果为 NULL，跳过模式转换。
+
+原始字节转义可能切断多字节字符。例如 `regexp_like('é','\xC3')` 能匹配首字节，但以这个字节拆分会留下无效的 UTF-8。NovaRocks 的 VARCHAR 要求有效 UTF-8，此时 `regexp_split` 报 INVALID_FUNCTION_ARGUMENT，`TRY` 返回 NULL。使用完整的 `\xC3\xA9` 或直接使用 `é` 可以按完整字符拆分。
 
 ### `regexp_count`
 

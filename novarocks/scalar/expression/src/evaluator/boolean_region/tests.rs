@@ -168,13 +168,13 @@ fn exhaustive_ordered_and_or_value_and_truth_only_use_actual_sparse_results() {
             let result = run(&control, |work| {
                 let mut state = BooleanRows::new(pairs.len(), work)?;
                 let mut terminal = BTreeMap::new();
-                let mut remaining = (0..pairs.len()).collect::<Vec<_>>();
+                let mut remaining = crate::evaluator::Positions::All(pairs.len());
                 for (argument, message) in ["first error", "second error"].into_iter().enumerate() {
-                    let rows = remaining.iter().map(|&i| outer_rows[i]).collect::<Vec<_>>();
+                    let rows = remaining.iter().map(|i| outer_rows[i]).collect::<Vec<_>>();
                     let selection = Selection::try_sparse(64, &rows).unwrap();
                     let selected = remaining
                         .iter()
-                        .map(|&i| pairs[i][argument])
+                        .map(|i| pairs[i][argument])
                         .collect::<Vec<_>>();
                     let output = operand(selection, &selected, message);
                     remaining =
@@ -231,7 +231,7 @@ fn required_error_survives_its_operand_storage_and_exits_the_region() {
         let weak = Arc::downgrade(first.values());
         let remaining = state.consume(
             &first,
-            &[0, 1, 2],
+            &crate::evaluator::Positions::All(3),
             ControlShape::Conjunction,
             EvaluationDemand::Value,
             &mut terminal,
@@ -242,7 +242,7 @@ fn required_error_survives_its_operand_storage_and_exits_the_region() {
             weak.upgrade().is_none(),
             "state retains diagnostics, not operand arrays"
         );
-        assert_eq!(remaining, [1]);
+        assert_eq!(remaining.iter().collect::<Vec<_>>(), [1]);
         let rows = [7];
         let second = operand(
             Selection::try_sparse(12, &rows).unwrap(),
@@ -298,7 +298,7 @@ fn successful_null_and_error_distinguish_truth_demand_and_error_placeholder() {
             let result = run(&Control::recording(), |work| {
                 let mut state = BooleanRows::new(1, work)?;
                 let mut terminal = BTreeMap::new();
-                let mut remaining = vec![0];
+                let mut remaining = crate::evaluator::Positions::All(1);
                 for cell in if first_error {
                     [Cell::Error, Cell::Null]
                 } else {
@@ -362,7 +362,7 @@ fn successful_null_and_error_distinguish_truth_demand_and_error_placeholder() {
             state
                 .consume(
                     &output,
-                    &[0],
+                    &crate::evaluator::Positions::All(1),
                     ControlShape::Conjunction,
                     EvaluationDemand::TruthOnly,
                     &mut terminal,
@@ -417,7 +417,7 @@ fn wide_region(
     run(control, |work| {
         let mut state = BooleanRows::new(320, work)?;
         let mut terminal = BTreeMap::new();
-        let ordinals = (0..320).collect::<Vec<_>>();
+        let ordinals = crate::evaluator::Positions::All(320);
         let remaining = state.consume(
             &output,
             &ordinals,
@@ -471,7 +471,7 @@ fn non_boolean_operand_refusal_is_primary_and_has_no_optional_tail() {
             let mut state = BooleanRows::new(1, work)?;
             state.consume(
                 &input,
-                &[0],
+                &crate::evaluator::Positions::All(1),
                 ControlShape::Conjunction,
                 EvaluationDemand::Value,
                 &mut BTreeMap::new(),

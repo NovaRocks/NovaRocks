@@ -2,6 +2,7 @@ use crate::scenario::Scenario;
 
 mod auth_g1;
 mod auth_g2;
+mod auth_g5;
 mod auth_sources;
 mod catalog_manifest_pages;
 mod catalog_planning;
@@ -43,6 +44,7 @@ mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
 mod observation_records;
+mod ordered_memory;
 mod ordered_window;
 mod paimon;
 mod preparation_capacity;
@@ -131,6 +133,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
+    scenarios.push(Box::<ordered_memory::OrderedMemory>::default());
     scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());
     scenarios.extend(control_rpc_progress::scenarios());
@@ -169,6 +172,9 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
         iceberg_progressive_discovery::IcebergProgressiveDiscovery::default(),
     ));
     scenarios.push(Box::new(
+        iceberg_progressive_discovery::IcebergColdProjection::default(),
+    ));
+    scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),
     ));
     scenarios.extend(distributed_writer::scenarios());
@@ -196,6 +202,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(table_maintenance::scenarios());
     scenarios.extend(auth_g1::scenarios());
     scenarios.extend(auth_g2::scenarios());
+    scenarios.extend(auth_g5::scenarios());
     scenarios.extend(auth_sources::scenarios());
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]

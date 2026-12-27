@@ -201,6 +201,9 @@ impl Aggregate {
             Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog) => {
                 ValueLogicalType::HyperLogLog
             }
+            Some(AggregateSemantics::MakeSetDigest | AggregateSemantics::MergeSetDigest) => {
+                ValueLogicalType::SetDigest
+            }
             Some(AggregateSemantics::TDigestAgg | AggregateSemantics::MergeTDigest) => {
                 ValueLogicalType::TDigest
             }
@@ -856,6 +859,16 @@ impl AggregateResolver {
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
+        if declaration.semantics == Some(AggregateSemantics::MakeSetDigest) {
+            let input = arguments
+                .value_type(0)
+                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            if !crate::aggregate_public_setdigest::supports_make_input(input) {
+                return Err(FunctionBindingError::UnavailableImplementation(
+                    declaration.key.clone(),
+                ));
+            }
+        }
         // A digest may be selected as a payload, but has no key relation,
         // even when nested inside an otherwise orderable row or array.
         let key_index = match name {
@@ -863,10 +876,9 @@ impl AggregateResolver {
             "min_by" | "max_by" => Some(1),
             _ => None,
         };
-        if key_index
-            .and_then(|i| arguments.value_type(i))
-            .and_then(|v| v.value_type().non_comparable_leaf())
-            .is_some()
+        if let Some(key) = key_index.and_then(|i| arguments.value_type(i))
+            && (key.value_type().non_comparable_leaf().is_some()
+                || (name != "map_agg" && contains_color(key.value_type(), work)?))
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
@@ -982,6 +994,27 @@ impl FunctionBindingResolver for AggregateResolver {
             }
         })
     }
+}
+
+// COLOR is an equality key, but cannot supply an ordering for extrema.
+// Inspect only this domain so existing aggregate state bindings for other
+// types retain their own eligibility rules.
+fn contains_color(
+    ty: &novarocks_scalar_types::ValueTypeRef,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, FunctionBindingError> {
+    work.step()?;
+    if ty.domain() == Some(ValueLogicalType::Color) {
+        return Ok(true);
+    }
+    for index in 0..ty.child_count() {
+        if let Some(child) = ty.child_type_at(index)
+            && contains_color(child, work)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn check_reduce_arguments(

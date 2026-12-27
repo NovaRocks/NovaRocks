@@ -473,8 +473,8 @@ pub fn scan_filter(
             target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
-            max_contribution_bytes: 1024,
-            max_artifact_bytes: 1024,
+            max_contribution_bytes: 64 * 1024,
+            max_artifact_bytes: 4096,
         },
     };
     (fragment, filter, scan_values.get(1).copied())

@@ -27,7 +27,7 @@ fn stats(rows: f64, bytes: f64, rows_known: bool) -> PhysicalPlanStats {
     PhysicalPlanStats {
         row_layout: Vec::new(),
         output_row_count: rows,
-        output_size_bytes: bytes,
+        output_size_bytes: Some(bytes),
         rows_known,
         row_count_confidence: PlannerConfidence::Estimated,
         column_statistics: Default::default(),

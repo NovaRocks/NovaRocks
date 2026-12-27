@@ -59,7 +59,11 @@ pub enum MvCommand {
     Comment(ast::TrinoComment),
     Authorization(ast::TrinoSetAuthorization),
     Drop(ast::TrinoDropMaterializedView),
-    Refresh(ast::TrinoRefreshMaterializedView, bool),
+    Refresh(
+        ast::TrinoRefreshMaterializedView,
+        bool,
+        std::time::SystemTime,
+    ),
 }
 
 #[async_trait::async_trait]
@@ -77,6 +81,7 @@ pub trait MaterializedViewStatements: Send + Sync {
     ) -> Result<Box<dyn GovernedStatementAction>, CommandError>;
     fn maintenance(
         &self,
+        access: novarocks_access_control::StatementAccess,
         source: &str,
         node: &ast::TrinoMaterializedViewExecute,
         input: CommandContextInput,

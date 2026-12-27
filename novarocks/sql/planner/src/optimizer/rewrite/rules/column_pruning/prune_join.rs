@@ -15,16 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! PruneJoinColumns — Phase 2 rule for Join nodes.
-//!
-//! This is a documented NO-OP. Join has no own output metadata to prune;
-//! its output is the concatenation of its two children's output schemas.
-//! Column needs were propagated to the left and right children separately
-//! by the Phase-1 tagging pass. Each child's own prune rule drops unused
-//! columns from that child independently.
-//!
-//! Kept for architectural symmetry and to allow per-operator
-//! `disable_optimizer_rules` control in the future.
+use crate::common::JoinKind;
+use crate::optimizer::operator::{Operator, ProjectOp, ScalarProjectItem};
+use crate::optimizer::rewrite::rules::utils::opt_output_columns;
+use crate::optimizer::scalar::ScalarNode;
 
 use crate::compiler::SqlCompileError;
 use crate::optimizer::opt_expr::OptExpr;
@@ -58,14 +52,77 @@ impl LogicalRewriteRule for PruneJoinColumns {
 
     fn apply(
         &self,
-        _expr: OptExpr,
-        _ctx: &mut RewriteContext,
+        mut expr: OptExpr,
+        ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        // No-op: Join has no own output metadata to prune; column needs were
-        // propagated to its children by the Phase-1 tagging pass. Kept for
-        // architectural symmetry + per-operator disable_optimizer_rules control.
-        Ok(RewriteResult::Unchanged)
+        let Some(needed) = &expr.required_output_columns else {
+            return Ok(RewriteResult::Unchanged);
+        };
+        let Operator::LogicalJoin(join) = &expr.op else {
+            unreachable!()
+        };
+        if join.output_columns.is_some() {
+            return Ok(RewriteResult::Unchanged);
+        }
+        let mark = matches!(join.join_type, JoinKind::LeftMark { .. });
+        for input in &mut expr.children {
+            narrow_filtered_input(input, ctx)?;
+        }
+        let mut output = opt_output_columns(&expr, &ctx.scalar_arena().borrow())
+            .map_err(SqlCompileError::Compilation)?;
+        // Mark joins publish their entire pruned probe and exactly one mark.
+        if !mark {
+            output.retain(|column| needed.contains(&column.column_id));
+        }
+        let Operator::LogicalJoin(join) = &mut expr.op else {
+            unreachable!()
+        };
+        join.output_columns = Some(output.into());
+        Ok(RewriteResult::Changed(expr))
     }
+}
+
+/// Drop predicate-only payload before the join chooses a distribution. A scan
+/// can still need the original columns for its pushed predicates.
+fn narrow_filtered_input(input: &mut OptExpr, ctx: &RewriteContext) -> Result<(), SqlCompileError> {
+    if !matches!(
+        input.op,
+        Operator::LogicalFilter(_) | Operator::LogicalScan(_)
+    ) {
+        return Ok(());
+    }
+    let Some(needed) = &input.required_output_columns else {
+        return Ok(());
+    };
+    let arena = ctx.scalar_arena();
+    let mut columns =
+        opt_output_columns(input, &arena.borrow()).map_err(SqlCompileError::Compilation)?;
+    let count = columns.len();
+    columns.retain(|col| needed.contains(&col.column_id) || col.is_internal);
+    if columns.len() == count || columns.is_empty() {
+        return Ok(());
+    }
+    let mut items = Vec::with_capacity(columns.len());
+    for column in columns {
+        items.push(ScalarProjectItem {
+            expr: arena.borrow_mut().intern_observed(
+                ScalarNode::ColumnRef(column.column_id),
+                column.value_type,
+                &ctx.control_view(),
+            )?,
+            output_name: column.name,
+            output_column_id: column.column_id,
+            expr_display: None,
+        });
+    }
+    let mut project = OptExpr::leaf(Operator::LogicalProject(ProjectOp {
+        items,
+        output_qualifier: None,
+    }));
+    project.required_output_columns = Some(needed.clone());
+    let filtered = std::mem::replace(input, project);
+    input.children.push(filtered);
+    Ok(())
 }
 
 #[cfg(test)]

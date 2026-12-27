@@ -197,6 +197,46 @@ fn projected_input_maps_original_slots_through_actual_sparse_domains() {
 }
 
 #[test]
+fn project_checks_all_bound_positions_even_when_only_one_is_read() {
+    use novarocks_expression::{ProjectBatch, ProjectRoot};
+    let program = program(RandArgument::Input, false);
+    let original = input_chunk(&program, vec![Some(42)]);
+    let reference = site(&program);
+    let unit = program.unit(reference.unit).unwrap().clone();
+    let mut root = ProjectRoot::try_new(unit.clone(), reference.root, &Control, None).unwrap();
+    let schema = original.chunk_schema();
+    let slots = schema
+        .slots()
+        .iter()
+        .map(|slot| slot.slot_id())
+        .collect::<Vec<_>>();
+    let mut types = unit.scopes()[0].ordinal_types().to_vec();
+    types[0] = types[0].with_nullable(!types[0].nullable()).unwrap();
+    let mut fields = original.record_batch().schema().fields().to_vec();
+    fields[0] = Arc::new(
+        fields[0]
+            .as_ref()
+            .clone()
+            .with_nullable(types[0].nullable()),
+    );
+    let batch = RecordBatch::try_new(
+        Arc::new(arrow::datatypes::Schema::new(fields)),
+        original.columns().to_vec(),
+    )
+    .unwrap();
+    let other = crate::exec::chunk::typed_fixture::chunk(batch, &slots, &types);
+    let child = super::super::ProjectChild(&other);
+    let batch = ProjectBatch::new(&child);
+    let outcome = root.evaluate(&batch, false, &Control, &mut PassThroughCallHost);
+    assert!(matches!(
+        outcome,
+        Err(ExprEvaluationFailure::Kernel(
+            KernelFailure::InvalidProgram(_)
+        ))
+    ));
+}
+
+#[test]
 fn projected_input_does_not_promote_equal_arrow_fields_to_a_logical_binding() {
     use novarocks_local_program::SlotId;
     use novarocks_scalar_types::{FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime};
@@ -387,6 +427,7 @@ fn project_and_writer_entries_observe_original_slot_before_complete_custody_capt
         } else {
             crate::exec::operators::compiled_expression::project_chunk_with_source_observer(
                 Arc::clone(&program),
+                novarocks_local_program::ProgramNodeId::new(3),
                 chunk,
                 observer,
             )

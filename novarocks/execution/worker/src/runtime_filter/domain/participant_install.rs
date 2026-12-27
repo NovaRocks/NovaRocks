@@ -31,6 +31,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
     RuntimeFilterExecutionContract, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
 };
+use novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
 
 use crate::runtime_filter::artifact::{ConsumerArtifactProfile, ConsumerProfileId};
 
@@ -66,7 +67,7 @@ impl WorkerCoordinatorFeedbackPublication {
         contract_digest: [u8; 32],
         max_encoded_domain_bytes: usize,
     ) -> Result<Self, BackendParticipantInstallError> {
-        if max_encoded_domain_bytes == 0 || max_encoded_domain_bytes > 64 * 1024 {
+        if max_encoded_domain_bytes == 0 || max_encoded_domain_bytes > MAX_FEEDBACK_DOMAIN_BYTES {
             return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
         }
         Ok(Self {
@@ -138,6 +139,7 @@ pub enum BackendParticipantInstallError {
     EmptyExpectedInstances,
     EmptyConsumerRoutes,
     InvalidFeedbackPublication,
+    InvalidMembershipCollection,
 }
 
 impl fmt::Display for BackendParticipantInstallError {
@@ -273,6 +275,18 @@ impl BackendConsumerInstall {
     }
 }
 
+/// Final uses of an ordinary join's task result. Only the separately
+/// installed publication gives this participant authority to report it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BackendMembershipCollection {
+    pub broadcast: bool,
+    pub remote_aggregator: bool,
+    pub max_feedback_bytes: usize,
+    pub feedback_bounds: bool,
+    pub max_artifact_bytes: usize,
+    pub max_result_bytes: usize,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendChannelInstall {
     channel_id: RuntimeFilterChannelId,
@@ -284,6 +298,7 @@ pub struct BackendChannelInstall {
     outbound_materialization_groups:
         BTreeMap<ConsumerProfileId, BackendOutboundMaterializationGroup>,
     coordinator_feedback_publication: Option<WorkerCoordinatorFeedbackPublication>,
+    membership_collection: Option<BackendMembershipCollection>,
 }
 
 impl BackendChannelInstall {
@@ -332,7 +347,63 @@ impl BackendChannelInstall {
             consumers: consumer_map,
             outbound_materialization_groups: groups,
             coordinator_feedback_publication: None,
+            membership_collection: None,
         })
+    }
+
+    /// Called after installing any publisher on this participant.
+    pub fn with_membership_collection(
+        mut self,
+        broadcast: bool,
+        remote_aggregator: bool,
+        max_feedback_bytes: usize,
+        feedback_bounds: bool,
+    ) -> Result<Self, BackendParticipantInstallError> {
+        let invalid = BackendParticipantInstallError::InvalidMembershipCollection;
+        let producer = self.producer.as_ref().ok_or(invalid)?;
+        if !matches!(
+            self.execution_contract,
+            RuntimeFilterExecutionContract::Membership(_)
+        ) || max_feedback_bytes > MAX_FEEDBACK_DOMAIN_BYTES
+            || (feedback_bounds && max_feedback_bytes == 0)
+        {
+            return Err(invalid);
+        }
+        let publication = self.coordinator_feedback_publication.as_ref();
+        if remote_aggregator {
+            if broadcast
+                || publication.is_some()
+                || !self.outbound_materialization_groups.is_empty()
+            {
+                return Err(invalid);
+            }
+        } else if publication.map_or(
+            0,
+            WorkerCoordinatorFeedbackPublication::max_encoded_domain_bytes,
+        ) != max_feedback_bytes
+            || publication
+                .is_some_and(WorkerCoordinatorFeedbackPublication::publishes_exact_empty_membership)
+            || (broadcast
+                && self
+                    .outbound_materialization_groups
+                    .values()
+                    .any(|group| group.owner() != BackendMaterializationOwner::DirectSource))
+        {
+            return Err(invalid);
+        }
+        self.membership_collection = Some(BackendMembershipCollection {
+            broadcast,
+            remote_aggregator,
+            max_feedback_bytes,
+            feedback_bounds,
+            max_artifact_bytes: self.max_artifact_bytes,
+            max_result_bytes: producer.max_contribution_bytes(),
+        });
+        Ok(self)
+    }
+
+    pub const fn membership_collection(&self) -> Option<BackendMembershipCollection> {
+        self.membership_collection
     }
 
     pub fn with_coordinator_feedback_publication(

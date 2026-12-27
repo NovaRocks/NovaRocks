@@ -59,6 +59,7 @@ fn qdigest_and_tdigest_preserve_the_domain_on_shared_binary_storage() {
         (R::QDigestReal, L::QDigestReal),
         (R::QDigestDouble, L::QDigestDouble),
         (R::TDigest, L::TDigest),
+        (R::SetDigest, L::SetDigest),
         (R::HyperLogLog, L::HyperLogLog),
         (R::Binary, L::Physical),
     ];
@@ -76,6 +77,34 @@ fn qdigest_and_tdigest_preserve_the_domain_on_shared_binary_storage() {
                 logical == expected
             );
         }
+    }
+}
+
+#[test]
+fn color_and_integer_require_distinct_declarations_on_int32_storage() {
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let integer = FunctionValueType::new(DataType::Int32, true);
+    for (render_type, is_color) in [
+        (RenderType::Color, true),
+        (RenderType::SignedInteger(32), false),
+    ] {
+        let field = RenderField {
+            render_type,
+            nullable: true,
+            presentation: RenderPresentation::TrinoValue,
+        };
+        assert_eq!(render_field_matches_declaration(&field, &color), is_color);
+        assert_eq!(
+            render_field_matches_declaration(&field, &integer),
+            !is_color
+        );
+        assert!(!render_field_matches_storage(
+            &field,
+            &DataType::Int64,
+            true
+        ));
     }
 }
 

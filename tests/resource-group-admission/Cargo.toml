@@ -1,0 +1,16 @@
+[package]
+name = "novarocks-test-resource-group-admission"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []
+
+[dev-dependencies]
+novarocks-query-admission.workspace = true
+novarocks-server-process.workspace = true

@@ -47,6 +47,7 @@ struct ProducerInstanceCoordinator {
 #[derive(Clone, Copy)]
 enum RpcMembershipInput {
     Key(usize),
+    ContentDemand(usize),
     BuildPresence,
 }
 
@@ -137,7 +138,9 @@ impl RpcMembershipProducerBinding {
             || membership_schema.null_semantics() != expected_null_semantics
         {
             let build_input = match input {
-                RpcMembershipInput::Key(ordinal) => format!("build key ordinal {ordinal}"),
+                RpcMembershipInput::Key(ordinal) | RpcMembershipInput::ContentDemand(ordinal) => {
+                    format!("build key ordinal {ordinal}")
+                }
                 RpcMembershipInput::BuildPresence => "the required build presence".into(),
             };
             return Err(producer_contract(format!(
@@ -173,7 +176,7 @@ impl WorkerRuntimeFilterProducerFactory {
             .map(|(ordinal, contract)| {
                 RpcMembershipProducerBinding::checked_membership(
                     contract,
-                    RpcMembershipInput::Key(*ordinal),
+                    RpcMembershipInput::ContentDemand(*ordinal),
                     execution::RuntimeFilterNullSemantics::NullSafeEqual,
                     key_type(*ordinal)?,
                     Arc::clone(&session),
@@ -432,6 +435,7 @@ impl Drop for WorkerRuntimeFilterProducerSet {
 struct RpcMembershipProducerStream {
     binding: RpcMembershipProducerBinding,
     partition_id: execution::PartitionId,
+    collector: Option<execution::membership::MembershipCollector>,
     next_sequence: u64,
     terminal: bool,
     saw_build_rows: bool,
@@ -448,6 +452,7 @@ impl RpcMembershipProducerStream {
         Self {
             binding,
             partition_id: execution::PartitionId::new(local_index),
+            collector: None,
             next_sequence: 0,
             terminal: false,
             saw_build_rows: false,
@@ -469,6 +474,24 @@ impl RpcMembershipProducerStream {
         );
         match self.binding.session.open_producer(request) {
             Ok(execution::RuntimeFilterBindOutcome::Bound(producer)) => {
+                if matches!(self.binding.input, RpcMembershipInput::Key(_)) {
+                    let RuntimeFilterExecutionContract::Membership(schema) =
+                        self.binding.contract.contract()
+                    else {
+                        return Err(producer_contract(
+                            "join build key requires membership".into(),
+                        ));
+                    };
+                    let limits = producer.membership_limits().ok_or_else(|| {
+                        producer_contract(
+                            "join build key has no membership collection policy".into(),
+                        )
+                    })?;
+                    self.collector = Some(
+                        execution::membership::MembershipCollector::new(schema.clone(), limits)
+                            .map_err(ExecutionFailure::from_domain)?,
+                    );
+                }
                 self.producer = Some(producer);
                 Ok(())
             }
@@ -511,7 +534,9 @@ impl RpcMembershipProducerStream {
         if self.terminal || self.binding.coordinator.failed.load(Ordering::Acquire) {
             return Ok(RpcMembershipSubmitOutcome::Applied);
         }
-        let RpcMembershipInput::Key(ordinal) = self.binding.input else {
+        let (RpcMembershipInput::Key(ordinal) | RpcMembershipInput::ContentDemand(ordinal)) =
+            self.binding.input
+        else {
             self.saw_build_rows |= rows != 0;
             return Ok(RpcMembershipSubmitOutcome::Applied);
         };
@@ -525,6 +550,12 @@ impl RpcMembershipProducerStream {
             "runtime filter binding_id={} build key ordinal {ordinal} is missing from evaluated arrays",
             self.binding.binding_id()
         )))?;
+        if let Some(collector) = &mut self.collector {
+            collector
+                .append(array)
+                .map_err(ExecutionFailure::from_domain)?;
+            return Ok(RpcMembershipSubmitOutcome::Applied);
+        }
         let contributions = match execution::contribution::encode_membership_contributions(
             &self.binding.contract,
             array,
@@ -650,10 +681,14 @@ impl RpcMembershipProducerStream {
             self.publish_build_presence(producer.as_ref())?;
             self.next_sequence = 1;
         }
-        match producer.close_partition(
-            self.partition_id,
-            execution::ProducerSequence::new(self.next_sequence),
-        ) {
+        let result = match self.collector.take() {
+            Some(collector) => producer.finish_membership(self.partition_id, collector),
+            None => producer.close_partition(
+                self.partition_id,
+                execution::ProducerSequence::new(self.next_sequence),
+            ),
+        };
+        match result {
             Ok(outcome)
                 if required
                     && !matches!(
@@ -667,6 +702,8 @@ impl RpcMembershipProducerStream {
                     "required join build presence completion was refused: {outcome:?}"
                 )));
             }
+            Ok(execution::RuntimeFilterSubmitOutcome::TerminalNoop)
+                if matches!(self.binding.input, RpcMembershipInput::Key(_)) => {}
             Ok(execution::RuntimeFilterSubmitOutcome::TerminalNoop) => {
                 self.binding
                     .coordinator
@@ -699,6 +736,9 @@ impl RpcMembershipProducerStream {
     }
 
     fn fail(&mut self, reason: execution::RuntimeFilterProducerFailure) -> ExecutionResult<()> {
+        if self.terminal {
+            return Ok(());
+        }
         self.terminal = true;
         if self
             .binding
@@ -734,6 +774,12 @@ mod tests {
 
     #[derive(Debug, Eq, PartialEq)]
     enum Event {
+        Membership {
+            partition: u32,
+            digest: [u8; 32],
+            domain: novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain,
+        },
+
         Submit {
             partition: u32,
             sequence: u64,
@@ -758,6 +804,28 @@ mod tests {
     }
 
     impl execution::RuntimeFilterProducer for RecordingProducer {
+        fn membership_limits(&self) -> Option<execution::membership::MembershipLimits> {
+            Some(execution::membership::MembershipLimits::new(
+                0,
+                novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
+                0,
+                |_, _, _, _| None,
+            ))
+        }
+
+        fn finish_membership(
+            &self,
+            partition: execution::PartitionId,
+            members: execution::membership::MembershipCollector,
+        ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
+        {
+            self.events.lock().unwrap().push(Event::Membership {
+                partition: partition.get(),
+                digest: members.schema().digest(),
+                domain: members.into_domain(),
+            });
+            Ok(execution::RuntimeFilterSubmitOutcome::Completed)
+        }
         fn max_contribution_bytes(&self) -> usize {
             self.max_bytes.unwrap_or(1024)
         }
@@ -1061,43 +1129,98 @@ mod tests {
     }
 
     #[test]
-    fn membership_producer_encodes_and_closes_through_execution_capability() {
-        let recording = Arc::new(RecordingProducer::default());
-        let session: execution::RuntimeFilterSessionRef = Arc::new(Session {
-            producer: Arc::clone(&recording),
-            producer_open_count: AtomicUsize::new(0),
-        });
-        let factory = WorkerRuntimeFilterProducerFactory::for_test(session, 1)
-            .expect("test producer factory");
-        let mut producers = factory
-            .create_for_driver(1, 0)
-            .expect("test producer stream");
-        producers.bind(1).expect("bind producer");
-        let arrays = vec![Arc::new(Int32Array::from(vec![2, 4, 2])) as ArrayRef];
-        producers.submit(&arrays).expect("submit membership");
-        producers.finish().expect("close producer");
+    fn membership_is_handed_off_once_at_eof_for_any_batch_shape() {
+        use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact;
+        use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
+        for n in [0, 228, 229, 378, 449] {
+            let keys = (1..=n).collect::<Vec<i32>>();
+            let expected = Exact(ValueDomainDelta::new(
+                MembershipValues::int32(keys.iter().copied()),
+                false,
+            ));
+            for width in [1, 228, 449] {
+                let recording = Arc::new(RecordingProducer::default());
+                let session: execution::RuntimeFilterSessionRef = Arc::new(Session {
+                    producer: recording.clone(),
+                    producer_open_count: AtomicUsize::new(0),
+                });
+                let factory = WorkerRuntimeFilterProducerFactory::for_test(session, 1).unwrap();
+                let mut producers = factory.create_for_driver(1, 0).unwrap();
+                producers.bind(1).unwrap();
+                producers
+                    .submit(&[Arc::new(Int32Array::from(Vec::<i32>::new()))])
+                    .unwrap();
+                for batch in keys.chunks(width).chain(keys.chunks(width).rev()) {
+                    producers
+                        .submit(&[Arc::new(Int32Array::from(batch.to_vec()))])
+                        .unwrap();
+                }
+                assert!(recording.events().is_empty());
+                producers.finish().unwrap();
+                producers.finish().unwrap();
+                let events = recording.events();
+                assert!(
+                    matches!(events.as_slice(), [Event::Membership{partition:0, domain, ..}] if domain == &expected),
+                    "{events:?}"
+                );
+            }
+        }
+    }
 
-        let events = recording.events();
-        let [
-            Event::Submit {
-                partition,
-                sequence,
-                contribution,
-            },
-            Event::Close {
-                partition: close_partition,
-                sequence: close_sequence,
-            },
-        ] = events.as_slice()
-        else {
-            panic!("expected one membership contribution followed by close: {events:?}");
-        };
-        assert_eq!((*partition, *sequence), (0, 0));
-        assert_eq!(
-            contribution.kind(),
-            execution::RuntimeFilterContributionKind::Membership
+    #[test]
+    fn stopping_one_key_keeps_other_keys_and_required_presence_active() {
+        use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::{All, Exact};
+        let presence = Arc::new(RecordingProducer::default());
+        let mut factory = exact_presence_factory(presence.clone());
+        let wide = Arc::new(RecordingProducer::default());
+        let narrow = Arc::new(RecordingProducer::default());
+        for (ordinal, producer) in [wide.clone(), narrow.clone()].into_iter().enumerate() {
+            factory
+                .bindings
+                .push(super::RpcMembershipProducerBinding::for_test(
+                    18 + ordinal as u32,
+                    ordinal,
+                    DataType::Int32,
+                    Arc::new(Session {
+                        producer,
+                        producer_open_count: AtomicUsize::new(0),
+                    }),
+                ));
+        }
+        let mut driver = factory.create_for_driver(2, 0).unwrap();
+        driver.bind(2).unwrap();
+        let values = (1..=100_001).collect::<Vec<i32>>();
+        driver
+            .submit_build_input(
+                &[
+                    Arc::new(Int32Array::from(values)),
+                    Arc::new(Int32Array::from(vec![1; 100_001])),
+                ],
+                100_001,
+            )
+            .unwrap();
+        driver
+            .submit_build_input(
+                &[
+                    Arc::new(Int32Array::from(vec![7])),
+                    Arc::new(Int32Array::from(vec![500])),
+                ],
+                1,
+            )
+            .unwrap();
+        assert!(presence.events().is_empty() && narrow.events().is_empty());
+        driver.finish().unwrap();
+        assert!(matches!(
+            wide.events().as_slice(),
+            [Event::Membership { domain: All, .. }]
+        ));
+        assert!(
+            matches!(narrow.events().as_slice(),[Event::Membership{domain:Exact(values),..}] if values.values()==&novarocks_execution_types::filter_domain::MembershipValues::int32([1,500]))
         );
-        assert_eq!((*close_partition, *close_sequence), (0, 1));
+        assert!(matches!(
+            presence.events().as_slice(),
+            [Event::Submit { .. }, Event::Close { sequence: 1, .. }]
+        ));
     }
 
     #[test]
@@ -1127,38 +1250,22 @@ mod tests {
 
         let events = recording.events();
         let [
-            Event::Submit {
-                partition,
-                sequence,
-                contribution,
-            },
-            Event::Close {
-                partition: close_partition,
-                sequence: close_sequence,
+            Event::Membership {
+                partition: 0,
+                domain,
+                ..
             },
         ] = events.as_slice()
         else {
-            panic!("expected one membership contribution followed by close: {events:?}");
+            panic!("expected a completed partition: {events:?}");
         };
-        assert_eq!((*partition, *sequence), (0, 0));
-        assert_eq!((*close_partition, *close_sequence), (0, 1));
-        let decoded = execution::contribution::decode_contribution(
-            contribution.canonical_bytes(),
-            &contribution.contract_digest(),
-            execution::contribution::ContributionCodecExpectation::membership(
-                &DataType::Int32,
-                contribution.contract_digest(),
-            ),
-            usize::MAX,
-        )
-        .expect("decode null-safe membership contribution");
         assert_eq!(
-            decoded,
-            execution::contribution::RuntimeFilterContribution::membership(
+            domain,
+            &novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact(
                 novarocks_execution_types::filter_domain::ValueDomainDelta::new(
                     novarocks_execution_types::filter_domain::MembershipValues::int32([2]),
-                    true,
-                ),
+                    true
+                )
             )
         );
     }

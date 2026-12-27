@@ -323,7 +323,7 @@ impl AnalyzerContext<'_> {
                 local_cte_ids: Vec::new(),
             };
         }
-        self.expose_view_relation(resolved, &view.identity, alias, relation_name)
+        self.expose_view_relation(resolved, &view.identity, alias, relation_name, span)
     }
 
     pub(super) fn analyze_derived_metadata_view(
@@ -374,7 +374,7 @@ impl AnalyzerContext<'_> {
         self.factory
             .borrow_mut()
             .access
-            .enter_derived_view(&view.identity, span);
+            .enter_derived_view(&view.identity, span, self.catalog)?;
         let resolved = self
             .analyze_isolated_view_body(
                 &query,
@@ -430,7 +430,7 @@ impl AnalyzerContext<'_> {
             }
         }
         work.finish().map_err(AnalyzeError::control)?;
-        self.expose_view_relation(resolved, &view.identity, alias, relation_name)
+        self.expose_view_relation(resolved, &view.identity, alias, relation_name, span)
     }
 
     fn analyze_isolated_view_body(
@@ -475,12 +475,14 @@ impl AnalyzerContext<'_> {
         identity: &TableIdentity,
         alias: Option<super::resolve_from::RelationAlias<'_>>,
         relation_name: &str,
+        span: Span,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         let qualifier = alias
             .map_or(relation_name, |alias| alias.name.value.as_str())
             .to_string();
-        let mut fields = resolved.output_columns.clone();
-        self.factory
+        let fields = resolved.output_columns.clone();
+        let occurrence = self
+            .factory
             .borrow_mut()
             .access
             .expose_view(fields.iter().map(|field| {
@@ -489,9 +491,6 @@ impl AnalyzerContext<'_> {
                     field.field_name.as_deref().unwrap_or(&field.name),
                 )
             }));
-        if let Some(alias) = alias {
-            crate::analysis::schema::apply_column_aliases(&mut fields, alias.columns, alias.span)?;
-        }
         if self.factory.borrow().prepared_description.is_some() {
             let ids: Vec<_> = fields.iter().map(|field| field.column_id).collect();
             self.describe_table_origin(&ids, identity);
@@ -500,19 +499,29 @@ impl AnalyzerContext<'_> {
         for field in &fields {
             scope.add_field(Some(&qualifier), field);
         }
-        Ok((
+        let (relation, mut scope) = self.protect_relation(
             Relation::Subquery {
                 query: novarocks_sql_parser::ast::AstBox::new(resolved),
-                alias: qualifier,
+                alias: qualifier.clone(),
                 output_columns: fields,
             },
             scope,
-        ))
+            occurrence,
+            span,
+            &qualifier,
+        )?;
+        if let Some(alias) = alias {
+            scope.apply_column_aliases(alias.columns, alias.span)?;
+        }
+        Ok((relation, scope))
     }
 }
 
 fn derived_view_error(error: AnalyzeError) -> AnalyzeError {
-    if error.control_error().is_some() || error.source_failure().is_some() {
+    if error.is_policy_error()
+        || error.control_error().is_some()
+        || error.source_failure().is_some()
+    {
         return error;
     }
     AnalyzeError::internal(format!(
@@ -530,6 +539,13 @@ struct DerivedViewCatalog<'a> {
 }
 
 impl PlannerTableProvider for DerivedViewCatalog<'_> {
+    fn policy_bindings(&self) -> Option<&crate::compiler::PolicyBindings> {
+        self.inner.policy_bindings()
+    }
+    fn policy_catalog(&self) -> Option<&dyn PlannerTableProvider> {
+        Some(self.inner.policy_catalog().unwrap_or(self.inner))
+    }
+
     fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
         self.inner.view_owner(owner)
     }
@@ -594,7 +610,10 @@ fn same_public_name(
 }
 
 fn stored_body_error(view: &SqlViewDefinition, error: AnalyzeError, span: Span) -> AnalyzeError {
-    if error.control_error().is_some() || error.source_failure().is_some() {
+    if error.is_policy_error()
+        || error.control_error().is_some()
+        || error.source_failure().is_some()
+    {
         return error;
     }
     if matches!(
@@ -625,12 +644,19 @@ fn unsupported_assignment(message: &str, span: Span) -> AnalyzeError {
 }
 
 /// Saved-context lookups are exact even when the body uses a bare name.
-struct SavedViewCatalog<'a> {
-    inner: &'a dyn PlannerTableProvider,
-    catalog: &'a str,
-    identity: &'a novarocks_catalog_types::naming::TableIdentity,
+pub(super) struct SavedViewCatalog<'a> {
+    pub(super) inner: &'a dyn PlannerTableProvider,
+    pub(super) catalog: &'a str,
+    pub(super) identity: &'a novarocks_catalog_types::naming::TableIdentity,
 }
 impl PlannerTableProvider for SavedViewCatalog<'_> {
+    fn policy_bindings(&self) -> Option<&crate::compiler::PolicyBindings> {
+        self.inner.policy_bindings()
+    }
+    fn policy_catalog(&self) -> Option<&dyn PlannerTableProvider> {
+        Some(self.inner.policy_catalog().unwrap_or(self.inner))
+    }
+
     fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
         self.inner.view_owner(owner)
     }

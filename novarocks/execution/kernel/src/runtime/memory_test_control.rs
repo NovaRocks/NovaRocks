@@ -50,7 +50,13 @@ pub trait TaskMemoryControl: Send + Sync {
         Ok(None)
     }
 
-    fn before_search_flush(&self, offset: usize, arrived: &dyn Fn(), stopped: &dyn Fn() -> bool);
+    fn before_regexp_flush(
+        &self,
+        phase: novarocks_functions::RegexpPhase,
+        offset: usize,
+        arrived: &dyn Fn(),
+        stopped: &dyn Fn() -> bool,
+    );
     fn reach(
         &self,
         position: Position,

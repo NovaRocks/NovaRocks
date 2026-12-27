@@ -77,7 +77,7 @@ enum InitialSourceSchema {
 /// The other names and access doubles used by the definition access tests.
 struct DefinitionAccessFixture {
     execution_mode: ViewExecutionMode,
-    policy: Arc<novarocks_access_control_testkit::TestPolicy>,
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
     groups: Arc<dyn novarocks_access_control::UserGroups>,
     previews: AtomicUsize,
 }
@@ -121,6 +121,7 @@ pub struct SourceFixture {
     preparations: AtomicUsize,
     requests: Mutex<Vec<ConnectorReadSourcePreparationRequest>>,
     historical_requests: Mutex<Vec<ConnectorReadSourcePreparationRequest>>,
+    cost_requests: Mutex<Vec<(i64, Vec<StatisticsMetric>)>>,
     schema_projections: AtomicUsize,
     captured_context: Mutex<Option<ConnectorRequestContext>>,
     snapshot: i64,
@@ -391,6 +392,7 @@ impl SourceFixture {
             preparations: AtomicUsize::new(0),
             requests: Mutex::new(Vec::new()),
             historical_requests: Mutex::new(Vec::new()),
+            cost_requests: Mutex::new(Vec::new()),
             schema_projections: AtomicUsize::new(0),
             captured_context: Mutex::new(None),
             snapshot: 18,
@@ -588,7 +590,7 @@ impl SourceFixture {
     pub(crate) fn with_access(
         stored_sql: Option<&str>,
         execution_mode: ViewExecutionMode,
-        policy: Arc<novarocks_access_control_testkit::TestPolicy>,
+        policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
         groups: Arc<dyn novarocks_access_control::UserGroups>,
     ) -> Arc<Self> {
         let mut source = Self::with_definition(false, stored_sql);
@@ -1941,6 +1943,10 @@ impl StatisticsReader for SourceFixture {
             incarnation: self.epoch,
         })?;
         let snapshot = **retention.value::<i64>(self.descriptor.catalog_name.as_str())?;
+        self.cost_requests
+            .lock()
+            .unwrap()
+            .push((snapshot, request.metrics.metrics().to_vec()));
         let (rows, bytes) = match (snapshot, request.table.payload().as_ref()) {
             (17, b"prepared-source-from-17") => (1, 128),
             (18, b"prepared-source-to-18" | b"original-source-18") => (2, 256),
@@ -2851,6 +2857,24 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
         "A may only project B's original completed receipt"
     );
     drop(context);
+    {
+        let statistics = source.cost_requests.lock().unwrap();
+        for id in [17, 18] {
+            let volumes = statistics
+                .iter()
+                .filter(|(snapshot, _)| *snapshot == id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                volumes.len(),
+                1,
+                "each observed endpoint serves both occurrences and all candidates: {statistics:?}"
+            );
+            assert_eq!(
+                volumes[0].1,
+                [StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]
+            );
+        }
+    }
     {
         let history = source.historical_requests.lock().unwrap();
         let [read] = history.as_slice() else {

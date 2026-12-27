@@ -81,7 +81,7 @@ async fn prepare_phase(
         PhaseRequest::Facts(request) => {
             let (execution, context) = *request;
             mutation_flow::prepare_mutation_facts_async(
-                input.kernel.protection(),
+                &input.kernel,
                 &input.statement,
                 &input.target,
                 &input.reference,

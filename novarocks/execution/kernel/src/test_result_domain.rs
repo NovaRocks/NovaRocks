@@ -26,6 +26,7 @@ pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {
         | ValueLogicalType::Uuid
         | ValueLogicalType::JsonPath
         | ValueLogicalType::Number => ResultValueDomain::Plain,
+        ValueLogicalType::Color => ResultValueDomain::Color,
         ValueLogicalType::Json => ResultValueDomain::Json,
         ValueLogicalType::Variant => ResultValueDomain::Variant,
         ValueLogicalType::Object => ResultValueDomain::Object,
@@ -35,5 +36,6 @@ pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {
         ValueLogicalType::QDigestReal => ResultValueDomain::QDigestReal,
         ValueLogicalType::QDigestDouble => ResultValueDomain::QDigestDouble,
         ValueLogicalType::TDigest => ResultValueDomain::TDigest,
+        ValueLogicalType::SetDigest => ResultValueDomain::SetDigest,
     }
 }

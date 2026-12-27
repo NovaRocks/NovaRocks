@@ -611,14 +611,7 @@ fn session_query_work_error(
             return crate::session_outcome::cancellation_error(reason);
         }
     }
-    if matches!(
-        error,
-        crate::statement_error::StatementError::Admission(
-            novarocks_query_admission::AdmissionError::QueryQueueFull(_)
-                | novarocks_query_admission::AdmissionError::Closed
-                | novarocks_query_admission::AdmissionError::NonPositiveQueryPriority
-        )
-    ) {
+    if matches!(error, crate::statement_error::StatementError::Admission(_)) {
         return crate::session_outcome::governed_statement_begin_error(
             crate::session_control::GovernedQueryStatementBeginError::Admission(error),
         );

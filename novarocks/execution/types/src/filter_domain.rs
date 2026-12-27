@@ -782,3 +782,96 @@ impl novarocks_failure_types::FailureProjection for ContributionCodecError {
         FailureFact::new(class, reason.reason())
     }
 }
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum MembershipKey<S = String> {
+    Signed(i128),
+    Float32(u32),
+    Float64(u64),
+    Temporal([u8; 12]),
+    Text(S),
+}
+
+impl MembershipKey {
+    pub fn signed(&self) -> i128 {
+        match self {
+            Self::Signed(value) => *value,
+            _ => unreachable!("validated membership type owns the index"),
+        }
+    }
+
+    pub fn utf8_len(&self) -> usize {
+        match self {
+            Self::Text(value) => value.len(),
+            _ => 0,
+        }
+    }
+}
+
+pub fn incoming_bounds(values: &MembershipValues) -> Option<(MembershipKey, MembershipKey)> {
+    macro_rules! signed {
+        ($values:expr) => {
+            (
+                MembershipKey::Signed(i128::from(*$values.first()?)),
+                MembershipKey::Signed(i128::from(*$values.last()?)),
+            )
+        };
+    }
+    Some(match values {
+        MembershipValues::Boolean(values) => (
+            MembershipKey::Signed(i128::from(u8::from(*values.first()?))),
+            MembershipKey::Signed(i128::from(u8::from(*values.last()?))),
+        ),
+        MembershipValues::Int8(values) => signed!(values),
+        MembershipValues::Int16(values) => signed!(values),
+        MembershipValues::Int32(values) | MembershipValues::Date32(values) => signed!(values),
+        MembershipValues::Int64(values) | MembershipValues::Timestamp { values, .. } => {
+            signed!(values)
+        }
+        MembershipValues::LargeInt(values) | MembershipValues::Decimal128 { values, .. } => {
+            signed!(values)
+        }
+        MembershipValues::Utf8(values) => (
+            MembershipKey::Text(values.first()?.clone()),
+            MembershipKey::Text(values.last()?.clone()),
+        ),
+        MembershipValues::Float32(_)
+        | MembershipValues::Float64(_)
+        | MembershipValues::Temporal { .. } => {
+            return None;
+        }
+    })
+}
+
+impl<S: AsRef<str>> MembershipKey<S> {
+    pub fn borrowed(&self) -> MembershipKey<&str> {
+        match self {
+            Self::Signed(value) => MembershipKey::Signed(*value),
+            Self::Float32(bits) => MembershipKey::Float32(*bits),
+            Self::Float64(bits) => MembershipKey::Float64(*bits),
+            Self::Temporal(bytes) => MembershipKey::Temporal(*bytes),
+            Self::Text(value) => MembershipKey::Text(value.as_ref()),
+        }
+    }
+
+    pub fn into_key(self) -> MembershipKey
+    where
+        S: Into<String>,
+    {
+        match self {
+            Self::Signed(value) => MembershipKey::Signed(value),
+            Self::Float32(bits) => MembershipKey::Float32(bits),
+            Self::Float64(bits) => MembershipKey::Float64(bits),
+            Self::Temporal(bytes) => MembershipKey::Temporal(bytes),
+            Self::Text(value) => MembershipKey::Text(value.into()),
+        }
+    }
+}
+
+// Hash and equality use the same discriminant and string contents for
+// borrowed and owned keys. Only a new member or endpoint takes ownership.
+impl hashbrown::Equivalent<MembershipKey> for MembershipKey<&str> {
+    fn equivalent(&self, other: &MembershipKey) -> bool {
+        *self == other.borrowed()
+    }
+}

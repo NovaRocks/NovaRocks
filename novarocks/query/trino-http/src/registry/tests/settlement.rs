@@ -840,7 +840,7 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
                         None,
                         None,
                         ResultWindowClass::Client,
-                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                        novarocks_query_admission::StatementScheduling::for_default_group(),
                     ),
             )
             .expect("available statement slot")

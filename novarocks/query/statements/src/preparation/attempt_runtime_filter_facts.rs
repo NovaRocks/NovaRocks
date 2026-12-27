@@ -243,6 +243,10 @@ fn completed_channel(
         channel_id: filter.id.get(),
         logical_domain,
         producer_wait: producer_wait(plan, filter)?,
+        join_membership: matches!(
+            filter.producer.target,
+            PhysicalProducerTarget::JoinBuildKey { .. }
+        ),
         required_consumer_capabilities: completed_consumer_capabilities(filter),
         policy: RuntimeFilterPolicyFacts {
             max_contribution_bytes: filter.policy.max_contribution_bytes,
@@ -429,7 +433,7 @@ fn seal_split_feedback_waits_observed(
             work.step()?;
             if matches!(&binding.role, RuntimeFilterBindingRoleFacts::Consumer {
                 feedback_scan_type: Some(ty), ..
-            } if !feedback_value_type_supported(ty.data_type()))
+            } if feedback_connector_type(ty).is_none())
             {
                 supported = false;
                 break;
@@ -492,6 +496,34 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn feedback_equality_uses_the_authored_fixed_width_identity() {
+        use novarocks_connector_types::ConnectorValueType;
+        use novarocks_scalar_types::{LARGEINT_BYTE_WIDTH, ValueLogicalType};
+        let typed = |logical| {
+            novarocks_physical_plan::ValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH),
+                true,
+                logical,
+            )
+            .unwrap()
+        };
+        let large = feedback_connector_type(&typed(ValueLogicalType::LargeInt)).unwrap();
+        assert_eq!(
+            large,
+            ConnectorValueType::Fixed {
+                length: LARGEINT_BYTE_WIDTH as u32
+            }
+        );
+        assert!(!feedback_supports_bounds(large));
+        assert_eq!(
+            feedback_connector_type(&typed(ValueLogicalType::Uuid)),
+            None
+        );
+        assert!(!feedback_supports_bounds(ConnectorValueType::Boolean));
+        assert!(feedback_supports_bounds(ConnectorValueType::Integer));
+    }
 
     /// A probe-side consumer applies to one named join input. Applying it
     /// anywhere else would filter rows the join never compares.

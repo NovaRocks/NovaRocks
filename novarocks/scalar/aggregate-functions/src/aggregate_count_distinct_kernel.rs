@@ -548,17 +548,22 @@ pub(super) fn supports_variant_count<E>(
         .is_ok())
 }
 
+fn nominal_key_supported(domain: ValueLogicalType, ty: &DataType, nested: bool) -> bool {
+    match domain {
+        ValueLogicalType::Color => matches!(ty, DataType::Int32),
+        ValueLogicalType::LargeInt => nested && matches!(ty, DataType::FixedSizeBinary(16)),
+        _ => false,
+    }
+}
+
 fn nested_supported(
     semantic: &novarocks_scalar_types::ValueTypeRef,
     ty: &DataType,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, KernelFailure> {
     work.step().map_err(compile_failure)?;
-    if semantic
-        .domain()
-        .is_some_and(|domain| domain != novarocks_scalar_types::ValueLogicalType::LargeInt)
-    {
-        return Ok(false);
+    if let Some(domain) = semantic.domain() {
+        return Ok(nominal_key_supported(domain, ty, true));
     }
     Ok(match ty {
         DataType::Null
@@ -683,9 +688,7 @@ pub(super) fn validate_contract(
             ));
         }
         if source.logical_type() != ValueLogicalType::Physical
-            && !(tuple
-                && source.logical_type() == ValueLogicalType::LargeInt
-                && matches!(source.data_type(), DataType::FixedSizeBinary(16)))
+            && !nominal_key_supported(source.logical_type(), source.data_type(), tuple)
         {
             return Err(invalid(
                 "COUNT DISTINCT source has an unsupported logical identity",

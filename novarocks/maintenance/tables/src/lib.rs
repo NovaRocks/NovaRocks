@@ -38,23 +38,6 @@ pub struct MaintenanceTarget {
     pub table: String,
 }
 
-/// Caller-frozen identity of one automatic maintenance effect.
-///
-/// The owner freezes this value before entering the target's management gate.
-/// Table Maintenance passes it through unchanged to the connector adapter.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct MaintenanceEffectId([u8; 16]);
-
-impl MaintenanceEffectId {
-    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn to_bytes(self) -> [u8; 16] {
-        self.0
-    }
-}
-
 /// One typed maintenance operation after SQL lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MaintenanceActionRequest {
@@ -94,18 +77,6 @@ pub enum MaintenanceActionOutcome {
         removed_delete_files_count: i32,
         /// `None` is an unknown publication fact, distinct from zero rows.
         output_record_count: Option<i64>,
-    },
-    RewriteManifests {
-        rewritten_manifests_count: i32,
-        added_manifests_count: i32,
-    },
-    ExpireSnapshots {
-        deleted_data_files_count: Option<i64>,
-        deleted_position_delete_files_count: Option<i64>,
-        deleted_equality_delete_files_count: Option<i64>,
-        deleted_manifest_files_count: Option<i64>,
-        deleted_manifest_lists_count: Option<i64>,
-        deleted_statistics_files_count: Option<i64>,
     },
     RemoveOrphanFiles {
         orphan_file_locations: Vec<String>,

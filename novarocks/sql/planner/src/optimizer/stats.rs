@@ -56,25 +56,20 @@ const MISSING_BASE_ROW_COUNT_FALLBACK: f64 = 100_000.0;
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Remap a CTE producer group's column statistics onto a consume's output
-/// columns. Producer and consume output columns line up positionally (the
-/// consume re-exposes the producer's projection under fresh column ids), so a
-/// producer stat at position `i` is rekeyed to the consume column at the same
-/// position. Without this, join keys on a CTE consume carry no NDV and a
-/// self-join of the same CTE (tpc-ds q4/q11/q31/q74) degrades to a
-/// cross-product, exploding the row-count estimate.
+/// Each consumer can prune a different subset of the shared producer's columns.
+/// Its retained producer IDs identify which statistics to rekey to its outputs.
 fn remap_cte_consume_column_statistics(
     props: &super::memo::LogicalProperties,
-    consume_output_columns: &[OutputColumn],
+    consume: &super::operator::CTEConsumeOp,
 ) -> HashMap<ColumnId, ColumnStatistic> {
-    let mut remapped = HashMap::with_capacity(consume_output_columns.len());
-    for (producer_col, consume_col) in props
-        .output_columns
+    let mut remapped = HashMap::with_capacity(consume.output_columns.len());
+    for (producer_id, output) in consume
+        .producer_column_ids
         .iter()
-        .zip(consume_output_columns.iter())
+        .zip(&consume.output_columns)
     {
-        if let Some(stat) = props.column_statistics.get(&producer_col.column_id) {
-            remapped.insert(consume_col.column_id, stat.clone());
+        if let Some(stat) = props.column_statistics.get(producer_id) {
+            remapped.insert(output.column_id, stat.clone());
         }
     }
     remapped
@@ -151,10 +146,7 @@ pub(crate) fn derive_statistics(
                         output_row_count: props.row_count,
                         grounded_rows: props.grounded_rows,
                         row_count_confidence: Confidence::Estimated,
-                        column_statistics: remap_cte_consume_column_statistics(
-                            props,
-                            &cte.output_columns,
-                        ),
+                        column_statistics: remap_cte_consume_column_statistics(props, cte),
                         ..Default::default()
                     }
                 } else {
@@ -238,7 +230,8 @@ pub(crate) fn derive_statistics(
                     stat.grounded.nulls = None;
                     stat.nulls_estimated = false;
                 }
-                let cols = repeat_output_columns(memo, &expr.children, repeat);
+                let cols =
+                    repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat);
                 child.append_outputs(&cols[child_output_columns(memo, &expr.children, 0).len()..]);
                 child
             }
@@ -401,8 +394,7 @@ impl Statistics {
 fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
     child.filter = None;
     if let Some(n) = bound {
-        child.output_row_count = child.output_row_count.min(n).max(0.);
-        child.grounded_rows = child.grounded_rows.limited(n.max(0.));
+        child.apply_row_bound(n.max(0.));
     }
     child.row_count_confidence = Confidence::Estimated;
     child
@@ -817,6 +809,55 @@ pub(crate) fn filter_statistics(
     Ok(stats)
 }
 
+/// Project a filter for a statistics display. Costing floors small row
+/// estimates and substitutes a ratio for missing facts. Neither convention
+/// describes the output of a query. Keep only complete grounded estimates.
+pub(crate) fn estimate_output_filter(
+    arena: &ScalarArena,
+    mut input: Statistics,
+    predicates: &[ScalarId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<Statistics>, SqlCompileError> {
+    if input.grounded_rows.value() == Some(0.) {
+        return Ok(Some(input));
+    }
+    let mut conjuncts = Vec::new();
+    for &predicate in predicates {
+        flatten_and_scalar(arena, predicate, &mut conjuncts, work)?;
+    }
+    let mut ids = Vec::new();
+    for id in conjuncts {
+        if super::scalar_expr::is_true_literal(arena, id, work.control())? {
+            continue;
+        }
+        if matches!(arena.node(id), ScalarNode::Literal(l) if matches!(l.0, LiteralValue::Bool(false) | LiteralValue::Null))
+            || matches!(arena.node(id), ScalarNode::Constant(_))
+        {
+            input.grounded_rows = GroundedRows::Known(0.);
+            return Ok(Some(input));
+        }
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Ok(Some(input));
+    }
+    let (_, estimate) = filter::evaluate(arena, &input.column_statistics, None, &ids, work)?;
+    if !estimate.complete {
+        return Ok(None);
+    }
+    input.grounded_rows = input.grounded_rows.map(|rows| rows * estimate.ratio);
+    for (id, stat) in &mut input.column_statistics {
+        work.step()?;
+        if let Some(facts) = estimate.columns.get(id) {
+            stat.grounded = *facts;
+        } else if estimate.ratio < 1. {
+            // A filter on another column does not establish which extrema survive.
+            stat.grounded.bounds = None;
+        }
+    }
+    Ok(Some(input))
+}
+
 struct Selectivity {
     cost: f64,
     grounded: Option<f64>,
@@ -1026,7 +1067,7 @@ fn derive_group_candidate(
     // member. The structural properties that DO vary by member shape
     // (equivalence classes, unique columns) are derived from the chosen member
     // inside `derive_for_expr` below.
-    let output_columns = derive_output_columns(memo, group_idx);
+    let output_columns = derive_output_columns(memo, group_idx)?;
 
     // Collapse the group to a single representative member by lexicographic
     // confidence argmax, then derive BOTH statistics and structural properties
@@ -1536,6 +1577,9 @@ fn derive_table_function_stats(is_left_join: bool, expr: &MExpr, memo: &Memo) ->
     };
     Statistics {
         output_row_count,
+        // The expansion factor models cost only. Even a bounded input can
+        // yield arbitrarily many elements per row and loses its input bound.
+        grounded_rows: GroundedRows::without_bound(&[child.grounded_rows]),
         row_count_confidence: Confidence::Estimated,
         column_statistics: child.column_statistics,
         row_layout: child.row_layout,
@@ -1587,8 +1631,9 @@ fn derive_set_op_statistics(
         SetOpKind::Except => inputs.next().unwrap_or_default(),
         SetOpKind::Intersect => inputs
             .reduce(|l, r| match (l.value(), r.value()) {
-                (Some(n), _) => r.limited(n),
-                (_, Some(n)) => l.limited(n),
+                (Some(n), None) | (None, Some(n)) => {
+                    GroundedRows::without_bound(&[l, r]).limited(n)
+                }
                 _ => l.combine(r, f64::min),
             })
             .unwrap_or_default(),
@@ -2279,7 +2324,7 @@ fn match_statistics(
 ///  - FullOuter:           widen both sides to nullable
 ///  - LeftSemi, LeftAnti:  only left columns survive; no widening needed
 ///  - RightSemi, RightAnti: only right columns survive; no widening needed
-fn widen_for_join_kind(
+pub(super) fn widen_for_join_kind(
     join_type: crate::common::JoinKind,
     left_cols: Vec<crate::common::OutputColumn>,
     right_cols: Vec<crate::common::OutputColumn>,
@@ -2328,16 +2373,19 @@ fn widen_for_join_kind(
 }
 
 /// Derive output columns for a group from its first expression.
-fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::OutputColumn> {
+fn derive_output_columns(
+    memo: &Memo,
+    group_idx: usize,
+) -> Result<Vec<OutputColumn>, SqlCompileError> {
     let group = &memo.groups[group_idx];
     let expr = group.logical_exprs.first().or(group.physical_exprs.first());
 
     let Some(expr) = expr else {
-        return vec![];
+        return Ok(vec![]);
     };
 
-    match &expr.op {
-        Operator::LogicalScan(s) => s.columns.clone(),
+    Ok(match &expr.op {
+        Operator::LogicalScan(s) => s.output_columns()?,
         Operator::LogicalProject(p) => p
             .items
             .iter()
@@ -2375,7 +2423,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             cols
         }
 
-        Operator::LogicalRepeat(repeat) => repeat_output_columns(memo, &expr.children, repeat),
+        Operator::LogicalRepeat(repeat) => {
+            repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat)
+        }
 
         // Passthrough operators: inherit output columns from first child.
         Operator::LogicalFilter(_)
@@ -2397,6 +2447,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
         // Join: derive output columns with nullable widening per join kind.
         // SEMI/ANTI return only the surviving side; OUTER widens the null-producing side.
         Operator::LogicalJoin(j) => {
+            if let Some(output) = &j.output_columns {
+                return Ok(output.to_vec());
+            }
             let left_cols = expr
                 .children
                 .first()
@@ -2417,7 +2470,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
         Operator::LogicalExcept(op) => op.output_columns.clone(),
 
         // Physical operator counterparts.
-        Operator::PhysicalScan(s) => s.columns.clone(),
+        Operator::PhysicalScan(s) => s.output_columns()?,
         Operator::PhysicalProject(p) => p
             .items
             .iter()
@@ -2459,7 +2512,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             cols.extend(tf.output_columns.clone());
             cols
         }
-        Operator::PhysicalRepeat(repeat) => repeat_output_columns(memo, &expr.children, repeat),
+        Operator::PhysicalRepeat(repeat) => {
+            repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat)
+        }
         Operator::PhysicalFilter(_)
         | Operator::PhysicalSort(_)
         | Operator::PhysicalLimit(_)
@@ -2521,7 +2576,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
                 "IMV marker operators must be eliminated by the IMV rewrite stage before output-column derivation"
             )
         }
-    }
+    })
 }
 
 fn child_output_columns(
@@ -2536,12 +2591,10 @@ fn child_output_columns(
         .unwrap_or_default()
 }
 
-fn repeat_output_columns(
-    memo: &Memo,
-    children: &[usize],
+pub(super) fn repeat_output_columns(
+    mut columns: Vec<crate::common::OutputColumn>,
     repeat: &super::operator::RepeatOp,
 ) -> Vec<crate::common::OutputColumn> {
-    let mut columns = child_output_columns(memo, children, 0);
     for column in &mut columns {
         if repeat.all_rollup_column_ids.contains(&column.column_id)
             && repeat

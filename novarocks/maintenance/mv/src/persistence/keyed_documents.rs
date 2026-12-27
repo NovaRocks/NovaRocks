@@ -524,6 +524,18 @@ impl MvKeyedObservedCurrentDocuments {
             )
     }
 
+    /// Resolution selected the binding referenced by this publication, even
+    /// when the public root points at a later definition.
+    pub fn publication_policy_applied(&self) -> bool {
+        self.publication.is_some()
+            && self
+                .versions
+                .binding_document
+                .view
+                .as_ref()
+                .is_some_and(|view| view.policy_applied)
+    }
+
     pub fn servable_publication(&self) -> Option<&KeyedPublicationDocument> {
         let binding = self.versions.binding_document.view.as_ref()?;
         if binding.view_uuid != Some(self.public_view.version.uuid) {
@@ -1287,6 +1299,8 @@ fn keyed_view_from_fixture(
         versions = published_versions(&public, &f.interpretation, versions, &inputs).unwrap();
     }
     let publication = KeyedPublicationDocument {
+        policy_sources: Vec::new(),
+        policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::Comparable,
         refresh_state: published.then(|| {
             fixture_refresh_state(
                 &versions.binding_document,
@@ -1435,6 +1449,7 @@ mod view_document_tests {
         }
         let source = &binding.occurrences[0];
         binding.view = Some(ViewBindingFacts {
+            policy_applied: false,
             view_uuid: Some([9; 16]),
             reset_operation_id: None,
             uses: vec![BoundFieldUse {
