@@ -9,10 +9,10 @@ use crate::scenarios::trino_protocol::{
     query_observation::{OriginalQuery, with_original_query},
     require_error,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
 use novarocks_observation_markers::ObservationAction;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
