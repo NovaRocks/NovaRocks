@@ -807,23 +807,6 @@ mod refresh_property_facade_tests {
         assert!(!apply_key.nullable);
     }
 
-    #[test]
-    fn full_computation_survives_unavailable_incremental_shapes() {
-        for sql in [
-            "SELECT DISTINCT region FROM fact_east",
-            "SELECT region FROM fact_east ORDER BY region",
-        ] {
-            let input = analyzed_refresh_input(sql);
-            assert!(input.full_only());
-            let control = crate::optimizer::test_optimizer_control();
-            assert!(matches!(
-                input.refresh_property(control).unwrap().identity,
-                TargetIdentity::FullOnly
-            ));
-            assert!(input.refresh_contract(control).is_err());
-        }
-    }
-
     fn cv_i64(values: Vec<Option<i64>>, ordinal: u32, nullable: bool) -> TypedExpr {
         use arrow::array::{Array, Int64Array};
         let ty = FunctionValueType::new(DataType::Int64, nullable);

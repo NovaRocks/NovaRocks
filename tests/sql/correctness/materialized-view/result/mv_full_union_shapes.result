@@ -68,3 +68,11 @@ seed	1	1
 -- types	varchar	bigint
 region	total
 seed	1
+
+-- query 23
+-- types	varchar	bigint
+region	c
+new	1
+new	1
+seed	1
+seed	1

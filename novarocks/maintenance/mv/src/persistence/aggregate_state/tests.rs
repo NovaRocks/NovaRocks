@@ -193,7 +193,7 @@ fn bound_sketch(arguments: &str, overload: &str, precision: u8) -> AggregateStat
             CheckSubject, SqlCompileControl, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
             analyze_mv_refresh_input,
         },
-        planning::catalog::{PlannerMemoryCatalog, register_test_connector_read_table},
+        planning::catalog::{PlannerMemoryCatalog, register_test_iceberg_data_table},
     };
     let mut tables = PlannerMemoryCatalog::default();
     tables.create_database("sales").unwrap();
@@ -204,7 +204,7 @@ fn bound_sketch(arguments: &str, overload: &str, precision: u8) -> AggregateStat
         write_default: None,
         logical_type: None,
     });
-    register_test_connector_read_table(&mut tables, "sales", "t", columns.into()).unwrap();
+    register_test_iceberg_data_table(&mut tables, "sales", "t", columns.into()).unwrap();
     let functions = testkit::installed_bundles(&[&AggregateFunctions]);
     let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
         query: novarocks_sql_testkit::parse_query(&format!(

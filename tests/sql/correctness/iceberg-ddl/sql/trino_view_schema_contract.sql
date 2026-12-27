@@ -387,7 +387,7 @@ CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view AS S
 
 -- query 100
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Materialized view definition cannot reference session view
+-- @expect_error=[sql.analyze.unsupported_expression] Materialized view definition cannot reference session view
 CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_view AS
 SELECT n FROM default_catalog.default.trc_local_nested_recursive_${uuid0};
 

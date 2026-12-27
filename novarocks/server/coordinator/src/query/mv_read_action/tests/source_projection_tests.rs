@@ -621,12 +621,10 @@ impl SourceFixture {
             |access| access.execution_mode.clone(),
         );
         if let Some(read) = &self.read {
-            if read.grace {
-                metadata.properties.push((
-                    novarocks_mv::freshness::MV_GRACE_PERIOD_PROPERTY.into(),
-                    "PT10S".into(),
-                ));
-            }
+            metadata.properties.push((
+                novarocks_mv::freshness::MV_GRACE_PERIOD_PROPERTY.into(),
+                if read.grace { "PT10S" } else { "PT0S" }.into(),
+            ));
             if read.changed_version {
                 public.version.version_id += 1;
                 metadata.iceberg_version = Some(public.version);
@@ -2178,7 +2176,7 @@ async fn named_grace_requires_matching_version_time_and_intact_publication() {
                             .next()
                             .unwrap()
                             .sources_exact,
-                        Some(true)
+                        Some(!changed)
                     );
                 },
             )

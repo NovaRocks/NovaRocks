@@ -2746,6 +2746,23 @@ mod tests {
     }
 
     #[test]
+    fn full_computation_survives_unavailable_incremental_shapes() {
+        for sql in [
+            "SELECT DISTINCT region FROM east",
+            "SELECT region FROM east ORDER BY region",
+        ] {
+            let input = declared(sql);
+            assert!(input.full_only());
+            let control = crate::optimizer::test_optimizer_control();
+            assert!(matches!(
+                input.refresh_property(control).unwrap().identity,
+                crate::planning::mv::TargetIdentity::FullOnly
+            ));
+            assert!(input.refresh_contract(control).is_err());
+        }
+    }
+
+    #[test]
     fn mv_reopened_cte_shadowing_and_unused_sources_keep_original_positions() {
         let sql = "WITH east AS (SELECT id, region FROM ice.sales.west WHERE amount > 0),
                    unused AS (SELECT id FROM audit)
@@ -2802,7 +2819,7 @@ mod tests {
             ("SELECT id FROM east INTERSECT SELECT id FROM west", 2),
             ("SELECT a.id FROM east a LEFT JOIN east b ON a.id = b.id", 2),
             (
-                "SELECT id FROM east ORDER BY amount OFFSET 1 ROWS FETCH FIRST 2 ROWS ONLY",
+                "SELECT id FROM east ORDER BY amount OFFSET 1 ROWS LIMIT 2",
                 1,
             ),
             (

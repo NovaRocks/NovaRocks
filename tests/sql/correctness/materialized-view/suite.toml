@@ -208,7 +208,6 @@ sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes pr
 primary = "mv.admission"
 
 [case_conditions.mv_view_persistence_admission]
-auto_case_db = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes private Iceberg tables in the MV catalog." }

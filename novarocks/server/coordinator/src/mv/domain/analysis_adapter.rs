@@ -336,8 +336,11 @@ mod captured_create_analysis_tests {
                 panic!("one expanded source")
             };
             assert_eq!(base.relation().table, "orders");
+            let fact = CatalogRelationFact::resolved(base, orders()).unwrap();
             let captured = preparation
-                .capture(&[CatalogRelationFact::resolved(base, orders()).unwrap()])
+                .continue_catalog(vec![fact].into_boxed_slice())
+                .unwrap()
+                .capture(&[])
                 .unwrap();
             let result = analyze_mv_select_with_captured_catalog(
                 Some("ice"),

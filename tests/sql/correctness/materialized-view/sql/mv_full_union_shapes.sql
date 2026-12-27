@@ -81,6 +81,7 @@ UNION ALL
 SELECT region, COUNT(*) AS c
 FROM ice_rest.ns_${uuid0}.t1
 GROUP BY region;
+REFRESH MATERIALIZED VIEW union_duplicate_base_mv_${uuid0};
 
 -- query 6
 -- @skip_result_check=true
@@ -150,6 +151,7 @@ SELECT region, total FROM union_join_of_aggregate_${uuid0} ORDER BY region, tota
 -- query 17
 -- @skip_result_check=true
 INSERT INTO t1 VALUES (2,'new',2);
+REFRESH MATERIALIZED VIEW union_duplicate_base_mv_${uuid0};
 REFRESH MATERIALIZED VIEW union_distinct_mv_${uuid0};
 REFRESH MATERIALIZED VIEW union_mixed_mv_${uuid0};
 REFRESH MATERIALIZED VIEW union_incompatible_agg_mv_${uuid0};
@@ -172,6 +174,9 @@ SELECT region, c, s FROM union_hetero_composed_join_agg_mv_${uuid0} ORDER BY reg
 SELECT region, total FROM union_join_of_aggregate_${uuid0} ORDER BY region, total;
 
 -- query 23
+SELECT region, c FROM union_duplicate_base_mv_${uuid0} ORDER BY region, c;
+
+-- query 24
 -- @cleanup=true
 DROP MATERIALIZED VIEW IF EXISTS union_distinct_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS union_mixed_mv_${uuid0};
@@ -181,7 +186,7 @@ DROP MATERIALIZED VIEW IF EXISTS union_join_of_aggregate_${uuid0};
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS union_aggregate_reserved_branch_id_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS union_reserved_branch_id_mv_${uuid0};
-DROP MATERIALIZED VIEW union_duplicate_base_mv_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS union_duplicate_base_mv_${uuid0};
 DROP TABLE ice_rest.ns_${uuid0}.t1 ;
 DROP TABLE ice_rest.ns_${uuid0}.t2 ;
 DROP TABLE ice_rest.ns_${uuid0}.t3 ;

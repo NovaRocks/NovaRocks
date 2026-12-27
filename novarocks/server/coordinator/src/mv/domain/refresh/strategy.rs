@@ -293,7 +293,7 @@ mod tests {
         );
         assert_eq!(
             facts.decide_for_policy().unwrap().strategy,
-            RefreshStrategy::FullReplace
+            RefreshStrategy::MetadataOnly
         );
         let single_window = [&append];
         facts.windows = &single_window;

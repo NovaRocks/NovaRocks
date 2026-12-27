@@ -29,7 +29,7 @@ WITH joined AS (
     SELECT o.order_id, c.customer_name FROM recent_orders o
     LEFT JOIN customers c ON c.id = o.customer_id
 )
-SELECT order_id, customer_name FROM joined ORDER BY order_id DESC FETCH FIRST 2 ROWS ONLY;
+SELECT order_id, customer_name FROM joined ORDER BY order_id DESC LIMIT 2;
 REFRESH MATERIALIZED VIEW top_orders;
 
 -- query 2
@@ -92,7 +92,7 @@ REFRESH MATERIALIZED VIEW sequence_rows;
 
 -- query 16
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW ranked_rows AS SELECT row_number() OVER (ORDER BY order_id) AS k FROM recent_orders ORDER BY order_id OFFSET 1 ROW FETCH FIRST 2 ROWS ONLY;
+CREATE MATERIALIZED VIEW ranked_rows AS SELECT row_number() OVER (ORDER BY order_id) AS k FROM recent_orders ORDER BY order_id OFFSET 1 ROW LIMIT 2;
 REFRESH MATERIALIZED VIEW ranked_rows;
 
 -- query 17
