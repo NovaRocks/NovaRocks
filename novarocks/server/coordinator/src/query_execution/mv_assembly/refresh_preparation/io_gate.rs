@@ -1081,6 +1081,17 @@ impl MvRefreshPreparationIo {
         }
     }
 
+    pub(crate) fn refresh_start_ms(&self) -> Result<u64, &'static str> {
+        let start = self
+            .statement_time
+            .ok_or("MV refresh requires the original statement time")?
+            .start;
+        let seconds = u64::try_from(start.seconds())
+            .map_err(|_| "MV refresh started before the Unix epoch")?;
+        u64::try_from(std::time::Duration::new(seconds, start.nanos()).as_millis())
+            .map_err(|_| "MV refresh start exceeds u64 milliseconds")
+    }
+
     pub(crate) fn with_statement_time(
         mut self,
         time: Option<novarocks_scalar_types::StatementTimeEnvironment>,

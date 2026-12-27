@@ -242,7 +242,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     use crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error;
 
     let mut candidate = input.candidate;
-    let unchanged = input.unchanged;
+    let mut unchanged = input.unchanged;
     let binding = &candidate.observed.document;
     let sources = io.captured_sources();
     let mut bases = Vec::new();
@@ -256,45 +256,10 @@ pub(crate) async fn plan_private_aggregate_refresh(
             table,
         });
     }
-    if super::fresh_result(
-        &input.observed_current,
-        &candidate,
-        input.ordinary_refresh,
-        unchanged,
-    ) {
-        let decision = ExecutableRefreshDecision::NoChange;
-        return Ok(PlannedRequestedRefresh {
-            plan: RefreshPlan {
-                contract: RefreshPlanContract {
-                    identity: input.mv_definition.identity(),
-                    target: input.target,
-                    storage_engine: MvStorageEngine::Iceberg,
-                    decision,
-                    state_baseline: input.result_baseline,
-                    base_refs: bases,
-                    snapshot_pins: snapshots,
-                    affected_partitions:
-                        crate::mv::domain::model::AffectedTargetPartitions::not_derived(
-                            "Aggregate refresh state",
-                        ),
-                },
-            },
-            canonical_query: candidate.query.clone(),
-            refresh_start_ms: candidate.refresh_start_ms,
-            view_sources: candidate.observed.view_sources.clone(),
-            target_binding: input.target_binding_key,
-            storage_target: input.target_binding.clone(),
-            full_overwrite: false,
-            can_incrementally_refresh: false,
-            nonaggregate_definition: Some(input.mv_definition),
-            nonaggregate_candidate: None,
-            aggregate_state: None,
-        });
-    }
     let publication = input.observed_current.servable_publication();
 
     let first_view_publication = input.observed_current.is_before_first_view_publication();
-    let target = if let Some(publication) = publication {
+    let target = if let Some(publication) = publication.filter(|_| input.binding.layout.is_some()) {
         AggregateRefreshTarget::Published(publication)
     } else if first_view_publication {
         AggregateRefreshTarget::FirstRefresh
@@ -370,6 +335,14 @@ pub(crate) async fn plan_private_aggregate_refresh(
             .aggregate_sql_layout
             .as_ref()
             .ok_or_else(|| RefreshError::user("Aggregate refresh has no SQL state layout"))?;
+        let fields = &schema.exact_schema().fields;
+        let different_schema = fields.len() != sql_layout.state_columns.len()
+            || fields
+                .iter()
+                .zip(&sql_layout.state_columns)
+                .any(|(field, column)| {
+                    field.name != column.ddl.name || field.nullable != column.ddl.nullable
+                });
         let version = crate::mv::domain::staged_create::create_original::private_aggregate_create::bind_observed_state_layout(
             sql_layout, schema.exact_schema(),
         );
@@ -378,6 +351,9 @@ pub(crate) async fn plan_private_aggregate_refresh(
                 AggregateStateLayoutReference::from_version(&version).map_err(document_error)?;
             Ok((version, reference))
         });
+        if !different_schema && let Err(error) = observed_layout {
+            return Err(error.into());
+        }
         let original_layout = observation
             .current
             .roots
@@ -396,19 +372,89 @@ pub(crate) async fn plan_private_aggregate_refresh(
                 .view
                 .as_ref()
                 .is_some_and(|view| view.reset_operation_id.is_some());
-        replace_state_layout = reset
-            && (original_layout.is_some() && original_layout != planned_layout
-                || !observed_layout
-                    .as_ref()
-                    .is_ok_and(|(_, reference)| *reference == input.binding.layout));
-        let authorized_layout = observed_layout.and_then(|(version, reference)| {
-            authorize_state_layout(&input.binding, &baseline, reference)?;
-            Ok((version, reference))
+        let resuming = input.binding.layout.is_none();
+        let same_layout = observed_layout
+            .as_ref()
+            .is_ok_and(|(_, reference)| Some(*reference) == input.binding.layout);
+        let committed_transition = observed_layout.as_ref().is_ok_and(|(_, reference)| {
+            baseline.latest.as_ref().is_some_and(|latest| {
+                latest.layout == *reference
+                    && latest.update == AggregateStateUpdate::Complete
+                    && latest.view_version_id == candidate.public_view.version.version_id
+                    && latest.generation.reset_operation_id.is_some()
+                    && latest.generation.reset_operation_id
+                        != input
+                            .observed_current
+                            .versions
+                            .binding_document
+                            .view
+                            .as_ref()
+                            .and_then(|view| view.reset_operation_id)
+            })
         });
-        match authorized_layout {
-            _ if replace_state_layout => {}
-            Ok((version, reference)) if reference != input.binding.layout => {
-                input.binding.layout = reference;
+        let physical_change = match (
+            &observed_layout,
+            input.binding.layout,
+            candidate.versions.aggregate_layout.as_ref(),
+        ) {
+            (Ok((version, reference)), Some(old), Some(prior)) if !same_layout => {
+                let installed = old.decode(prior).map_err(document_error)?;
+                let rebound = reference.decode(version).map_err(document_error)?;
+                !installed.same_physical_layout(&rebound)
+            }
+            (Err(_), _, _) => true,
+            _ => false,
+        };
+        replace_state_layout = !committed_transition
+            && (physical_change
+                || resuming
+                || reset && original_layout.is_some() && original_layout != planned_layout);
+        unchanged &= same_layout;
+        if replace_state_layout && !reset {
+            let operation = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            );
+            let (_, version) = crate::mv::domain::staged_create::create_original::private_aggregate_create::preview_replacement_layout(
+                &documents, &observation.current, &exact_state, &result_view.object_id, sql_layout, operation, context,
+            )?;
+            input.binding.layout = Some(
+                AggregateStateLayoutReference::from_version(&version).map_err(document_error)?,
+            );
+            candidate
+                .observed
+                .document
+                .view
+                .as_mut()
+                .ok_or_else(|| RefreshError::user("Missing aggregate view generation"))?
+                .reset_operation_id = Some(operation.to_bytes());
+            candidate.observed.document.aggregate_state = Some(input.binding.clone());
+            candidate.versions =
+                novarocks_mv::persistence::keyed_documents::build_view_keyed_versions(
+                    &candidate.interpretation,
+                    candidate.observed.document.clone(),
+                    candidate.versions.mapping_document.clone(),
+                    Some(version),
+                )
+                .map_err(document_error)?;
+        } else if !replace_state_layout {
+            let (version, reference) = observed_layout?;
+            if same_layout {
+                authorize_state_layout(&input.binding, &baseline, reference)?;
+            } else {
+                if committed_transition && (physical_change || resuming) {
+                    let author = baseline
+                        .latest
+                        .as_ref()
+                        .expect("proved complete transition");
+                    candidate
+                        .observed
+                        .document
+                        .view
+                        .as_mut()
+                        .ok_or_else(|| RefreshError::user("Missing aggregate view generation"))?
+                        .reset_operation_id = author.generation.reset_operation_id;
+                }
+                input.binding.layout = Some(reference);
                 candidate.observed.document.aggregate_state = Some(input.binding.clone());
                 candidate.versions =
                     novarocks_mv::persistence::keyed_documents::build_view_keyed_versions(
@@ -419,8 +465,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
                     )
                     .map_err(document_error)?;
             }
-            Ok(_) => {}
-            Err(error) => return Err(error.into()),
         }
     }
     let current_version = input
@@ -431,6 +475,11 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let published_version = publication
         .and_then(|publication| publication.refresh_state.as_ref())
         .map(|state| state.view_version_id);
+    let aligned = baseline.aligned();
+    let prior_marked = input.observed_current.publication_policy_applied();
+    if prior_marked {
+        baseline.disallow_aligned_reuse();
+    }
     baseline
         .require_view_generation(
             candidate.versions.binding.identity(),
@@ -441,6 +490,44 @@ pub(crate) async fn plan_private_aggregate_refresh(
             unchanged,
         )
         .map_err(document_error)?;
+    if aligned
+        && !replace_state_layout
+        && super::fresh_result(
+            &input.observed_current,
+            &candidate,
+            input.ordinary_refresh,
+            unchanged,
+        )
+    {
+        let decision = ExecutableRefreshDecision::NoChange;
+        return Ok(PlannedRequestedRefresh {
+            plan: RefreshPlan {
+                contract: RefreshPlanContract {
+                    identity: input.mv_definition.identity(),
+                    target: input.target,
+                    storage_engine: MvStorageEngine::Iceberg,
+                    decision,
+                    state_baseline: input.result_baseline,
+                    base_refs: bases,
+                    snapshot_pins: snapshots,
+                    affected_partitions:
+                        crate::mv::domain::model::AffectedTargetPartitions::not_derived(
+                            "Aggregate refresh state",
+                        ),
+                },
+            },
+            canonical_query: candidate.query.clone(),
+            refresh_start_ms: candidate.refresh_start_ms,
+            view_sources: candidate.observed.view_sources.clone(),
+            target_binding: input.target_binding_key,
+            storage_target: input.target_binding.clone(),
+            full_overwrite: false,
+            can_incrementally_refresh: false,
+            nonaggregate_definition: Some(input.mv_definition),
+            nonaggregate_candidate: None,
+            aggregate_state: None,
+        });
+    }
     let binding = &candidate.observed.document;
     let layout = candidate
         .aggregate_sql_layout
@@ -530,14 +617,47 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let source_baseline =
         with_source_baseline(input.result_baseline.clone(), binding, predecessor)?;
     let mut incremental_source_bytes = None;
-    let mut write = if input.force_source
-        || input.observed_current.publication_policy_applied()
-        || candidate.policy_requires_full
-        || replace_state_layout
-        || baseline.from.is_none()
+    use novarocks_mv::refresh_strategy::{
+        Equivalence, RefreshAction, RefreshFacts, RefreshReason, StateProgress,
+    };
+    let leading = !aligned && baseline.from.is_some() && !replace_state_layout;
+    let state = if replace_state_layout {
+        StateProgress::Rebuild
+    } else if leading && same_source_endpoints {
+        StateProgress::Ready
+    } else if leading {
+        StateProgress::Leading
+    } else {
+        StateProgress::Aligned
+    };
+    let mut policy = candidate.policy_comparison;
+    policy.unknown |= candidate.has_unknown_sources();
+    let mut facts = RefreshFacts {
+        forced: input.force_source,
+        first: first_view_publication,
+        state,
+        unchanged: false,
+        binding_changed: !unchanged
+            || published_version != Some(current_version) && publication.is_some(),
+        usable_baseline: publication.is_some(),
+        policy,
+        restricted: candidate.restricted,
+        equivalence: Equivalence::NotProven,
+        shape_supported: leading || !candidate.restricted,
+        source_capable: baseline.from.is_some(),
+    };
+    if aligned
+        && matches!(
+            facts.decide(),
+            RefreshAction::NeedWindow | RefreshAction::Complete(RefreshReason::UnsupportedShape)
+        )
     {
+        facts.equivalence = candidate.equivalence(io, context).await?;
+    }
+    let action = facts.decide();
+    let mut write = if matches!(action, RefreshAction::Complete(_)) {
         AggregateStateWrite::Complete
-    } else if same_source_endpoints {
+    } else if action == RefreshAction::Advance || same_source_endpoints {
         AggregateStateWrite::None
     } else {
         match prepare_source_window(io, source, binding, &source_baseline, context).await? {
@@ -560,9 +680,21 @@ pub(crate) async fn plan_private_aggregate_refresh(
             SourceWindow::NeedsComplete => AggregateStateWrite::Complete,
         }
     };
-    let mut effects = baseline
-        .effects(write, same_source_endpoints, input.ordinary_refresh)
-        .map_err(document_error)?;
+    let mut effects = if action == RefreshAction::Advance {
+        let previous = publication
+            .ok_or_else(|| RefreshError::user("Aggregate progress requires a published result"))?;
+        inputs.set_policy_sources(previous.policy_sources.clone(), previous.policy_freshness);
+        AggregateResultPublication::AdvanceProgress {
+            state_snapshot: previous
+                .state_snapshot
+                .ok_or_else(|| RefreshError::user("Aggregate progress has no state snapshot"))?,
+        }
+    } else {
+        baseline
+            .effects(write, same_source_endpoints, input.ordinary_refresh)
+            .map_err(document_error)?
+    };
+    let mut cost_comparison = false;
     let mut scan_costs = None;
     let mut partition_replace = None;
     let mut partition_scan_bytes = None;
@@ -665,6 +797,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
         } else {
             costs.delta
         };
+        cost_comparison =
+            (use_partition || delta_available) && maintenance.zip(costs.complete).is_some();
         if let Some(kind) = repair_kind {
             let repair = single_source.as_ref().filter(|window| {
                 matches!(
@@ -792,6 +926,16 @@ pub(crate) async fn plan_private_aggregate_refresh(
         io.capture_refresh_sources(source, binding, &source_baseline, true, context)
             .await?;
     }
+    let reason = match action {
+        RefreshAction::Complete(reason) => reason,
+        RefreshAction::PublishState => RefreshReason::StateReady,
+        _ if matches!(effects, AggregateResultPublication::AdvanceProgress { .. }) => {
+            RefreshReason::NoLogicalChanges
+        }
+        _ if cost_comparison => RefreshReason::CostBased,
+        _ if write == AggregateStateWrite::Complete => RefreshReason::ChangeWindowUnavailable,
+        _ => RefreshReason::OnlyApplicableStrategy,
+    };
     let decision = match effects {
         AggregateResultPublication::NoChange => ExecutableRefreshDecision::NoChange,
         AggregateResultPublication::AdvanceProgress { .. } => {
@@ -826,6 +970,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         nonaggregate_definition: None,
         nonaggregate_candidate: None,
         aggregate_state: Some(PlannedPrivateAggregateRefresh {
+            reason,
             result: input.mv_definition,
             result_target: input.target_binding,
             result_schema: input.target_schema_observation.exact_schema().clone(),
@@ -858,7 +1003,7 @@ fn authorize_state_layout(
     baseline: &AggregateRefreshBaseline,
     observed: AggregateStateLayoutReference,
 ) -> Result<(), MvApplicationError> {
-    if observed == binding.layout
+    if Some(observed) == binding.layout
         && baseline
             .latest
             .as_ref()
@@ -1064,10 +1209,7 @@ async fn prepare_join_windows(
             let revision = original.from_revision().ok_or_else(|| {
                 RefreshError::user("Aggregate JOIN lost the exact context From revision")
             })?;
-            if !right_read
-                .window_facts()
-                .is_some_and(|facts| facts.permits(ConnectorReadSourceProjection::From))
-            {
+            if !right_read.permits(ConnectorReadSourceProjection::From) {
                 return Ok((None, None));
             }
             let request = ConnectorReadSourcePreparationRequest::snapshot(
@@ -1616,9 +1758,7 @@ async fn prepare_source_window(
         if previous.semantic_revision.canonical_read_point()
             == Some(ConnectorCanonicalReadPoint::Snapshot(None))
         {
-            any_change = true;
-            bytes = None;
-            continue;
+            return Ok(SourceWindow::NeedsComplete);
         }
         let receipt = current
             .receipt(Some(&previous.semantic_revision))

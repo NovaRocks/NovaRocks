@@ -233,6 +233,7 @@ impl PinnedScan {
             partition_types: selection.partition_types,
             governed: governed.cloned(),
             mv_content_target: false,
+            append_only: false,
             table,
         };
         Ok(SelectedScan {

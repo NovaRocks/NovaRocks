@@ -46,7 +46,8 @@ pub struct AggregateStateBinding {
     pub table_name: String,
     pub table_uuid: Uuid,
     pub storage_uuid: Uuid,
-    pub layout: AggregateStateLayoutReference,
+    /// Absent while maintenance is suspended. The private table still belongs to S.
+    pub layout: Option<AggregateStateLayoutReference>,
 }
 
 impl AggregateStateBinding {
@@ -161,6 +162,28 @@ pub struct AggregateStateLayout {
     pub relations: Vec<AggregateStateRelation>,
 }
 
+impl AggregateStateLayout {
+    /// Physical columns can be reused when the SQL grouping expression or
+    /// argument binding changes without changing its representation.
+    pub fn same_physical_layout(&self, other: &Self) -> bool {
+        self.relation_id_field == other.relation_id_field
+            && self.group_hash_field == other.group_hash_field
+            && self.relations.len() == other.relations.len()
+            && self.relations.iter().zip(&other.relations).all(|(a, b)| {
+                a.row_count_field == b.row_count_field
+                    && a.group_keys
+                        .iter()
+                        .map(|k| &k.field)
+                        .eq(b.group_keys.iter().map(|k| &k.field))
+                    && a.calls
+                        .iter()
+                        .flat_map(|c| &c.components)
+                        .map(|c| &c.field)
+                        .eq(b.calls.iter().flat_map(|c| &c.components).map(|c| &c.field))
+            })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AggregateStateRelation {
     pub relation_id: u32,
@@ -245,7 +268,7 @@ impl AggregateStateRecord {
     ) -> Result<(), MvDocumentError> {
         if self.binding != binding_revision
             || self.generation != AggregateStateGeneration::from_binding(binding)?
-            || binding.aggregate_state.as_ref().map(|state| state.layout) != Some(self.layout)
+            || binding.active_state_layout() != Some(self.layout)
         {
             return contract(
                 "aggregate state update names a different binding, generation, or layout",

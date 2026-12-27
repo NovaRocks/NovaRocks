@@ -38,7 +38,7 @@ pub(super) fn encode_binding(value: &AggregateStateBinding) -> proto::AggregateS
         table_name: Some(value.table_name.clone()),
         table_uuid: Some(value.table_uuid.as_bytes().to_vec()),
         storage_uuid: Some(value.storage_uuid.as_bytes().to_vec()),
-        layout: Some(encode_reference(value.layout)),
+        layout: value.layout.map(encode_reference),
     }
 }
 
@@ -55,7 +55,7 @@ pub(super) fn decode_binding(
             value.storage_uuid,
             "binding.aggregate_state.storage_uuid",
         )?),
-        layout: decode_reference(required(value.layout, "binding.aggregate_state.layout")?)?,
+        layout: value.layout.map(decode_reference).transpose()?,
     };
     validate_binding(&value)?;
     Ok(value)
@@ -70,7 +70,10 @@ pub(super) fn validate_binding(value: &AggregateStateBinding) -> Result<(), Pers
     {
         return malformed("invalid aggregate state table identity");
     }
-    validate_reference(value.layout)
+    if let Some(layout) = value.layout {
+        validate_reference(layout)?;
+    }
+    Ok(())
 }
 
 fn encode_reference(value: AggregateStateLayoutReference) -> proto::AggregateStateLayoutReference {

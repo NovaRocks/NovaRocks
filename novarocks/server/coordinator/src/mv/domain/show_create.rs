@@ -119,7 +119,6 @@ pub(crate) async fn execute(
     let policy = MvRefreshPolicy::from_view_properties(
         property(MV_GRACE_PERIOD_PROPERTY),
         property(MV_WHEN_STALE_PROPERTY),
-        matches!(&storage, NamedViewStorage::Managed { .. }),
     )
     .map_err(document_application_error)?;
     let when_stale = match policy.when_stale {

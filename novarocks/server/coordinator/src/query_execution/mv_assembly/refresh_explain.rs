@@ -10,6 +10,30 @@ use crate::mv::domain::refresh::strategy::RefreshStrategy;
 use crate::mv::domain::refresh::target::resolve_refresh_target;
 use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
 use novarocks_mv::persistence::rebuild_classification::BindingRefusal;
+use novarocks_mv::refresh_strategy::{RefreshAction, RefreshReason};
+
+fn describe_strategy(
+    mut lines: Vec<String>,
+    reason: RefreshReason,
+    policy: Option<bool>,
+) -> Vec<String> {
+    lines.insert(1, format!("Reason: {reason:?}"));
+    let after_actions = if lines
+        .get(2)
+        .is_some_and(|line| line.starts_with("Aggregate state write: "))
+    {
+        4
+    } else {
+        2
+    };
+    let marker = match policy {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "NoPublication",
+    };
+    lines.insert(after_actions, format!("Published policy applied: {marker}"));
+    lines
+}
 
 /// The unique pure SQL explain author; its catalog cannot perform live I/O.
 fn compile_captured_refresh_explain(
@@ -36,19 +60,6 @@ fn compile_captured_refresh_explain(
             level,
         },
     )
-}
-
-/// Display the original no-read decision without inventing a numeric snapshot.
-fn empty_refresh_explain_lines(
-    decision: crate::mv::domain::refresh::snapshot::ExecutableRefreshDecision,
-) -> Option<Vec<String>> {
-    use crate::mv::domain::refresh::snapshot::ExecutableRefreshDecision;
-    matches!(decision, ExecutableRefreshDecision::SkipEmpty).then(|| {
-        vec![
-            "MV refresh: SkipEmpty".to_string(),
-            "Data read: none (original source snapshot policy selected SkipEmpty)".to_string(),
-        ]
-    })
 }
 
 /// Only a deterministic refusal of the stored definition is an explain result.
@@ -139,8 +150,7 @@ async fn explain_original_inner(
         MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog,
     };
     use crate::mv::domain::iceberg_refresh::async_preparation::{
-        RefreshBindingObservation, current_binding, fresh_result,
-        prepare_refresh_binding_candidate, refresh_view_version_changed,
+        RefreshBindingObservation, current_binding, prepare_refresh_binding_candidate,
     };
     use crate::mv::domain::refresh::rewrite_context::RefreshRewriteInputs;
     use novarocks_mv::persistence::rebuild_classification::CurrentBinding;
@@ -172,15 +182,16 @@ async fn explain_original_inner(
             .clone(),
         incarnation: binding.planning_pin().binding().incarnation(),
     };
-    let unattributed_full = current.requires_unattributed_full_refresh();
-    let current_version = binding.require_public_view()?.version.version_id;
-    let version_changed = refresh_view_version_changed(&current, current_version);
-    let force_source = novarocks_mv::session_properties::new_refresh_prefers_full(
+    let published_policy = current
+        .publication
+        .as_ref()
+        .map(|_| current.publication_policy_applied());
+    let describe = |lines, reason| describe_strategy(lines, reason, published_policy);
+    let force_source = novarocks_mv::session_properties::refresh_requires_full(
         input.session_properties.as_deref(),
         binding.planning_pin().binding(),
         input.statement.is_full(),
     )?;
-    let full = force_source || unattributed_full || version_changed;
     let projection =
         novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(
             current.clone(),
@@ -196,6 +207,7 @@ async fn explain_original_inner(
         &binding,
         &schema,
         false,
+        force_source,
         context,
     )
     .await;
@@ -213,7 +225,7 @@ async fn explain_original_inner(
             candidate.mapping_changed,
         )
     });
-    if let Some(state) = aggregate_state {
+    if let Some(state) = aggregate_state.filter(|_| candidate.aggregate_sql_layout.is_some()) {
         use crate::mv::domain::iceberg_refresh::{
             async_preparation::private_aggregate_refresh::{
                 PrivateAggregateRefreshRequest, plan_private_aggregate_refresh,
@@ -240,17 +252,20 @@ async fn explain_original_inner(
                 binding: state,
                 result_baseline: baseline,
                 force_source,
-                ordinary_refresh: !input.statement.is_full(),
+                ordinary_refresh: !force_source,
             },
             context,
         )
         .await?;
         let Some(state) = result.aggregate_state else {
-            return Ok(vec![
-                "MV refresh: NoChange".into(),
-                "Aggregate state write: None".into(),
-                "Aggregate result publication: NoChange".into(),
-            ]);
+            return Ok(describe(
+                vec![
+                    "MV refresh: NoChange".into(),
+                    "Aggregate state write: None".into(),
+                    "Aggregate result publication: NoChange".into(),
+                ],
+                RefreshReason::SourcesUnchanged,
+            ));
         };
         let strategy = state.strategy_label();
         let mut lines = aggregate_explain_lines(strategy, state.write, state.publication);
@@ -288,21 +303,39 @@ async fn explain_original_inner(
                 ));
             }
         }
-        return Ok(lines);
+        return Ok(describe(lines, state.reason));
     }
-    let can_incrementally_refresh =
-        !unattributed_full && !version_changed && !candidate.policy_requires_full;
-    if let Some(reason) = change {
-        return Ok(vec![
-            "MV refresh: FullReplace".into(),
-            "Data write: full overwrite with the newly analyzed sources".into(),
-            reason,
-        ]);
+    let action = candidate
+        .action(io, &current, force_source, unchanged, context)
+        .await?;
+    match action {
+        RefreshAction::Skip => {
+            return Ok(describe(
+                vec!["MV refresh: NoChange".into()],
+                RefreshReason::SourcesUnchanged,
+            ));
+        }
+        RefreshAction::Advance => {
+            return Ok(describe(
+                vec!["MV refresh: MetadataOnly".into()],
+                RefreshReason::NoLogicalChanges,
+            ));
+        }
+        RefreshAction::Complete(reason) => {
+            let strategy = if reason == RefreshReason::FirstRefresh {
+                "FirstRefresh"
+            } else {
+                "FullReplace"
+            };
+            let mut lines = vec![format!("MV refresh: {strategy}")];
+            lines.extend(change);
+            return Ok(describe(lines, reason));
+        }
+        RefreshAction::NeedWindow => (),
+        _ => return Err("Unexpected MV refresh action for a stateless result".into()),
     }
-    if fresh_result(&current, &candidate, !input.statement.is_full(), true) {
-        return Ok(vec!["MV refresh: NoChange".into()]);
-    }
-    let full = full || candidate.policy_requires_full;
+    let full = false;
+    let can_incrementally_refresh = true;
     let runtime_bindings = crate::mv::domain::refresh::schema_contract::validate_projection_target(
         &projection,
         &schema,
@@ -331,26 +364,23 @@ async fn explain_original_inner(
             context,
         )
         .await?;
-    if let Some(lines) = empty_refresh_explain_lines(decision) {
-        return Ok(lines);
-    }
     use crate::mv::domain::refresh::snapshot::ExecutableRefreshDecision;
     let nonaggregate = !projection.interpretation().is_aggregate();
     if nonaggregate {
         match decision {
             ExecutableRefreshDecision::FirstRefresh => {
-                return Ok(vec![if full {
-                    "MV refresh: FullReplace".into()
-                } else {
-                    "MV refresh: FirstRefresh".into()
-                }]);
+                return Ok(describe(
+                    vec!["MV refresh: FullReplace".into()],
+                    RefreshReason::ChangeWindowUnavailable,
+                ));
             }
             ExecutableRefreshDecision::MetadataOnly => {
-                return Ok(vec!["MV refresh: MetadataOnly".into()]);
+                return Ok(describe(
+                    vec!["MV refresh: MetadataOnly".into()],
+                    RefreshReason::NoLogicalChanges,
+                ));
             }
-            ExecutableRefreshDecision::SkipEmpty
-            | ExecutableRefreshDecision::NoChange
-            | ExecutableRefreshDecision::Incremental => {}
+            ExecutableRefreshDecision::NoChange | ExecutableRefreshDecision::Incremental => {}
         }
     }
     let pin = io.capture_pin(ports, &projection, context).await?;
@@ -385,6 +415,7 @@ async fn explain_original_inner(
         )
         .await?;
     let mut lines = Vec::new();
+    let mut reason = RefreshReason::OnlyApplicableStrategy;
     let content_strategy = if nonaggregate {
         let (decision, replacement) =
             super::refresh_preparation::pure_reader::choose_content_strategy(
@@ -399,6 +430,9 @@ async fn explain_original_inner(
                 super::refresh_preparation::pure_reader::ComparisonWorkers::Current,
             )
             .await?;
+        if decision.costs.len() > 1 {
+            reason = RefreshReason::CostBased;
+        }
         for (candidate, cost) in &decision.costs {
             let (name, basis) = match candidate {
                 RefreshStrategy::AppendOnly => (
@@ -431,11 +465,14 @@ async fn explain_original_inner(
             RefreshStrategy::AppendOnly => lines.insert(0, "MV refresh: AppendOnly".into()),
             RefreshStrategy::MetadataOnly => {
                 lines.insert(0, "MV refresh: MetadataOnly".into());
-                return Ok(lines);
+                return Ok(describe(lines, RefreshReason::NoLogicalChanges));
             }
             RefreshStrategy::FullReplace => {
                 lines.insert(0, "MV refresh: FullReplace".into());
-                return Ok(lines);
+                if decision.costs.is_empty() {
+                    reason = RefreshReason::ChangeWindowUnavailable;
+                }
+                return Ok(describe(lines, reason));
             }
             RefreshStrategy::PartitionReplace => {
                 let replacement =
@@ -446,7 +483,7 @@ async fn explain_original_inner(
                 {
                     lines.push(format!("Affected target partitions: {}", partitions.len()));
                 }
-                return Ok(lines);
+                return Ok(describe(lines, reason));
             }
         }
         Some(decision.strategy)
@@ -542,7 +579,7 @@ async fn explain_original_inner(
         )
         .await?;
     lines.extend(explained);
-    Ok(lines)
+    Ok(describe(lines, reason))
 }
 
 fn aggregate_explain_lines(

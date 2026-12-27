@@ -218,6 +218,7 @@ pub enum UnsupportedPreparedSourceRead {}
 
 pub struct TypedConnectorPreparedSourceRead<T> {
     source: T,
+    append_only: bool,
     window_facts: Option<crate::connector::ConnectorChangeWindowFacts>,
     to_metadata: Arc<crate::connector::ConnectorTableMetadata>,
     exact_partition_slice: Option<novarocks_connector_types::ConnectorExactPartitionSliceOutcome>,
@@ -230,6 +231,7 @@ impl<T> TypedConnectorPreparedSourceRead<T> {
     ) -> Self {
         Self {
             source,
+            append_only: false,
             window_facts: None,
             to_metadata,
             exact_partition_slice: None,
@@ -243,9 +245,26 @@ impl<T> TypedConnectorPreparedSourceRead<T> {
     ) -> Self {
         Self {
             source,
+            append_only: false,
             window_facts: None,
             to_metadata,
             exact_partition_slice: Some(outcome),
+        }
+    }
+
+    /// An append scan supplies a positive Delta and the original To. It
+    /// never opens From, which can have expired before preparation.
+    pub const fn append_window(
+        source: T,
+        window_facts: crate::connector::ConnectorChangeWindowFacts,
+        to_metadata: Arc<crate::connector::ConnectorTableMetadata>,
+    ) -> Self {
+        Self {
+            source,
+            append_only: true,
+            window_facts: Some(window_facts),
+            to_metadata,
+            exact_partition_slice: None,
         }
     }
 
@@ -256,6 +275,7 @@ impl<T> TypedConnectorPreparedSourceRead<T> {
     ) -> Self {
         Self {
             source,
+            append_only: false,
             window_facts: Some(window_facts),
             to_metadata,
             exact_partition_slice: None,
@@ -918,6 +938,7 @@ impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter
                 prepared.window_facts,
                 prepared.to_metadata,
                 prepared.exact_partition_slice,
+                prepared.append_only,
                 BoundSourcePreparation::<P> {
                     facts: prepared.source,
                 },
@@ -2497,6 +2518,7 @@ mod tests {
             window_facts,
             prepared_source_metadata(adapter),
             None,
+            false,
             BoundSourcePreparation::<Probe> { facts },
         )
     }
@@ -2610,6 +2632,7 @@ mod tests {
             None,
             prepared_source_metadata(&adapter),
             Some(ConnectorExactPartitionSliceOutcome::NotAligned),
+            false,
             BoundSourcePreparation::<Probe> {
                 facts: ProbeSourceFacts {
                     ordinal: 41,
@@ -2652,6 +2675,7 @@ mod tests {
             None,
             prepared_source_metadata(&adapter),
             None,
+            false,
             41_usize,
         );
         assert!(

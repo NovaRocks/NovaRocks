@@ -36,12 +36,13 @@ use novarocks_scalar_types::{
 };
 use novarocks_sql_parser::ast::AstVec;
 
+use crate::analysis::cte::{CTERegistry, CteDefinitionKind};
 use crate::analysis::{ExprKind, LiteralValue, QueryBody, Relation, ResolvedQuery, TypedExpr};
 use crate::analyze_error::AnalyzeError;
 use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
 use crate::compiler::SqlMvRelationOccurrenceId;
-use crate::planner::table::{ScanSource, SqlMvReadSelection};
+use crate::planner::table::{ScanSource, SqlMvReadSelection, SqlScanKind};
 use crate::planning::catalog::SqlMvViewDependency;
 use crate::planning::mv::validate_mv_union_all;
 use crate::planning::mv_aggregate_layout::{
@@ -50,9 +51,25 @@ use crate::planning::mv_aggregate_layout::{
     aggregate_union_branch_identity,
 };
 
+/// A readable relation whose result has no comparable data version.
+/// These occurrences receive no synthetic table bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SqlMvUnknownSource {
+    pub occurrence_id: u32,
+    pub kind: SqlMvUnknownSourceKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlMvUnknownSourceKind {
+    System,
+    IcebergMetadata,
+    TableChanges,
+}
+
 /// Complete SQL-owned input for CREATE-time MV persistence mapping.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvCreatePersistenceFacts {
+    unknown_sources: Vec<SqlMvUnknownSource>,
     relation_occurrences: Vec<SqlMvPersistenceRelationOccurrenceFacts>,
     outputs: Vec<SqlMvPersistenceOutputFacts>,
     aggregates: Vec<SqlMvPersistenceAggregateFacts>,
@@ -64,6 +81,10 @@ pub struct SqlMvCreatePersistenceFacts {
 }
 
 impl SqlMvCreatePersistenceFacts {
+    pub fn unknown_sources(&self) -> &[SqlMvUnknownSource] {
+        &self.unknown_sources
+    }
+
     pub fn relation_occurrences(&self) -> &[SqlMvPersistenceRelationOccurrenceFacts] {
         &self.relation_occurrences
     }
@@ -243,6 +264,7 @@ pub enum SqlMvQueryPathStep {
     JoinRight,
     ScalarSubquery(u32),
     PredicateSubquery(u32),
+    Cte(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -256,6 +278,8 @@ pub enum SqlMvUseLocation {
     ScalarProbe(u32),
     RelationMarkPredicate(u32),
     PredicateProbe(u32),
+    UnnestArgument(u32),
+    ValuesItem(u32),
 }
 
 /// Ordered sources distinguish derived arguments and UNION branches.
@@ -520,7 +544,10 @@ struct ColumnLineage {
     passthrough: bool,
 }
 
+#[derive(Default)]
 struct ProjectionBuilder {
+    registry: CTERegistry,
+    unknown: Vec<SqlMvUnknownSourceKind>,
     occurrences: Vec<SqlMvPersistenceRelationOccurrenceFacts>,
     source_fields_by_column_id: BTreeMap<ColumnId, ColumnLineage>,
     referenced_fields: FieldUses,
@@ -535,7 +562,9 @@ pub(super) fn project_aggregate_state_table_layout(
     overflow: DecimalOverflowPolicy,
 ) -> Result<Option<SqlMvAggregateStateTableLayout>, AnalyzeError> {
     let mut leaves = Vec::new();
-    let is_union = collect_union_leaves(query, &mut leaves)?;
+    let Some(is_union) = collect_union_leaves(query, &mut leaves) else {
+        return Ok(None);
+    };
     let branches = leaves
         .iter()
         .filter_map(|leaf| match &leaf.body {
@@ -564,13 +593,7 @@ pub(super) fn project_aggregate_state_table_layout(
             "aggregate UNION ALL branches have different grouping widths",
         ));
     }
-    let mut binding = ProjectionBuilder {
-        occurrences: Vec::new(),
-        source_fields_by_column_id: BTreeMap::new(),
-        referenced_fields: BTreeSet::new(),
-        aggregates: Vec::new(),
-        scan_occurrences: BTreeMap::new(),
-    };
+    let mut binding = ProjectionBuilder::default();
     register_query(query, &mut binding)?;
     let fan_in = if is_union {
         None
@@ -837,7 +860,9 @@ impl<'a> AggregateFanIn<'a> {
             return Ok(None);
         }
         let mut leaves = Vec::new();
-        collect_union_leaves(query, &mut leaves)?;
+        if collect_union_leaves(query, &mut leaves) != Some(true) {
+            return Ok(None);
+        }
         let Some(sources) = replacement_sources(query, &leaves, binding) else {
             return Ok(None);
         };
@@ -1066,16 +1091,22 @@ pub(super) fn project_create_persistence_facts(
     query: &ResolvedQuery,
     names: &[String],
     view_dependencies: &[SqlMvViewDependency],
+    registry: &CTERegistry,
 ) -> Result<SqlMvCreatePersistenceFacts, AnalyzeError> {
     let mut output_leaves = Vec::new();
-    let is_root_union = collect_union_leaves(query, &mut output_leaves)?;
-    let mut builder = ProjectionBuilder {
-        occurrences: Vec::new(),
-        source_fields_by_column_id: BTreeMap::new(),
-        referenced_fields: BTreeSet::new(),
-        aggregates: Vec::new(),
-        scan_occurrences: BTreeMap::new(),
+    // Branch metadata describes independently maintained UNION ALL leaves.
+    // Other set operators still bind and contribute all of their field uses.
+    let is_root_union = if let Some(is_union) = collect_union_leaves(query, &mut output_leaves) {
+        is_union && registry.entries.is_empty()
+    } else {
+        output_leaves.clear();
+        false
     };
+    let mut builder = ProjectionBuilder {
+        registry: registry.clone(),
+        ..Default::default()
+    };
+    let mut field_uses = Vec::new();
     let output_lineages = register_query(query, &mut builder)?;
 
     // Branches are the leaves whose rows reach the target, which is the root
@@ -1085,7 +1116,7 @@ pub(super) fn project_create_persistence_facts(
     // state to attribute. Recording it as a branch would demand a branch
     // discriminator column the output does not have, and would split one
     // durable aggregate into two that nothing distinguishes.
-    let branch_occurrences = if is_root_union {
+    let branch_occurrences = if is_root_union && builder.unknown.is_empty() {
         output_leaves
             .iter()
             .map(|leaf| query_relation_occurrence_ids(leaf, &builder))
@@ -1094,6 +1125,13 @@ pub(super) fn project_create_persistence_facts(
         Vec::new()
     };
 
+    // A constant UNION leaf has no maintenance identity. Preserve its
+    // expression dependencies without manufacturing a branch.
+    let branch_occurrences = if branch_occurrences.iter().any(Vec::is_empty) {
+        Vec::new()
+    } else {
+        branch_occurrences
+    };
     collect_query_semantics(query, &branch_occurrences, true, &mut builder)?;
     let output_columns = query
         .output_columns
@@ -1177,17 +1215,20 @@ pub(super) fn project_create_persistence_facts(
                 })
             })
             .collect::<Result<Vec<_>, AnalyzeError>>()?
-    } else if is_root_union {
-        return Err(AnalyzeError::internal(
-            "MV CREATE persistence UNION ALL has no branches",
-        ));
     } else {
         Vec::new()
     };
 
-    let partition_replacement_sources = replacement_sources(query, &output_leaves, &builder);
-    let aggregate_partition_isolation = aggregate_partition_isolation(query, &builder)?;
-    let field_uses = collect_field_uses(query, &builder)?;
+    let (partition_replacement_sources, aggregate_partition_isolation) =
+        if builder.unknown.is_empty() && registry.entries.is_empty() && !output_leaves.is_empty() {
+            (
+                replacement_sources(query, &output_leaves, &builder),
+                aggregate_partition_isolation(query, &builder)?,
+            )
+        } else {
+            (None, None)
+        };
+    collect_query_field_uses(query, &[], &builder, &mut field_uses)?;
     let mut seen = BTreeSet::new();
     let mut proof_paths = BTreeSet::new();
     for field_use in &field_uses {
@@ -1204,7 +1245,23 @@ pub(super) fn project_create_persistence_facts(
             })?;
         occurrence.proof_paths.push(path.clone());
     }
+    // Versioned occurrence ids remain dense for the existing binding arrays.
+    let unknown_sources = builder
+        .unknown
+        .iter()
+        .enumerate()
+        .map(|(index, &kind)| {
+            Ok(SqlMvUnknownSource {
+                occurrence_id: u32_from_usize(
+                    "MV unknown source id",
+                    builder.occurrences.len() + index,
+                )?,
+                kind,
+            })
+        })
+        .collect::<Result<Vec<_>, AnalyzeError>>()?;
     Ok(SqlMvCreatePersistenceFacts {
+        unknown_sources,
         relation_occurrences: builder.occurrences,
         outputs,
         aggregates: builder.aggregates,
@@ -1367,29 +1424,28 @@ fn replacement_sources(
         .collect()
 }
 
-/// Returns whether the root is a UNION ALL while always collecting its leaves.
+/// Return the branch shape only for SELECT leaves and pure UNION ALL trees.
+#[recursive::recursive]
 fn collect_union_leaves<'a>(
     query: &'a ResolvedQuery,
     leaves: &mut Vec<&'a ResolvedQuery>,
-) -> Result<bool, AnalyzeError> {
+) -> Option<bool> {
     match &query.body {
         QueryBody::SetOperation(set_op) => {
-            validate_mv_union_all(set_op)
-                .map_err(AnalyzeError::unsupported_expression_without_span)?;
+            validate_mv_union_all(set_op).ok()?;
             collect_union_leaves(&set_op.left, leaves)?;
             collect_union_leaves(&set_op.right, leaves)?;
-            Ok(true)
+            Some(true)
         }
         QueryBody::Select(_) => {
             leaves.push(query);
-            Ok(false)
+            Some(false)
         }
-        QueryBody::Values(_) => Err(AnalyzeError::unsupported_expression_without_span(
-            "MV persistence facts do not support VALUES",
-        )),
+        QueryBody::Values(_) => None,
     }
 }
 
+#[recursive::recursive]
 fn query_relation_occurrence_ids(
     query: &ResolvedQuery,
     builder: &ProjectionBuilder,
@@ -1415,17 +1471,17 @@ fn query_relation_occurrence_ids(
             ids.extend(query_relation_occurrence_ids(&set_op.right, builder)?);
             Ok(ids)
         }
-        QueryBody::Values(_) => Err(AnalyzeError::unsupported_expression_without_span(
-            "MV persistence facts do not support VALUES",
-        )),
+        QueryBody::Values(_) => Ok(Vec::new()),
     }
 }
 
+#[recursive::recursive]
 fn relation_occurrence_ids(
     relation: &Relation,
     builder: &ProjectionBuilder,
 ) -> Result<Vec<SqlMvRelationOccurrenceId>, AnalyzeError> {
     match relation {
+        Relation::Scan(scan) if is_table_changes(scan) => Ok(Vec::new()),
         Relation::Scan(scan) => {
             let occurrence = builder
                 .scan_occurrences
@@ -1442,19 +1498,42 @@ fn relation_occurrence_ids(
         }
         Relation::SystemTable { .. }
         | Relation::IcebergMetadataScan(_)
-        | Relation::IcebergDeltaScan(_)
         | Relation::GenerateSeries(_)
         | Relation::Unnest(_)
-        | Relation::CTEConsume { .. } => Err(AnalyzeError::unsupported_expression_without_span(
-            "MV persistence facts require base-table scans and joins",
+        | Relation::CTEConsume { .. } => Ok(Vec::new()),
+        Relation::IcebergDeltaScan(_) => Err(AnalyzeError::unsupported_expression_without_span(
+            "Internal delta scans cannot be persisted in an MV definition",
         )),
     }
 }
 
+impl ProjectionBuilder {
+    fn declaration(
+        &self,
+        id: crate::analysis::cte::CteId,
+    ) -> Result<Arc<crate::analysis::cte::CTEEntry>, AnalyzeError> {
+        self.registry
+            .entries
+            .get(id as usize)
+            .filter(|entry| entry.kind == CteDefinitionKind::Named)
+            .cloned()
+            .ok_or_else(|| AnalyzeError::internal("MV query lost its named CTE declaration"))
+    }
+}
+
+#[recursive::recursive]
 fn register_query(
     query: &ResolvedQuery,
     builder: &mut ProjectionBuilder,
 ) -> Result<Vec<ColumnLineage>, AnalyzeError> {
+    // Walk declarations at their original query positions, including unused
+    // CTEs. Private recursive inputs only remap the anchor's column ids.
+    for &id in &query.local_cte_ids {
+        let declaration = builder.declaration(id)?;
+        for output in register_query(&declaration.resolved_query, builder)? {
+            builder.referenced_fields.extend(output.fields);
+        }
+    }
     let lineages = match &query.body {
         QueryBody::Select(select) => {
             if let Some(relation) = &select.from {
@@ -1469,16 +1548,23 @@ fn register_query(
                 .collect::<Result<Vec<_>, AnalyzeError>>()?
         }
         QueryBody::SetOperation(set_op) => {
-            validate_mv_union_all(set_op)
-                .map_err(AnalyzeError::unsupported_expression_without_span)?;
             let left = register_query(&set_op.left, builder)?;
             let right = register_query(&set_op.right, builder)?;
-            merge_output_lineages(left, right)?
+            merge_output_lineages(left, right, validate_mv_union_all(set_op).is_ok())?
         }
-        QueryBody::Values(_) => {
-            return Err(AnalyzeError::unsupported_expression_without_span(
-                "MV persistence facts do not support VALUES",
-            ));
+        QueryBody::Values(values) => {
+            let mut columns = vec![Vec::new(); values.output_columns.len()];
+            for row in &values.rows {
+                if row.len() != columns.len() {
+                    return Err(AnalyzeError::internal(
+                        "VALUES row differs from analyzed width",
+                    ));
+                }
+                for (column, item) in columns.iter_mut().zip(row) {
+                    column.push(expression_lineage(item, builder)?);
+                }
+            }
+            columns.into_iter().map(argument_lineage).collect()
         }
     };
     bind_output_lineages(&query.output_columns, &lineages, builder)?;
@@ -1606,11 +1692,41 @@ fn register_applies(
     Ok(())
 }
 
+fn is_table_changes(scan: &crate::analysis::ScanRelation) -> bool {
+    let ScanSource::Sql(source) = &scan.table.source;
+    matches!(source.kind, SqlScanKind::TableChanges { .. })
+}
+
+fn argument_lineage(inputs: Vec<ColumnLineage>) -> ColumnLineage {
+    ColumnLineage {
+        fields: inputs
+            .iter()
+            .flat_map(|input| input.fields.iter().cloned())
+            .collect(),
+        sources: Arc::new(SqlMvFieldSources::Arguments(
+            inputs
+                .into_iter()
+                .map(|input| input.sources)
+                .collect::<Vec<_>>()
+                .into(),
+        )),
+        passthrough: false,
+    }
+}
+
+#[recursive::recursive]
 fn register_relation(
     relation: &Relation,
     builder: &mut ProjectionBuilder,
 ) -> Result<(), AnalyzeError> {
     match relation {
+        Relation::Scan(scan) if is_table_changes(scan) => {
+            builder.unknown.push(SqlMvUnknownSourceKind::TableChanges);
+            for &id in &scan.column_ids {
+                bind_column_lineage(id, ColumnLineage::default(), builder)?;
+            }
+            Ok(())
+        }
         Relation::Scan(scan) => {
             let occurrence_id = SqlMvRelationOccurrenceId::new(u32_from_usize(
                 "MV relation occurrence id",
@@ -1698,13 +1814,53 @@ fn register_relation(
             let lineages = register_query(query, builder)?;
             bind_output_lineages(output_columns, &lineages, builder)
         }
-        Relation::SystemTable { .. }
-        | Relation::IcebergMetadataScan(_)
-        | Relation::IcebergDeltaScan(_)
-        | Relation::GenerateSeries(_)
-        | Relation::Unnest(_)
-        | Relation::CTEConsume { .. } => Err(AnalyzeError::unsupported_expression_without_span(
-            "MV persistence facts require base-table scans and joins",
+        Relation::SystemTable { output_columns, .. } => {
+            builder.unknown.push(SqlMvUnknownSourceKind::System);
+            for field in output_columns {
+                bind_column_lineage(field.column_id, ColumnLineage::default(), builder)?;
+            }
+            Ok(())
+        }
+        Relation::IcebergMetadataScan(scan) => {
+            builder
+                .unknown
+                .push(SqlMvUnknownSourceKind::IcebergMetadata);
+            for &id in &scan.column_ids {
+                bind_column_lineage(id, ColumnLineage::default(), builder)?;
+            }
+            Ok(())
+        }
+        Relation::GenerateSeries(series) => {
+            bind_column_lineage(series.output_column_id, ColumnLineage::default(), builder)
+        }
+        Relation::Unnest(unnest) => {
+            let inputs = unnest
+                .args
+                .iter()
+                .map(|arg| expression_lineage(arg, builder))
+                .collect::<Result<Vec<_>, _>>()?;
+            let lineage = argument_lineage(inputs);
+            builder
+                .referenced_fields
+                .extend(lineage.fields.iter().cloned());
+            for field in &unnest.output_columns {
+                bind_column_lineage(field.column_id, lineage.clone(), builder)?;
+            }
+            Ok(())
+        }
+        Relation::CTEConsume {
+            producer_column_ids,
+            output_columns,
+            ..
+        } => {
+            let lineages = producer_column_ids
+                .iter()
+                .map(|&id| column_lineage(id, builder).cloned())
+                .collect::<Result<Vec<_>, _>>()?;
+            bind_output_lineages(output_columns, &lineages, builder)
+        }
+        Relation::IcebergDeltaScan(_) => Err(AnalyzeError::unsupported_expression_without_span(
+            "Internal delta scans cannot be persisted in an MV definition",
         )),
     }
 }
@@ -1712,16 +1868,20 @@ fn register_relation(
 fn merge_output_lineages(
     left: Vec<ColumnLineage>,
     right: Vec<ColumnLineage>,
+    union_all: bool,
 ) -> Result<Vec<ColumnLineage>, AnalyzeError> {
     if left.len() != right.len() {
         return Err(AnalyzeError::internal(
-            "MV persistence UNION output lineage arity mismatch",
+            "MV persistence set operation output lineage arity mismatch",
         ));
     }
     Ok(left
         .into_iter()
         .zip(right)
         .map(|(mut left, right)| {
+            if !union_all {
+                return argument_lineage(vec![left, right]);
+            }
             left.fields.extend(right.fields);
             left.sources = Arc::new(SqlMvFieldSources::UnionAll([left.sources, right.sources]));
             left.passthrough &= right.passthrough;
@@ -1780,15 +1940,6 @@ fn column_lineage(
         })
 }
 
-fn collect_field_uses(
-    query: &ResolvedQuery,
-    builder: &ProjectionBuilder,
-) -> Result<Vec<SqlMvFieldUse>, AnalyzeError> {
-    let mut uses = Vec::new();
-    collect_query_field_uses(query, &[], builder, &mut uses)?;
-    Ok(uses)
-}
-
 fn append_field_use(
     expression: &TypedExpr,
     location: SqlMvUseLocation,
@@ -1804,6 +1955,7 @@ fn append_field_use(
     Ok(())
 }
 
+#[recursive::recursive]
 fn collect_query_field_uses(
     query: &ResolvedQuery,
     query_path: &[SqlMvQueryPathStep],
@@ -1815,6 +1967,15 @@ fn collect_query_field_uses(
 
     let position = |index| u32_from_usize("MV source use ordinal", index);
     let child_path = |step| [query_path, &[step]].concat();
+    for (index, &id) in query.local_cte_ids.iter().enumerate() {
+        let declaration = builder.declaration(id)?;
+        collect_query_field_uses(
+            &declaration.resolved_query,
+            &child_path(Step::Cte(position(index)?)),
+            builder,
+            uses,
+        )?;
+    }
     for (index, item) in query.order_by.iter().enumerate() {
         let key = query.sort_key_expr(item);
         append_field_use(
@@ -1879,15 +2040,16 @@ fn collect_query_field_uses(
             collect_query_field_uses(&set.left, &child_path(Step::UnionLeft), builder, uses)?;
             collect_query_field_uses(&set.right, &child_path(Step::UnionRight), builder, uses)?;
         }
-        QueryBody::Values(_) => {
-            return Err(AnalyzeError::unsupported_expression_without_span(
-                "MV persistence facts do not support VALUES",
-            ));
+        QueryBody::Values(values) => {
+            for (index, item) in values.rows.iter().flatten().enumerate() {
+                use_expression(item, Location::ValuesItem(position(index)?))?;
+            }
         }
     }
     Ok(())
 }
 
+#[recursive::recursive]
 fn collect_relation_field_uses(
     relation: &Relation,
     query_path: &[SqlMvQueryPathStep],
@@ -1915,17 +2077,33 @@ fn collect_relation_field_uses(
         Relation::Subquery { query, .. } => {
             collect_query_field_uses(query, query_path, builder, uses)?;
         }
+        Relation::Unnest(unnest) => {
+            for (index, arg) in unnest.args.iter().enumerate() {
+                append_field_use(
+                    arg,
+                    SqlMvUseLocation::UnnestArgument(u32_from_usize("UNNEST argument", index)?),
+                    query_path,
+                    builder,
+                    uses,
+                )?;
+            }
+        }
         _ => {}
     }
     Ok(())
 }
 
+#[recursive::recursive]
 fn collect_query_semantics(
     query: &ResolvedQuery,
     branch_occurrences: &[Vec<SqlMvRelationOccurrenceId>],
     target_projection: bool,
     builder: &mut ProjectionBuilder,
 ) -> Result<(), AnalyzeError> {
+    for &id in &query.local_cte_ids {
+        let declaration = builder.declaration(id)?;
+        collect_query_semantics(&declaration.resolved_query, &[], false, builder)?;
+    }
     match &query.body {
         QueryBody::Select(select) => {
             let query_occurrences = query_relation_occurrence_ids(query, builder)?;
@@ -1971,10 +2149,10 @@ fn collect_query_semantics(
                 builder,
             )?;
         }
-        QueryBody::Values(_) => {
-            return Err(AnalyzeError::unsupported_expression_without_span(
-                "MV persistence facts do not support VALUES",
-            ));
+        QueryBody::Values(values) => {
+            for item in values.rows.iter().flatten() {
+                collect_expression_references(item, builder)?;
+            }
         }
     }
     for item in &query.order_by {
@@ -1988,6 +2166,7 @@ fn collect_query_semantics(
     Ok(())
 }
 
+#[recursive::recursive]
 fn collect_relation_semantics(
     relation: &Relation,
     branch_occurrences: &[Vec<SqlMvRelationOccurrenceId>],
@@ -2037,6 +2216,7 @@ fn branch_ordinal_for_occurrences(
     }
 }
 
+#[recursive::recursive]
 fn collect_relation_expression_references(
     relation: &Relation,
     branch_ordinal: Option<u32>,
@@ -2396,15 +2576,16 @@ fn visit_expression_children<'a, E>(
             function_order_by,
             partition_by,
             order_by,
+            window_frame,
             ..
-        } => {
-            args.iter().try_for_each(&mut *visitor)?;
-            function_order_by
-                .iter()
-                .try_for_each(|item| visitor(&item.expr))?;
-            partition_by.iter().try_for_each(&mut *visitor)?;
-            order_by.iter().try_for_each(|item| visitor(&item.expr))
-        }
+        } => crate::analysis::window_group_inputs(
+            args,
+            function_order_by,
+            partition_by,
+            order_by,
+            window_frame.as_deref(),
+        )
+        .try_for_each(visitor),
         ExprKind::ColumnRef { .. }
         | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
@@ -2439,6 +2620,25 @@ mod tests {
     struct TestCatalog(DataType, bool);
 
     impl PlannerTableProvider for TestCatalog {
+        fn resolve_table_changes(
+            &self,
+            invocation: &novarocks_sql_parser::ast::TableFunctionInvocation,
+            _: Option<&str>,
+            _: Option<&novarocks_catalog_types::naming::TableIdentity>,
+            _: &crate::compiler::CheckSubject,
+        ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
+            let mut changes = self
+                .resolve_table_for_analysis(Some("ice"), "sales", "east")
+                .unwrap();
+            let ScanSource::Sql(source) = &mut changes.planner.source;
+            source.kind = SqlScanKind::TableChanges {
+                occurrence: invocation.span,
+                start_snapshot_id: 10,
+                end_snapshot_id: 11,
+            };
+            Ok(changes)
+        }
+
         fn resolve_table_for_analysis(
             &self,
             catalog: Option<&str>,
@@ -2524,6 +2724,239 @@ mod tests {
             .expect("persistence facts")
     }
 
+    fn declared(sql: &str) -> SqlResolvedMvRefreshInput {
+        let catalog = sql_catalog![Numeric, Collection, Value, Aggregate, Window, Mv]
+            .snapshot_with_execution(installed![
+                Numeric, Collection, Value, Aggregate, Window, Mv
+            ]);
+        let functions = catalog.as_ref();
+        let query = novarocks_sql_parser::parser::parse_query(sql).expect("valid SQL");
+        let definition = crate::analyzer::analyze_mv_definition(
+            &query,
+            &TestCatalog(DataType::Utf8, false),
+            "sales",
+            crate::compiler::CheckSubject::Statement,
+            functions,
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap_or_else(|error| panic!("analyze {sql}: {error}"));
+        SqlResolvedMvRefreshInput::from_admitted_definition(functions, definition, &query)
+            .unwrap_or_else(|error| panic!("admit {sql}: {error}"))
+    }
+
+    #[test]
+    fn mv_reopened_cte_shadowing_and_unused_sources_keep_original_positions() {
+        let sql = "WITH east AS (SELECT id, region FROM ice.sales.west WHERE amount > 0),
+                   unused AS (SELECT id FROM audit)
+                   SELECT x.id FROM east x WHERE false";
+        let first = declared(sql);
+        assert!(first.full_only());
+        assert!(!first.simple_scan());
+        let facts = first.create_persistence_facts().unwrap();
+        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+        let stored = novarocks_sql_parser::printer::print_query(&query).unwrap();
+        assert_eq!(facts, declared(&stored).create_persistence_facts().unwrap());
+        assert_eq!(
+            facts
+                .relation_occurrences()
+                .iter()
+                .map(|source| source.relation())
+                .collect::<Vec<_>>(),
+            ["west", "audit"]
+        );
+        assert_eq!(refs(&facts.outputs()[0]), [(0, 0, "id")]);
+        assert_eq!(
+            paths(&facts.relation_occurrences()[1]),
+            [(vec!["id"], false)]
+        );
+        assert!(
+            facts
+                .field_uses()
+                .iter()
+                .any(|u| u.query_path == [SqlMvQueryPathStep::Cte(1)])
+        );
+        let simple =
+            declared("WITH east AS (SELECT id FROM west) SELECT x.id FROM (SELECT id FROM east) x");
+        assert!(simple.simple_scan());
+        let property = simple
+            .refresh_property(&crate::compiler::SqlCompileControl::unbounded())
+            .unwrap();
+        assert_eq!(
+            property.identity,
+            crate::planning::mv::TargetIdentity::BaseRowId
+        );
+        assert_eq!(property.base_refs[0].table, "west");
+    }
+
+    #[test]
+    fn mv_ordinary_queries_do_not_need_an_apply_key_or_private_state() {
+        for (sql, sources) in [
+            ("SELECT 1 AS id", 0),
+            ("SELECT id FROM (VALUES (1), (2)) x(id)", 0),
+            ("SELECT x FROM TABLE(sequence(1, 3)) s(x)", 0),
+            ("SELECT x FROM TABLE(sequence(1 + 1, 3)) s(x)", 0),
+            ("SELECT DISTINCT id FROM east", 1),
+            ("SELECT id FROM east UNION ALL SELECT 1", 1),
+            ("SELECT id FROM east UNION SELECT id FROM west", 2),
+            ("SELECT id FROM east INTERSECT SELECT id FROM west", 2),
+            ("SELECT a.id FROM east a LEFT JOIN east b ON a.id = b.id", 2),
+            (
+                "SELECT id FROM east ORDER BY amount OFFSET 1 ROWS FETCH FIRST 2 ROWS ONLY",
+                1,
+            ),
+            (
+                "SELECT row_number() OVER (PARTITION BY region ORDER BY amount) AS n FROM east",
+                1,
+            ),
+            ("SELECT id FROM east WHERE id IN (SELECT id FROM west)", 2),
+            ("SELECT count(*) AS n FROM east HAVING count(*) > 1", 1),
+        ] {
+            let input = declared(sql);
+            assert!(input.full_only(), "{sql}");
+            let facts = input
+                .create_persistence_facts()
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
+            assert_eq!(facts.relation_occurrences().len(), sources, "{sql}");
+            assert!(facts.unknown_sources().is_empty());
+            assert_eq!(facts.outputs().len(), 1);
+            let control = crate::compiler::SqlCompileControl::unbounded();
+            let property = input.refresh_property(&control).unwrap();
+            assert_eq!(
+                property.identity,
+                crate::planning::mv::TargetIdentity::FullOnly,
+                "{sql}"
+            );
+            property
+                .validate_stateless_create_contract(&control)
+                .unwrap();
+            assert!(
+                input
+                    .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let window = declared(
+            "SELECT row_number() OVER (PARTITION BY region ORDER BY amount) AS n FROM east",
+        )
+        .create_persistence_facts()
+        .unwrap();
+        assert_eq!(
+            refs(&window.outputs()[0]),
+            [(0, 1, "region"), (0, 2, "amount")]
+        );
+    }
+
+    #[test]
+    fn mv_recursive_declaration_registers_anchor_and_step_once() {
+        let sql = "WITH RECURSIVE reach(x) AS (SELECT id FROM seed UNION ALL
+                   SELECT e.id FROM reach r JOIN edges e ON r.x = e.amount) SELECT x FROM reach";
+        let input = declared(sql);
+        let declaration = input.create_persistence_facts().unwrap();
+        assert!(input.full_only());
+        assert_eq!(
+            declaration
+                .relation_occurrences()
+                .iter()
+                .map(|source| source.relation())
+                .collect::<Vec<_>>(),
+            ["seed", "edges"]
+        );
+        for depth in [2, 3] {
+            let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+            let settings =
+                crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(depth);
+            let (resolved, registry, _) =
+                crate::analyzer::analyze_with_function_catalog_and_sql_semantics(
+                    &query,
+                    &TestCatalog(DataType::Utf8, false),
+                    "sales",
+                    sql_catalog![Numeric, Value],
+                    &settings,
+                    crate::constant::test_constant_policy(),
+                    &crate::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap();
+            let body = &registry
+                .get(resolved.local_cte_ids[0])
+                .unwrap()
+                .resolved_query
+                .body;
+            let QueryBody::SetOperation(set) = body else {
+                panic!("recursive expansion")
+            };
+            assert_eq!(set.right_recursion_probe_depth.unwrap().get(), depth as u32);
+            assert_eq!(
+                resolved.output_columns[0].value_type.data_type(),
+                declaration.outputs()[0].data_type()
+            );
+            assert_eq!(
+                declared(sql).create_persistence_facts().unwrap(),
+                declaration
+            );
+        }
+    }
+
+    #[test]
+    fn mv_only_join_delta_expressions_demand_mixed_rows() {
+        let safe = declared("SELECT a.id FROM east a JOIN east b ON a.id = b.id");
+        assert!(!safe.full_only());
+        assert!(!safe.may_evaluate_on_extra_rows());
+        let single = declared("SELECT 100 / amount AS v FROM east");
+        assert!(single.simple_scan());
+        assert!(!single.may_evaluate_on_extra_rows());
+        for sql in [
+            "SELECT 100 / (a.amount + b.amount) AS v FROM east a JOIN east b ON a.id = b.id",
+            "SELECT a.id FROM east a JOIN east b ON a.id = b.id WHERE 100 / (a.amount + b.amount) > 1",
+            "SELECT sum(100 / (a.amount + b.amount)) AS n FROM east a JOIN east b ON a.id = b.id",
+        ] {
+            assert!(declared(sql).may_evaluate_on_extra_rows(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn mv_table_changes_is_distinct_from_the_same_tables_current_scan() {
+        let input = declared(
+            "SELECT c.id FROM TABLE(ice.system.table_changes('sales', 'east', 10, 11)) c
+             JOIN east e ON c.id = e.id",
+        );
+        let facts = input.create_persistence_facts().unwrap();
+        assert!(input.full_only());
+        assert_eq!(facts.relation_occurrences().len(), 1);
+        assert_eq!(facts.relation_occurrences()[0].relation(), "east");
+        assert_eq!(
+            facts.unknown_sources(),
+            &[SqlMvUnknownSource {
+                occurrence_id: 1,
+                kind: SqlMvUnknownSourceKind::TableChanges,
+            }]
+        );
+    }
+
+    #[test]
+    fn mv_layout_requires_both_complete_and_incremental_algorithms() {
+        for (query, eligible) in [
+            ("SELECT count(*) AS n FROM east", true),
+            ("SELECT count(*) AS n FROM east LIMIT 1", false),
+            (
+                "SELECT region, max(region) AS n FROM east GROUP BY region",
+                false,
+            ),
+        ] {
+            let input = declared(query);
+            assert_eq!(input.full_only(), !eligible, "{query}");
+            assert_eq!(
+                input
+                    .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
+                    .unwrap()
+                    .is_some(),
+                eligible,
+                "{query}"
+            );
+        }
+    }
+
     #[test]
     fn same_sql_retains_argument_order_after_source_ordinal_rebinding() {
         fn predicate_source_names(sql: &str, reordered: bool) -> Vec<String> {
@@ -2535,8 +2968,13 @@ mod tests {
                 "sales",
             )
             .unwrap();
-            let proof =
-                project_create_persistence_facts(&resolved, &["output".to_string()], &[]).unwrap();
+            let proof = project_create_persistence_facts(
+                &resolved,
+                &["output".to_string()],
+                &[],
+                &CTERegistry::default(),
+            )
+            .unwrap();
             let filter = proof
                 .field_uses()
                 .iter()
@@ -2978,7 +3416,7 @@ mod tests {
             layout(
                 "SELECT k, count(*) AS n FROM (SELECT id AS k FROM east UNION ALL SELECT amount + 1 AS k FROM west) u GROUP BY k"
             )
-            .is_err()
+            .unwrap().is_none()
         );
     }
 

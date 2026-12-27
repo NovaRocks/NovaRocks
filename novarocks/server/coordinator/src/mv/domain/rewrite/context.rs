@@ -410,8 +410,8 @@ impl IcebergMvRewriteContext {
     /// table twice, and each mention carries its own pin.
     pub(crate) fn pinned_snapshots_by_occurrence(
         &self,
-    ) -> Result<BTreeMap<SqlMvRelationOccurrenceId, (TableIdentity, i64)>, String> {
-        self.occurrence_keyed(|table, value| (table, value.snapshot_id))
+    ) -> Result<BTreeMap<SqlMvRelationOccurrenceId, (TableIdentity, Option<i64>)>, String> {
+        self.occurrence_keyed(|table, value| (table, Some(value.snapshot_id)))
     }
 
     pub(crate) fn pinned_objects_by_occurrence(

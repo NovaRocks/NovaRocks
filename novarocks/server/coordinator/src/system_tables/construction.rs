@@ -88,6 +88,9 @@ pub(super) fn validate_value(
         SystemValueRef::Int64(_) => *ty == DataType::Int64,
         SystemValueRef::Float64(_) => *ty == DataType::Float64,
         SystemValueRef::Boolean(_) => *ty == DataType::Boolean,
+        SystemValueRef::TimestampNanos(_) => {
+            matches!(ty, DataType::Timestamp(TimeUnit::Nanosecond, _))
+        }
         SystemValueRef::TimestampMillis(_) => {
             matches!(ty, DataType::Timestamp(TimeUnit::Millisecond, _))
         }
@@ -202,6 +205,7 @@ pub(super) fn copy_value(value: SystemValueRef<'_>) -> Result<SystemValue, Syste
         SystemValueRef::Float64(value) => SystemValue::Float64(value),
         SystemValueRef::Boolean(value) => SystemValue::Boolean(value),
         SystemValueRef::TimestampMillis(value) => SystemValue::TimestampMillis(value),
+        SystemValueRef::TimestampNanos(value) => SystemValue::TimestampNanos(value),
         SystemValueRef::ZonedTimestamp(value) => SystemValue::ZonedTimestamp(value),
         SystemValueRef::Utf8List(values) => {
             let mut copied = Vec::new();

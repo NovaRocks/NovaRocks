@@ -219,6 +219,13 @@ fn project_source_binding(
     } else {
         MvSourceObjectKind::Table
     };
+    // Only definition relations acquire source bindings. Policy dependencies
+    // use exact revisions and remain readable at every supported format.
+    if binding.is_none() && table.format_version() == crate::iceberg::spec::FormatVersion::V1 {
+        return Err(unsupported(
+            "Materialized view base tables require Iceberg format v2 or v3",
+        ));
+    }
     let mut object = writer("novarocks.iceberg.mv-source-object");
     object.text(catalog_instance.as_str());
     object.bytes(object_id.as_bytes());

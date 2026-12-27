@@ -40,6 +40,7 @@ pub(crate) struct CapturedRefreshSource {
     pub(crate) table: TableIdentity,
     pub(crate) planning_pin: ConnectorControlPlanningPin,
     pub(crate) observed: ConnectorTableMetadata,
+    pub(crate) completed: std::sync::OnceLock<ConnectorTableMetadata>,
     pub(crate) object: ConnectorTableObjectId,
     pub(crate) observation: crate::mv::domain::storage_observation::MvRefreshBaseObservation,
     pub(crate) snapshot: Option<i64>,
@@ -61,12 +62,16 @@ impl CapturedRefreshSource {
             table,
             planning_pin,
             observed,
+            completed: Default::default(),
             object: observation.object_id().clone(),
             observation,
             snapshot,
             revision,
             receipts: Mutex::new(Vec::new()),
         }
+    }
+    pub(crate) fn read_observation(&self) -> &ConnectorTableMetadata {
+        self.completed.get().unwrap_or(&self.observed)
     }
     fn binding(&self) -> LocalConnectorBindingKey {
         LocalConnectorBindingKey {
@@ -107,7 +112,7 @@ impl CapturedRefreshSource {
             || Some(request.selection().to_snapshot_id()) != self.snapshot
             || request.object_id() != &self.object
             || request.to_revision() != &self.revision
-            || request.observed_table() != &self.observed.table
+            || request.observed_table() != &self.read_observation().table
         {
             return Err("prepared MV source differs from its original pin".into());
         }
@@ -164,12 +169,20 @@ pub(crate) struct RefreshPolicies {
     pub(crate) sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
     pub(crate) freshness: novarocks_mv::persistence::codec::keyed::PolicyFreshness,
     pub(crate) simple_scan: bool,
+    pub(crate) physical_columns: bool,
     pub(crate) applied: bool,
 }
 
 /// No CPU source, pending future, resource grant or cross-attempt cache is stored here.
 #[derive(Default)]
 pub(crate) struct CapturedRefreshSources {
+    definition: Mutex<
+        Option<(
+            novarocks_sql::compiler::SqlCapturedCatalog,
+            Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+        )>,
+    >,
+    append_scan: std::sync::atomic::AtomicBool,
     policies: Mutex<Option<Arc<RefreshPolicies>>>,
     views: std::sync::OnceLock<crate::catalog_application::query_bindings::FrozenStatementViews>,
     analyzed_fields: std::sync::OnceLock<
@@ -190,6 +203,35 @@ pub(crate) struct CapturedRefreshSources {
     >,
 }
 impl CapturedRefreshSources {
+    pub(crate) fn retain_definition(
+        &self,
+        catalog: novarocks_sql::compiler::SqlCapturedCatalog,
+        bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+    ) {
+        *self.definition.lock().expect("MV definition capture") = Some((catalog, bindings));
+    }
+
+    pub(crate) fn definition(
+        &self,
+    ) -> Option<(
+        novarocks_sql::compiler::SqlCapturedCatalog,
+        Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+    )> {
+        self.definition
+            .lock()
+            .expect("MV definition capture")
+            .clone()
+    }
+
+    pub(crate) fn enable_append_scan(&self) {
+        self.append_scan
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(super) fn append_scan(&self) -> bool {
+        self.append_scan.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn policies(&self) -> Option<Arc<RefreshPolicies>> {
         self.policies.lock().expect("MV policy capture").clone()
     }

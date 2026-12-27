@@ -837,6 +837,7 @@ fn mv(unavailable: bool) -> MaterializedViewFacts {
         unavailable,
         manageability: None,
         qualified_freshness: None,
+        last_fresh_ms: None,
         state: None,
     }
 }
@@ -919,6 +920,28 @@ async fn mv_rows_keep_definition_storage_fields_and_only_observe_projected_fresh
         result.batches[0].column(1).data_type(),
         &DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, Some("UTC".into()))
     );
+    let mut changed = Source::new();
+    let mut row = mv(false);
+    row.last_fresh_ms = Some(1_234);
+    changed.mvs = vec![row];
+    changed.observed = Ok(Some("STALE"));
+    let result = snapshot(
+        Arc::new(changed),
+        SystemTableBinding::System,
+        "metadata",
+        "materialized_views",
+        vec![7],
+        SystemTableKeyConstraint::default(),
+        2,
+    )
+    .await
+    .unwrap();
+    let values = result.batches[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow::array::TimestampNanosecondArray>()
+        .unwrap();
+    assert_eq!(values.value(0), 1_234_000_000);
     let mut source = Source::new();
     source.mvs = vec![mv(false)];
     let original = ConnectorError::new(

@@ -54,19 +54,17 @@ pub struct MvRefreshPolicy {
 }
 
 impl MvRefreshPolicy {
-    /// A missing native policy means zero grace. The standard foreign reader
-    /// interprets a missing Trino grace property as unlimited.
+    /// Omitted grace is unlimited for named reads only.
     pub fn from_view_properties(
         grace: Option<&str>,
         when_stale: Option<&str>,
-        native: bool,
     ) -> Result<Self, crate::persistence::documents::MvDocumentError> {
         use crate::persistence::documents::MvDocumentError;
         let grace = match grace {
             Some(value) => Some(parse_mv_grace_period(value).ok_or_else(|| {
                 MvDocumentError::Contract(format!("invalid {MV_GRACE_PERIOD_PROPERTY}: {value:?}"))
             })?),
-            None => native.then_some(Duration::ZERO),
+            None => None,
         };
         let when_stale = match when_stale {
             None | Some("INLINE") => MvWhenStale::Inline,
@@ -155,6 +153,9 @@ pub enum MvIneligibleReason {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvReadFreshness {
     Exact,
+    Unknown {
+        refreshed_at_ms: u64,
+    },
     Stale {
         reason: MvStaleReason,
         refreshed_at_ms: u64,
@@ -170,6 +171,66 @@ pub enum MvNamedRead {
     Fail,
 }
 
+/// Evidence is accumulated independently of grace and read authorization.
+/// A missing clock does not erase a known change. Fallback times are only
+/// assigned when projecting the current publication, never passed to a parent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DependencyChanges {
+    pub changed: bool,
+    pub unknown: bool,
+    earliest_ms: Option<i64>,
+    incomplete: bool,
+    never_fresh: bool,
+}
+
+impl DependencyChanges {
+    pub fn record(&mut self, time: Option<i64>) {
+        self.changed = true;
+        if let Some(ms) = time {
+            self.earliest_ms = Some(self.earliest_ms.map_or(ms, |prior| prior.min(ms)));
+        } else {
+            self.incomplete = true;
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.unknown |= other.unknown;
+        self.never_fresh |= other.never_fresh;
+        self.incomplete |= other.incomplete;
+        if other.changed {
+            self.record(other.earliest_ms);
+        }
+    }
+
+    pub fn at_publication(mut self, start_ms: u64) -> Self {
+        self.never_fresh |= self
+            .earliest_ms
+            .is_some_and(|time| i128::from(time) < i128::from(start_ms));
+        self
+    }
+
+    pub fn last_fresh_ms(self, start_ms: u64) -> Option<u64> {
+        if self.never_fresh || !(self.changed || self.unknown) {
+            None
+        } else if self.unknown || self.incomplete {
+            Some(start_ms)
+        } else {
+            self.earliest_ms.and_then(|ms| u64::try_from(ms).ok())
+        }
+    }
+
+    pub fn exact(self) -> bool {
+        !self.changed && !self.unknown
+    }
+
+    pub fn policy(self) -> crate::refresh_strategy::PolicyComparison {
+        crate::refresh_strategy::PolicyComparison {
+            changed: self.changed,
+            unknown: self.unknown,
+        }
+    }
+}
+
 pub fn route_named_read(
     freshness: MvReadFreshness,
     policy: MvRefreshPolicy,
@@ -179,7 +240,12 @@ pub fn route_named_read(
         MvReadFreshness::Exact => MvNamedRead::Storage,
         MvReadFreshness::Stale {
             refreshed_at_ms, ..
-        } if policy.permits_stale(refreshed_at_ms, query_started_at) => MvNamedRead::Storage,
+        }
+        | MvReadFreshness::Unknown { refreshed_at_ms }
+            if policy.permits_stale(refreshed_at_ms, query_started_at) =>
+        {
+            MvNamedRead::Storage
+        }
         _ => match policy.when_stale {
             MvWhenStale::Inline => MvNamedRead::Inline,
             MvWhenStale::Fail => MvNamedRead::Fail,
@@ -197,7 +263,7 @@ pub fn rewrite_eligible(
         MvReadFreshness::Stale {
             reason: MvStaleReason::SourcesOlder,
             refreshed_at_ms,
-        } => policy.permits_stale(refreshed_at_ms, query_started_at),
+        } => policy.grace.is_some() && policy.permits_stale(refreshed_at_ms, query_started_at),
         _ => false,
     }
 }

@@ -20,15 +20,16 @@
 // Design: ADR-0207 (docs/adr/ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md)
 use super::*;
 use crate::catalog::SnapshotLoading;
-use crate::change_planning::{ChangeWindowPlan, SourceSchema};
+use crate::change_planning::{AppendScan, ChangeWindowPlan, SourceSchema};
 use crate::iceberg::spec::SchemaRef;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
 use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
-    ConnectorChangeWindowFacts, ConnectorMetadataCpuPort, ConnectorOriginalResultScope,
-    ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorRowMutationCurrent,
-    ConnectorTableMetadata,
+    ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis,
+    ConnectorChangeWindowNotIncrementalReason, ConnectorMetadataCpuPort,
+    ConnectorOriginalResultScope, ConnectorProcessLocalPayload, ConnectorRequestContext,
+    ConnectorRowMutationCurrent, ConnectorTableMetadata,
 };
 use novarocks_connector_types::{
     CatalogHandle, ConnectorExactSemanticRevision, ConnectorTableObjectId, LocalConnectorBindingKey,
@@ -134,6 +135,8 @@ pub struct IcebergPreparedSourceRead {
     pub(crate) request: ConnectorReadSourcePreparationRequest,
     pub(crate) access: Arc<IcebergAttemptTableAccess>,
     pub(crate) relations: PreparedRelations,
+    /// Exact original additions and their paid backing. Never used by To.
+    pub(crate) append: Option<super::scoped_snapshot::ScopedReadSnapshot>,
     pub(crate) window_facts: Option<ConnectorChangeWindowFacts>,
     pub(crate) to_metadata: Arc<ConnectorTableMetadata>,
 }
@@ -147,10 +150,16 @@ impl std::fmt::Debug for IcebergPreparedSourceRead {
 enum Phase {
     Prepare,
     Bind,
+    BindEndpoints,
     Finish,
 }
 type ReacquiredSource = (Arc<IcebergAttemptTableAccess>, IcebergPhysicalTable);
 type AccessLoader = Pin<Box<dyn Future<Output = Result<ReacquiredSource, ConnectorError>> + Send>>;
+
+struct AppendDiscovery {
+    scan: AppendScan,
+    domain: Arc<crate::delete_semantics::ReadDomain>,
+}
 
 pub(crate) struct Work {
     binding: novarocks_connector_types::ConnectorReadBinding,
@@ -165,6 +174,7 @@ pub(crate) struct Work {
     schema: Option<SchemaRef>,
     projection: Option<SourceSchema>,
     complete_window_history: bool,
+    append: Option<AppendDiscovery>,
     loader: Option<AccessLoader>,
     loaded: Option<Result<ReacquiredSource, ConnectorError>>,
     loader_foreign: bool,
@@ -183,8 +193,9 @@ impl Work {
         self.context.check_active()?;
         match self.phase {
             Phase::Prepare => self.prepare(),
-            Phase::Bind => self.bind(),
+            Phase::Bind | Phase::BindEndpoints => self.bind(),
             Phase::Finish if self.request.exact_partition_slice().is_some() => self.finish(None),
+            Phase::Finish if self.append.is_some() => self.finish_append(),
             Phase::Finish => {
                 let physical = self.physical.as_ref().expect("frozen source physical view");
                 let from = self.endpoints[0]
@@ -335,6 +346,34 @@ impl Work {
                 ConnectorReadSourceSelection::ChangeWindow(window)
                     if window.from_snapshot_id() != to || metadata.snapshot_by_id(to).is_none()
             );
+        if self.complete_window_history
+            && let ConnectorReadSourceSelection::ChangeWindow(window) = selection
+            && let Some((policy, _)) = self.request.append_scan()
+            && metadata.snapshot_by_id(to).is_some()
+        {
+            // Refs may already contain every required edge. The lower body
+            // only matters if a signed difference is still a candidate.
+            let proof = crate::snapshot_history::lineage(
+                &metadata,
+                Some(window.from_snapshot_id()),
+                to,
+                true,
+                &self.context,
+            )?;
+            self.complete_window_history = proof.missing_body
+                || (!policy
+                    && proof.relation
+                        == novarocks_connector_api::connector::ConnectorMvSourceWindow::Advanced
+                    && metadata.snapshot_by_id(window.from_snapshot_id()).is_none()
+                    && crate::change_planning::append_scan(
+                        &metadata,
+                        window.from_snapshot_id(),
+                        to,
+                        false,
+                        &self.context,
+                    )?
+                    .is_none());
+        }
         if self.complete_window_history {
             // An implicit window always retains the original Current schema.
             // Missing Refs entries say nothing about the historical window.
@@ -419,9 +458,125 @@ impl Work {
             ));
         }
         self.schema = Some(schema);
-        self.prepare_window(window)
+        if matches!(self.phase, Phase::BindEndpoints) {
+            self.phase = Phase::Bind;
+            self.prepare_endpoints(window)
+        } else {
+            self.prepare_window(window)
+        }
     }
     fn prepare_window(&mut self, window: ConnectorReadChangeWindow) -> Result<(), ConnectorError> {
+        if let Some((_, physical_columns)) = self.request.append_scan() {
+            let metadata = self
+                .physical
+                .as_ref()
+                .expect("frozen source physical view")
+                .table
+                .metadata();
+            let to = window.to_snapshot_id();
+            let Some(scan) = crate::change_planning::append_scan(
+                metadata,
+                window.from_snapshot_id(),
+                to,
+                physical_columns,
+                &self.context,
+            )?
+            else {
+                return self.append_unavailable(window);
+            };
+            let domain = crate::read_snapshot::mint_read_domain(
+                metadata,
+                to,
+                self.schema.as_ref().expect("frozen To schema"),
+            )
+            .map_err(corrupt)?;
+            let empty = scan.snapshots.is_empty();
+            self.append = Some(AppendDiscovery { scan, domain });
+            if empty {
+                let basis = if window.from_snapshot_id() == to {
+                    ConnectorChangeWindowNetZeroBasis::SameSnapshot
+                } else {
+                    ConnectorChangeWindowNetZeroBasis::ReplaceOnly
+                };
+                return self.finish(Some(ConnectorChangeWindowFacts::NetZero(basis)));
+            }
+            return Ok(());
+        }
+        self.prepare_endpoints(window)
+    }
+
+    fn append_unavailable(
+        &mut self,
+        window: ConnectorReadChangeWindow,
+    ) -> Result<(), ConnectorError> {
+        let discovered_files = self.append.take().is_some();
+        self.endpoints = [None, None];
+        if let Some((false, false)) = self.request.append_scan() {
+            // A direct parent in refs was enough for the append proof. Only
+            // a missing file proof now makes its lower body necessary.
+            if discovered_files
+                && !self.complete_window_history
+                && self
+                    .access
+                    .as_ref()
+                    .expect("original source access")
+                    .metadata()
+                    .snapshot_by_id(window.from_snapshot_id())
+                    .is_none()
+                && self
+                    .request
+                    .observed_source_facts()
+                    .value::<IcebergObservedSourceReadFacts>(
+                        self.binding.catalog_handle().catalog_name().as_str(),
+                    )?
+                    .snapshots
+                    != SnapshotLoading::All
+            {
+                self.complete_window_history = true;
+                self.phase = Phase::BindEndpoints;
+                return Ok(());
+            }
+            return self.prepare_endpoints(window);
+        }
+        self.finish(Some(ConnectorChangeWindowFacts::NotIncremental(
+            ConnectorChangeWindowNotIncrementalReason::AppendUnavailable {
+                from_snapshot_id: window.from_snapshot_id(),
+            },
+        )))
+    }
+
+    fn finish_append(&mut self) -> Result<(), ConnectorError> {
+        let ConnectorReadSourceSelection::ChangeWindow(window) = self.request.selection() else {
+            return Err(invalid("append discovery requires a current change window"));
+        };
+        let additions = self.endpoints[1].as_ref().expect("selected append files");
+        if additions.missing_additions
+            || (self.append.as_ref().unwrap().scan.check_live_files
+                && !crate::change_planning::append_files_survive(
+                    &additions.files,
+                    &self.endpoints[0].as_ref().expect("current files").files,
+                    &self.context,
+                )?)
+        {
+            return self.append_unavailable(window);
+        }
+        let facts = crate::change_planning::finish_change_window(
+            self.physical
+                .as_ref()
+                .expect("frozen source physical view")
+                .table
+                .metadata(),
+            &[],
+            &additions.files,
+            &self.context,
+        )?;
+        self.finish(Some(facts))
+    }
+
+    fn prepare_endpoints(
+        &mut self,
+        window: ConnectorReadChangeWindow,
+    ) -> Result<(), ConnectorError> {
         let physical = self.physical.as_ref().expect("frozen source physical view");
         match crate::change_planning::prepare_change_window_for_schema(
             physical.table.metadata(),
@@ -491,15 +646,28 @@ impl Work {
                 )
                 .map_err(crate::metadata::metadata_creation_error)
             })?;
-        let mut relations = crate::typed_boundary::frozen_prepared_source_relations(
-            self.request.name(),
-            physical.table.metadata(),
-            self.request.selection(),
-            self.schema.as_ref().expect("frozen To schema").clone(),
-            source_schema,
-            window_facts.as_ref(),
-            &domains,
-        )?;
+        let mut relations = if let Some(append) = &self.append {
+            let ConnectorReadSourceSelection::ChangeWindow(window) = selection else {
+                return Err(invalid("append source requires a current change window"));
+            };
+            crate::typed_boundary::frozen_append_source_relations(
+                self.request.name(),
+                physical.table.metadata(),
+                window,
+                append.domain.clone(),
+                &domains,
+            )?
+        } else {
+            crate::typed_boundary::frozen_prepared_source_relations(
+                self.request.name(),
+                physical.table.metadata(),
+                self.request.selection(),
+                self.schema.as_ref().expect("frozen To schema").clone(),
+                source_schema,
+                window_facts.as_ref(),
+                &domains,
+            )?
+        };
         if let Some(predicate) = self.request.exact_partition_slice() {
             let snapshot = self.endpoints[1]
                 .as_ref()
@@ -524,6 +692,7 @@ impl Work {
             request: self.request.clone(),
             access: Arc::clone(self.access.as_ref().expect("original source frame")),
             relations,
+            append: self.append.as_ref().and_then(|_| self.endpoints[1].take()),
             window_facts,
             to_metadata: Arc::new(to_metadata),
         })));
@@ -612,6 +781,7 @@ impl IcebergMetadataCpuOriginal {
                 schema: None,
                 projection: None,
                 complete_window_history: false,
+                append: None,
                 loader: None,
                 loaded: None,
                 loader_foreign: false,
@@ -676,6 +846,30 @@ impl IcebergMetadataCpuOriginal {
         if self.prepared_result_exists() {
             return Ok(());
         }
+        self.bind_prepared_access(cpu).await?;
+        // Missing additions can leave a signed algorithm eligible. Actual
+        // discovery failures end the operation without trying another read.
+        while !self.prepared_result_exists() {
+            let needs_history = {
+                let loan = BodyLoan::take(self);
+                let CpuBody::PreparedSource(body) = &loan.body.as_ref().unwrap().body else {
+                    return Err(invalid("foreign prepared source"));
+                };
+                matches!(body.phase, Phase::BindEndpoints)
+            };
+            if needs_history {
+                self.bind_prepared_access(cpu).await?;
+            } else {
+                self.discover_prepared_files(cpu).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn bind_prepared_access(
+        self: &Arc<Self>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
+    ) -> Result<(), ConnectorError> {
         {
             let mut loan = BodyLoan::take(self);
             let CpuBody::PreparedSource(body) = &mut loan.body.as_mut().unwrap().body else {
@@ -688,6 +882,7 @@ impl IcebergMetadataCpuOriginal {
             let complete_window_history = body.complete_window_history;
             // Complete lineage under the retained location before reacquiring
             // its original access path.
+            body.loader_exited = false;
             body.loader = Some(Box::pin(async move {
                 let access = if complete_window_history {
                     Arc::new(
@@ -717,7 +912,9 @@ impl IcebergMetadataCpuOriginal {
             let CpuBody::PreparedSource(body) = &mut original.body else {
                 return Err(invalid("foreign prepared source"));
             };
-            body.phase = Phase::Bind;
+            if !matches!(body.phase, Phase::BindEndpoints) {
+                body.phase = Phase::Bind;
+            }
             // Preserve an access Err before any subsequent CPU admission.
             if let Some(Err(error)) = &body.loaded {
                 body.result = Some(Err(error.clone()));
@@ -731,16 +928,25 @@ impl IcebergMetadataCpuOriginal {
         if self.selected_prepared_error_exists() {
             return Ok(());
         }
-        finished?;
-        if self.prepared_result_exists() {
-            return Ok(());
-        }
+        finished
+    }
+
+    async fn discover_prepared_files(
+        self: &Arc<Self>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
+    ) -> Result<(), ConnectorError> {
         let first_endpoint = {
             let loan = BodyLoan::take(self);
             let CpuBody::PreparedSource(body) = &loan.body.as_ref().unwrap().body else {
                 return Err(invalid("foreign prepared source"));
             };
-            usize::from(body.request.exact_partition_slice().is_some())
+            usize::from(
+                body.request.exact_partition_slice().is_some()
+                    || body
+                        .append
+                        .as_ref()
+                        .is_some_and(|append| !append.scan.check_live_files),
+            )
         };
         for index in first_endpoint..2 {
             let (snapshot, id, sliced) = {
@@ -751,7 +957,18 @@ impl IcebergMetadataCpuOriginal {
                 let physical = body.physical.as_ref().expect("frozen source physical view");
                 let schema = body.schema.as_ref().expect("frozen source schema");
                 let sliced = body.request.exact_partition_slice().is_some();
-                let (id, kind) = if sliced {
+                let (id, kind) = if let Some(append) = &body.append {
+                    let domain = append.domain.clone();
+                    let kind = if index == 0 {
+                        super::scoped_snapshot::SnapshotReadKind::PreparedSource { domain }
+                    } else {
+                        super::scoped_snapshot::SnapshotReadKind::Append {
+                            domain,
+                            snapshots: append.scan.snapshots.clone(),
+                        }
+                    };
+                    (body.request.selection().to_snapshot_id(), kind)
+                } else if sliced {
                     let id = body.request.selection().to_snapshot_id();
                     let domain = crate::read_snapshot::mint_read_domain(
                         physical.table.metadata(),
@@ -875,6 +1092,13 @@ impl IcebergMetadataCpuOriginal {
             .take()
             .ok_or_else(|| invalid("prepared source is not ready"))??;
         Ok(match source.window_facts.clone() {
+            Some(window_facts) if source.append.is_some() => {
+                TypedConnectorPreparedSourceRead::append_window(
+                    Arc::clone(&source),
+                    window_facts,
+                    Arc::clone(&source.to_metadata),
+                )
+            }
             Some(window_facts) => TypedConnectorPreparedSourceRead::change_window(
                 Arc::clone(&source),
                 window_facts,

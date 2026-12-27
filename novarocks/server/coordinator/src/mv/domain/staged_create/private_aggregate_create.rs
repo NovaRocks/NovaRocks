@@ -261,8 +261,10 @@ impl PrivateAggregateCreate {
             table_name,
             table_uuid: iceberg_uuid(target.object_id())?,
             storage_uuid: iceberg_uuid(input.result_object)?,
-            layout: AggregateStateLayoutReference::from_version(&version)
-                .map_err(|error| invalid(error.to_string()))?,
+            layout: Some(
+                AggregateStateLayoutReference::from_version(&version)
+                    .map_err(|error| invalid(error.to_string()))?,
+            ),
         };
         let writer = staged
             .plan_write(ConnectorStagedWritePlanningRequest {

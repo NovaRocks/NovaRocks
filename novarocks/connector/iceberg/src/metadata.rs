@@ -514,33 +514,9 @@ impl ConnectorMetadata for IcebergMetadata {
         to: &ConnectorExactSemanticRevision,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<bool, ConnectorError> {
-        use crate::change_planning::{ChangeWindowPlan, prepare_change_window};
-        use novarocks_connector_api::connector::{
-            ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis,
-        };
-        use novarocks_connector_types::ConnectorCanonicalReadPoint;
-        self.validate_context(context)?;
-        if from.object_identity() != to.object_identity()
-            || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
-            || from.data_version().connector() != &self.descriptor.connector_name
-        {
-            return Ok(false);
-        }
-        let (
-            Some(ConnectorCanonicalReadPoint::Snapshot(Some(from))),
-            Some(ConnectorCanonicalReadPoint::Snapshot(Some(to))),
-        ) = (from.canonical_read_point(), to.canonical_read_point())
-        else {
-            return Ok(false);
-        };
-        let observation = self.statement_observation(original, context)?;
-        let metadata = observation.access.metadata();
-        Ok(matches!(
-            prepare_change_window(metadata, from, to, context)?,
-            ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NetZero(
-                ConnectorChangeWindowNetZeroBasis::ReplaceOnly,
-            ))
-        ))
+        let relation = self.mv_source_window_relation(original, from, to, context)?;
+        Ok(from != to
+            && relation == novarocks_connector_api::connector::ConnectorMvSourceWindow::Equivalent)
     }
 
     fn mv_source_window_relation(
@@ -550,9 +526,19 @@ impl ConnectorMetadata for IcebergMetadata {
         to: &novarocks_connector_types::ConnectorExactSemanticRevision,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceWindow, ConnectorError> {
-        use crate::snapshot_history::{SnapshotDataEffect, SnapshotHistory};
+        self.mv_source_window_evidence(original, from, to, context)
+            .map(|evidence| evidence.relation)
+    }
+
+    fn mv_source_window_evidence(
+        &self,
+        original: &ConnectorTableMetadata,
+        from: &novarocks_connector_types::ConnectorExactSemanticRevision,
+        to: &novarocks_connector_types::ConnectorExactSemanticRevision,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceEvidence, ConnectorError> {
         use novarocks_connector_api::connector::{
-            ConnectorMvSourceWindow, ConnectorOperationControl,
+            ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
         };
         use novarocks_connector_types::ConnectorCanonicalReadPoint;
 
@@ -561,31 +547,32 @@ impl ConnectorMetadata for IcebergMetadata {
             || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
             || from.data_version().connector() != &self.descriptor.connector_name
         {
-            return Ok(ConnectorMvSourceWindow::Unproven);
+            return Ok(ConnectorMvSourceEvidence::new(
+                ConnectorMvSourceWindow::Unproven,
+            ));
         }
         if from == to {
-            return Ok(ConnectorMvSourceWindow::Equivalent);
+            return Ok(ConnectorMvSourceEvidence::new(
+                ConnectorMvSourceWindow::Equivalent,
+            ));
         }
         let (
             Some(ConnectorCanonicalReadPoint::Snapshot(from)),
             Some(ConnectorCanonicalReadPoint::Snapshot(Some(to))),
         ) = (from.canonical_read_point(), to.canonical_read_point())
         else {
-            return Ok(ConnectorMvSourceWindow::Unproven);
+            return Ok(ConnectorMvSourceEvidence::new(
+                ConnectorMvSourceWindow::Unproven,
+            ));
         };
         let observation = self.statement_observation(original, context)?;
-        let mut history = SnapshotHistory::new(observation.access.metadata(), to);
-        let mut relation = ConnectorMvSourceWindow::Equivalent;
-        while history.next_id() != from {
-            context.check_active()?;
-            let Some(step) = history.next() else {
-                return Ok(ConnectorMvSourceWindow::Unproven);
-            };
-            if step.data_effect != SnapshotDataEffect::Preserves {
-                relation = ConnectorMvSourceWindow::Advanced;
-            }
-        }
-        Ok(relation)
+        crate::snapshot_history::source_evidence(
+            observation.access.metadata(),
+            from,
+            to,
+            observation.snapshots != crate::catalog::SnapshotLoading::All,
+            context,
+        )
     }
 
     fn read_selector_from_exact_revision(

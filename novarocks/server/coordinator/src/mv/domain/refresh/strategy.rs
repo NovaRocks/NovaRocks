@@ -95,6 +95,11 @@ impl RefreshStrategyFacts<'_> {
     pub(crate) fn decide_for_policy(&self) -> Result<RefreshStrategyDecision, String> {
         let strategy = if !self.force_full
             && self.can_incrementally_refresh
+            && matches!(self.windows, [ConnectorChangeWindowFacts::NetZero(_)])
+        {
+            RefreshStrategy::MetadataOnly
+        } else if !self.force_full
+            && self.can_incrementally_refresh
             && self.append_admitted
             && matches!(
                 self.windows,
@@ -102,7 +107,8 @@ impl RefreshStrategyFacts<'_> {
                     negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
                     ..
                 }]
-            ) {
+            )
+        {
             RefreshStrategy::AppendOnly
         } else if self.complete_to_available {
             RefreshStrategy::FullReplace

@@ -173,13 +173,32 @@ struct LogicalCatalogInput {
     session: SqlSessionContext,
     control: SqlCompileControl,
 }
-struct TableSequenceArgumentsInput {
+pub(crate) struct TableSequenceArgumentsInput {
     interpreter: Arc<crate::RequiredConstantInterpreter>,
     capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     needs: Vec<novarocks_sql::compiler::TableSequenceArgumentNeed>,
 }
 
 impl TableSequenceArgumentsInput {
+    pub(crate) fn for_write(
+        sealed: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        policy: novarocks_functions::ConstantValidation,
+        capacity: Option<novarocks_query::admitted_query_context::QueryResultCapacityBinding>,
+        needs: Box<[novarocks_sql::compiler::TableSequenceArgumentNeed]>,
+    ) -> Result<Box<[novarocks_sql::compiler::TableSequenceArgumentFact]>, SqlCompileError> {
+        Self {
+            interpreter: Arc::new(crate::RequiredConstantInterpreter::new(sealed, policy)),
+            capacity: capacity.ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "MV table function requires original statement capacity".into(),
+                )
+            })?,
+            needs: needs.into_vec(),
+        }
+        .evaluate()
+        .map(Vec::into_boxed_slice)
+    }
+
     fn evaluate(
         self,
     ) -> Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError> {

@@ -351,7 +351,9 @@ pub(crate) fn build_system_table_batch(
                 for row in rows {
                     work.step().map_err(control_error)?;
                     values.push(match row[column] {
-                        SystemValue::Int64(v) | SystemValue::TimestampMillis(v) => v,
+                        SystemValue::Int64(v)
+                        | SystemValue::TimestampMillis(v)
+                        | SystemValue::TimestampNanos(v) => v,
                         _ => 0,
                     });
                 }

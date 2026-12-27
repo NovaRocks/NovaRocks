@@ -711,7 +711,7 @@ pub(crate) async fn make_scoped_read_snapshot(
         .ok_or_else(|| format!("snapshot {snapshot_id} not found"))?;
     use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::SnapshotReadKind;
     let domain = match &kind {
-        SnapshotReadKind::PreparedSource { domain } => {
+        SnapshotReadKind::PreparedSource { domain } | SnapshotReadKind::Append { domain, .. } => {
             if domain.endpoint().snapshot_id() != snapshot_id {
                 return Err("prepared snapshot differs from its original read domain"
                     .to_string()
@@ -728,7 +728,7 @@ pub(crate) async fn make_scoped_read_snapshot(
         }
     };
     let mut referenced_specs = match &kind {
-        SnapshotReadKind::PreparedSource { .. } => Some(
+        SnapshotReadKind::PreparedSource { .. } | SnapshotReadKind::Append { .. } => Some(
             ReferencedSpecInventory::for_original(&context)
                 .map_err(|error| ReadFailure::Original(error.into()))?,
         ),
@@ -737,7 +737,13 @@ pub(crate) async fn make_scoped_read_snapshot(
     let mut rewrite_entries =
         matches!(kind, SnapshotReadKind::Rewrite).then(rewrite_entries::RewriteEntries::default);
     let mut historical_equality_key = None;
-    let purpose = if matches!(
+    let mut missing_additions = false;
+    let purpose = if let SnapshotReadKind::Append { snapshots, .. } = &kind {
+        ReadPurpose::Append {
+            snapshots,
+            missing_files: &mut missing_additions,
+        }
+    } else if matches!(
         kind,
         SnapshotReadKind::ChangeWindow {
             current_from: true,
@@ -749,7 +755,9 @@ pub(crate) async fn make_scoped_read_snapshot(
         ReadPurpose::Ordinary
     };
     let files = match kind {
-        SnapshotReadKind::ChangeWindow { .. } | SnapshotReadKind::PreparedSource { .. } => {
+        SnapshotReadKind::ChangeWindow { .. }
+        | SnapshotReadKind::PreparedSource { .. }
+        | SnapshotReadKind::Append { .. } => {
             // Preserve the original full endpoint projection and delete
             // applicability. Both endpoints use the SAME To schema above.
             observe_read_files_original::<DataFile>(
@@ -789,6 +797,7 @@ pub(crate) async fn make_scoped_read_snapshot(
     Ok(
         crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
             historical_equality_key,
+            missing_additions,
             files,
             referenced_specs,
             rewrite_entries,
@@ -839,6 +848,10 @@ const CONFLICTING_MANIFEST_REFERENCE: &str =
 
 enum ReadPurpose<'a> {
     Ordinary,
+    Append {
+        snapshots: &'a [i64],
+        missing_files: &'a mut bool,
+    },
     CurrentWindowFrom(&'a mut Option<i32>),
     MvContentTarget,
     ManifestStatistics(&'a [&'a str]),
@@ -1092,7 +1105,31 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
     // The charge outlives the decoded backing and any borrows of its slots.
     let _loaded_list_backing;
     let loaded_manifest_list;
+    let mut append_entries = Vec::new();
+    let append_only = matches!(purpose, ReadPurpose::Append { .. });
     let entries = match (prepared, io) {
+        (None, Some(io)) if append_only => {
+            let ReadPurpose::Append { snapshots, .. } = &purpose else {
+                unreachable!()
+            };
+            for id in snapshots.iter() {
+                check_read_control(control)?;
+                check_scoped_active(capture)?;
+                let step = metadata.snapshot_by_id(*id).expect("proven append step");
+                let bytes = io.read(step.manifest_list()).await?;
+                let list = crate::manifest::decode_manifest_list(&bytes, metadata)
+                    .map_err(|error| ReadFailure::Original(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure(error).into()))?;
+                for entry in list.consume_entries() {
+                    check_read_control(control)?;
+                    check_scoped_active(capture)?;
+                    if entry.added_snapshot_id == *id && entry.content == ManifestContentType::Data
+                    {
+                        append_entries.push(entry);
+                    }
+                }
+            }
+            append_entries.as_slice()
+        }
         (Some(prepared), None) => {
             prepared
                 .validate(&domain)
@@ -1159,7 +1196,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
     .await?;
     let scan_candidates = matches!(purpose, ReadPurpose::ScanCandidates { .. });
     let mv_content_target = matches!(purpose, ReadPurpose::MvContentTarget);
-    let (historical_delete_schema, missing_key) = match purpose {
+    let (historical_delete_schema, missing_key, append) = match purpose {
         ReadPurpose::CurrentWindowFrom(missing) => (
             Some(
                 snapshot
@@ -1167,8 +1204,13 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
                     .map_err(|error| error.to_string())?,
             ),
             Some(missing),
+            None,
         ),
-        _ => (None, None),
+        ReadPurpose::Append {
+            snapshots,
+            missing_files,
+        } => (None, None, Some((snapshots, missing_files))),
+        _ => (None, None, None),
     };
     let inputs = Arc::new(ObservationInputs {
         table: table.clone(),
@@ -1179,6 +1221,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
         partition_types,
         governed: governed_scan.cloned(),
         mv_content_target,
+        append_only,
         historical_delete_schema,
     });
     let parallel = parallel.filter(|_| selected.len() >= MIN_PARALLEL_MANIFESTS);
@@ -1234,6 +1277,37 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
     // From here on the records are used in list order, whatever order the
     // manifests were read in.
     let mut delete_manifests = owned_backing::ChargedVec::new(governed_scan);
+    if let Some((snapshots, missing_files)) = append {
+        let mut added = BTreeMap::<i64, usize>::new();
+        for (position, records) in selected.as_slice().iter().zip(&manifests) {
+            check_read_control(control)?;
+            check_scoped_active(capture)?;
+            let descriptor = &entries[*position];
+            if descriptor
+                .added_files_count
+                .is_some_and(|count| count as usize != records.data.len())
+            {
+                *missing_files = true;
+            }
+            *added.entry(descriptor.added_snapshot_id).or_default() += records.data.len();
+        }
+        for id in snapshots {
+            check_read_control(control)?;
+            check_scoped_active(capture)?;
+            let step = metadata.snapshot_by_id(*id).expect("proven append step");
+            let actual = added.get(id).copied().unwrap_or_default();
+            let expected = step
+                .summary()
+                .additional_properties
+                .get("added-data-files")
+                .map(|raw| raw.parse::<usize>())
+                .transpose()
+                .map_err(|_| format!("invalid added-data-files for snapshot {id}"))?;
+            if expected.map_or(actual == 0, |count| count != actual) {
+                *missing_files = true;
+            }
+        }
+    }
     let mut data_manifests = owned_backing::ChargedVec::new(governed_scan);
     let mut data_files = 0usize;
     for (position, records) in selected.into_iter().zip(manifests) {

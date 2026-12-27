@@ -234,7 +234,10 @@ impl PreparedAggregateStateWrite {
                 AggregateStateUpdate::Complete
             },
             binding: versions.binding.identity(),
-            layout: private.binding.layout,
+            layout: private
+                .binding
+                .layout
+                .ok_or_else(|| invalid("Aggregate state write requires an active layout"))?,
             from: private.baseline.from.clone().filter(|_| incremental),
             to: private.inputs.inputs().to_vec(),
         };

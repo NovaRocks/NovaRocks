@@ -57,8 +57,8 @@ impl RefreshCapabilities {
     /// connector observation that L was validated against.
     ///
     /// `relation_occurrence_count` and `has_join` describe D's immutable
-    /// relation shape: a join pair may start with one empty side, while a
-    /// fan-in of independent relations may not. The physical apply-key column
+    /// relation shape. Any missing endpoint requires a complete result.
+    /// The physical apply-key column
     /// name is never persisted by the Accelerator; it comes from the same
     /// exact target observation that produced `bindings`.
     pub fn from_canonical_facts(
@@ -89,7 +89,7 @@ impl RefreshCapabilities {
         let snapshot_policy = if has_branch {
             BaseSnapshotPolicy::AllBasesRequired
         } else if has_join {
-            BaseSnapshotPolicy::JoinPairPartialInitialSkip
+            BaseSnapshotPolicy::JoinPair
         } else if relation_occurrence_count > 1 {
             BaseSnapshotPolicy::AllBasesRequired
         } else {
@@ -226,10 +226,7 @@ mod tests {
             true,
         )
         .expect("join capabilities");
-        assert_eq!(
-            join.snapshot_policy,
-            BaseSnapshotPolicy::JoinPairPartialInitialSkip
-        );
+        assert_eq!(join.snapshot_policy, BaseSnapshotPolicy::JoinPair);
         assert_eq!(join.identity, RefreshIdentity::JoinRowKey);
         assert_eq!(join.apply_key_value_type, Some(ApplyKeyValueType::Utf8));
 

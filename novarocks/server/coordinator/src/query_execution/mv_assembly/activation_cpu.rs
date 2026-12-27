@@ -54,6 +54,7 @@ use std::sync::{
 /// Only captured SQL values and the immutable function catalog are reachable
 /// from analysis. No application catalog loader can be smuggled into this type.
 pub(crate) struct MvWriteAnalysisContext {
+    pub(crate) sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     pub(crate) catalog: SqlCapturedCatalog,
     pub(crate) functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     pub(crate) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -74,6 +75,7 @@ pub(crate) enum MvWriteAnalysisInput {
         statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     },
     FirstSql {
+        capacity: Option<novarocks_query::admitted_query_context::QueryResultCapacityBinding>,
         source: Box<SqlMvFirstRefreshArtifact>,
         context: MvWriteAnalysisContext,
         sink: DmlWritePlanInput,
@@ -306,6 +308,7 @@ impl MvWriteAnalysisInput {
                 ))
             }
             Self::FirstSql {
+                capacity,
                 source,
                 context: c,
                 sink,
@@ -315,6 +318,7 @@ impl MvWriteAnalysisInput {
                 let analyzed = analyze_mv_first_refresh_connector_write(
                     *source,
                     SqlMvFirstRefreshAnalyzeContext {
+                        sql_semantics: c.sql_semantics,
                         current_catalog: c.current_catalog,
                         current_database: c.current_database,
                         optimizer_settings: c.settings,
@@ -325,6 +329,11 @@ impl MvWriteAnalysisInput {
                         constant_policy: c.constant_policy,
                         control: c.control,
                         sink,
+                    },
+                    |needs| {
+                        crate::query_execution::completion_facts::TableSequenceArgumentsInput::for_write(
+                        c.sealed_functions, c.constant_policy, capacity, needs
+                    )
                     },
                 )?;
                 Ok(MvWriteAnalysis::First(analyzed, required, ordinal))

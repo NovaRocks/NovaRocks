@@ -82,18 +82,13 @@ pub(super) async fn reset_to_current_view(
     );
     let query = read_stored_mv_query(sql, &identity)
         .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?;
-    let canonical = canonicalize_iceberg_mv_select_query(
-        &query,
-        Some(&resolution.default_catalog),
-        &resolution.default_namespace,
-    );
     let definition_error = |error| stored_analysis_failure(error, &identity, sql);
     let (mut analysis, bindings) = capture_visible_refresh_analysis(
         io,
         source,
         Some(&resolution.default_catalog),
         &resolution.default_namespace,
-        &canonical,
+        &query,
         Some(&current.versions.binding_document),
         Some(&public),
         context,
@@ -114,6 +109,7 @@ pub(super) async fn reset_to_current_view(
         true,
         context.clone(),
         MvViewBindingInput {
+            catalog: public.identity.catalog_name.as_str(),
             target: MvViewBindingTarget {
                 view_uuid: Some(public.version.uuid),
                 reset_operation_id: Some(operation.to_bytes()),
@@ -369,10 +365,11 @@ async fn prepare_aggregate_layout(
         operation,
         context,
     )?;
-    state.layout =
+    state.layout = Some(
         novarocks_mv::persistence::aggregate_state::AggregateStateLayoutReference::from_version(
             &version,
         )
-        .map_err(|error| RefreshError::user(error.to_string()))?;
+        .map_err(|error| RefreshError::user(error.to_string()))?,
+    );
     Ok(Some((state, version)))
 }

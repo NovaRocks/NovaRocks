@@ -107,6 +107,7 @@ fn confirmed_uuid_and_repeated_sources_survive_the_first_binding() {
         dependencies: Vec::new(),
         aggregate_state: None,
         view: Some(novarocks_mv::persistence::codec::ViewBindingFacts {
+            unknown_sources: Vec::new(),
             policy_applied: false,
             view_uuid: None,
             reset_operation_id: None,

@@ -2061,11 +2061,7 @@ mod original_stage_tests {
             arrow::datatypes::DataType::Int64 => "long",
             _ => panic!("unexpected test source carrier"),
         };
-        let query = crate::mv::domain::analysis::canonicalize_iceberg_mv_select_query(
-            &statement.select_query,
-            Some(current_catalog),
-            current_database,
-        );
+        let query = statement.select_query.clone();
         let control = SqlCompileControl::unbounded();
         let preparation = SqlCapturedCatalogPreparation::try_new(
             query.clone(),

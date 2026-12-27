@@ -31,8 +31,8 @@ fn named_grace_uses_the_original_query_time_at_nanosecond_precision() {
     let start = Duration::from_millis(4);
     let nanosecond = Duration::from_nanos(1);
     let policy =
-        MvRefreshPolicy::from_view_properties(Some("PT0.000000001S"), Some("FAIL"), true).unwrap();
-    let zero = MvRefreshPolicy::from_view_properties(None, Some("FAIL"), true).unwrap();
+        MvRefreshPolicy::from_view_properties(Some("PT0.000000001S"), Some("FAIL")).unwrap();
+    let zero = MvRefreshPolicy::from_view_properties(Some("PT0S"), Some("FAIL")).unwrap();
     assert_eq!(route_named_read(stale, zero, start), MvNamedRead::Fail);
     assert_eq!(
         route_named_read(stale, policy, start + nanosecond),
@@ -61,19 +61,26 @@ fn named_grace_uses_the_original_query_time_at_nanosecond_precision() {
 
 #[test]
 fn stored_grace_keeps_foreign_defaults_and_rejects_malformed_values() {
-    let foreign = MvRefreshPolicy::from_view_properties(None, None, false).unwrap();
+    let foreign = MvRefreshPolicy::from_view_properties(None, None).unwrap();
     assert_eq!(foreign.grace, None);
     assert_eq!(foreign.when_stale, MvWhenStale::Inline);
-    let native = MvRefreshPolicy::from_view_properties(None, None, true).unwrap();
-    assert_eq!(native.grace, Some(Duration::ZERO));
+    let stale = MvReadFreshness::Stale {
+        reason: MvStaleReason::SourcesOlder,
+        refreshed_at_ms: 0,
+    };
+    assert_eq!(
+        route_named_read(stale, foreign, Duration::MAX),
+        MvNamedRead::Storage
+    );
+    assert!(!rewrite_eligible(stale, foreign, Duration::MAX));
     assert_eq!(
         parse_mv_grace_period("P1DT2H3M4.5S"),
         Some(Duration::new(93_784, 500_000_000))
     );
     for value in ["P", "P1M", "PT", "PT-1S", "PT1S1S", "PT1.0000000001S"] {
-        assert!(MvRefreshPolicy::from_view_properties(Some(value), None, true).is_err());
+        assert!(MvRefreshPolicy::from_view_properties(Some(value), None).is_err());
     }
-    assert!(MvRefreshPolicy::from_view_properties(None, Some("IGNORE"), true).is_err());
+    assert!(MvRefreshPolicy::from_view_properties(None, Some("IGNORE")).is_err());
 }
 
 fn occurrence(id: u32) -> BindingOccurrence {
@@ -143,4 +150,24 @@ fn policy_marker_changes_rewrite_eligibility_without_rebinding_a_named_read() {
         &current.versions.binding_document,
         &declaration
     ));
+}
+
+#[test]
+fn inventory_merges_nested_changes_without_propagating_a_fallback_clock() {
+    let mut child = DependencyChanges::default();
+    child.record(Some(110));
+    let mut parent = child.at_publication(100);
+    parent.record(Some(120));
+    assert_eq!(parent.at_publication(105).last_fresh_ms(105), Some(110));
+    assert_eq!(parent.at_publication(115).last_fresh_ms(115), None);
+    let mut unknown = DependencyChanges::default();
+    unknown.unknown = true;
+    assert_eq!(unknown.at_publication(100).last_fresh_ms(100), Some(100));
+    assert_eq!(unknown.at_publication(105).last_fresh_ms(105), Some(105));
+    parent.merge(unknown);
+    assert!(parent.changed);
+    assert_eq!(parent.at_publication(105).last_fresh_ms(105), Some(105));
+    assert_eq!(parent.at_publication(115).last_fresh_ms(115), None);
+    child.record(None);
+    assert_eq!(child.at_publication(100).last_fresh_ms(100), Some(100));
 }

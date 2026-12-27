@@ -83,7 +83,15 @@ pub(crate) async fn prepare_analysis(
         crate::query_execution::planning::sql_compile_control_from_execution(&input.execution);
     let settings = input.execution.optimizer_settings().clone();
     let (artifact, sources, replacement_reads) = input.prepared.into_assembly_artifact();
-    let bindings = sources.execution_bindings().map_err(contract_error)?;
+    let (definition, bindings) = if matches!(&artifact, PreparedMvRefreshWriteArtifact::FirstRefresh(prepared) if prepared.uses_definition())
+    {
+        let (catalog, bindings) = sources
+            .definition()
+            .ok_or_else(|| contract_error("Complete MV query lost its original catalog"))?;
+        (Some(catalog), bindings)
+    } else {
+        (None, sources.execution_bindings().map_err(contract_error)?)
+    };
     if let Some(views) = sources.views() {
         bindings.retain_statement_views(views).await;
     }
@@ -230,6 +238,7 @@ pub(crate) async fn prepare_analysis(
                 ));
             };
             let context = MvWriteAnalysisContext {
+                sql_semantics: input.execution.sql_semantics().clone(),
                 catalog: capture.catalog,
                 functions: input.kernel.function_catalog().clone(),
                 sealed_functions: Arc::clone(input.kernel.sealed_functions()),
@@ -364,6 +373,9 @@ pub(crate) async fn prepare_analysis(
             };
             let (query, catalog, rewrite) = match rewrite {
                 Some((catalog, rewrite)) => (capture, catalog, Some(rewrite)),
+                None if definition.is_some() => {
+                    (capture, definition.expect("checked definition"), None)
+                }
                 None => {
                     let mut captured = capture_catalog(
                         MvCatalogCaptureInput {
@@ -387,6 +399,7 @@ pub(crate) async fn prepare_analysis(
                 }
             };
             let context = MvWriteAnalysisContext {
+                sql_semantics: input.execution.sql_semantics().clone(),
                 catalog,
                 functions: input.kernel.function_catalog().clone(),
                 sealed_functions: Arc::clone(input.kernel.sealed_functions()),
@@ -398,6 +411,7 @@ pub(crate) async fn prepare_analysis(
             };
             let analysis = match (query, rewrite) {
                 (MvCatalogCaptureQuery::FirstSql(source), None) => MvWriteAnalysisInput::FirstSql {
+                    capacity: input.execution.result_capacity().cloned(),
                     source,
                     context,
                     sink,
@@ -504,6 +518,7 @@ pub(crate) async fn prepare_analysis(
                 ));
             };
             let context = MvWriteAnalysisContext {
+                sql_semantics: input.execution.sql_semantics().clone(),
                 catalog: capture.catalog,
                 functions: input.kernel.function_catalog().clone(),
                 sealed_functions: Arc::clone(input.kernel.sealed_functions()),

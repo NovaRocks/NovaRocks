@@ -228,7 +228,11 @@ pub(crate) fn analyze_mv_policies(
     let mut factory = crate::column_id::ColumnRefFactory::new();
     factory.access = Box::new(access_columns::AccessColumns::starting_as(subject));
     factory.access.mv_policy = Some(Default::default());
-    let (resolved, _, mut factory) =
+    let sequence = function_catalog
+        .execution_seal()
+        .cloned()
+        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
+    let (resolved, registry, mut factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
             catalog,
@@ -244,32 +248,13 @@ pub(crate) fn analyze_mv_policies(
             None,
             None,
             QueryAnalysisPurpose::Ordinary,
-            None,
+            sequence.as_ref(),
             Default::default(),
         )?;
-    fn simple(query: &ResolvedQuery) -> bool {
-        let QueryBody::Select(select) = &query.body else {
-            return false;
-        };
-        query.order_by.is_empty()
-            && query.limit.is_none()
-            && query.offset.is_none()
-            && query.local_cte_ids.is_empty()
-            && !select.has_aggregation
-            && !select.distinct
-            && select.group_by.is_empty()
-            && select.having.is_none()
-            && select.apply_specs.is_empty()
-            && select.predicate_apply_specs.is_empty()
-            && match &select.from {
-                Some(Relation::Scan(_)) => true,
-                Some(Relation::Subquery { query, .. }) => simple(query),
-                _ => false,
-            }
-    }
     let mut report = factory.access.mv_policy.take().expect("MV policy analysis");
     report.access = factory.access.take().into();
-    report.simple_scan = simple(&resolved)
+    report.simple_scan = crate::planning::mv::expanded_simple_scan(&resolved, &registry)
+        && !report.non_deterministic
         && report.bindings.is_empty()
         && report.views.is_empty()
         && !report.unversioned;
@@ -308,6 +293,10 @@ pub(crate) fn analyze_mv_definition_with_factory(
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<AdmittedMvDefinition, AnalyzeError> {
     let views = view::ViewAnalysisStack::recording();
+    let sequence = function_catalog
+        .execution_seal()
+        .cloned()
+        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
     let (query, registry, factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
@@ -324,15 +313,25 @@ pub(crate) fn analyze_mv_definition_with_factory(
             None,
             None,
             QueryAnalysisPurpose::MaterializedViewDefinition,
-            None,
+            sequence.as_ref(),
             views.clone(),
         )?;
-    Ok(AdmittedMvDefinition(
-        query,
-        registry,
-        factory,
-        views.take_dependencies(),
-    ))
+    if let Some(name) = factory.access.physical_definition_column() {
+        return Err(AnalyzeError::unsupported_expression_without_span(format!(
+            "Materialized view definition cannot reference physical column '{name}'"
+        )));
+    }
+    let dependencies = views.take_dependencies();
+    if let Some(view) = dependencies
+        .iter()
+        .find(|view| view.iceberg_version().is_none())
+    {
+        return Err(AnalyzeError::unsupported_expression_without_span(format!(
+            "Materialized view definition cannot reference session view '{}'",
+            view.identity().fqn()
+        )));
+    }
+    Ok(AdmittedMvDefinition(query, registry, factory, dependencies))
 }
 
 /// Analyze using the semantic setting frozen by the SQL compiler.

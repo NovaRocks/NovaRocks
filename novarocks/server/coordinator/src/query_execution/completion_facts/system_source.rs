@@ -983,7 +983,7 @@ impl CoordinatorSystemTableFacts {
         pin: &PinnedCatalogListing,
         public: &ConnectorCurrentView,
         current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    ) -> Result<&'static str, SystemTableError> {
+    ) -> Result<(&'static str, Option<u64>), SystemTableError> {
         use crate::catalog_application::query_catalog::relation::project_view;
         use novarocks_sql::analyze_error::AnalyzeErrorKind;
 
@@ -1006,9 +1006,13 @@ impl CoordinatorSystemTableFacts {
             .await;
         self.scope.connector_context.check_active()?;
         match result {
-            Ok(MvReadFreshness::Exact) => Ok("FRESH"),
-            Ok(MvReadFreshness::Stale { .. } | MvReadFreshness::Ineligible(_)) => Ok("STALE"),
-            Ok(MvReadFreshness::Unavailable) => Ok("UNKNOWN"),
+            Ok((MvReadFreshness::Exact, _)) => Ok(("FRESH", None)),
+            Ok((MvReadFreshness::Stale { .. } | MvReadFreshness::Ineligible(_), time)) => {
+                Ok(("STALE", time))
+            }
+            Ok((MvReadFreshness::Unknown { .. } | MvReadFreshness::Unavailable, time)) => {
+                Ok(("UNKNOWN", time))
+            }
             Err(SqlCompileError::Analyze(cause))
                 if cause.control_error().is_none()
                     && matches!(
@@ -1018,7 +1022,7 @@ impl CoordinatorSystemTableFacts {
                     ) =>
             {
                 tracing::warn!(view = ?public.identity, %cause, "Cannot assess materialized view freshness");
-                Ok("UNKNOWN")
+                Ok(("UNKNOWN", None))
             }
             Err(error) => Err(inventory_compile_error(error)),
         }
@@ -1068,6 +1072,7 @@ impl CoordinatorSystemTableFacts {
             unavailable: false,
             manageability: None,
             qualified_freshness: None,
+            last_fresh_ms: None,
             state: None,
         };
         if let Err(error) = &public.metadata {
@@ -1144,8 +1149,9 @@ impl CoordinatorSystemTableFacts {
             }
         };
         if freshness {
-            row.qualified_freshness =
-                Some(self.qualified_mv_freshness(pin, &public, &current).await?);
+            let (status, time) = self.qualified_mv_freshness(pin, &public, &current).await?;
+            row.qualified_freshness = Some(status);
+            row.last_fresh_ms = time;
         }
         if states {
             if row.manageability.is_none()

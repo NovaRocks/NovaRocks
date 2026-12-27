@@ -23,7 +23,9 @@ pub use crate::mv_refresh::{
 };
 pub use crate::planner::imv_rewrite::content_apply::{ContentKeyInadmissible, content_route_keys};
 pub use crate::planner::vocabulary::ApplyKeySource;
+mod maintenance;
 mod maintenance_cost;
+pub(crate) use maintenance::expanded_simple_scan;
 pub use maintenance_cost::{
     SqlMvCostScanVersion, SqlMvCostScanVolume, SqlMvRefreshCostInput, cost_mv_refresh_candidate,
 };
@@ -49,7 +51,7 @@ pub use super::mv_persistence::{
     SqlMvPersistenceAggregateFacts, SqlMvPersistenceOutputFacts,
     SqlMvPersistenceRelationOccurrenceFacts, SqlMvPersistenceSourceFieldFacts,
     SqlMvPersistenceSourceFieldReference, SqlMvPersistenceUnionBranchFacts, SqlMvQueryPathStep,
-    SqlMvUseLocation,
+    SqlMvUnknownSource, SqlMvUnknownSourceKind, SqlMvUseLocation,
 };
 use crate::compiler::SqlFunctionCatalog;
 pub use crate::compiler::SqlMvRelationOccurrenceId;
@@ -806,19 +808,19 @@ mod refresh_property_facade_tests {
     }
 
     #[test]
-    fn facade_rejects_unsupported_refresh_shapes() {
+    fn full_computation_survives_unavailable_incremental_shapes() {
         for sql in [
             "SELECT DISTINCT region FROM fact_east",
             "SELECT region FROM fact_east ORDER BY region",
         ] {
-            let error = analyzed_refresh_input(sql)
-                .refresh_contract(crate::optimizer::test_optimizer_control())
-                .expect_err("unsupported shape must fail closed");
-            assert!(
-                error.to_string().contains("SELECT DISTINCT")
-                    || error.to_string().contains("ORDER BY, LIMIT, or OFFSET"),
-                "unexpected error for {sql}: {error}"
-            );
+            let input = analyzed_refresh_input(sql);
+            assert!(input.full_only());
+            let control = crate::optimizer::test_optimizer_control();
+            assert!(matches!(
+                input.refresh_property(control).unwrap().identity,
+                TargetIdentity::FullOnly
+            ));
+            assert!(input.refresh_contract(control).is_err());
         }
     }
 
@@ -848,7 +850,7 @@ mod refresh_property_facade_tests {
         let mut input = analyzed_refresh_input(
             "SELECT region AS selected_key, count(*) AS c FROM fact_east GROUP BY region",
         );
-        let crate::analysis::QueryBody::Select(select) = &mut input.0.body else {
+        let crate::analysis::QueryBody::Select(select) = &mut input.resolved.body else {
             panic!("actual analyzer select fixture");
         };
         select.group_by[0] = group;
@@ -883,7 +885,7 @@ mod refresh_property_facade_tests {
                 aggregate_count: 1
             })
         );
-        let crate::analysis::QueryBody::Select(select) = &input.0.body else {
+        let crate::analysis::QueryBody::Select(select) = &input.resolved.body else {
             unreachable!()
         };
         let ExprKind::Constant(retained) = &select.group_by[0].kind else {
@@ -1116,32 +1118,53 @@ mod refresh_property_facade_tests {
 /// Opaque analyzed-MV input. It deliberately exposes neither analyzer nodes
 /// nor mutation access; SQL planning facades consume it directly.
 #[derive(Clone, Debug)]
-pub struct SqlResolvedMvRefreshInput(
-    crate::analysis::ResolvedQuery,
-    Box<[String]>,
-    Box<[SqlMvViewDependency]>,
-    Option<novarocks_functions::FunctionOverloadId>,
-);
+pub struct SqlResolvedMvRefreshInput {
+    resolved: crate::analysis::ResolvedQuery,
+    names: Box<[String]>,
+    views: Box<[SqlMvViewDependency]>,
+    sketch_overload: Option<novarocks_functions::FunctionOverloadId>,
+    registry: crate::analysis::cte::CTERegistry,
+    capabilities: maintenance::Capabilities,
+}
 
 impl SqlResolvedMvRefreshInput {
+    #[cfg(test)]
     pub(crate) fn from_admitted_definition(
         functions: &dyn SqlFunctionCatalog,
         definition: crate::analyzer::AdmittedMvDefinition,
         query: &Query,
     ) -> Result<Self, SqlCompileError> {
-        let (resolved, _, factory, view_dependencies) = definition.into_parts();
+        Self::from_admitted_definition_with_control(
+            functions,
+            definition,
+            query,
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+    }
+
+    pub(crate) fn from_admitted_definition_with_control(
+        functions: &dyn SqlFunctionCatalog,
+        definition: crate::analyzer::AdmittedMvDefinition,
+        query: &Query,
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        let (resolved, registry, factory, view_dependencies) = definition.into_parts();
         let names = crate::analysis::schema::validate_definition_column_names(
             &resolved.output_columns,
             query.span,
         )?;
         validate_persistable_output(&resolved, &factory).map_err(SqlCompileError::Compilation)?;
         let sketch_overload = public_trino_sketch_overload(functions, query, &resolved, &names);
-        Ok(Self(
+        let mut input = Self {
             resolved,
-            names.into_boxed_slice(),
-            view_dependencies.into_boxed_slice(),
+            names: names.into_boxed_slice(),
+            views: view_dependencies.into_boxed_slice(),
             sketch_overload,
-        ))
+            registry,
+            capabilities: maintenance::Capabilities::default(),
+        };
+        input.capabilities = maintenance::capabilities(&input, functions, query, control)?;
+        Ok(input)
     }
 
     #[cfg(test)]
@@ -1152,7 +1175,29 @@ impl SqlResolvedMvRefreshInput {
             &resolved.output_columns,
             None,
         )?;
-        Ok(Self(resolved, names.into_boxed_slice(), Box::new([]), None))
+        Ok(Self {
+            resolved,
+            names: names.into_boxed_slice(),
+            views: Box::new([]),
+            sketch_overload: None,
+            registry: Default::default(),
+            capabilities: Default::default(),
+        })
+    }
+
+    /// A single expanded scan with only deterministic filters and projections.
+    pub fn simple_scan(&self) -> bool {
+        self.capabilities.simple_scan
+    }
+
+    /// True if a signed join delta could raise on a row absent at both endpoints.
+    pub fn may_evaluate_on_extra_rows(&self) -> bool {
+        self.capabilities.extra_row_error
+    }
+
+    /// Ordinary full computation remains available independently of maintenance.
+    pub fn full_only(&self) -> bool {
+        self.capabilities.full_only
     }
 
     pub fn refresh_property(
@@ -1160,7 +1205,11 @@ impl SqlResolvedMvRefreshInput {
         control: &dyn PureCompileControl,
     ) -> Result<RefreshFragmentProperty, SqlCompileError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-        let result = self.bound_refresh_property(&mut work);
+        let result = if self.full_only() {
+            self.full_property()
+        } else {
+            self.bound_refresh_property(&mut work)
+        };
         finish_refresh_identity(result, work)
     }
 
@@ -1168,9 +1217,15 @@ impl SqlResolvedMvRefreshInput {
         &self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<RefreshFragmentProperty, SqlCompileError> {
+        if self.simple_scan()
+            && let Some(base) = self.expanded_base()
+        {
+            return Ok(derive_from_relation(base, work)?);
+        }
         // Synthesize and compare internal branch layouts before exposing the
         // original root's names. Later UNION branches do not declare that root.
-        let mut property = derive_fragment_property(&self.0, self.3.as_ref(), work)?;
+        let mut property =
+            derive_fragment_property(&self.resolved, self.sketch_overload.as_ref(), work)?;
         let names = match &mut property.identity {
             TargetIdentity::GroupRowId(names) => Some(names),
             TargetIdentity::BranchScoped(inner) => match inner.as_mut() {
@@ -1180,7 +1235,7 @@ impl SqlResolvedMvRefreshInput {
             _ => None,
         };
         if let Some(names) = names {
-            let branch = first_union_branch_resolved_query(&self.0)?;
+            let branch = first_union_branch_resolved_query(&self.resolved)?;
             let QueryBody::Select(select) = &branch.body else {
                 return Err(SqlCompileError::Compilation(
                     "MV group identity has no SELECT root".into(),
@@ -1191,7 +1246,7 @@ impl SqlResolvedMvRefreshInput {
                 .iter()
                 .filter(|column| !column.is_internal)
                 .collect::<Vec<_>>();
-            if visible.len() != self.1.len()
+            if visible.len() != self.names.len()
                 || select.projection.len() != visible.len()
                 || select
                     .projection
@@ -1203,7 +1258,7 @@ impl SqlResolvedMvRefreshInput {
                     "MV group identity changed its original root occurrence binding".into(),
                 ));
             }
-            *names = group_key_output_names(select, Some(&self.1), work)?;
+            *names = group_key_output_names(select, Some(&self.names), work)?;
         }
         Ok(property)
     }
@@ -1215,6 +1270,12 @@ impl SqlResolvedMvRefreshInput {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
         let result = (|| {
             let property = self.bound_refresh_property(&mut work)?;
+            if self.full_only() {
+                return Err(AnalyzeError::unsupported_expression_without_span(
+                    "Materialized view has no incremental refresh algorithm",
+                )
+                .into());
+            }
             // The existing contract projection remains an opaque ordinary owner.
             work.flush()?;
             let contract = property
@@ -1230,7 +1291,7 @@ impl SqlResolvedMvRefreshInput {
     /// target schema. Analyzer columns remain private to the SQL crate.
     pub fn analysis_facts(&self) -> SqlMvAnalysisFacts {
         SqlMvAnalysisFacts {
-            output_columns: output_column_facts(&self.0, &self.1),
+            output_columns: output_column_facts(&self.resolved, &self.names),
         }
     }
 
@@ -1242,7 +1303,12 @@ impl SqlResolvedMvRefreshInput {
     /// connector object, schema, and field identities remain application-owned
     /// observations that are joined to these occurrence-qualified SQL facts.
     pub fn create_persistence_facts(&self) -> Result<SqlMvCreatePersistenceFacts, AnalyzeError> {
-        super::mv_persistence::project_create_persistence_facts(&self.0, &self.1, &self.2)
+        super::mv_persistence::project_create_persistence_facts(
+            &self.resolved,
+            &self.names,
+            &self.views,
+            &self.registry,
+        )
     }
 
     /// Describe the independent visible result and private state tables using
@@ -1252,11 +1318,26 @@ impl SqlResolvedMvRefreshInput {
         overflow: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> Result<Option<super::mv_aggregate_layout::SqlMvAggregateStateTableLayout>, AnalyzeError>
     {
-        super::mv_persistence::project_aggregate_state_table_layout(&self.0, &self.1, overflow)
+        if self.full_only() {
+            return Ok(None);
+        }
+        match super::mv_persistence::project_aggregate_state_table_layout(
+            &self.resolved,
+            &self.names,
+            overflow,
+        ) {
+            Err(error)
+                if error.kind()
+                    == crate::analyze_error::AnalyzeErrorKind::UnsupportedQueryShape =>
+            {
+                Ok(None)
+            }
+            result => result,
+        }
     }
 
     pub fn view_dependencies(&self) -> &[SqlMvViewDependency] {
-        &self.2
+        &self.views
     }
 
     /// Derive one immutable aggregate-layout input from the admitted query and
@@ -1274,9 +1355,9 @@ impl SqlResolvedMvRefreshInput {
             SqlMvAggregateLayoutScope::FirstUnionBranch => first_union_branch_query(query)?,
         };
         let resolved = match scope {
-            SqlMvAggregateLayoutScope::WholeQuery => &self.0,
+            SqlMvAggregateLayoutScope::WholeQuery => &self.resolved,
             SqlMvAggregateLayoutScope::FirstUnionBranch => {
-                first_union_branch_resolved_query(&self.0)?
+                first_union_branch_resolved_query(&self.resolved)?
             }
         };
         let calls = extract_aggregate_sql_calls(functions, &query)?;
@@ -1297,7 +1378,7 @@ impl SqlResolvedMvRefreshInput {
             .collect::<Result<Vec<_>, String>>()?;
         Ok(SqlMvAggregateLayoutFacts {
             calls: aggregate_call_facts,
-            output_columns: output_column_facts(resolved, &self.1),
+            output_columns: output_column_facts(resolved, &self.names),
             aggregate_input_types,
             group_key_source_indexes,
         })
@@ -1322,15 +1403,19 @@ impl SqlResolvedMvRefreshInput {
         // a future MV-refresh owner cut can preserve it without reconstructing
         // a category from message text.
         let result: Result<SqlMvProjectionLineageFacts, AnalyzeError> = match scope {
-            SqlMvLineageScope::WholeQuery => build(&self.0),
-            SqlMvLineageScope::FirstUnionBranch => first_union_branch_resolved_query(&self.0)
-                .map_err(AnalyzeError::internal)
-                .and_then(build),
-            SqlMvLineageScope::WholeQueryOrFirstUnionBranch => build(&self.0).or_else(|_| {
-                first_union_branch_resolved_query(&self.0)
+            SqlMvLineageScope::WholeQuery => build(&self.resolved),
+            SqlMvLineageScope::FirstUnionBranch => {
+                first_union_branch_resolved_query(&self.resolved)
                     .map_err(AnalyzeError::internal)
                     .and_then(build)
-            }),
+            }
+            SqlMvLineageScope::WholeQueryOrFirstUnionBranch => {
+                build(&self.resolved).or_else(|_| {
+                    first_union_branch_resolved_query(&self.resolved)
+                        .map_err(AnalyzeError::internal)
+                        .and_then(build)
+                })
+            }
         };
         result.map_err(|error| error.to_string())
     }
@@ -1346,8 +1431,10 @@ impl SqlResolvedMvRefreshInput {
         right_schema: &SqlMvObservedSchemaFacts,
     ) -> Result<SqlMvJoinLineageFacts, String> {
         let resolved = match scope {
-            SqlMvLineageScope::WholeQuery => &self.0,
-            SqlMvLineageScope::FirstUnionBranch => first_union_branch_resolved_query(&self.0)?,
+            SqlMvLineageScope::WholeQuery => &self.resolved,
+            SqlMvLineageScope::FirstUnionBranch => {
+                first_union_branch_resolved_query(&self.resolved)?
+            }
             SqlMvLineageScope::WholeQueryOrFirstUnionBranch => {
                 return Err(
                     "join MV lineage does not support whole-query fallback scope".to_string(),
@@ -2027,12 +2114,6 @@ fn first_union_branch_resolved_query(
             Err("aggregate MV first branch requires SELECT analysis".to_string())
         }
     }
-}
-
-/// Normalize catalog-qualified raw syntax for the local analyzer route. The
-/// parser visitor stays SQL-owned; Core only supplies the syntax query.
-pub fn strip_catalog_from_three_part_names(query: &mut novarocks_sql_parser::ast::Query) {
-    crate::parser::query_refs::strip_catalog_from_three_part_names(query);
 }
 
 /// One base relation this refresh reads, as the occurrence it is.
@@ -4925,6 +5006,8 @@ use novarocks_catalog_types::naming::TableIdentity;
 /// stable apply key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetIdentity {
+    /// No independently maintained row identity exists for this definition.
+    FullOnly,
     /// A single base-table row (a direct scan).
     BaseRowId,
     /// A joined row, identified by the composition of its two input
@@ -4955,6 +5038,7 @@ impl TargetIdentity {
     /// shape is intentionally ignored to match the property-kind contract.
     fn kind_label(&self) -> &'static str {
         match self {
+            TargetIdentity::FullOnly => "FullOnly",
             TargetIdentity::BaseRowId => "BaseRowId",
             TargetIdentity::JoinRowKey(_, _) => "JoinRowKey",
             TargetIdentity::GroupRowId(_) => "GroupRowId",
@@ -5364,7 +5448,7 @@ impl RefreshFragmentProperty {
         &self,
         control: &dyn PureCompileControl,
     ) -> Result<(), SqlCompileError> {
-        if self.state != StateContract::Stateless {
+        if self.identity == TargetIdentity::FullOnly || self.state != StateContract::Stateless {
             return Ok(());
         }
         let work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
@@ -5557,7 +5641,7 @@ fn derive_fragment_property(
     query: &ResolvedQuery,
     sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<RefreshFragmentProperty, SqlCompileError> {
+) -> Result<RefreshFragmentProperty, maintenance::ShapeError> {
     work.flush()?;
     validate_query_wrapper(query)?;
     work.step()?;
@@ -5580,7 +5664,7 @@ fn derive_from_query_body(
     body: &QueryBody,
     sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<RefreshFragmentProperty, SqlCompileError> {
+) -> Result<RefreshFragmentProperty, maintenance::ShapeError> {
     match body {
         QueryBody::Select(select) => derive_from_select(select, sketch_overload, work),
         QueryBody::SetOperation(set_op) => derive_from_set_operation(set_op, work),
@@ -5594,7 +5678,14 @@ fn derive_from_select(
     select: &ResolvedSelect,
     sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<RefreshFragmentProperty, SqlCompileError> {
+) -> Result<RefreshFragmentProperty, maintenance::ShapeError> {
+    if !select.apply_specs.is_empty() || !select.predicate_apply_specs.is_empty() {
+        return Err(
+            "Iceberg IMV refresh contract does not support subquery expressions"
+                .to_owned()
+                .into(),
+        );
+    }
     if select.distinct {
         return Err(
             ("Iceberg IMV refresh contract does not support SELECT DISTINCT".to_string()).into(),
@@ -5668,7 +5759,7 @@ fn derive_from_select(
 fn derive_from_optional_relation(
     relation: Option<&Relation>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<RefreshFragmentProperty, SqlCompileError> {
+) -> Result<RefreshFragmentProperty, maintenance::ShapeError> {
     let Some(relation) = relation else {
         return Err(
             ("Iceberg IMV refresh contract requires a SELECT with at least one base relation"
@@ -5713,7 +5804,7 @@ fn classify_aggregate_input_shape(
 fn derive_from_relation(
     relation: &Relation,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<RefreshFragmentProperty, SqlCompileError> {
+) -> Result<RefreshFragmentProperty, maintenance::ShapeError> {
     match relation {
         Relation::Scan(scan) => {
             work.flush()?;
@@ -5791,7 +5882,7 @@ fn derive_from_relation(
 fn derive_from_set_operation(
     set_op: &ResolvedSetOp,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<RefreshFragmentProperty, SqlCompileError> {
+) -> Result<RefreshFragmentProperty, maintenance::ShapeError> {
     let mut branches = Vec::new();
     work.flush()?;
     collect_union_all_branches(set_op, &mut branches)?;
@@ -6078,7 +6169,7 @@ fn count_aggregate_projection_outputs(
     select: &ResolvedSelect,
     sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<usize, SqlCompileError> {
+) -> Result<usize, maintenance::ShapeError> {
     let mut aggregate_count = 0;
     for item in &select.projection {
         let mut matched = false;
@@ -6291,6 +6382,7 @@ fn validate_projection_filter_exprs(select: &ResolvedSelect) -> Result<(), Strin
     Ok(())
 }
 
+#[recursive::recursive]
 fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
     match &expr.kind {
         ExprKind::AggregateCall { .. } | ExprKind::WindowCall { .. } => {

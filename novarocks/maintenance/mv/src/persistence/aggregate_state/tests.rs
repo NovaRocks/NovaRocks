@@ -84,7 +84,7 @@ fn state_binding(
         table_name: aggregate_state_table_name(ConnectorMutationOperationId::from_bytes([1; 16])),
         table_uuid: Uuid::from_bytes([state; 16]),
         storage_uuid: owner,
-        layout: AggregateStateLayoutReference::from_version(revision).unwrap(),
+        layout: Some(AggregateStateLayoutReference::from_version(revision).unwrap()),
     }
 }
 
@@ -610,7 +610,7 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
         );
         let publication = KeyedPublicationDocument {
             policy_sources: Vec::new(),
-            policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::Comparable,
+            policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::COMPARABLE,
             refresh_state: Some(state.clone()),
             publication_prepared_at_ms: 42,
             publication_id: PublicationIdentity::try_new(vec![0x11; 16]).unwrap(),
@@ -618,7 +618,7 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
             interpretation_revision: versions.interpretation_revision(),
             inputs,
             logical_result_rows: Some(0),
-            state_snapshot: Some(state_snapshot),
+            state_snapshot,
         };
         (
             keyed_publication_document_set(versions, &publication)
@@ -627,7 +627,7 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
             state,
         )
     };
-    let (old_records, old_refresh_state) = make_publication(&old_versions, 25);
+    let (old_records, old_refresh_state) = make_publication(&old_versions, Some(25));
     let mut repartitioned = fixture.interpretation.clone();
     repartitioned.target.partition_spec_version =
         crate::persistence::identity::PartitionSpecVersion::try_new(vec![99]).unwrap();
@@ -650,7 +650,7 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
     );
     let state_snapshot = 26;
     let (repartitioned_records, repartitioned_refresh_state) =
-        make_publication(&repartitioned_versions, state_snapshot);
+        make_publication(&repartitioned_versions, Some(state_snapshot));
     let repartitioned_publication = decode_publication_payload_with_state(
         &repartitioned_records[0].payload,
         repartitioned_versions.definition_revision(),
@@ -666,21 +666,21 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
 
     assert_eq!(
         hex::encode(&old_records[0].payload),
-        "0611111111111111111111111111111111000000000000001900000000000000001001"
+        "0811111111111111111111111111111111000000000000001900000000000000001800"
     );
     let binding_bytes = encode_binding(&old_versions.binding_document)
         .unwrap()
         .into_bytes();
-    assert_eq!(&binding_bytes[..2], &[8, 6]);
+    assert_eq!(&binding_bytes[..2], &[8, 7]);
     assert_eq!(
         decode_binding(&binding_bytes).unwrap(),
         old_versions.binding_document
     );
     let mut unknown = binding_bytes;
-    unknown[1] = 7;
+    unknown[1] = 8;
     assert!(matches!(
         decode_binding(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 7, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 8, .. })
     ));
 
     view.roots = mv_root(new_versions.binding.identity());
@@ -691,7 +691,7 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
             .map(|v| (v.identity(), v)),
     );
     view.current_snapshot = Some(18);
-    let (new_records, new_refresh_state) = make_publication(&new_versions, 26);
+    let (new_records, new_refresh_state) = make_publication(&new_versions, Some(26));
     view.current_records = new_records;
     view.current_refresh_state = Ok(Some(new_refresh_state));
     view.before_first_data_publication = false;
@@ -725,6 +725,61 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
         observed.root_aggregate_state_binding(),
         Err(MvDocumentError::Contract(_))
     ));
+
+    // Suspend maintenance with a new B. S still owns the same T, but the
+    // current publication has no T snapshot. The old B below remains readable.
+    let mut paused = new_versions.binding_document.clone();
+    paused.aggregate_state.as_mut().unwrap().layout = None;
+    assert!(
+        build_view_keyed_versions(
+            &fixture.interpretation,
+            paused.clone(),
+            fixture.mapping.clone(),
+            new_versions.aggregate_layout.clone(),
+        )
+        .is_err()
+    );
+    let paused = build_view_keyed_versions(
+        &fixture.interpretation,
+        paused,
+        fixture.mapping.clone(),
+        None,
+    )
+    .unwrap();
+    let (records, state) = make_publication(&paused, None);
+    assert_eq!(records[0].payload.len(), 27);
+    assert_eq!(records[0].payload[0], 7);
+    assert!(
+        decode_publication_payload_with_state(
+            &records[0].payload,
+            new_versions.definition_revision(),
+            new_versions.interpretation_revision(),
+            &new_versions.binding_document,
+            &state,
+        )
+        .is_err()
+    );
+    assert!(
+        decode_publication_payload_with_state(
+            &view.current_records[0].payload,
+            paused.definition_revision(),
+            paused.interpretation_revision(),
+            &paused.binding_document,
+            &state,
+        )
+        .is_err()
+    );
+    view.roots = mv_root(paused.binding.identity());
+    view.versions
+        .extend(paused.versions().into_iter().map(|v| (v.identity(), v)));
+    view.current_records = records;
+    view.current_refresh_state = Ok(Some(state));
+    let cold = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
+    let mut expected = new_binding.clone();
+    expected.layout = None;
+    assert_eq!(cold.root_aggregate_state_binding().unwrap(), Some(expected));
+    assert_eq!(cold.versions.decode_aggregate_layout().unwrap(), None);
+    assert_eq!(cold.servable_publication().unwrap().state_snapshot, None);
 
     let token = FullObservationToken::try_new(
         view.owner.clone(),

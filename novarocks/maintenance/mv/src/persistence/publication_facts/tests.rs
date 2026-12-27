@@ -38,6 +38,36 @@ fn pinned_at_binding() -> BTreeMap<u32, ConnectorExactSemanticRevision> {
 }
 
 #[test]
+fn empty_main_keeps_a_source_without_a_snapshot() {
+    use crate::persistence::test_support::sample_keyed_projection;
+    let facts = sample_keyed_projection(
+        crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+        Some(17),
+    );
+    let binding = facts.binding();
+    let occurrence = &binding.occurrences[0];
+    let object = restore_persisted_object(&occurrence.object_id).unwrap();
+    let empty = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+        ConnectorName::parse("iceberg").unwrap(),
+        &object,
+        None,
+    )
+    .unwrap();
+    let inputs = MvPublicationInputs::freeze(
+        binding,
+        &BTreeMap::from([(occurrence.occurrence_id, empty)]),
+    )
+    .unwrap();
+    let state = inputs.refresh_state(binding, 1, 42).unwrap();
+    assert!(matches!(state.source_states.as_slice(),
+        [ConnectorMvSourceState::Table { snapshot_id: None, reference: Some(name), .. }] if name == "main"));
+    assert_eq!(
+        MvPublicationInputs::from_refresh_state(binding, &state).unwrap(),
+        inputs
+    );
+}
+
+#[test]
 fn a_self_join_records_one_input_per_occurrence() {
     let fixture = crate::persistence::test_support::MvDocumentFixture::branch_layout();
     let inputs = MvPublicationInputs::freeze(&fixture.binding, &pinned_at_binding())
@@ -134,7 +164,7 @@ fn frozen_roundtrip(
         },
         version_id: 3,
     };
-    inputs.set_policy_sources(vec![source.clone()], PolicyFreshness::Unversioned);
+    inputs.set_policy_sources(vec![source.clone()], PolicyFreshness::UNVERSIONED);
     let mut frozen = freeze_keyed_publication_document(
         facts.source_revision(),
         novarocks_connector_types::testkit::lake_publication_id(),
@@ -149,7 +179,7 @@ fn frozen_roundtrip(
             .unwrap(),
     );
     assert_eq!(frozen.policy_sources, vec![source]);
-    assert_eq!(frozen.policy_freshness, PolicyFreshness::Unversioned);
+    assert_eq!(frozen.policy_freshness, PolicyFreshness::UNVERSIONED);
     assert_eq!(frozen.refresh_state.as_ref(), Some(&standard));
     let mut missing = frozen.clone();
     missing.logical_result_rows = None;

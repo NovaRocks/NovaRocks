@@ -55,6 +55,7 @@ pub(super) fn bind_field_uses(
         })
         .collect::<Result<_, MvApplicationError>>()?;
     Ok(ViewBindingFacts {
+        unknown_sources: Vec::new(),
         policy_applied: false,
         view_uuid: target.view_uuid,
         reset_operation_id: target.reset_operation_id,
@@ -132,6 +133,7 @@ fn query_step(step: SqlMvQueryPathStep) -> BoundQueryPathStep {
     use BoundQueryPathStep as Bound;
     use SqlMvQueryPathStep as Sql;
     match step {
+        Sql::Cte(index) => Bound::Cte(index),
         Sql::UnionLeft => Bound::UnionLeft,
         Sql::UnionRight => Bound::UnionRight,
         Sql::From => Bound::From,
@@ -146,6 +148,8 @@ fn use_location(location: SqlMvUseLocation) -> BoundUseLocation {
     use BoundUseLocation as Bound;
     use SqlMvUseLocation as Sql;
     match location {
+        Sql::UnnestArgument(index) => Bound::UnnestArgument(index),
+        Sql::ValuesItem(index) => Bound::ValuesItem(index),
         Sql::Output(index) => Bound::Output(index),
         Sql::Filter => Bound::Filter,
         Sql::GroupKey(index) => Bound::GroupKey(index),

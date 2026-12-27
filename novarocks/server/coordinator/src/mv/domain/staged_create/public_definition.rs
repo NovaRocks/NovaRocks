@@ -201,13 +201,12 @@ fn view_properties(comment: Option<Arc<str>>, policy: TrinoMvPolicy) -> Vec<(Arc
         MaterializedViewWhenStale::Inline => "INLINE",
         MaterializedViewWhenStale::Fail => "FAIL",
     };
-    let mut properties = vec![
-        (
-            MV_GRACE_PERIOD_PROPERTY.into(),
-            iso_duration(policy.grace_period).into(),
-        ),
-        (MV_WHEN_STALE_PROPERTY.into(), when_stale.into()),
-    ];
+    let mut properties = vec![(MV_WHEN_STALE_PROPERTY.into(), when_stale.into())];
+    properties.extend(
+        policy
+            .grace_period
+            .map(|grace| (MV_GRACE_PERIOD_PROPERTY.into(), iso_duration(grace).into())),
+    );
     properties.extend(comment.map(|value| ("comment".into(), value)));
     properties
 }

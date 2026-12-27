@@ -18,8 +18,8 @@ use novarocks_connector_types::{
     ConnectorReadSelector, ConnectorTableObjectId,
 };
 use novarocks_mv::freshness::{
-    MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvIneligibleReason, MvReadFreshness,
-    MvRefreshPolicy, MvStaleReason,
+    DependencyChanges, MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvIneligibleReason,
+    MvReadFreshness, MvRefreshPolicy, MvStaleReason,
 };
 use novarocks_mv::persistence::{
     codec::{BindingDependency, ReadSelection},
@@ -90,6 +90,7 @@ pub(crate) struct MvInventoryRead {
     publication_snapshot: Option<i64>,
     scan_snapshot: Option<i64>,
     freshness: MvReadFreshness,
+    pub(crate) last_fresh_ms: Option<u64>,
 }
 
 impl MvInventoryRead {
@@ -104,6 +105,7 @@ impl MvInventoryRead {
             publication_snapshot: current.publication_snapshot,
             scan_snapshot: current.scan_snapshot,
             freshness,
+            last_fresh_ms: None,
         }
     }
 
@@ -121,6 +123,7 @@ impl MvInventoryRead {
 }
 
 pub(crate) struct MvSourceAssessment {
+    pub(crate) changes: DependencyChanges,
     /// Source content (including policy inputs) is independent of the public
     /// definition version. A grace read can observe a newer definition.
     pub(crate) sources_exact: bool,
@@ -131,6 +134,7 @@ pub(crate) struct MvSourceAssessment {
 impl MvSourceAssessment {
     pub(crate) fn ineligible(reason: MvIneligibleReason) -> Self {
         Self {
+            changes: DependencyChanges::default(),
             sources_exact: false,
             freshness: MvReadFreshness::Ineligible(reason),
             sources: BTreeMap::new(),
@@ -406,7 +410,6 @@ impl MvStorageReadCandidate {
         MvRefreshPolicy::from_view_properties(
             property(MV_GRACE_PERIOD_PROPERTY),
             property(MV_WHEN_STALE_PROPERTY),
-            true,
         )
         // A malformed public read policy does not damage the stored publication.
         .map_err(|error| SqlCompileError::Compilation(error.to_string()))
@@ -422,9 +425,9 @@ impl MvStorageReadCandidate {
                 .is_some_and(|(state, view)| state.view_version_id == view.version.version_id)
     }
 
-    fn read_freshness(
+    pub(crate) fn read_freshness(
         current: &MvKeyedObservedCurrentDocuments,
-        sources_exact: bool,
+        changes: DependencyChanges,
     ) -> MvReadFreshness {
         let Some(state) = current
             .servable_publication()
@@ -432,16 +435,19 @@ impl MvStorageReadCandidate {
         else {
             return MvReadFreshness::Ineligible(Self::missing_publication_reason(current));
         };
+        let refreshed_at_ms = state.refresh_start_timestamp_ms;
         let reason = if current.public_view.version.version_id != state.view_version_id {
             MvStaleReason::DefinitionVersion
-        } else if !sources_exact {
+        } else if changes.changed {
             MvStaleReason::SourcesOlder
+        } else if changes.unknown {
+            return MvReadFreshness::Unknown { refreshed_at_ms };
         } else {
             return MvReadFreshness::Exact;
         };
         MvReadFreshness::Stale {
             reason,
-            refreshed_at_ms: state.refresh_start_timestamp_ms,
+            refreshed_at_ms,
         }
     }
 
@@ -586,6 +592,7 @@ impl MvStorageReadCandidate {
             true,
             context.clone(),
             MvViewBindingInput {
+                catalog: public.identity.catalog_name.as_str(),
                 target: MvViewBindingTarget {
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,
@@ -607,38 +614,71 @@ impl MvStorageReadCandidate {
         if let Some(reason) = proof.difference {
             return Ok(MvSourceAssessment::ineligible(reason));
         }
+        let mut changes = DependencyChanges::default();
+        if publication
+            .refresh_state
+            .as_ref()
+            .is_some_and(|state| state.view_version_id != current.public_view.version.version_id)
+        {
+            changes.record(None);
+        }
+        let unknown = published
+            .view
+            .as_ref()
+            .map_or(&[][..], |view| view.unknown_sources.as_slice());
+        changes.unknown = !unknown.is_empty();
         let mut revisions = BTreeMap::new();
         for (from, relation) in proof.from.into_iter().zip(sql.relation_occurrences()) {
             let id = relation.occurrence_id().get();
             let to = observed.revisions.get(&id).ok_or_else(|| {
                 SqlCompileError::Compilation("MV source occurrence has no exact revision".into())
             })?;
-            let same_content = if &from == to {
-                nested
-                    .get(&relation.binding())
-                    .is_none_or(|upstream| upstream.sources_exact == Some(true))
-            } else {
-                if nested.contains_key(&relation.binding()) {
-                    return Ok(MvSourceAssessment::ineligible(
-                        MvIneligibleReason::HistoryBroken,
-                    ));
+            let source = bindings
+                .binding(relation.binding())
+                .map_err(SqlCompileError::Compilation)?;
+            let pin = source
+                .admission
+                .exact_planning_pin()
+                .map_err(SqlCompileError::Compilation)?;
+            let context = crate::connector::context_for_planning_pin_typed(&pin, context.clone())
+                .map_err(connector_error)?;
+            let same_content = if unknown.iter().any(|u| u.occurrence_id == id) {
+                false
+            } else if let Some(upstream) = nested.get(&relation.binding()) {
+                if let Some(child) = upstream.changes {
+                    changes.merge(child);
                 }
-                let source = bindings
-                    .binding(relation.binding())
-                    .map_err(SqlCompileError::Compilation)?;
+                let live = pin
+                    .binding()
+                    .metadata()
+                    .exact_semantic_revision(
+                        &upstream.original_metadata.table,
+                        novarocks_connector_types::ConnectorReadSelector::Current,
+                    )
+                    .map_err(connector_error)?;
+                if from != live {
+                    let edge = pin
+                        .binding()
+                        .metadata()
+                        .mv_source_window_evidence(
+                            &upstream.original_metadata,
+                            &from,
+                            &live,
+                            &context,
+                        )
+                        .map_err(connector_error)?;
+                    changes.record(edge.first_switch_ms);
+                }
+                from == live && upstream.sources_exact == Some(true)
+            } else if &from == to {
+                true
+            } else {
                 let metadata = source.source_metadata.as_ref().ok_or_else(|| {
                     SqlCompileError::Compilation(
                         "MV source is missing original Connector metadata".into(),
                     )
                 })?;
-                let pin = source
-                    .admission
-                    .exact_planning_pin()
-                    .map_err(SqlCompileError::Compilation)?;
-                let context =
-                    crate::connector::context_for_planning_pin_typed(&pin, context.clone())
-                        .map_err(connector_error)?;
-                match source_window_relation(
+                let window = source_window_relation(
                     &pin,
                     metadata,
                     proof.completed.get(&id),
@@ -646,10 +686,13 @@ impl MvStorageReadCandidate {
                     to,
                     &context,
                 )
-                .await?
-                {
+                .await?;
+                match window.relation {
                     ConnectorMvSourceWindow::Equivalent => true,
-                    ConnectorMvSourceWindow::Advanced => false,
+                    ConnectorMvSourceWindow::Advanced => {
+                        changes.record(window.first_change_ms);
+                        false
+                    }
                     ConnectorMvSourceWindow::Unproven => {
                         return Ok(MvSourceAssessment::ineligible(
                             MvIneligibleReason::HistoryBroken,
@@ -670,10 +713,10 @@ impl MvStorageReadCandidate {
                 },
             );
         }
-        let sources_exact = revisions.values().all(|source| source.same_content);
         Ok(MvSourceAssessment {
-            sources_exact,
-            freshness: Self::read_freshness(current, sources_exact),
+            changes,
+            sources_exact: changes.exact(),
+            freshness: Self::read_freshness(current, changes),
             sources: revisions,
         })
     }
@@ -881,6 +924,7 @@ impl MvStorageReadCandidate {
                 .map(|state| state.view_version_id),
             policy_applied: current.publication_policy_applied(),
             sources_exact: assessment.as_ref().map(|a| a.sources_exact),
+            changes: assessment.as_ref().map(|a| a.changes),
             original_metadata: self.original.clone(),
         };
         let mut observations = bindings.nested_mv_view_reads.lock().map_err(|_| {
@@ -894,6 +938,7 @@ impl MvStorageReadCandidate {
             }
             if nested.sources_exact.is_some() {
                 previous.sources_exact = nested.sources_exact;
+                previous.changes = nested.changes;
             }
         } else {
             observations.insert(binding, nested);
@@ -918,12 +963,12 @@ async fn source_window_relation(
     from: &ConnectorExactSemanticRevision,
     to: &ConnectorExactSemanticRevision,
     context: &ConnectorRequestContext,
-) -> Result<ConnectorMvSourceWindow, SqlCompileError> {
+) -> Result<novarocks_connector_api::connector::ConnectorMvSourceEvidence, SqlCompileError> {
     let connector = pin.binding().metadata();
     let observed = connector
-        .mv_source_window_relation(completed.unwrap_or(metadata), from, to, context)
+        .mv_source_window_evidence(completed.unwrap_or(metadata), from, to, context)
         .map_err(connector_error)?;
-    if completed.is_some() || observed != ConnectorMvSourceWindow::Unproven {
+    if completed.is_some() || !observed.missing_body {
         return Ok(observed);
     }
     if connector
@@ -931,10 +976,10 @@ async fn source_window_relation(
         .map_err(connector_error)?
         .1
     {
-        return Ok(ConnectorMvSourceWindow::Unproven);
+        return Ok(observed);
     }
     let complete = complete_observation(pin, metadata, context).await?;
     connector
-        .mv_source_window_relation(&complete, from, to, context)
+        .mv_source_window_evidence(&complete, from, to, context)
         .map_err(connector_error)
 }

@@ -110,13 +110,13 @@ impl Fixture {
             table_name: aggregate_state_table_name(operation),
             table_uuid: Uuid::from_bytes([3; 16]),
             storage_uuid: Uuid::from_bytes([4; 16]),
-            layout: reference,
+            layout: Some(reference),
         });
         binding.occurrences[0].complete_name_mapping = Some(Bytes::from_static(b"old map"));
         let inputs = endpoints(&binding, 10);
         let publication = KeyedPublicationDocument {
             policy_sources: Vec::new(),
-            policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::Comparable,
+            policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::COMPARABLE,
             refresh_state: Some(fixture_refresh_state(&binding, &inputs, 1, 42)),
             publication_prepared_at_ms: 42,
             publication_id: PublicationIdentity::try_new(vec![0x11; 16]).unwrap(),

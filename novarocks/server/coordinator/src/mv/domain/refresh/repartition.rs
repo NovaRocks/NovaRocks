@@ -64,11 +64,11 @@ pub fn select_repartition_shape(
             Ok(RepartitionShape::AggregateSingleBase)
         }
         (
-            BaseSnapshotPolicy::JoinPairPartialInitialSkip,
+            BaseSnapshotPolicy::JoinPair,
             false,
             RefreshIdentity::JoinRowKey | RefreshIdentity::Content,
         ) => Ok(RepartitionShape::JoinProjectionFilter),
-        (BaseSnapshotPolicy::JoinPairPartialInitialSkip, true, RefreshIdentity::GroupRowId) => {
+        (BaseSnapshotPolicy::JoinPair, true, RefreshIdentity::GroupRowId) => {
             Ok(RepartitionShape::JoinAggregate)
         }
         (BaseSnapshotPolicy::AllBasesRequired, true, RefreshIdentity::GroupRowId) => {

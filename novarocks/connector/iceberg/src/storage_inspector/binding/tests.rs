@@ -29,6 +29,14 @@ use novarocks_resource_api::stop::StopSource;
 use super::*;
 
 fn metadata(fields: Vec<Arc<NestedField>>, properties: HashMap<String, String>) -> TableMetadata {
+    metadata_at(fields, properties, FormatVersion::V3)
+}
+
+fn metadata_at(
+    fields: Vec<Arc<NestedField>>,
+    properties: HashMap<String, String>,
+    format: FormatVersion,
+) -> TableMetadata {
     let schema = Schema::builder()
         .with_fields(fields)
         .build()
@@ -38,7 +46,7 @@ fn metadata(fields: Vec<Arc<NestedField>>, properties: HashMap<String, String>) 
         PartitionSpec::unpartition_spec().into_unbound(),
         SortOrder::unsorted_order(),
         "file:///mv-source-binding".into(),
-        FormatVersion::V3,
+        format,
         properties,
     )
     .expect("metadata")
@@ -550,4 +558,17 @@ fn mapping_edits_and_missing_ids_are_decisive_before_history_loading() {
         );
     }
     assert!(compare_mapping(&table, false, b"malformed", &old, Some(101)).is_err());
+}
+
+#[test]
+fn definition_source_rejects_v1_even_when_empty() {
+    let table = metadata_at(
+        nested_fields(false, false),
+        HashMap::new(),
+        FormatVersion::V1,
+    );
+    assert_eq!(
+        observe(&table, &[]).unwrap_err().kind(),
+        ConnectorErrorKind::Unsupported
+    );
 }

@@ -1927,6 +1927,10 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
 /// Reads and refresh eligibility for an already admitted MV definition.
 #[derive(Debug, Clone, Default)]
 pub struct SqlMvPolicyAnalysis {
+    pub unknown_sources: Vec<crate::planning::mv::SqlMvUnknownSourceKind>,
+    pub named_references: Vec<crate::binding::SqlTableBindingId>,
+    /// Hidden physical attributes read by a policy on this occurrence.
+    pub physical_columns: Vec<(crate::binding::SqlTableBindingId, String)>,
     pub access: Box<[AccessRecord]>,
     pub bindings: Vec<crate::binding::SqlTableBindingId>,
     pub views: Vec<crate::planning::mv::SqlMvViewDependency>,
@@ -1995,9 +1999,10 @@ pub fn analyze_mv_refresh_input(
     )
     .map_err(SqlCompileError::from)?;
     let access = admitted.take_access().into();
-    let refresh_input = crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
-        functions, admitted, &query,
-    )?;
+    let refresh_input =
+        crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition_with_control(
+            functions, admitted, &query, &control,
+        )?;
     Ok(SqlMvDefinitionAnalysis {
         refresh_input,
         access,
@@ -2425,6 +2430,41 @@ impl SqlCompiler {
             )
         })?;
         Self::plan_bound(bound, catalog, mv_rewrite, imv_rewrite)
+    }
+
+    /// A captured write has already resolved its catalog. Evaluate table
+    /// arguments on its original CPU turn before producing a logical plan.
+    pub(crate) fn analyze_with_table_arguments<'a>(
+        request: impl Fn() -> SqlAnalyzeRequest<'a>,
+        evaluate: impl FnOnce(
+            Box<[TableSequenceArgumentNeed]>,
+        ) -> Result<Box<[TableSequenceArgumentFact]>, SqlCompileError>,
+    ) -> Result<SqlAnalyzeOutput, SqlCompileError> {
+        use table_sequence::TableSequencePass;
+        let original = request();
+        let catalog = original.catalog;
+        let mut first = original;
+        let control = first.control.clone();
+        let pass = TableSequencePass::request(Arc::clone(&first.sealed_functions), 0);
+        first.table_sequence = Some(&pass);
+        let bound = match Self::bind_query(first)? {
+            Some(bound) => bound,
+            None => {
+                let (occurrences, _) = pass.into_requests();
+                let facts = evaluate(TableSequencePass::needs(&occurrences))?;
+                let resume = TableSequencePass::resume(occurrences, facts, &control)?;
+                let mut next = request();
+                next.table_sequence = Some(&resume);
+                let bound = Self::bind_query(next)?.ok_or_else(|| {
+                    SqlCompileError::InvalidRequest(
+                        "Write source still needs table arguments".into(),
+                    )
+                })?;
+                resume.check_consumed()?;
+                bound
+            }
+        };
+        Self::plan_bound(bound, catalog, None, None)
     }
 
     fn bind_query(

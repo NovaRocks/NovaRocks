@@ -246,8 +246,8 @@ impl Body {
             self.operation,
             &self.input.context,
         )?;
-        state.layout = novarocks_mv::persistence::aggregate_state::AggregateStateLayoutReference::from_version(&version)
-            .map_err(|error| invalid(error.to_string()))?;
+        state.layout = Some(novarocks_mv::persistence::aggregate_state::AggregateStateLayoutReference::from_version(&version)
+            .map_err(|error| invalid(error.to_string()))?);
         Ok((state, version))
     }
 

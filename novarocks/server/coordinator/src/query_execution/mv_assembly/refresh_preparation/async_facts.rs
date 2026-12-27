@@ -465,17 +465,16 @@ impl MvRefreshPreparationIo {
             if captured.receipt(from).is_some() {
                 continue;
             }
-            let observed_facts =
-                captured
-                    .observed
-                    .source_read_facts()
-                    .cloned()
-                    .ok_or_else(|| {
-                        ConnectorError::new(
-                            ConnectorErrorKind::InvalidRequest,
-                            "MV initial source observation has no frozen Connector facts",
-                        )
-                    })?;
+            let observed_facts = captured
+                .read_observation()
+                .source_read_facts()
+                .cloned()
+                .ok_or_else(|| {
+                    ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "MV initial source observation has no frozen Connector facts",
+                    )
+                })?;
             let name = SchemaTableName::try_new(
                 captured.table.namespace.clone(),
                 captured.table.table.clone(),
@@ -491,19 +490,29 @@ impl MvRefreshPreparationIo {
                             )
                             .into()),
                         };
-                    ConnectorReadSourcePreparationRequest::current_change_window(
+                    let request = ConnectorReadSourcePreparationRequest::current_change_window(
                         name,
-                        captured.observed.table.clone(),
+                        captured.read_observation().table.clone(),
                         observed_facts,
                         captured.object.clone(),
                         ConnectorReadChangeWindow::new(from_snapshot, to),
                         previous.semantic_revision.clone(),
                         captured.revision.clone(),
-                    )
+                    );
+                    let inventory = self.captured_sources();
+                    if inventory.append_scan() {
+                        let policies = inventory.policies();
+                        request.with_append_scan(
+                            policies.is_some(),
+                            policies.is_some_and(|p| p.physical_columns),
+                        )?
+                    } else {
+                        request
+                    }
                 }
                 None => ConnectorReadSourcePreparationRequest::current_at_snapshot(
                     name,
-                    captured.observed.table.clone(),
+                    captured.read_observation().table.clone(),
                     observed_facts,
                     captured.object.clone(),
                     to,

@@ -69,9 +69,6 @@ pub(crate) fn resolve_create_mv_dependencies(
             }
         }
     }
-    if base_refs.is_empty() {
-        return Err("materialized view base tables must be Iceberg tables".to_string());
-    }
     Ok(ResolvedCreateMvDependencies {
         base_refs,
         dependencies,
@@ -81,6 +78,13 @@ pub(crate) fn resolve_create_mv_dependencies(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_query_has_no_dependencies() {
+        let resolved = resolve_create_mv_dependencies(&[], 123).unwrap();
+        assert!(resolved.base_refs.is_empty());
+        assert!(resolved.dependencies.is_empty());
+    }
 
     #[test]
     fn create_preserves_repeated_locators_without_guessing_dependency_kind() {

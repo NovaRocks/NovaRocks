@@ -37,6 +37,7 @@ pub(crate) mod view_storage;
 pub(crate) use planning_cpu::{
     CompletedReadCpuInput, CoordinatorPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,
+    TableSequenceArgumentsInput,
 };
 pub(crate) use system_source::{PreparedShowQuery, ShowInput};
 #[cfg(test)]

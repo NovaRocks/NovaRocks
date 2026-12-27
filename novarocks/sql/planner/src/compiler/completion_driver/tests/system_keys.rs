@@ -619,6 +619,51 @@ fn incompatible_key_sets_make_the_snapshot_constraint_empty() {
 }
 
 #[test]
+fn mv_system_dependencies_retain_unknown_without_synthesizing_a_data_binding() {
+    use crate::compiler::{SqlCapturedCatalogPreparation, SqlMvRefreshAnalysisContext};
+    use crate::planning::mv::SqlMvUnknownSourceKind;
+    for sql in [
+        "SELECT payload FROM system.metadata.fixture",
+        "SELECT payload FROM ice.information_schema.fixture",
+    ] {
+        let query = crate::compiler::test_query(sql);
+        let control = SqlCompileControl::unbounded();
+        let source = SqlCapturedCatalogPreparation::try_new(
+            (*query).clone(),
+            Some("ice"),
+            "db",
+            control.clone(),
+        )
+        .unwrap();
+        let [need] = source.needs() else {
+            panic!("one system declaration")
+        };
+        let fact = CatalogRelationFact::system_table(need, Ok(declaration(need))).unwrap();
+        let catalog = source.capture(&[fact]).unwrap();
+        let analysis = crate::compiler::analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            query,
+            current_database: "db".into(),
+            catalog: &catalog,
+            functions: sql_catalog![Identity],
+            sealed_functions: installed![Identity],
+            constant_policy: crate::constant::test_constant_policy(),
+            control,
+            subject: crate::compiler::CheckSubject::Statement,
+        })
+        .unwrap();
+        assert!(analysis.refresh_input.full_only());
+        let facts = analysis.refresh_input.create_persistence_facts().unwrap();
+        assert!(facts.relation_occurrences().is_empty());
+        assert_eq!(facts.unknown_sources().len(), 1);
+        assert_eq!(
+            facts.unknown_sources()[0].kind,
+            SqlMvUnknownSourceKind::System
+        );
+        assert_eq!(analysis.access.len(), 1);
+    }
+}
+
+#[test]
 fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
     let installation = installation![Identity];
 

@@ -387,11 +387,6 @@ impl SourceFixture {
             &stored_mv_identity(&self.projection),
         )
         .unwrap();
-        let query = crate::mv::domain::analysis::canonicalize_iceberg_mv_select_query(
-            &query,
-            Some("ice"),
-            "sales",
-        );
         let control = SqlCompileControl::unbounded();
         let preparation = SqlCapturedCatalogPreparation::try_new(
             query.clone(),
@@ -430,6 +425,7 @@ impl SourceFixture {
             true,
             context.clone(),
             MvViewBindingInput {
+                catalog: public.identity.catalog_name.as_str(),
                 target: MvViewBindingTarget {
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,

@@ -19,7 +19,7 @@ use crate::persistence::{
     identity::{DocumentRevision, FieldIdentity, ObjectIdentity},
 };
 
-pub const VIEW_BINDING_FORMAT_VERSION: u32 = 6;
+pub const VIEW_BINDING_FORMAT_VERSION: u32 = 7;
 
 impl BindingDocument {
     pub const fn format_version(&self) -> u32 {
@@ -109,8 +109,15 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         .view
         .as_ref()
         .ok_or(PersistenceCodecError::MissingField("binding.view"))?;
-    if value.occurrences.is_empty() || value.outputs.is_empty() {
-        return Err(malformed("binding lacks occurrences or outputs"));
+    if value.outputs.is_empty() {
+        return Err(malformed("binding lacks outputs"));
+    }
+    if value.active_state_layout().is_some()
+        && (value.occurrences.is_empty() || !view.unknown_sources.is_empty())
+    {
+        return Err(malformed(
+            "active aggregate state requires comparable input occurrences",
+        ));
     }
     let mut occurrence_ids = BTreeSet::new();
     for occurrence in &value.occurrences {

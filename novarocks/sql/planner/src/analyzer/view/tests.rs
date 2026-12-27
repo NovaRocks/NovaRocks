@@ -340,11 +340,15 @@ fn mv_analysis_preserves_nested_view_identity_and_exact_declaration_version() {
     use crate::catalog::SqlViewOrigin;
 
     let build = |declaration_token: &str| {
-        let outer = declaration(
+        let mut outer = declaration(
             "SELECT x FROM inner_view",
             "x",
             FunctionValueType::new(D::Int32, false),
         );
+        outer.origin = SqlViewOrigin::Iceberg {
+            uuid: [4; 16],
+            version_id: 1,
+        };
         let mut inner_view = declaration(
             "SELECT 1 AS x",
             "x",
@@ -369,7 +373,7 @@ fn mv_analysis_preserves_nested_view_identity_and_exact_declaration_version() {
     assert_eq!(original[0].identity().fqn(), "caller.db.v");
     assert_eq!(original[0].version(), "version-1");
     assert_eq!(original[0].depth(), 1);
-    assert_eq!(original[0].iceberg_version(), None);
+    assert_eq!(original[0].iceberg_version(), Some(([4; 16], 1)));
     assert_eq!(original[0].dialect(), "trino");
     assert_eq!(original[1].identity().fqn(), "caller.db.inner_view");
     assert_eq!(original[1].depth(), 2);
@@ -378,6 +382,104 @@ fn mv_analysis_preserves_nested_view_identity_and_exact_declaration_version() {
     assert_eq!(original[1].iceberg_version(), replaced[1].iceberg_version());
     assert_eq!(original[0].canonical_bytes(), replaced[0].canonical_bytes());
     assert_ne!(original[1].canonical_bytes(), replaced[1].canonical_bytes());
+}
+
+#[test]
+fn mv_rejects_bound_session_views_after_ordinary_resolution() {
+    let mut outer = declaration(
+        "WITH src AS (SELECT x FROM inner_view) SELECT x FROM src",
+        "x",
+        FunctionValueType::new(D::Int32, false),
+    );
+    outer.origin = crate::catalog::SqlViewOrigin::Iceberg {
+        uuid: [1; 16],
+        version_id: 1,
+    };
+    let mut inner = declaration(
+        "SELECT 1 AS x",
+        "x",
+        FunctionValueType::new(D::Int32, false),
+    );
+    inner.identity.table = "inner_view".into();
+    let mut catalog = catalog(outer);
+    catalog.views.insert(inner.identity.fqn(), inner);
+    assert!(analyze("SELECT x FROM v", &catalog).is_ok());
+    let error = visible_mv_view_dependencies(&catalog).unwrap_err();
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
+    assert!(
+        error
+            .message()
+            .contains("session view 'caller.db.inner_view'")
+    );
+}
+
+#[test]
+fn mv_declared_cte_shadows_session_view_but_rebind_checks_the_real_origin() {
+    let view = declaration(
+        "SELECT 1 AS x",
+        "x",
+        FunctionValueType::new(D::Int32, false),
+    );
+    let mut catalog = catalog(view);
+    let error = visible_mv_view_dependencies(&catalog).unwrap_err();
+    assert!(error.message().contains("session view"));
+    let query =
+        novarocks_sql_parser::parser::parse_query("WITH v AS (SELECT 2 AS x) SELECT x FROM v")
+            .unwrap();
+    let (_, _, _, views) = crate::analyzer::analyze_mv_definition(
+        &query,
+        &catalog,
+        "db",
+        crate::compiler::CheckSubject::Statement,
+        sql_catalog![Identity],
+        crate::constant::test_constant_policy(),
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )
+    .unwrap()
+    .into_parts();
+    assert!(views.is_empty());
+    catalog.views.get_mut("caller.db.v").unwrap().origin = crate::catalog::SqlViewOrigin::Iceberg {
+        uuid: [6; 16],
+        version_id: 8,
+    };
+    assert_eq!(
+        visible_mv_view_dependencies(&catalog).unwrap()[0].iceberg_version(),
+        Some(([6; 16], 8))
+    );
+}
+
+#[test]
+fn mv_iceberg_metadata_is_unknown_and_not_a_fake_table_occurrence() {
+    let catalog = Catalog::default();
+    let query =
+        novarocks_sql_parser::parser::parse_query(r#"SELECT a FROM ice.saved."orders$files""#)
+            .unwrap();
+    let definition = crate::analyzer::analyze_mv_definition(
+        &query,
+        &catalog,
+        "db",
+        crate::compiler::CheckSubject::Statement,
+        sql_catalog![Identity],
+        crate::constant::test_constant_policy(),
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    let input = crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
+        sql_catalog![Identity],
+        definition,
+        &query,
+    )
+    .unwrap();
+    assert!(input.full_only());
+    let facts = input.create_persistence_facts().unwrap();
+    assert!(facts.relation_occurrences().is_empty());
+    assert_eq!(
+        facts.unknown_sources(),
+        &[crate::planning::mv::SqlMvUnknownSource {
+            occurrence_id: 0,
+            kind: crate::planning::mv::SqlMvUnknownSourceKind::IcebergMetadata
+        }]
+    );
 }
 
 #[test]

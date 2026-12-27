@@ -56,6 +56,7 @@ impl AnalyzerContext<'_> {
     ) -> Result<(T, super::access_columns::ViewFrame), AnalyzeError> {
         let mut factory = self.factory.borrow_mut();
         let frame = factory.access.leave_policy();
+        factory.access.record_physical_policy_columns(&frame);
         let used = factory.access.policy_columns(&frame);
         if let Some(name) = hidden.iter().find(|name| used.contains(*name)) {
             return Err(AnalyzeError::unsupported_query_shape(

@@ -1367,7 +1367,7 @@ mod tests {
         fn materialized_replace_reuses_current_or_marks_distinct_historical_versions() {
             let mut metadata = serde_json::json!({
                 "format-version":1, "view-uuid":VIEW_UUID, "location":"s3://v",
-                "current-version-id":1, "properties":{"comment":"old","refresh-state":"untouched","owner":"someone"},
+                "current-version-id":1, "properties":{"comment":"old","trino.materialized-view.grace-period":"PT2S","refresh-state":"untouched","owner":"someone"},
                 "versions":[{"version-id":1,"schema-id":0,"timestamp-ms":1700000000000i64,
                     "summary":{"engine-name":"novarocks"},
                     "representations":[{"type":"sql","dialect":"trino","sql":"select 1"}],
@@ -1401,7 +1401,7 @@ mod tests {
                 );
                 assert_eq!(
                     updates[0],
-                    serde_json::json!({"action":"remove-properties","removals":["comment"]})
+                    serde_json::json!({"action":"remove-properties","removals":["comment","trino.materialized-view.grace-period"]})
                 );
                 if current.current_version().representations()[0]
                     .as_sql()

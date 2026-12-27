@@ -328,10 +328,10 @@ mod tests {
                         table_name: "state_active".into(),
                         table_uuid: active_state,
                         storage_uuid: active_owner,
-                        layout: AggregateStateLayoutReference {
+                        layout: Some(AggregateStateLayoutReference {
                             revision: DocumentIdentity::from_bytes([7; 32]),
                             digest: DocumentRevision::try_from_bytes(&[8; 32]).unwrap(),
-                        },
+                        }),
                     }),
                 },
             ),

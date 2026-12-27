@@ -191,7 +191,7 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                 let mut inventory = self
                     .source
                     .materialized_views(
-                        request.requires(6),
+                        request.requires(6) || request.requires(7),
                         request.requires(9),
                         &request.key_constraint,
                         request.context,
@@ -217,18 +217,33 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                     } else {
                         None
                     };
+                    let time = match facts
+                        .last_fresh_ms
+                        .filter(|_| request.requires(7) && !facts.unavailable)
+                    {
+                        None => SystemValueRef::Null,
+                        Some(ms) => SystemValueRef::TimestampNanos(
+                            signed_fact(ms, "last fresh time")?
+                                .checked_mul(1_000_000)
+                                .ok_or_else(|| {
+                                    SystemTableError::Internal(
+                                        "MV last fresh time exceeds timestamp(9) range".into(),
+                                    )
+                                })?,
+                        ),
+                    };
                     batches
-                        .push(&[
-                            Some(&facts.catalog),
-                            Some(&facts.schema),
-                            Some(&facts.name),
-                            facts.storage_catalog.as_deref(),
-                            facts.storage_schema.as_deref(),
-                            facts.storage_table.as_deref(),
-                            freshness,
-                            None,
-                            facts.comment.as_deref(),
-                            facts.definition.as_deref(),
+                        .push_values(&[
+                            SystemValueRef::Utf8(&facts.catalog),
+                            SystemValueRef::Utf8(&facts.schema),
+                            SystemValueRef::Utf8(&facts.name),
+                            facts.storage_catalog.as_deref().into(),
+                            facts.storage_schema.as_deref().into(),
+                            facts.storage_table.as_deref().into(),
+                            freshness.into(),
+                            time,
+                            facts.comment.as_deref().into(),
+                            facts.definition.as_deref().into(),
                         ])
                         .await?;
                 }

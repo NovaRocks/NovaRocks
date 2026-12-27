@@ -27,9 +27,7 @@ use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::mv::domain::analysis::refresh_property::{
     RefreshFragmentProperty, TargetIdentity, derive_fragment_property,
 };
-use crate::mv::domain::analysis::{
-    MvAnalysis, canonicalize_iceberg_mv_select_query, output_column_to_table_column,
-};
+use crate::mv::domain::analysis::{MvAnalysis, output_column_to_table_column};
 use crate::mv::domain::application::MvCreateDocumentSeed;
 use crate::mv::domain::application::{
     MvApplicationError, MvApplicationErrorKind, MvCreateStatement, MvRefreshRequest,
@@ -384,9 +382,22 @@ pub(crate) fn finish_mv_create_preparation(
     } = shape;
     // The normal MV definition analyzer freezes these SQL semantics.
     let overflow = novarocks_sql::sql_mode::SqlMode::default().decimal_overflow_policy();
-    let aggregate_state_layout = analysis
-        .refresh_input
-        .aggregate_state_table_layout(overflow)?;
+    let unknown = binding_document
+        .view
+        .as_ref()
+        .is_some_and(|view| !view.unknown_sources.is_empty());
+    let property = if unknown {
+        analysis.refresh_input.full_property()?
+    } else {
+        property
+    };
+    let aggregate_state_layout = if unknown {
+        None
+    } else {
+        analysis
+            .refresh_input
+            .aggregate_state_table_layout(overflow)?
+    };
     let aggregate = aggregate_state_layout.is_some();
     if !aggregate && is_aggregate_identity(&property.identity) {
         return Err("Iceberg aggregate MV requires a private state table layout"
@@ -397,7 +408,6 @@ pub(crate) fn finish_mv_create_preparation(
         ensure_base_source_contract(
             observed_base(&base_field_observations, base_ref)?,
             &base_ref.fqn(),
-            aggregate,
         )?;
     }
     let has_partitioning = stmt.storage.properties.iter().any(|(name, value)| {
@@ -1006,7 +1016,7 @@ mod tests {
     #[test]
     fn repartition_support_accepts_join_projection_filter() {
         let join = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::JoinPairPartialInitialSkip,
+            snapshot_policy: BaseSnapshotPolicy::JoinPair,
             has_agg_state: false,
             identity: RefreshIdentity::JoinRowKey,
             apply_key_column: Some(JOIN_APPLY_KEY_COLUMN_NAME.to_string()),
@@ -1022,7 +1032,7 @@ mod tests {
     #[test]
     fn repartition_support_accepts_multi_base_shapes() {
         let join_aggregate = RefreshCapabilities {
-            snapshot_policy: BaseSnapshotPolicy::JoinPairPartialInitialSkip,
+            snapshot_policy: BaseSnapshotPolicy::JoinPair,
             has_agg_state: true,
             identity: RefreshIdentity::GroupRowId,
             apply_key_column: Some(GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME.to_string()),
@@ -1321,8 +1331,7 @@ fn definition_base_refs(current_binding: &BindingDocument) -> Result<Vec<TableId
         .collect())
 }
 
-/// D's relation shape decides whether one empty source may still refresh: a
-/// two-relation join pair may, a fan-in of independent relations may not.
+/// Select the two-input join planner only for its supported relation shape.
 fn definition_has_join(query: &ast::Query) -> bool {
     extract_join_aliases(query).is_ok()
 }

@@ -200,10 +200,10 @@ pub(crate) async fn cost_candidate(
                         },
                         volume,
                     )?;
-                    if read.receipt.window_facts().is_some_and(|facts| {
-                        facts
-                            .permits(novarocks_connector_types::ConnectorReadSourceProjection::From)
-                    }) {
+                    if read
+                        .receipt
+                        .permits(novarocks_connector_types::ConnectorReadSourceProjection::From)
+                    {
                         let original = read.receipt.request();
                         let revision = original
                             .from_revision()

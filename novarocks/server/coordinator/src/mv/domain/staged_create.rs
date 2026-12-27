@@ -55,13 +55,6 @@ pub(crate) use current_metadata_cpu::{
     CurrentBindingMetadataCpu, CurrentMetadataCapture, new_current_metadata_capture,
 };
 
-pub(crate) fn now_unix_millis() -> Result<u64, String> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| "system clock is before the Unix epoch".to_string())?;
-    u64::try_from(now.as_millis()).map_err(|_| "system clock exceeds u64 milliseconds".to_string())
-}
-
 pub(crate) fn keyed_request(
     lease: &ConnectorDocumentStorage,
     table: ConnectorTableIdentity,
@@ -340,7 +333,19 @@ impl AdmittedMvPublication {
             .as_ref()
             .zip(replacement_binding.view.as_ref())
             .is_some_and(|(admitted, replacement)| {
-                admitted.reset_operation_id == replacement.reset_operation_id
+                let state_transition = admitted_binding
+                    .aggregate_state
+                    .as_ref()
+                    .zip(replacement_binding.aggregate_state.as_ref())
+                    .is_some_and(|(old, new)| {
+                        old.table_uuid == new.table_uuid
+                            && old.table_name == new.table_name
+                            && old.storage_uuid == new.storage_uuid
+                            && new.layout.is_some()
+                            && replacement.reset_operation_id.is_some()
+                            && old.layout != new.layout
+                    });
+                (admitted.reset_operation_id == replacement.reset_operation_id || state_transition)
                     && replacement.view_uuid == Some(public_view.version.uuid)
             });
         // Rebinding sources changes B's private definition revision. The

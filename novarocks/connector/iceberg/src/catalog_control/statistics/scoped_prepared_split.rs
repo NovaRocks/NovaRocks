@@ -147,7 +147,31 @@ impl Work {
                     self.integer_domains.take(),
                     &self.context,
                 )?);
-                if index == 1
+                if self.receipt.projection == ConnectorReadSourceProjection::Delta
+                    && let Some(append) = &self.receipt.source.append
+                {
+                    let inventory = append.referenced_specs.as_ref().ok_or_else(|| {
+                        invalid("prepared additions have no original spec inventory")
+                    })?;
+                    validate_referenced_specs(
+                        self.receipt.source.access.metadata(),
+                        observed.table.metadata(),
+                        domain,
+                        inventory.ids(),
+                        &self.context,
+                    )?;
+                    self.planned[index] = Some(
+                        self.boundary.plan_prepared_additions(
+                            domain,
+                            &self
+                                .integer_domains
+                                .as_ref()
+                                .expect("proved To domain")
+                                .frozen,
+                            append,
+                        )?,
+                    );
+                } else if index == 1
                     && let Some(from) = &self.domains[0]
                 {
                     validate_window_lineage(
@@ -208,6 +232,8 @@ impl Work {
                     request,
                     self.planned[0].take(),
                     selected,
+                    self.receipt.projection == ConnectorReadSourceProjection::Delta
+                        && self.receipt.source.append.is_some(),
                 );
                 self.result = Some(result);
             }
@@ -295,7 +321,11 @@ impl IcebergMetadataCpuOriginal {
                     .as_ref()
                     .ok_or_else(|| invalid("prepared decision has no Delta relation"))?;
                 [
-                    Some(Arc::clone(delta.from_read_domain())),
+                    receipt
+                        .source
+                        .append
+                        .is_none()
+                        .then(|| Arc::clone(delta.from_read_domain())),
                     Some(Arc::clone(delta.to_read_domain())),
                 ]
             }
@@ -431,6 +461,10 @@ impl IcebergMetadataCpuOriginal {
                 let CpuBody::PreparedSplit(body) = &mut loan.body.as_mut().unwrap().body else {
                     return Err(invalid("foreign prepared split source"));
                 };
+                if body.planned[index].is_some() {
+                    // The append proof already projected its original files.
+                    continue;
+                }
                 let domain = Arc::clone(body.domains[index].as_ref().unwrap());
                 let id = domain.endpoint().snapshot_id();
                 let source = Self::read_snapshot_source_for_generation(

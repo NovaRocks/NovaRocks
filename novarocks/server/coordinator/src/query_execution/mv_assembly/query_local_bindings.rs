@@ -456,9 +456,7 @@ pub(crate) async fn freeze_imv_base_query_local_overlays_from_captured_inputs_or
         // Validate the original revision only when the receipt authorizes a From read.
         for old in previous.values() {
             if let Some(receipt) = source.receipt(Some(&old.semantic_revision))
-                && receipt
-                    .window_facts()
-                    .is_some_and(|facts| facts.permits(Projection::From))
+                && receipt.permits(Projection::From)
             {
                 validate_source_revisions_original(&materialization, std::iter::once(old))?;
             }
@@ -592,9 +590,9 @@ pub(crate) fn freeze_captured_source_overlays(
                     )?;
                 }
                 for receipt in &receipts {
-                    if let Some(facts) = receipt.window_facts() {
+                    if receipt.window_facts().is_some() {
                         for projection in [Projection::From, Projection::Delta] {
-                            if facts.permits(projection) {
+                            if receipt.permits(projection) {
                                 result.install_prepared_source_read(
                                     receipt.clone(),
                                     projection,
