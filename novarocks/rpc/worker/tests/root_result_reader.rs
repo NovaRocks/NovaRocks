@@ -17,7 +17,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
+    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0414."
 )]
 
 //! Real Worker node execution/admission tests for the transport-independent reader.
@@ -240,6 +240,7 @@ impl PreparedTask for ReaderTask {
             } else {
                 TaskTerminalIntent::FinishExistingTermination { output: None }
             },
+            counters: None,
             final_memory: None,
             final_split_progress: Default::default(),
             final_statistics: None,

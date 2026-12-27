@@ -143,9 +143,7 @@ enum GovernanceAction {
     Register(AttemptActivationIdentity),
     Resolve(AttemptActivationIdentity),
     EndTracking(AttemptActivationIdentity),
-    ReleaseStage,
     Cancel,
-    CompleteOwner,
 }
 #[derive(Clone, Copy)]
 enum ActionTag {
@@ -194,10 +192,6 @@ pub struct LogicalExecutionCore {
     end_settled: bool,
     preparation_retiring: bool,
     preparation_retired: bool,
-    stage_releasing: bool,
-    stage_released: bool,
-    owner_completing: bool,
-    owner_completed: bool,
     retirable: bool,
     now: MonotonicInstant,
 }
@@ -243,10 +237,6 @@ impl LogicalExecutionCore {
             closing_pass: false,
             preparation_retiring: false,
             preparation_retired: false,
-            stage_releasing: false,
-            stage_released: false,
-            owner_completing: false,
-            owner_completed: false,
             retirable: false,
             now,
         }
@@ -289,7 +279,7 @@ impl LogicalExecutionCore {
                 self.started = true;
                 let activation = self.start.first_attempt.activation;
                 self.queue(LogicalEffectBody::Governance(
-                    GovernanceEffect::RegisterObligation { activation },
+                    GovernanceEffect::StartRemoteTracking { activation },
                 ));
                 if self.start.policy.output == LogicalOutputMode::ResultStream {
                     self.queue(LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput {

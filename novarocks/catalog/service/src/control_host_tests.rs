@@ -15,9 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use super::ConnectorControlHost;
+use crate::test_support::{register_binding, retire_current};
 use bytes::Bytes;
 use novarocks_connector_api::connector::ConnectorDataMutationPlan;
 use novarocks_connector_api::connector::{
@@ -520,55 +522,133 @@ fn binding_with_statistics(incarnation: u8) -> ConnectorControlBinding {
     .expect("control binding with statistics")
 }
 
+fn register_runtime(
+    host: &ConnectorControlHost,
+    binding: ConnectorControlBinding,
+) -> ConnectorControlRuntimeId {
+    let id = binding.control_runtime_id();
+    register_binding(host, binding).expect("register control generation");
+    id
+}
+
+fn assert_retired(host: &ConnectorControlHost, id: ConnectorControlRuntimeId) {
+    assert!(matches!(
+        host.exact_generation(id),
+        Err(error) if error.kind() == ConnectorErrorKind::NotFound
+    ));
+}
+
+#[test]
+fn rejected_registration_preserves_the_complete_current_catalog() {
+    let host = ConnectorControlHost::new();
+    let first = binding(7);
+    let name = first.descriptor().catalog_name.clone();
+    let properties = catalog_properties(name.clone());
+    let handle = properties.handle().clone();
+    let id = register_runtime(&host, first.with_catalog_properties(properties).unwrap());
+    let original = host.current_catalog(&name).unwrap().unwrap();
+    assert_eq!(original.control_runtime_id, id);
+    assert_eq!(
+        original.binding_key,
+        host.observe_current_binding(&name).unwrap()
+    );
+    let error = register_binding(&host, binding(8)).unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+    assert_eq!(host.current_catalog(&name).unwrap(), Some(original));
+    assert_eq!(
+        host.current_catalog_names().unwrap(),
+        BTreeSet::from([name])
+    );
+    assert_eq!(
+        host.current_catalog_handles().unwrap(),
+        BTreeMap::from([(handle, ConnectorName::parse("iceberg").unwrap())])
+    );
+}
+
+#[test]
+fn retirement_waits_for_the_handed_off_pin_and_every_existing_reader() {
+    let host = ConnectorControlHost::new();
+    let lifecycle = Arc::clone(&host.lifecycle);
+    let retired = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&retired);
+    let host = host.with_retirement_observer(move |id| {
+        assert!(
+            lifecycle.try_lock().is_ok(),
+            "retirement must run outside the lifecycle lock"
+        );
+        observed.lock().unwrap().push(id);
+    });
+    let first = binding(7);
+    let name = first.descriptor().catalog_name.clone();
+    let properties = catalog_properties(name.clone());
+    let handle = properties.handle().clone();
+    let first_id = register_runtime(&host, first.with_catalog_properties(properties).unwrap());
+    let reader = host.acquire_current(&name).unwrap();
+    let removed = host.retire_current(&name).unwrap();
+    assert!(host.current_catalog(&name).unwrap().is_none());
+    assert!(host.current_catalog_names().unwrap().is_empty());
+    assert!(host.current_catalog_handles().unwrap().is_empty());
+    assert!(
+        matches!(host.acquire_current(&name), Err(error) if error.kind() == ConnectorErrorKind::NotFound)
+    );
+    assert!(host.reachable_catalog_handles().unwrap().contains(&handle));
+    drop(removed);
+    assert!(retired.lock().unwrap().is_empty());
+    assert_eq!(reader.control_runtime_id(), first_id);
+    assert_eq!(reader.binding().incarnation().to_bytes(), [7; 16]);
+    let second_id = register_runtime(&host, binding(8));
+    assert!(host.exact_generation(first_id).is_ok());
+    drop(reader);
+    assert_retired(&host, first_id);
+    assert!(!host.reachable_catalog_handles().unwrap().contains(&handle));
+    assert_eq!(*retired.lock().unwrap(), [first_id]);
+
+    let removed = host.retire_current(&name).unwrap();
+    assert!(host.exact_generation(second_id).is_ok());
+    assert_eq!(*retired.lock().unwrap(), [first_id]);
+    drop(removed);
+    assert_retired(&host, second_id);
+    assert_eq!(*retired.lock().unwrap(), [first_id, second_id]);
+}
+
 #[test]
 fn mutation_lease_fences_retirement_and_missing_capability_is_unsupported() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    host.register(binding(7))
-        .expect("register no-mutation generation");
+    let missing_runtime_id = register_runtime(&host, binding(7));
     let error = match host.acquire_current_mutation(&catalog_name) {
         Ok(_) => panic!("missing capability must fail"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    host.retire_current(&catalog_name)
-        .expect("retire no-mutation generation");
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
-    host.register(binding_with_mutation(8))
-        .expect("register replacement generation");
+    retire_current(&host, &catalog_name).expect("retire no-mutation generation");
+    assert_retired(&host, missing_runtime_id);
+    let control_runtime_id = register_runtime(&host, binding_with_mutation(8));
     let planning = host.acquire_current(&catalog_name).expect("planning pin");
     let mutation = host
         .acquire_current_mutation(&catalog_name)
         .expect("mutation lease");
-    host.retire_current(&catalog_name)
-        .expect("retire generation");
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    retire_current(&host, &catalog_name).expect("retire generation");
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(planning);
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(mutation);
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    assert_retired(&host, control_runtime_id);
 }
 
 #[test]
 fn exact_mutation_lease_never_uses_a_replacement_runtime() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    let old_key = LocalConnectorBindingKey {
-        catalog_name: catalog_name.clone(),
-        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
-    };
     let old_binding = binding_with_mutation(7);
     let old_control_runtime_id = old_binding.control_runtime_id();
-    host.register(old_binding)
-        .expect("register old mutation generation");
+    register_binding(&host, old_binding).expect("register old mutation generation");
     let planning = host.acquire_current(&catalog_name).expect("planning pin");
-    host.retire_current(&catalog_name)
-        .expect("retire old generation");
+    retire_current(&host, &catalog_name).expect("retire old generation");
 
     let replacement_binding = binding_with_mutation(8);
     let replacement_control_runtime_id = replacement_binding.control_runtime_id();
-    host.register(replacement_binding)
-        .expect("register replacement generation");
+    register_binding(&host, replacement_binding).expect("register replacement generation");
     let replacement = host
         .acquire_current_mutation(&catalog_name)
         .expect("replacement mutation lease");
@@ -589,11 +669,8 @@ fn exact_mutation_lease_never_uses_a_replacement_runtime() {
     assert_eq!(error.kind(), ConnectorErrorKind::NotFound);
 
     drop(planning);
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    assert!(host.exact_generation(old_control_runtime_id).is_ok());
     drop(exact_old);
-    let ready = host.take_ready_retires().expect("retire queue");
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].key, old_key);
 
     let error = match host.acquire_exact_mutation(old_control_runtime_id) {
         Ok(_) => panic!("retired control runtime must not be recreated"),
@@ -607,47 +684,36 @@ fn exact_mutation_lease_never_uses_a_replacement_runtime() {
 fn data_mutation_lease_requires_the_capability_and_fences_retirement() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    host.register(binding(7))
-        .expect("register no-data-mutation generation");
+    let missing_runtime_id = register_runtime(&host, binding(7));
     let error = match host.acquire_current_data_mutation(&catalog_name) {
         Ok(_) => panic!("missing capability must fail"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    host.retire_current(&catalog_name)
-        .expect("retire no-data-mutation generation");
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    retire_current(&host, &catalog_name).expect("retire no-data-mutation generation");
+    assert_retired(&host, missing_runtime_id);
 
-    let binding = binding_with_data_mutation(8);
-    let control_runtime_id = binding.control_runtime_id();
-    host.register(binding)
-        .expect("register data-mutation generation");
+    let control_runtime_id = register_runtime(&host, binding_with_data_mutation(8));
     let lease = host
         .acquire_current_data_mutation(&catalog_name)
         .expect("data-mutation lease");
     assert_eq!(lease.control_runtime_id(), control_runtime_id);
     assert_eq!(lease.metadata().catalog_name(), &catalog_name);
-    host.retire_current(&catalog_name)
-        .expect("retire data-mutation generation");
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    retire_current(&host, &catalog_name).expect("retire data-mutation generation");
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(lease);
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    assert_retired(&host, control_runtime_id);
 }
 
 #[test]
 fn exact_data_mutation_lease_never_uses_a_replacement_runtime() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    let old_key = LocalConnectorBindingKey {
-        catalog_name: catalog_name.clone(),
-        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
-    };
     let old_binding = binding_with_data_mutation(7);
     let old_control_runtime_id = old_binding.control_runtime_id();
-    host.register(old_binding).expect("register old generation");
+    register_binding(&host, old_binding).expect("register old generation");
     let planning = host.acquire_current(&catalog_name).expect("planning pin");
-    host.retire_current(&catalog_name)
-        .expect("retire old generation");
+    retire_current(&host, &catalog_name).expect("retire old generation");
 
     let error = match host.acquire_current_data_mutation(&catalog_name) {
         Ok(_) => panic!("retiring generation must not accept current acquisition"),
@@ -657,8 +723,7 @@ fn exact_data_mutation_lease_never_uses_a_replacement_runtime() {
 
     let replacement_binding = binding_with_data_mutation(8);
     let replacement_control_runtime_id = replacement_binding.control_runtime_id();
-    host.register(replacement_binding)
-        .expect("register replacement generation");
+    register_binding(&host, replacement_binding).expect("register replacement generation");
     let replacement = host
         .acquire_current_data_mutation(&catalog_name)
         .expect("replacement data-mutation lease");
@@ -680,11 +745,8 @@ fn exact_data_mutation_lease_never_uses_a_replacement_runtime() {
     assert_eq!(error.kind(), ConnectorErrorKind::NotFound);
 
     drop(planning);
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    assert!(host.exact_generation(old_control_runtime_id).is_ok());
     drop(exact_old);
-    let ready = host.take_ready_retires().expect("retire queue");
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].key, old_key);
 
     let error = match host.acquire_exact_data_mutation(old_control_runtime_id) {
         Ok(_) => panic!("retired generation must not be recreated"),
@@ -698,47 +760,36 @@ fn exact_data_mutation_lease_never_uses_a_replacement_runtime() {
 fn metadata_maintenance_lease_requires_the_capability_and_fences_retirement() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    host.register(binding(7))
-        .expect("register no-metadata-maintenance generation");
+    let missing_runtime_id = register_runtime(&host, binding(7));
     let error = match host.acquire_current_metadata_maintenance(&catalog_name) {
         Ok(_) => panic!("missing capability must fail"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    host.retire_current(&catalog_name)
-        .expect("retire no-metadata-maintenance generation");
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    retire_current(&host, &catalog_name).expect("retire no-metadata-maintenance generation");
+    assert_retired(&host, missing_runtime_id);
 
-    let binding = binding_with_metadata_maintenance(8);
-    let control_runtime_id = binding.control_runtime_id();
-    host.register(binding)
-        .expect("register metadata-maintenance generation");
+    let control_runtime_id = register_runtime(&host, binding_with_metadata_maintenance(8));
     let lease = host
         .acquire_current_metadata_maintenance(&catalog_name)
         .expect("metadata-maintenance lease");
     assert_eq!(lease.control_runtime_id(), control_runtime_id);
     assert_eq!(lease.metadata().catalog_name(), &catalog_name);
-    host.retire_current(&catalog_name)
-        .expect("retire metadata-maintenance generation");
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    retire_current(&host, &catalog_name).expect("retire metadata-maintenance generation");
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(lease);
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    assert_retired(&host, control_runtime_id);
 }
 
 #[test]
 fn exact_metadata_maintenance_lease_never_uses_a_replacement_runtime() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    let old_key = LocalConnectorBindingKey {
-        catalog_name: catalog_name.clone(),
-        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
-    };
     let old_binding = binding_with_metadata_maintenance(7);
     let old_control_runtime_id = old_binding.control_runtime_id();
-    host.register(old_binding).expect("register old generation");
+    register_binding(&host, old_binding).expect("register old generation");
     let planning = host.acquire_current(&catalog_name).expect("planning pin");
-    host.retire_current(&catalog_name)
-        .expect("retire old generation");
+    retire_current(&host, &catalog_name).expect("retire old generation");
 
     let error = match host.acquire_current_metadata_maintenance(&catalog_name) {
         Ok(_) => panic!("retiring generation must not accept current acquisition"),
@@ -748,8 +799,7 @@ fn exact_metadata_maintenance_lease_never_uses_a_replacement_runtime() {
 
     let replacement_binding = binding_with_metadata_maintenance(8);
     let replacement_control_runtime_id = replacement_binding.control_runtime_id();
-    host.register(replacement_binding)
-        .expect("register replacement generation");
+    register_binding(&host, replacement_binding).expect("register replacement generation");
     let replacement = host
         .acquire_current_metadata_maintenance(&catalog_name)
         .expect("replacement metadata-maintenance lease");
@@ -772,11 +822,8 @@ fn exact_metadata_maintenance_lease_never_uses_a_replacement_runtime() {
     assert_eq!(error.kind(), ConnectorErrorKind::NotFound);
 
     drop(planning);
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    assert!(host.exact_generation(old_control_runtime_id).is_ok());
     drop(exact_old);
-    let ready = host.take_ready_retires().expect("retire queue");
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].key, old_key);
 
     let error = match host.acquire_exact_metadata_maintenance(old_control_runtime_id) {
         Ok(_) => panic!("retired generation must not be recreated"),
@@ -790,47 +837,36 @@ fn exact_metadata_maintenance_lease_never_uses_a_replacement_runtime() {
 fn cleanup_maintenance_lease_requires_the_capability_and_fences_retirement() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    host.register(binding(7))
-        .expect("register no-cleanup-maintenance generation");
+    let missing_runtime_id = register_runtime(&host, binding(7));
     let error = match host.acquire_current_cleanup_maintenance(&catalog_name) {
         Ok(_) => panic!("missing capability must fail"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    host.retire_current(&catalog_name)
-        .expect("retire no-cleanup-maintenance generation");
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    retire_current(&host, &catalog_name).expect("retire no-cleanup-maintenance generation");
+    assert_retired(&host, missing_runtime_id);
 
-    let binding = binding_with_cleanup_maintenance(8);
-    let control_runtime_id = binding.control_runtime_id();
-    host.register(binding)
-        .expect("register cleanup-maintenance generation");
+    let control_runtime_id = register_runtime(&host, binding_with_cleanup_maintenance(8));
     let lease = host
         .acquire_current_cleanup_maintenance(&catalog_name)
         .expect("cleanup-maintenance lease");
     assert_eq!(lease.control_runtime_id(), control_runtime_id);
     assert_eq!(lease.metadata().catalog_name(), &catalog_name);
-    host.retire_current(&catalog_name)
-        .expect("retire cleanup-maintenance generation");
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    retire_current(&host, &catalog_name).expect("retire cleanup-maintenance generation");
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(lease);
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    assert_retired(&host, control_runtime_id);
 }
 
 #[test]
 fn exact_cleanup_maintenance_lease_never_uses_a_replacement_runtime() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    let old_key = LocalConnectorBindingKey {
-        catalog_name: catalog_name.clone(),
-        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
-    };
     let old_binding = binding_with_cleanup_maintenance(7);
     let old_control_runtime_id = old_binding.control_runtime_id();
-    host.register(old_binding).expect("register old generation");
+    register_binding(&host, old_binding).expect("register old generation");
     let planning = host.acquire_current(&catalog_name).expect("planning pin");
-    host.retire_current(&catalog_name)
-        .expect("retire old generation");
+    retire_current(&host, &catalog_name).expect("retire old generation");
 
     let error = match host.acquire_current_cleanup_maintenance(&catalog_name) {
         Ok(_) => panic!("retiring generation must not accept current acquisition"),
@@ -840,8 +876,7 @@ fn exact_cleanup_maintenance_lease_never_uses_a_replacement_runtime() {
 
     let replacement_binding = binding_with_cleanup_maintenance(8);
     let replacement_control_runtime_id = replacement_binding.control_runtime_id();
-    host.register(replacement_binding)
-        .expect("register replacement generation");
+    register_binding(&host, replacement_binding).expect("register replacement generation");
     let replacement = host
         .acquire_current_cleanup_maintenance(&catalog_name)
         .expect("replacement cleanup-maintenance lease");
@@ -864,11 +899,8 @@ fn exact_cleanup_maintenance_lease_never_uses_a_replacement_runtime() {
     assert_eq!(error.kind(), ConnectorErrorKind::NotFound);
 
     drop(planning);
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    assert!(host.exact_generation(old_control_runtime_id).is_ok());
     drop(exact_old);
-    let ready = host.take_ready_retires().expect("retire queue");
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].key, old_key);
 
     let error = match host.acquire_exact_cleanup_maintenance(old_control_runtime_id) {
         Ok(_) => panic!("retired generation must not be recreated"),
@@ -879,65 +911,74 @@ fn exact_cleanup_maintenance_lease_never_uses_a_replacement_runtime() {
 }
 
 #[test]
+fn write_lease_keeps_the_key_and_runtime_of_the_published_binding() {
+    let host = ConnectorControlHost::new();
+    let first = binding_with_distributed_rewrite(7, true);
+    let name = first.descriptor().catalog_name.clone();
+    let first_id = register_runtime(&host, first);
+    let current = host.current_catalog(&name).unwrap().unwrap();
+    let writer = host.acquire_write(&name).unwrap();
+    assert_eq!(writer.control_runtime_id(), first_id);
+    assert!(writer.matches_local_connector_binding_key(&current.binding_key));
+
+    retire_current(&host, &name).unwrap();
+    let second_id = register_runtime(&host, binding_with_distributed_rewrite(8, true));
+    let replacement = host.current_catalog(&name).unwrap().unwrap();
+    assert_eq!(replacement.control_runtime_id, second_id);
+    assert!(!writer.matches_local_connector_binding_key(&replacement.binding_key));
+    assert!(host.exact_generation(first_id).is_ok());
+    drop(writer);
+    assert_retired(&host, first_id);
+    assert!(host.exact_generation(second_id).is_ok());
+}
+
+#[test]
 fn distributed_rewrite_lease_requires_both_capabilities_and_fences_retirement() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    host.register(binding(7))
-        .expect("register no-rewrite generation");
+    let missing_runtime_id = register_runtime(&host, binding(7));
     let error = match host.acquire_current_distributed_rewrite(&catalog_name) {
         Ok(_) => panic!("missing rewrite capability must fail"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    host.retire_current(&catalog_name)
-        .expect("retire no-rewrite generation");
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    retire_current(&host, &catalog_name).expect("retire no-rewrite generation");
+    assert_retired(&host, missing_runtime_id);
 
-    host.register(binding_with_distributed_rewrite(8, false))
-        .expect("register rewrite-only generation");
+    let partial_runtime_id = register_runtime(&host, binding_with_distributed_rewrite(8, false));
     let error = match host.acquire_current_distributed_rewrite(&catalog_name) {
         Ok(_) => panic!("missing write capability must fail"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    host.retire_current(&catalog_name)
-        .expect("retire rewrite-only generation");
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    retire_current(&host, &catalog_name).expect("retire rewrite-only generation");
+    assert_retired(&host, partial_runtime_id);
 
-    let complete = binding_with_distributed_rewrite(9, true);
-    let complete_control_runtime_id = complete.control_runtime_id();
-    host.register(complete)
-        .expect("register complete generation");
+    let control_runtime_id = register_runtime(&host, binding_with_distributed_rewrite(9, true));
     let lease = host
         .acquire_current_distributed_rewrite(&catalog_name)
         .expect("distributed rewrite lease");
-    assert_eq!(lease.control_runtime_id(), complete_control_runtime_id);
+    assert_eq!(lease.control_runtime_id(), control_runtime_id);
     assert_eq!(lease.metadata().catalog_name(), &catalog_name);
     let writer = lease.derive_write_lease().expect("derived write lease");
 
-    host.retire_current(&catalog_name)
-        .expect("retire distributed rewrite generation");
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    retire_current(&host, &catalog_name).expect("retire distributed rewrite generation");
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(lease);
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(writer);
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    assert_retired(&host, control_runtime_id);
 }
 
 #[test]
 fn exact_distributed_rewrite_lease_never_uses_a_replacement_incarnation() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    let old_key = LocalConnectorBindingKey {
-        catalog_name: catalog_name.clone(),
-        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
-    };
     let old = binding_with_distributed_rewrite(7, true);
     let old_control_runtime_id = old.control_runtime_id();
-    host.register(old).expect("register old generation");
+    register_binding(&host, old).expect("register old generation");
     let planning = host.acquire_current(&catalog_name).expect("planning pin");
-    host.retire_current(&catalog_name)
-        .expect("retire old generation");
+    retire_current(&host, &catalog_name).expect("retire old generation");
 
     let error = match host.acquire_current_distributed_rewrite(&catalog_name) {
         Ok(_) => panic!("retiring generation must not accept current acquisition"),
@@ -947,8 +988,7 @@ fn exact_distributed_rewrite_lease_never_uses_a_replacement_incarnation() {
 
     let replacement_binding = binding_with_distributed_rewrite(8, true);
     let replacement_control_runtime_id = replacement_binding.control_runtime_id();
-    host.register(replacement_binding)
-        .expect("register replacement generation");
+    register_binding(&host, replacement_binding).expect("register replacement generation");
     let replacement = host
         .acquire_current_distributed_rewrite(&catalog_name)
         .expect("replacement distributed rewrite lease");
@@ -971,11 +1011,8 @@ fn exact_distributed_rewrite_lease_never_uses_a_replacement_incarnation() {
     assert_eq!(error.kind(), ConnectorErrorKind::NotFound);
 
     drop(planning);
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    assert!(host.exact_generation(old_control_runtime_id).is_ok());
     drop(exact_old);
-    let ready = host.take_ready_retires().expect("retire queue");
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].key, old_key);
 
     let error = match host.acquire_exact_distributed_rewrite(old_control_runtime_id) {
         Ok(_) => panic!("retired generation must not be recreated"),
@@ -989,28 +1026,24 @@ fn exact_distributed_rewrite_lease_never_uses_a_replacement_incarnation() {
 fn statistics_lease_fences_retirement_and_missing_capability_is_unsupported() {
     let host = ConnectorControlHost::new();
     let catalog_name = CatalogName::parse("catalog.analytics").expect("catalog name");
-    host.register(binding(7))
-        .expect("register no-statistics generation");
+    let missing_runtime_id = register_runtime(&host, binding(7));
     let error = match host.acquire_current_statistics(&catalog_name) {
         Ok(_) => panic!("missing capability must fail"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    host.retire_current(&catalog_name)
-        .expect("retire no-statistics generation");
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    retire_current(&host, &catalog_name).expect("retire no-statistics generation");
+    assert_retired(&host, missing_runtime_id);
 
-    host.register(binding_with_statistics(8))
-        .expect("register replacement generation");
+    let control_runtime_id = register_runtime(&host, binding_with_statistics(8));
     let lease = host
         .acquire_current_statistics(&catalog_name)
         .expect("statistics lease");
     assert!(!lease.supports_collection());
-    host.retire_current(&catalog_name)
-        .expect("retire statistics generation");
-    assert!(host.take_ready_retires().expect("retire queue").is_empty());
+    retire_current(&host, &catalog_name).expect("retire statistics generation");
+    assert!(host.exact_generation(control_runtime_id).is_ok());
     drop(lease);
-    assert_eq!(host.take_ready_retires().expect("retire queue").len(), 1);
+    assert_retired(&host, control_runtime_id);
 }
 
 fn unsupported() -> ConnectorError {

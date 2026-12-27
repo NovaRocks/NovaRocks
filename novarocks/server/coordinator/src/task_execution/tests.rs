@@ -531,10 +531,14 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
         .expect("Core accepts the exact manifest topology");
 }
 
-#[test]
-fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployment() {
-    let processes = backends(3);
-    let schedule = chain_schedule(&[0, 1], &[1]);
+pub(super) fn unstarted_multicast_graph() -> TaskGraph {
+    multicast_graph(&chain_schedule(&[0, 1], &[1]), &backends(3))
+}
+
+fn multicast_graph(
+    schedule: &SchedulingPlan,
+    processes: &BTreeMap<usize, WorkerProcessId>,
+) -> TaskGraph {
     let edges = multicast_edges();
     // Intentionally reverse the graph edge order to prove the binding follows
     // static sink positions, not edge order.
@@ -542,17 +546,24 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployme
         (ROOT_FRAGMENT, LEAF_TO_ROOT_NODE),
         (MIDDLE_FRAGMENT, LEAF_TO_MIDDLE_NODE),
     ];
-    let graph = build_protocol_graph(
+    build_protocol_graph(
         execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
-        &schedule,
+        schedule,
         &edges,
-        &processes,
-        &mut FakePlans::new(&schedule, &edges, 64)
+        processes,
+        &mut FakePlans::new(schedule, &edges, 64)
             .with_leaf_sink(multicast_sink(&edges, leaf_targets)),
     )
-    .expect("multicast graph");
-    let statement_stages = super::statement_plan::statement_stages(&graph);
+    .expect("multicast graph")
+}
+
+#[test]
+fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployment() {
+    let processes = backends(3);
+    let schedule = chain_schedule(&[0, 1], &[1]);
+    let graph = multicast_graph(&schedule, &processes);
+    let statement_stages = crate::task_execution::statement_plan::statement_stages(&graph);
     let leaf_stage = graph
         .tasks()
         .find(|task| task.fragment_id() == LEAF_FRAGMENT)
@@ -625,16 +636,7 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployme
             placement.endpoint = RuntimeEndpoint::new("127.0.0.9", 19099).expect("moved endpoint");
         }
     }
-    let moved_graph = build_protocol_graph(
-        execution_id(),
-        novarocks_cluster_types::testkit::coordinator_process_id(),
-        &moved,
-        &edges,
-        &processes,
-        &mut FakePlans::new(&moved, &edges, 64)
-            .with_leaf_sink(multicast_sink(&edges, leaf_targets)),
-    )
-    .expect("moved graph");
+    let moved_graph = multicast_graph(&moved, &processes);
     assert_eq!(
         leaf_fragment.content().bytes(),
         moved_graph

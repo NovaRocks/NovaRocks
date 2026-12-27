@@ -140,6 +140,19 @@ class RegressionTests(unittest.TestCase):
             guest.start.assert_not_called()
             release.assert_not_called()
 
+    def test_reconnect_exposes_only_the_verified_source_identity(self):
+        receipt = dict(sha=self.request['sha'], tree=self.request['tree'], members_verified=35)
+        path = self.directory / 'source-verified.json'
+        with patch.object(dev_round, 'unit_state', return_value={'ActiveState': 'active', 'SubState': 'running'}):
+            self.assertNotIn('verified_source', dev_round.status(self.directory, self.request))
+            dev_workload.write_json(path, dict(receipt, tree='0' * 40))
+            self.assertNotIn('verified_source', dev_round.status(self.directory, self.request))
+            dev_workload.write_json(path, dict(receipt, extra='private-data'))
+            current = dev_round.status(self.directory, self.request)
+            self.assertEqual(current['verified_source'], receipt)
+            self.assertNotIn('private-data', str(current))
+        self.assertNotIn('source-verified.json', protocol.PUBLIC)
+
     def test_fixed_child_preserves_failure_exit_cleanup_and_only_public_evidence(self):
         entry = Path(self.request['checkout']) / 'tools/ci/ecs-regression.sh'
         entry.parent.mkdir(parents=True)

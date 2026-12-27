@@ -16,7 +16,7 @@
 # under the License.
 
 """Offline commands stay usable without SDKs or credentials; identities round-trip."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
@@ -30,17 +30,13 @@ from .test_config import example
 
 
 class CliTests(unittest.TestCase):
-    def test_publication_commands_bind_original_source_or_status(self):
-        from unittest.mock import patch
-        path = Path(__file__).parents[1] / 'config.dev.example.json'
-        config = validate_config(json.loads(path.read_bytes()))
-        for command in (['dev-snapshot-status'],
-                        ['dev-snapshot-publish', '--task', 'abc', '--attempt', '2', '--round', '3'],
-                        ['dev-snapshot-publish', '--instance-id', 'i-a', '--build-record', '/home/u/build.json']):
-            args = cli.parser().parse_args(['--config', str(path), *command, '--request-id', 'publication'])
-            with patch('aliyun_ci.dev_publication.execute', return_value=({}, 0)) as entry:
-                self.assertEqual(cli.execute(config, args), ({}, 0))
-                entry.assert_called_once_with(config, args)
+    def test_development_disk_id_and_creation_size_are_mutually_exclusive(self):
+        args = ['--config', 'unused', 'dev-run', '--task', 'B', '--source', '.', '--sha', '1' * 40]
+        selected = cli.parser().parse_args([*args, '--data-disk-id', 'd-requested'])
+        self.assertEqual(selected.data_disk_id, 'd-requested')
+        self.assertIsNone(selected.data_disk_size_gib)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            cli.parser().parse_args([*args, '--data-disk-id', 'd-other', '--data-disk-size-gib', '100'])
 
     def test_offline_commands_need_no_cloud_import_or_credentials(self):
         path = Path(__file__).parents[1] / 'config.example.json'

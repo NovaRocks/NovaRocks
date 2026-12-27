@@ -70,7 +70,7 @@ pub(crate) use publication_call::WritePublicationCall;
 
 #[cfg(test)]
 pub(crate) fn production_work_error_for_test(
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> ConnectorError {
     production::production_work_error(error)
 }

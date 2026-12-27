@@ -271,9 +271,9 @@ impl Default for CoordinatorWorkloadRuntimeConfig {
     fn default() -> Self {
         Self {
             query_history: novarocks_query::query_control::ClientQueryHistoryConfig::default(),
-            concurrency_limit: novarocks_workload_control::WorkloadConfig::default()
+            concurrency_limit: novarocks_query_admission::AdmissionConfig::default()
                 .query_concurrency_limit,
-            waiting_limit: novarocks_workload_control::WorkloadConfig::default().waiting_limit,
+            waiting_limit: novarocks_query_admission::AdmissionConfig::default().waiting_limit,
             logical_rows_delivery_capacity: 32,
         }
     }

@@ -30,7 +30,7 @@ use crate::query_execution::{
     internal_result_cpu::InternalResultCpuOwner,
 };
 use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, original_executors};
-use novarocks_catalog::ConnectorControlHost;
+use novarocks_catalog::{ConnectorControlHost, test_support};
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogProperties, CatalogProperty, CatalogVersion,
@@ -46,6 +46,7 @@ use novarocks_iceberg::{
     resources::IcebergMetadataResources,
     testkit::rest_catalog::RestTestCatalog,
 };
+use novarocks_query::cancellation::deadlines::{StatementContext, StatementService};
 use novarocks_query::{
     api::CommandContext,
     cancellation::QueryCancellationView,
@@ -57,10 +58,9 @@ use novarocks_query::{
     },
     session_error::QueryServiceErrorKind,
 };
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl};
-use novarocks_workload_control::{
-    CancellationReason, ResultWindowAlias, ResultWindowClass, WorkScope, WorkloadControl,
-};
 use std::{
     sync::{Mutex, RwLock, Weak},
     task::Waker,
@@ -94,13 +94,13 @@ struct Fixture {
     key: LocalConnectorBindingKey,
     binding_weak: Weak<ConnectorControlBinding>,
     metadata_weak: Weak<dyn ConnectorMetadata>,
-    control: WorkloadControl,
+    control: StatementService,
     creator: InternalResultCpuOwner,
     physical: OriginalExecutorsFixture,
     planning: Option<Arc<CoordinatorPlanningCpuSource>>,
     owner: GovernedQueryStatementOwner,
     session: QuerySessionLease,
-    scope: WorkScope,
+    scope: StatementContext,
     window: Option<ResultWindowAlias>,
     query_cancellation: QueryCancellationView,
     command: Option<CommandContext>,
@@ -169,7 +169,7 @@ impl Fixture {
                 ))
             })
             .unwrap();
-            host.register_role_binding(binding).unwrap();
+            test_support::register_role_binding(&host, binding).unwrap();
         } else {
             let factory = IcebergConnectorFactory::new(resources);
             let request = ConnectorControlFactoryRequest::try_new(
@@ -181,8 +181,11 @@ impl Fixture {
             .with_catalog_properties(catalog_properties.clone())
             .unwrap();
             let binding = factory.create_control(request).unwrap().into_binding();
-            host.register(binding.with_catalog_properties(catalog_properties).unwrap())
-                .unwrap();
+            test_support::register_binding(
+                &host,
+                binding.with_catalog_properties(catalog_properties).unwrap(),
+            )
+            .unwrap();
         }
         // Real Connector setup precedes this statement's Root admission. It is
         // not counted as the Table Action's execution or resource evidence.
@@ -241,11 +244,12 @@ impl Fixture {
         let mut owner = tokio::task::block_in_place(|| {
             runtime.block_on(service.begin_queued_governed_query_statement_with_result(
                 session.token(),
-                &control.root_admission(),
+                &control.clone(),
                 None,
                 None,
                 None,
                 ResultWindowClass::Local,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             ))
         })
         .unwrap();
@@ -256,7 +260,7 @@ impl Fixture {
                 .execution_owner_slot()
                 .as_ref()
                 .unwrap()
-                .is_for_scope(&source)
+                .same_statement(&source)
         );
         drop(source);
         let query_cancellation = owner.query_cancellation();
@@ -499,7 +503,7 @@ impl Fixture {
         source.setup(&mut context);
         assert!(source.before_call_failure.is_none());
         let io = source.io.as_ref().unwrap();
-        assert!(matches!(io.root_capacity(), Err(WorkError::NotReady)));
+        assert!(matches!(io.root_capacity(), Err(StatementError::NotReady)));
         if install {
             source.progress_io(&mut context, &mut Context::from_waker(Waker::noop()));
             assert!(source.io.as_ref().unwrap().root_capacity().is_ok());
@@ -533,9 +537,13 @@ impl Fixture {
     }
     fn retire_current(&mut self) {
         assert!(!self.retired);
-        self.host.retire_current(&self.key.catalog_name).unwrap();
+        test_support::retire_current(&self.host, &self.key.catalog_name).unwrap();
         self.retired = true;
         assert!(self.host.acquire_current(&self.key.catalog_name).is_err());
+    }
+    fn assert_original_generation_retained(&self) {
+        assert!(self.binding_weak.upgrade().is_some());
+        assert!(self.metadata_weak.upgrade().is_some());
     }
     async fn close(mut self, mut action: Action, cancelled: bool) {
         assert!(action.delivered);
@@ -551,10 +559,7 @@ impl Fixture {
         if !self.retired {
             self.retire_current();
         }
-        assert!(
-            self.host.take_ready_retires().unwrap().is_empty(),
-            "original Source still owns its actual lease"
-        );
+        self.assert_original_generation_retained();
         let mut residual = None;
         action.handoff_residual_in(&mut residual).unwrap();
         tokio::time::timeout(
@@ -570,9 +575,6 @@ impl Fixture {
     }
 
     async fn close_retired_resources(mut self, cancelled: bool) {
-        let retires = self.host.take_ready_retires().unwrap();
-        assert_eq!(retires.len(), 1);
-        assert_eq!(retires[0].key, self.key);
         assert!(self.binding_weak.upgrade().is_none());
         assert!(self.metadata_weak.upgrade().is_none());
         self.planning.as_ref().unwrap().close().await.unwrap();
@@ -593,32 +595,8 @@ impl Fixture {
         assert_eq!(self.owner.finish(), expected);
         self.session.release();
         drop(self.query_cancellation);
-        let observed = self.control.snapshot();
-        assert_eq!(observed.root_responsibilities, 0);
-        assert_eq!(observed.businesses, 0);
-        assert_eq!(observed.obligations, 0);
-        assert_eq!(observed.result_windows.held_positions, [0; 4]);
-        let mut control = self.control;
-        control.close_admission();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let before = control.progress_revision();
-                match control.shutdown() {
-                    Ok(_) => break,
-                    Err(failure) => {
-                        let (error, original) = failure.into_parts();
-                        assert_eq!(
-                            error,
-                            novarocks_workload_control::WorkloadShutdownError::NotDrained
-                        );
-                        control = original;
-                    }
-                }
-                control.wait_progress(before).await;
-            }
-        })
-        .await
-        .expect("same governor must actually drain");
+        self.control.admission.close();
+        self.control.wait_until_idle().await;
     }
 }
 
@@ -635,7 +613,7 @@ fn assert_actual_closed(action: &Action) {
         assert!(!source.execute.started);
     }
     let io = source.io.as_ref().unwrap();
-    if matches!(io.root_capacity(), Err(WorkError::Released)) {
+    if matches!(io.root_capacity(), Err(StatementError::Released)) {
         // The same admission already recorded its withdrawal. Reobserving
         // this receipt cannot install or close an I/O source.
         assert!(!source.execute.started);
@@ -725,7 +703,7 @@ async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_release
             .connector_call_exited()
     );
     fixture.retire_current();
-    assert!(fixture.host.take_ready_retires().unwrap().is_empty());
+    fixture.assert_original_generation_retained();
     let result = fixture.finish_action(&mut action).await.unwrap();
     assert!(matches!(
         result,
@@ -901,7 +879,7 @@ async fn real_uninstalled_bootstrap_withdraws_without_connector_entry() {
     );
     assert!(matches!(
         source.io.as_ref().unwrap().root_capacity(),
-        Err(WorkError::Released)
+        Err(StatementError::Released)
     ));
     assert_actual_closed(&action);
     assert!(!fixture.catalog.path().join("atomic/events").exists());

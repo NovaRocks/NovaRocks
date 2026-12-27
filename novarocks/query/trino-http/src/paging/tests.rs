@@ -19,32 +19,24 @@ use super::{
     AppendOutcome, PAGE_ENVELOPE_RESERVE_BYTES, PAGE_TARGET, PageAppendError, PagePipeline,
     ResultWindowAlias, StageTreeNode, stage_json_bound, try_stage_tree,
 };
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowClass;
 use novarocks_result_types::BorrowedPayloadSpan;
-use novarocks_workload_control::{
-    ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use serde_json::json;
 use std::{cell::Cell, num::NonZeroU32};
 
 fn with_window(run: impl FnOnce(ResultWindowAlias)) {
-    let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
-    let capacity = workload.result_handles();
-    workload.mark_ready().unwrap();
-    let (root, window) = workload
-        .root_admission()
-        .try_begin_root_with_result(
-            WorkRequest::new(WorkClass::Management),
-            ResultWindowClass::Local,
-        )
-        .unwrap();
+    let workload =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    let capacity = workload.results.clone();
+    workload.admission.open();
+    let (root, window) = workload.test_window(ResultWindowClass::Local);
     run(window.retain_alias());
     drop(window);
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 struct Stage<'a> {

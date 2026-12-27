@@ -91,12 +91,12 @@ pub struct ExecutionRequest {
 impl ExecutionRequest {
     pub(crate) fn validate_result_capacity(
         &self,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_statement_context::deadlines::StatementContext,
     ) -> Result<(), QueryExecutionError> {
         if self
             .result_capacity
             .as_ref()
-            .is_some_and(|capacity| !capacity.window_alias().is_for_scope(scope))
+            .is_some_and(|capacity| !capacity.window_alias().belongs_to(scope.results()))
         {
             return Err(QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,

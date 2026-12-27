@@ -27,7 +27,8 @@ fn original_feedback_close_releases_initial_wait_and_refuses_reconfiguration() {
     assert!(state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
     let feedback =
         TaskRuntimeFilterFeedback::parse(&task_envelope(execution, 7, [9; 32], exact(41))).unwrap();
-    let prepared = PreparedFeedback::new(&declaration(process), |_| None).unwrap();
+    let prepared =
+        PreparedFeedback::new(&declaration(process), |_| Some(state.test_task(process))).unwrap();
     state.close();
     assert!(!state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
     state.close();
@@ -36,7 +37,7 @@ fn original_feedback_close_releases_initial_wait_and_refuses_reconfiguration() {
         RuntimeFilterFeedbackAdmission::Applied
     );
     assert!(!state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
-    assert!(state.state.lock().unwrap().channels[&7].winner.is_none());
+    assert!(state.state.lock().unwrap().channels[&7].domain().is_none());
     assert!(state.install(prepared).is_err());
     assert!(state.state.lock().unwrap().closed);
 }
@@ -73,7 +74,7 @@ fn a_cyclic_split_wait_skips_initial_blocking_and_still_accepts_late_feedback() 
             .unwrap();
     state.admit_task_feedback(&feedback, process).unwrap();
     assert_eq!(
-        state.state.lock().unwrap().channels[&7].winner.as_ref(),
-        Some(&domain)
+        state.state.lock().unwrap().channels[&7].domain(),
+        Some(domain.as_slice())
     );
 }

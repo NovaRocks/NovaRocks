@@ -86,6 +86,21 @@ pub trait MemoryReader: Clone + Send + Sync + 'static {
 
 /// Observe the actual policy traversal. Metrics never select candidates.
 pub trait RoundObserver: Send + 'static {
+    #[cfg(novarocks_dev_controls)]
+    fn observing(&self) -> bool;
+    #[cfg(novarocks_dev_controls)]
+    fn observe_probes(&mut self);
+    #[cfg(novarocks_dev_controls)]
+    fn end_probes(&mut self);
+    #[cfg(novarocks_dev_controls)]
+    fn probe_participants(&self, tokens: &[String]) -> bool;
+    #[cfg(novarocks_dev_controls)]
+    fn unresolved(&mut self) -> bool;
+    #[cfg(novarocks_dev_controls)]
+    fn time_us(&self, at: Instant) -> u64;
+    #[cfg(novarocks_dev_controls)]
+    fn finish_probes(&mut self, facts: serde_json::Value);
+
     fn begin(
         &mut self,
         view: &ClusterMemoryView,

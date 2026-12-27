@@ -96,7 +96,7 @@ impl QueryActionEnvironment {
 }
 
 pub(super) struct QueryActionInputs {
-    pub(super) scope: novarocks_workload_control::WorkScope,
+    pub(super) scope: novarocks_query::cancellation::deadlines::StatementContext,
     pub(super) deadline: Option<Instant>,
     pub(super) cancellation: QueryCancellationView,
     pub(super) window: ResultWindowAlias,
@@ -251,6 +251,7 @@ impl GovernedStatementAction for ScopedQueryAction {
 impl CoordinatorQuerySession {
     pub(super) async fn execute_trino_query_family(
         &self,
+        group: ResourceGroup,
         statement_source: TrinoStatementSource,
         parameters: Option<Arc<SqlPreparedParameters>>,
         action: novarocks_query::sql::trino_admission::TrinoQueryAction,
@@ -270,6 +271,7 @@ impl CoordinatorQuerySession {
             shape: StatementOutputShape::ResultSet,
         };
         self.execute_query_family(
+            group,
             statement_source,
             parameters,
             family,
@@ -281,6 +283,7 @@ impl CoordinatorQuerySession {
 
     async fn execute_query_family(
         &self,
+        group: ResourceGroup,
         statement_source: TrinoStatementSource,
         parameters: Option<Arc<SqlPreparedParameters>>,
         family: QueryFamily,
@@ -303,24 +306,26 @@ impl CoordinatorQuerySession {
         let statement = if needs_properties {
             query_control.begin_governed_query_session_preparation(
                 token,
-                &self.service.workload_root_admission,
+                &self.service.statement_service,
                 Arc::clone(&source),
                 class,
+                group,
             )
         } else {
             let (deadline, timeout_ms) = governed_query_deadline(&original)?;
             query_control
                 .begin_queued_governed_query_statement_with_result(
                     token,
-                    &self.service.workload_root_admission,
+                    &self.service.statement_service,
                     deadline.map(tokio::time::Instant::from_std),
                     timeout_ms,
                     Some(Arc::clone(&source)),
                     class,
+                    statement_scheduling(group, &original)?,
                 )
                 .await
         }
-        .map_err(|error| self.governed_statement_begin_error(error))?;
+        .map_err(novarocks_query::session_outcome::governed_statement_begin_error)?;
         let planning_cpu = self.service.query_compiler.new_planning_cpu_source();
         #[cfg(novarocks_dev_controls)]
         let observation = match self

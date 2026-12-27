@@ -35,6 +35,11 @@ def target_root(config, template):
     return f"{image_root(config, template['image_id'])}/templates/{template['id']}/{template['version']}"
 
 
+def qualification_root(config, template, runtime_sha):
+    # The captured image binding is shared. Verification is per runtime.
+    return f"{target_root(config, template)}/runtimes/{runtime_sha}"
+
+
 def digest(value):
     return hashlib.sha256((json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode()).hexdigest()
 
@@ -184,7 +189,9 @@ def verify_release(config, release, template, base_image, preparation_sha, bound
         if (disk.get('state') != 'retained' or disk.get('delete_with_instance') is not False
                 or not re.fullmatch('d-[A-Za-z0-9-]+', disk.get('disk_id', ''))):
             raise ValueError('system-only qualification requires independent disk release evidence')
-    if bound and qualification.get('binding_sha256') != expected['binding_sha256']:
+    if bound and (qualification.get('binding_sha256') != expected['binding_sha256']
+                  or qualification.get('preparation_sha') != preparation_sha
+                  or qualification.get('image_preparation_sha') != bound['preparation_sha']):
         raise ValueError('qualification is for another numeric target or image capture')
     archive = qualification.get('archive', {})
     archive_root = config['oss']['prefix'] + '/dev-tasks/'

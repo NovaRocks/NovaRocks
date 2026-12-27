@@ -241,3 +241,21 @@ fn racing_registration_and_stop_has_no_lost_wakeup() {
         assert_eq!(registrations(&owner), 0);
     }
 }
+
+#[test]
+fn detached_waiters_are_taken_once_and_late_poll_observes_stop() {
+    let owner = StopSource::new();
+    let counter = Arc::new(CountWake::default());
+    let waker = Waker::from(counter.clone());
+    let mut waits: Vec<_> = (0..2).map(|_| owner.view().stopped()).collect();
+    for wait in &mut waits {
+        assert!(poll(wait, &waker).is_pending());
+    }
+    let pending = owner.take_stop_waiters();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(owner.take_stop_waiters().len(), 0);
+    assert!(poll(&mut owner.view().stopped(), &waker).is_ready());
+    assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+    pending.for_each(Waker::wake);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+}

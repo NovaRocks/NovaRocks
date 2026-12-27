@@ -25,19 +25,12 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from . import dev_image_binding as binding
+from . import cloud_command, dev_image_binding as binding
 
 
 def storage_command(payload, script, guard=''):
-    # Cloud Assistant merges stderr into stdout. Keep successful tool diagnostics
-    # (including dumpe2fs banners) out of the single JSON receipt. Replay stderr
-    # on failure and preserve the helper's exit status.
-    return ('set -eu\n' + guard
-            + 'diagnostics=$(mktemp)\n'
-              'trap \'rm -f -- "$diagnostics"\' EXIT\n'
-              '/usr/bin/python3 -I - ' + shlex.quote(payload)
-            + ' 2>"$diagnostics" <<\'NOVAROCKS_STORAGE\' || { rc=$?; cat "$diagnostics" >&2; exit "$rc"; }\n'
-            + script + '\nNOVAROCKS_STORAGE\n')
+    command = '/usr/bin/python3 -I - ' + shlex.quote(payload) + " <<'NOVAROCKS_STORAGE'"
+    return cloud_command.receipt_script(command, guard) + script + '\nNOVAROCKS_STORAGE\n'
 
 
 def recovery_guard(disk_id, filesystem_uuid):
@@ -102,9 +95,6 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount
         args['layout'] = binding.SYSTEM_TOOLS
     if 'disk_owner' in opening:
         args.update(volume=opening['volume'], initial_uuid=opening['work_disk']['uuid'])
-        if 'SnapshotId' in opening['work_disk']:
-            args.update(snapshot=opening['work_disk']['selection'], preparation_sha=opening['preparation_sha'],
-                        first_attempt=opening['attempt'] == opening['disk_owner'])
     if unmount:
         if 'disk_owner' not in opening or not opening['volume']:
             raise ValueError('unmount requires the original retained volume receipt')
@@ -112,21 +102,14 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount
     repo = Path(__file__).resolve().parents[3]
     script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
                                       + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()
-    if 'snapshot' in args and args['volume'] is None:
-        # Run the original preparation's tool probe as the developer before exposing any cache.
-        probe = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
-                                         + ':tools/ci/aliyun_ci/instance/dev_build.py'])
-        script = f'BUILD_PROBE = {probe!r}\n' + script
     payload = base64.b64encode(json.dumps(args).encode()).decode()
     if 'disk_owner' in opening:
         compressed = base64.b64encode(gzip.compress(script.encode())).decode()
         script = f"import base64, gzip\nexec(gzip.decompress(base64.b64decode('{compressed}')))"
     guard = ''
     if unmount:
-        from .instance.dev_build import reservation
-        guard = ('exec 8<' + shlex.quote(args['home']) + '\nflock -nx 8\n'
-                 + 'test ! -e ' + shlex.quote(str(reservation(int(args['volume']['uid'])))) + '\n')
-    elif 'previous_attempt' in opening and args['volume'] is None and 'snapshot' not in args:
+        guard = 'exec 8<' + shlex.quote(args['home']) + '\nflock -nx 8\n'
+    elif 'previous_attempt' in opening and args['volume'] is None:
         guard = recovery_guard(disk['DiskId'], args['initial_uuid'])
     result = execute_command(storage_command(payload, script, guard),
                              'unmount-storage' if unmount else 'task-storage')

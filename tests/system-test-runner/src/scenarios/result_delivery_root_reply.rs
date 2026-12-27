@@ -1506,6 +1506,7 @@ mod root_reply_predicate_tests {
             frozen_request: None,
             target_requests: 1,
             target_consumed_positive_requests: 0,
+            target_last_ack_consumed: None,
             joined_connections: 0,
             joined_children: 0,
             pressure_listeners: 0,

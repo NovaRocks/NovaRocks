@@ -21,6 +21,8 @@
 
 mod read_errors;
 
+use novarocks_statement_context::deadlines::StatementContext;
+
 use self::read_errors::ReadErrors;
 use super::{
     consumer::{protocol, report},
@@ -39,7 +41,7 @@ use novarocks_logical_execution::{
     effect::{RelayEffect, RelayResponse},
     input::{RelayFact, RelayRequest},
 };
-use novarocks_workload_control::{ResultWindowClass, WorkScope};
+use novarocks_query_results::ResultWindowClass;
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
@@ -49,7 +51,10 @@ use std::{
 use tokio::sync::{oneshot, watch};
 
 pub type RootAckFuture = LogicalFuture<'static, Result<RetainedRootReply, RootResultFetchFailure>>;
-type Retirement = LogicalFuture<'static, Result<(), novarocks_workload_control::WorkError>>;
+type Retirement = LogicalFuture<
+    'static,
+    Result<(), novarocks_statement_context::statement_error::StatementError>,
+>;
 /// Seal this producer now. Its original exit owner polls retirement after Join.
 pub type SealProducer =
     Box<dyn FnOnce(AttemptActivationIdentity, TaskIdentity) -> Retirement + Send>;
@@ -107,14 +112,14 @@ impl State {
     }
 }
 pub struct RelayExecutor {
-    scope: WorkScope,
+    scope: StatementContext,
     backend: Arc<dyn RelayBackend>,
     consumer: Arc<ConsumerExecutor>,
     state: Mutex<State>,
 }
 impl RelayExecutor {
     pub fn new(
-        scope: WorkScope,
+        scope: StatementContext,
         backend: Arc<dyn RelayBackend>,
         consumer: Arc<ConsumerExecutor>,
     ) -> Self {
@@ -694,7 +699,7 @@ impl RelayExecutor {
     }
 }
 fn validate_binding(
-    scope: &WorkScope,
+    scope: &StatementContext,
     consumer: &ConsumerExecutor,
     activation: AttemptActivationIdentity,
     binding: &RootRelayBinding,
@@ -702,7 +707,7 @@ fn validate_binding(
     let root = binding.frontier.root();
     let carrier = consumer.carrier()?;
     if root.query_execution_id() != activation.execution()
-        || !binding.window.is_for_scope(scope)
+        || !binding.window.belongs_to(scope.results())
         || carrier.kind != binding.frontier.kind()
         || carrier.client_rows != binding.frontier.client_rows().map(|(p, _)| p)
         || binding.window.class()
@@ -817,7 +822,7 @@ struct DeliverySummary {
 struct FinalAck {
     port: Arc<dyn BoundedRootReadPort>,
     request: RootResultRead,
-    window: novarocks_workload_control::ResultWindowAlias,
+    window: novarocks_query_results::ResultWindowAlias,
 }
 
 fn consume_reply(

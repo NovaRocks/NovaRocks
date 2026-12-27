@@ -17,28 +17,18 @@
 
 use super::{ComputationReadyToken, ExecutionOutput};
 use novarocks_coordination_types::QueryExecutionError;
-use novarocks_workload_control::{CancellationReason, WorkCancellationRequester};
+use novarocks_query_admission::CancellationReason;
+use novarocks_statement_context::deadlines::StatementContext;
 
 /// Driver-owned control of a running logical execution.
 pub trait ExecutionControl: Send + 'static {
     fn request_cancel(&self) -> Result<(), QueryExecutionError>;
 }
 
-impl ExecutionControl for WorkCancellationRequester {
+impl ExecutionControl for StatementContext {
     fn request_cancel(&self) -> Result<(), QueryExecutionError> {
-        self.request(CancellationReason::Requested)
-            .map_err(|error| {
-                use novarocks_execution_types::failure::FailureProjection;
-                QueryExecutionError::from_execution(
-                    novarocks_coordination_types::ExecutionFailureInput::new(
-                        error.failure_fact(),
-                        novarocks_execution_types::SafeDetail::truncating(
-                            "query workload control refused the cancellation request",
-                        ),
-                        novarocks_coordination_types::ExecutionFailureSite::Coordinator,
-                    ),
-                )
-            })
+        self.cancel(CancellationReason::Requested);
+        Ok(())
     }
 }
 

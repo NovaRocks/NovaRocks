@@ -196,3 +196,29 @@ fn semantic_definition_identity_covers_the_document_header() {
             .is_empty()
     );
 }
+
+#[test]
+fn binding_the_confirmed_view_changes_only_the_uuid_and_preserves_unpublished_storage() {
+    let (catalog, mut storage, public) = fixture(None, false);
+    let previous = storage.roots[MV_DOCUMENT_OWNER].identity;
+    let initial = &storage.versions[&previous];
+    let mut expected = decode_binding(initial.content()).unwrap();
+    assert_eq!(expected.view.as_ref().unwrap().view_uuid, None);
+    let bound = bind_unpublished(initial, public.version.uuid).unwrap();
+    expected.view.as_mut().unwrap().view_uuid = Some(public.version.uuid);
+    assert_eq!(decode_binding(bound.content()).unwrap(), expected);
+    assert_eq!(bound.references(), initial.references());
+    assert_ne!(bound.identity(), previous);
+    assert!(bind_unpublished(&bound, [88; 16]).is_err());
+    let root = bound.identity();
+    storage.versions.insert(root, bound);
+    storage.roots.get_mut(MV_DOCUMENT_OWNER).unwrap().identity = root;
+    let current =
+        resolve_current_view_documents(storage.clone(), catalog.clone(), &public).unwrap();
+    assert_eq!(current.public_view.root_binding, root);
+    assert!(current.is_never_published());
+    assert!(current.servable_publication().is_none());
+    let mut replaced = public;
+    replaced.version.uuid[0] ^= 1;
+    assert!(resolve_current_view_documents(storage, catalog, &replaced).is_err());
+}

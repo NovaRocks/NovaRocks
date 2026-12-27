@@ -47,6 +47,8 @@ async fn cluster_memory_stop_releases_inflight_dial_and_joins_the_original_runne
         Default::default(),
         Default::default(),
         telemetry,
+        #[cfg(novarocks_dev_controls)]
+        None,
     );
     let mut reader = manager.subscribe();
     let id = worker_process_id();

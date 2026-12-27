@@ -54,6 +54,7 @@ const FEEDBACK_UNAVAILABLE: &str = "runtime-filter-feedback-unavailable";
 const DIGEST_CORRUPT: &str = "runtime-filter-feedback-contract-digest-corrupt";
 const FOREIGN_ATTEMPT: &str = "runtime-filter-feedback-foreign-attempt";
 
+mod feedback_channels;
 mod final_node_execution;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -63,7 +64,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(FeedbackContractDigestCorrupt::default()),
         Box::new(FeedbackUnavailable::default()),
         Box::new(ForeignAttemptRejection::default()),
-        Box::new(PartitionedFeedbackPruning),
+        Box::new(PartitionedFeedbackPruning::default()),
         Box::new(final_node_execution::Diagnostics::default()),
     ]
 }
@@ -186,7 +187,10 @@ impl Scenario for CancelWithTerminalAckReplay {
     }
 }
 
-struct PartitionedFeedbackPruning;
+#[derive(Default)]
+struct PartitionedFeedbackPruning {
+    intent: SqlIntentOwner,
+}
 
 impl Scenario for PartitionedFeedbackPruning {
     fn features(&self) -> ScenarioFeatures {
@@ -194,13 +198,40 @@ impl Scenario for PartitionedFeedbackPruning {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_observation(ScenarioObservation::DuringExecution(
-                "physical pruning feedback for the actual distributed SQL",
-            ))
+            .with_observation(ScenarioObservation::Prelaunch(
+                "observe original broadcast feedback and hold the first selected Task read",
+            ));
+        feedback_channels::declare(&mut declaration);
+        declaration
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        _root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        Ok(Some(self.intent.freeze_statement_work(
+            vec![
+                feedback_channels::spec(),
+                feedback_channels::spec(),
+                StatementSpec {
+                    sql: runtime_filter_blocking_query(&pruning_tables()),
+                    ..feedback_channels::spec()
+                },
+            ],
+            &[
+                (1, novarocks_dev_controls::HOLD_FEEDBACK_READ),
+                (2, novarocks_dev_controls::HOLD_FEEDBACK_READ),
+            ],
+            cluster_size,
+            deadline,
+        )?))
     }
 
     fn name(&self) -> &'static str {
@@ -208,7 +239,7 @@ impl Scenario for PartitionedFeedbackPruning {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_partitioned_feedback_pruning(context)
+        run_partitioned_feedback_pruning(context, &self.intent)
     }
 }
 
@@ -685,8 +716,12 @@ fn run_cancel_with_terminal_ack_replay(
     })()
 }
 
-fn run_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Result<()> {
+fn run_partitioned_feedback_pruning(
+    context: &mut ScenarioContext,
+    intent: &SqlIntentOwner,
+) -> Result<()> {
     require_three_backends(context)?;
+    context.handle().require_successful_worker_exits()?;
     let mut control = connect_control(context, "connect profile control session")?;
     let deadline = context.deadline();
     (|| {
@@ -728,9 +763,9 @@ fn run_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Result<()>
         configure_broadcast_runtime_filter(control, deadline)?;
         assert_broadcast_pruning(control, &query, deadline)?;
         context.action(
-        "EXPLAIN ANALYZE proved broadcast FE feedback reached Iceberg whole-file dynamic pruning",
-    );
-        Ok(())
+            "EXPLAIN ANALYZE proved broadcast FE feedback reached Iceberg whole-file dynamic pruning",
+        );
+        feedback_channels::verify(context, control, intent)
     })()
 }
 

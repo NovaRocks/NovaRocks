@@ -93,6 +93,29 @@ class FixtureConfigTests(unittest.TestCase):
             self.assertIn("s3.storage-protocol=oss", extensions)
             self.assertNotIn("secret-key", properties)
 
+    def test_exclusive_oss_uses_its_own_project_with_the_same_role_scope(self):
+        cloud = self.output / "oss.json"
+        cloud.write_text(json.dumps({"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "test-fixture-bucket",
+                                    "role_name": "fixture-role", "root_prefix": "test-scope/"}))
+        (self.output / "compose.env").write_text("NOVA_OSS_OPS_PYTHON='/fixture/python'\n")
+        (self.output / "compose-exclusive.env").unlink()
+        os.environ["NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI"] = "s3://test-fixture-bucket/test-scope/fixtures/shared/rest-mv"
+        config = tomllib.loads(self.render(cloud=cloud, exclusive=True).read_text())
+        shared, exclusive = config["env"], config["exclusive_fixture"]
+        env = env_values(self.output / "env-exclusive.sh")
+        self.assertEqual(env["NOVA_ENV_COMPOSE_PROJECT"], "nr-fixture-exclusive")
+        self.assertEqual(Path(env["NOVA_ENV_COMPOSE_FILE"]).name, "compose-oss.yml")
+        self.assertEqual(env["NOVA_ENV_OBJECT_STORE_CONFIG"], str(cloud))
+        self.assertEqual(exclusive["iceberg_rest_mv_uri"], "http://127.0.0.1:29003")
+        self.assertEqual(exclusive["iceberg_rest_mv_warehouse"],
+                         "s3://test-fixture-bucket/test-scope/fixtures/exclusive/rest-mv")
+        for key in ("iceberg_test_warehouse", "iceberg_rest_warehouse", "iceberg_rest_mv_warehouse"):
+            self.assertNotEqual(shared[key], exclusive[key])
+        for key in ("oss_role_name", "oss_native_endpoint", "coordinator_etc_dir", "worker2_etc_dir"):
+            self.assertEqual(shared[key], exclusive[key])
+        self.assertEqual(exclusive["fixture_object_store_kind"], "aliyun-oss")
+        self.assertFalse({"oss_ak", "oss_sk", "publication_hook_control_uri"}.intersection(exclusive))
+
     def test_ready_resolution_is_explicit_and_relative_to_generated_config(self):
         config = tomllib.loads(self.render(datasets=["tpc-h=1"]).read_text())
         path = self.output / config["prepared_datasets"]["tpc-h"]["1"]

@@ -56,6 +56,11 @@ impl Gate {
 }
 #[derive(Default)]
 pub(crate) struct Host {
+    pub(crate) manual_sampling: std::sync::atomic::AtomicBool,
+    pub(in crate::coordination) measurements:
+        Arc<crate::coordination::statistics::TestMeasurements>,
+    pub(crate) capture_filters:
+        Mutex<Option<std::sync::mpsc::Sender<crate::TaskDynamicFilterProducer>>>,
     pub(crate) seals: Mutex<Vec<(NodeExecutionRef, crate::RuntimeFilterSealObservation)>>,
     pub(crate) pause_materialization: std::sync::atomic::AtomicBool,
     pub(crate) materializing: Notify,
@@ -188,9 +193,10 @@ impl NodeTaskJobs for FixtureJobs {
     fn job(&self, request: TaskJobRequest) -> TaskJob {
         let host = self.host.clone();
         let (tx, rx) = oneshot::channel();
-        let (statistics, _) = request
-            .statistics
-            .bind(Arc::new(crate::coordination::statistics::IdleMeasurements));
+        let (statistics, finalizer) = request.statistics.bind(host.measurements.clone());
+        if let Some(send) = host.capture_filters.lock().unwrap().take() {
+            send.send(request.dynamic_filters).unwrap();
+        }
         let sampler = statistics.clone();
         let task = request.descriptor.identity();
         let control = Arc::new(TestControl {
@@ -221,19 +227,20 @@ impl NodeTaskJobs for FixtureJobs {
                 return;
             }
 
-            sampler.bind_split_sampler(|| {
-                vec![novarocks_execution_types::SplitProgress {
-                    plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),
-                    received_through: None,
-                    dequeued_through: None,
-                    queued_items: 0,
-                    queued_bytes: 0,
-                    window_bytes: 128,
-                    closed: false,
-                }]
-                .into()
-            });
-
+            if !host.manual_sampling.load(Ordering::SeqCst) {
+                sampler.bind_split_sampler(|| {
+                    vec![novarocks_execution_types::SplitProgress {
+                        plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),
+                        received_through: None,
+                        dequeued_through: None,
+                        queued_items: 0,
+                        queued_bytes: 0,
+                        window_bytes: 128,
+                        closed: false,
+                    }]
+                    .into()
+                });
+            }
             let data = host.clone();
             let installation = TaskInstallation {
                 withdrawable_edges: [
@@ -258,7 +265,12 @@ impl NodeTaskJobs for FixtureJobs {
             request.signals.begin_cleanup();
             request.reports.drivers_stopped();
             let _ = request.stopped.await;
+            let (_, _, _, counters) = finalizer.seal_execution(crate::TaskTerminalStatistics {
+                statistics: Vec::new(),
+                truncated: false,
+            });
             request.reports.outcome(ExecutionOutcome {
+                counters: Some(counters),
                 intent: if host.root && started {
                     TerminalIntent::SuccessfulProduction {
                         completed_output: novarocks_execution_types::TaskOutputFacts::new(true),

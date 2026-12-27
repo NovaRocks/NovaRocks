@@ -595,6 +595,7 @@ fn build_roles(
 /// matching participant-local publication fields.  This is intentionally one
 /// compilation step so later admission cannot authorize a publisher the BE
 /// install did not receive.
+// Design: ADR-0415 (docs/adr/ADR-0415-deliver-runtime-filter-feedback-by-original-task.md)
 fn compile_feedback_declaration(
     channels: &BTreeMap<u32, ChannelSpec>,
     bindings: &ChannelBindings<'_>,
@@ -623,18 +624,31 @@ fn compile_feedback_declaration(
             continue;
         };
         let content_demand = bindings.iter().any(|binding| binding.content_demand);
-        let required_scope_producer = roles[&channel_id].required_scope_producer;
-        let (owner, participants) = if let Some((participant, _)) = required_scope_producer {
-            (
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                vec![participant],
-            )
-        } else {
-            let Some(publishers) = feedback_publishers(&roles[&channel_id]) else {
-                continue;
+        let role = &roles[&channel_id];
+        let (owner, participant_id, task_key) =
+            if let Some((participant, task)) = role.required_scope_producer {
+                (
+                    CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
+                    participant,
+                    task,
+                )
+            } else {
+                let Some((owner, participant)) = feedback_publisher(role) else {
+                    continue;
+                };
+                // The aggregator's expected set includes remote tasks. Its feedback
+                // must travel on a producer that actually runs on this participant.
+                let task = role
+                    .producer_instances
+                    .iter()
+                    .find_map(|(&(_, key), &placed)| (placed == participant).then_some(key))
+                    .ok_or_else(|| {
+                        compilation_error(format!(
+                            "runtime filter channel {channel_id} publisher lacks a local producer"
+                        ))
+                    })?;
+                (owner, participant, task)
             };
-            publishers
-        };
         let mut scan_bindings = Vec::new();
         let mut wait_bindings = Vec::new();
         for &binding in bindings {
@@ -673,48 +687,39 @@ fn compile_feedback_declaration(
             )));
         }
 
-        let mut publisher_slots = Vec::new();
-        for participant_id in participants {
-            let worker_index = usize::try_from(participant_id - 1).map_err(|_| {
-                compilation_error("runtime filter feedback publisher cannot map to a backend")
-            })?;
-            let backend = topology.get(&worker_index).ok_or_else(|| {
-                compilation_error(format!(
-                    "runtime filter feedback publisher references non-live participant {participant_id}"
-                ))
-            })?;
-            publisher_slots.push(CoordinatorRuntimeFilterFeedbackPublisherSlot {
-                participant_id,
-                worker_process_id: backend.process_id,
-                owner,
-            });
-            let publisher_owner = match owner {
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource => {
-                    filter::RuntimeFilterOutboundMaterializationOwner::DirectSource as i32
-                }
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator => {
-                    filter::RuntimeFilterOutboundMaterializationOwner::Aggregator as i32
-                }
-            };
-            if publications
-                .insert(
-                    (participant_id, channel_id),
-                    filter::RuntimeFilterCoordinatorFeedbackPublication {
-                        publisher_owner,
-                        contract_digest: contract_digest.to_vec(),
-                        max_encoded_domain_bytes,
-                        publish_empty_content_demand: content_demand,
-                        required_scope_presence: required_scope,
-                    },
-                )
-                .is_some()
-            {
-                return Err(compilation_error(format!(
-                    "runtime filter channel {channel_id} repeats feedback publisher {participant_id}"
-                )));
+        let worker_index = usize::try_from(participant_id - 1).map_err(|_| {
+            compilation_error("runtime filter feedback publisher cannot map to a backend")
+        })?;
+        let backend = topology.get(&worker_index).ok_or_else(|| {
+            compilation_error(format!(
+                "runtime filter feedback publisher references non-live participant {participant_id}"
+            ))
+        })?;
+        let publisher = CoordinatorRuntimeFilterFeedbackPublisherSlot {
+            task_key,
+            participant_id,
+            worker_process_id: backend.process_id,
+            owner,
+        };
+        let publisher_owner = match owner {
+            CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource => {
+                filter::RuntimeFilterOutboundMaterializationOwner::DirectSource as i32
             }
-        }
-
+            CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator => {
+                filter::RuntimeFilterOutboundMaterializationOwner::Aggregator as i32
+            }
+        };
+        publications.insert(
+            (participant_id, channel_id),
+            filter::RuntimeFilterCoordinatorFeedbackPublication {
+                publisher_owner,
+                contract_digest: contract_digest.to_vec(),
+                max_encoded_domain_bytes,
+                publish_empty_content_demand: content_demand,
+                required_scope_presence: required_scope,
+                task_key: Some(unique_id_wire(task_key)),
+            },
+        );
         let mut eligibility = None;
         for binding in wait_bindings {
             let sealed = binding.feedback_wait.as_ref().ok_or_else(|| {
@@ -737,15 +742,14 @@ fn compile_feedback_declaration(
             channel_id,
             contract_digest,
             max_encoded_domain_bytes,
-            publishers: publisher_slots,
+            publisher,
             scan_bindings,
             wait_eligibility,
             content_demand,
             required_scope_scans,
-            required_scope_task_key: required_scope_producer.map(|(_, key)| key),
         });
     }
-    reserve_required_feedback_carriers(&mut declarations, &mut publications)?;
+
     Ok(FeedbackCompilation {
         declaration: CoordinatorRuntimeFilterFeedbackDeclaration::new(declarations)?,
         publications,
@@ -771,45 +775,6 @@ fn required_scope_producer(
     }
 }
 
-/// Task status retains one latest feedback value per publisher. Keep
-/// required feedback as the sole publication there; other BE artifact routes
-/// keep their original admission and ordinary FE pruning remains fail-open.
-fn reserve_required_feedback_carriers(
-    declarations: &mut Vec<CoordinatorRuntimeFilterFeedbackChannel>,
-    publications: &mut BTreeMap<(u32, u32), filter::RuntimeFilterCoordinatorFeedbackPublication>,
-) -> Result<(), DistributedQueryError> {
-    let mut reserved = BTreeSet::new();
-    for channel in declarations
-        .iter()
-        .filter(|channel| !channel.required_scope_scans.is_empty())
-    {
-        let [publisher] = channel.publishers.as_slice() else {
-            return Err(compilation_error(
-                "required aggregate group scope has no unique publisher",
-            ));
-        };
-        if !reserved.insert(publisher.participant_id) {
-            return Err(compilation_error(
-                "required aggregate group scope shares a task feedback carrier",
-            ));
-        }
-    }
-    for channel in declarations
-        .iter_mut()
-        .filter(|channel| channel.required_scope_scans.is_empty())
-    {
-        channel.publishers.retain(|publisher| {
-            if !reserved.contains(&publisher.participant_id) {
-                return true;
-            }
-            publications.remove(&(publisher.participant_id, channel.channel_id));
-            false
-        });
-    }
-    declarations.retain(|channel| !channel.publishers.is_empty());
-    Ok(())
-}
-
 fn membership_feedback_contract_digest(
     channel: &ChannelSpec,
 ) -> Result<Option<[u8; 32]>, DistributedQueryError> {
@@ -830,26 +795,23 @@ fn membership_feedback_contract_digest(
     .map(Some)
 }
 
-/// Whoever sends consumers a complete result also reports it to the FE. A
-/// participant that only contributes to the aggregator never does.
-fn feedback_publishers(
+/// A single complete sender reports to the FE. Other replicas keep their
+/// normal artifact routes to all backend consumers.
+fn feedback_publisher(
     role: &RoleChannel,
-) -> Option<(CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>)> {
-    let senders = role
+) -> Option<(CoordinatorRuntimeFilterFeedbackPublisherOwner, u32)> {
+    let participant = role
         .routes
         .iter()
         .filter(|route| !matches!(route.kind, RouteKind::ToAggregator))
         .map(|route| route.from_participant)
-        .collect::<BTreeSet<_>>();
-    if senders.is_empty() {
-        return None;
-    }
+        .min()?;
     let owner = if role.aggregator.is_some() {
         CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator
     } else {
         CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource
     };
-    Some((owner, senders.into_iter().collect()))
+    Some((owner, participant))
 }
 
 fn participant_install(
@@ -1388,6 +1350,38 @@ mod tests {
     }
 
     #[test]
+    fn broadcast_selects_the_first_placed_participant_and_its_local_task() {
+        let channels = BTreeMap::from([(7, broadcast_channel(7))]);
+        let bindings = BTreeMap::from([(7, binding(7, 7, true)), (8, binding(7, 8, false))]);
+        let grouped = bindings_by_channel(&bindings);
+        let topology = topology(3);
+        for (first, other) in [(1, 2), (2, 3)] {
+            let local = UniqueId::new(9, 9);
+            let remote = UniqueId::new(1, 1);
+            let instances = Instances::from([
+                ((7, 7, other), BTreeSet::from([remote])),
+                ((7, 7, first), BTreeSet::from([local, UniqueId::new(9, 11)])),
+                ((7, 8, 1), BTreeSet::from([UniqueId::new(5, 8)])),
+            ]);
+            let roles = build_roles(&channels, &grouped, &instances).unwrap();
+            let feedback =
+                compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
+            let slot = feedback.declaration.channels().next().unwrap().publisher;
+            assert_eq!(slot.task_key, local);
+            assert_eq!(
+                slot.worker_process_id,
+                topology[&(first as usize - 1)].process_id
+            );
+            assert_eq!(
+                feedback.publications.keys().copied().collect::<Vec<_>>(),
+                [(first, 7)]
+            );
+            assert_eq!(roles[&7].producer_instances.len(), 3);
+            assert_eq!(roles[&7].routes.len(), 2);
+        }
+    }
+
+    #[test]
     fn broadcast_feedback_keeps_scan_order_and_reports_the_first_wait_error() {
         use novarocks_physical_plan::wait_graph::{CycleWitness, WaitEdgeKind, WaitNode};
         let channels = BTreeMap::from([(7, broadcast_channel(7))]);
@@ -1417,10 +1411,10 @@ mod tests {
             declaration.wait_eligibility,
             CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible
         );
-        assert_eq!(declaration.publishers.len(), 1);
-        assert_eq!(declaration.publishers[0].participant_id, 1);
+
+        assert_eq!(declaration.publisher.participant_id, 1);
         assert_eq!(
-            declaration.publishers[0].owner,
+            declaration.publisher.owner,
             CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource
         );
 
@@ -1514,7 +1508,7 @@ mod tests {
             declared.required_scope_scans,
             BTreeSet::from([ScanNodeKey::new(10, 1)])
         );
-        assert_eq!(declared.required_scope_task_key, Some(task_key));
+        assert_eq!(declared.publisher.task_key, task_key);
     }
 
     #[test]
@@ -1787,18 +1781,10 @@ mod tests {
             .collect()
     }
 
-    type Publisher = (CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>);
+    type Publisher = (CoordinatorRuntimeFilterFeedbackPublisherOwner, u32);
 
     fn publisher(channel: &CoordinatorRuntimeFilterFeedbackChannel) -> Publisher {
-        (
-            channel.publishers[0].owner,
-            channel
-                .publishers
-                .iter()
-                .inspect(|slot| assert_eq!(slot.owner, channel.publishers[0].owner))
-                .map(|slot| slot.participant_id)
-                .collect(),
-        )
+        (channel.publisher.owner, channel.publisher.participant_id)
     }
 
     struct RouteCase {
@@ -1834,7 +1820,7 @@ mod tests {
                 aggregator: Some(1),
                 routes: gathered.clone(),
                 tasks: gathered_tasks.clone(),
-                publisher: Some((Aggregator, vec![1])),
+                publisher: Some((Aggregator, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1844,7 +1830,7 @@ mod tests {
                 aggregator: Some(1),
                 routes: gathered.clone(),
                 tasks: gathered_tasks.clone(),
-                publisher: Some((Aggregator, vec![1])),
+                publisher: Some((Aggregator, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1854,7 +1840,7 @@ mod tests {
                 aggregator: None,
                 routes: vec![(1, 1, 2), (2, 1, 3), (3, 2, 2), (4, 2, 3)],
                 tasks: vec![(1, vec![t1]), (2, vec![t2])],
-                publisher: Some((DirectSource, vec![1, 2])),
+                publisher: Some((DirectSource, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1864,7 +1850,7 @@ mod tests {
                 aggregator: None,
                 routes: vec![(1, 1, 1)],
                 tasks: vec![(1, vec![t1, t2])],
-                publisher: Some((DirectSource, vec![1])),
+                publisher: Some((DirectSource, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1884,7 +1870,7 @@ mod tests {
                 aggregator: None,
                 routes: vec![(1, 1, 1)],
                 tasks: one_task.clone(),
-                publisher: Some((DirectSource, vec![1])),
+                publisher: Some((DirectSource, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1894,7 +1880,7 @@ mod tests {
                 aggregator: Some(1),
                 routes: gathered.clone(),
                 tasks: gathered_tasks.clone(),
-                publisher: Some((Aggregator, vec![1])),
+                publisher: Some((Aggregator, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1904,7 +1890,7 @@ mod tests {
                 aggregator: None,
                 routes: vec![(1, 1, 1)],
                 tasks: one_task.clone(),
-                publisher: Some((DirectSource, vec![1])),
+                publisher: Some((DirectSource, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1914,7 +1900,7 @@ mod tests {
                 aggregator: None,
                 routes: vec![],
                 tasks: one_task,
-                publisher: Some((DirectSource, vec![1])),
+                publisher: Some((DirectSource, 1)),
                 wait: Eligible,
             },
             RouteCase {
@@ -1934,7 +1920,7 @@ mod tests {
                 aggregator: Some(1),
                 routes: gathered,
                 tasks: gathered_tasks,
-                publisher: Some((Aggregator, vec![1])),
+                publisher: Some((Aggregator, 1)),
                 wait: cycle_wait(),
             },
         ];
@@ -2018,11 +2004,12 @@ mod tests {
             );
             if let [declared] = declared.as_slice() {
                 assert_eq!(declared.wait_eligibility, wait, "{label}");
+                assert_eq!(feedback.publications.len(), 1);
                 assert_eq!(
-                    declared.required_scope_task_key,
-                    matches!(source, Source::RequiredScope).then_some(t1),
-                    "{label}"
+                    feedback.publications[&(declared.publisher.participant_id, 7)].task_key,
+                    Some(unique_id_wire(t1))
                 );
+                assert_eq!(declared.publisher.task_key, t1, "{label}");
             }
         }
     }
@@ -2140,7 +2127,7 @@ mod tests {
                 PARTITIONED_FILTER,
                 (
                     CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                    vec![1]
+                    1
                 )
             )]
         );
@@ -2157,15 +2144,15 @@ mod tests {
             to_binding: 8,
         };
         let mut direct = RoleChannel::default();
-        assert_eq!(feedback_publishers(&direct), None);
+        assert_eq!(feedback_publisher(&direct), None);
         direct.add_route(route(1, RouteKind::Direct, 2, 1));
         direct.add_route(route(2, RouteKind::Direct, 1, 1));
         direct.add_route(route(3, RouteKind::Direct, 1, 2));
         assert_eq!(
-            feedback_publishers(&direct),
+            feedback_publisher(&direct),
             Some((
                 CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                vec![1, 2]
+                1
             ))
         );
 
@@ -2175,13 +2162,13 @@ mod tests {
         };
         gathered.add_route(route(1, RouteKind::ToAggregator, 1, 1));
         gathered.add_route(route(2, RouteKind::ToAggregator, 2, 1));
-        assert_eq!(feedback_publishers(&gathered), None);
+        assert_eq!(feedback_publisher(&gathered), None);
         gathered.add_route(route(3, RouteKind::FromAggregator, 1, 3));
         assert_eq!(
-            feedback_publishers(&gathered),
+            feedback_publisher(&gathered),
             Some((
                 CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                vec![1]
+                1
             ))
         );
     }

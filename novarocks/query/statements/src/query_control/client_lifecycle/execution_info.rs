@@ -29,7 +29,7 @@ use novarocks_execution_types::{
     FinalTaskInfo, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskState, TaskStatus,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId};
-use novarocks_workload_control::ResultPayloadBytes;
+use novarocks_query_results::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -1913,6 +1913,7 @@ impl Aggregation {
             task.internal_network_input_bytes,
         );
         sum.physical_written_bytes = add(sum.physical_written_bytes, task.physical_written_bytes);
+        sum.cpu_time_nanos = add(sum.cpu_time_nanos, task.cpu_time_nanos);
         if include_rows {
             sum.processed_rows = add(sum.processed_rows, task.processed_rows);
         }

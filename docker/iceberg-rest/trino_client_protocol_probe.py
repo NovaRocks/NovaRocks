@@ -1118,12 +1118,17 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
             schema_version = state.get("schema_version")
-            if schema_version != 7:
+            if schema_version != 8:
                 raise ProbeFailure(f"unsupported cluster resource schema in JDBC admission observation: {schema_version}")
-            workload = state["workload"]
-            governance = workload["governance"]
-            observed = (workload["active"]["statement"], governance["admitted_queries"],
-                        governance["queued_queries"])
+            try:
+                workload = state["workload"]
+                governance = workload["governance"]
+                observed = (workload["active"]["statement"], governance["admitted_queries"],
+                            governance["queued_queries"])
+            except (KeyError, TypeError) as error:
+                raise ProbeFailure("missing JDBC admission counts") from error
+            if any(type(value) is not int or value < 0 for value in observed):
+                raise ProbeFailure("invalid JDBC admission counts")
             if observed == expected and (stop is None or not stop.is_set()):
                 return state
             if stop is None:

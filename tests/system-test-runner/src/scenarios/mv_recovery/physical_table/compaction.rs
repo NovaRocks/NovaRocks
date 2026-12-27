@@ -80,13 +80,35 @@ pub(in crate::scenarios::mv_recovery) fn compact_table(
     table: &str,
     before: i64,
 ) -> Result<Compaction> {
+    compact_table_at(
+        context,
+        fixture,
+        namespace,
+        table,
+        before,
+        "_mv_key_0",
+        None,
+    )
+}
+
+/// The external writer can exercise a previously configured data location
+/// while keeping the original metadata, partitioning, row IDs and UUID.
+pub(in crate::scenarios::mv_recovery) fn compact_table_at(
+    context: &ScenarioContext,
+    fixture: &ManagedMvRestFixture,
+    namespace: &str,
+    table: &str,
+    before: i64,
+    key: &str,
+    data_root: Option<&str>,
+) -> Result<Compaction> {
     let rest = fixture.rest_uri();
     let base = load_metadata(context, rest, namespace, table)?;
     let tables = TableReader::new(fixture);
     let original = tables.open(context, namespace, table)?;
     original.require_head(before)?;
-    let original_groups = original.rows(before, &["_mv_key_0"])?;
-    let rewrite = original.write_compaction(before)?;
+    let original_groups = original.rows(before, &[key])?;
+    let rewrite = original.write_compaction(before, data_root)?;
     commit_updates(
         context,
         rest,
@@ -130,7 +152,7 @@ struct Rewrite {
 }
 
 impl PhysicalTable {
-    fn write_compaction(&self, before: i64) -> Result<Rewrite> {
+    fn write_compaction(&self, before: i64, data_root: Option<&str>) -> Result<Rewrite> {
         let parent = self.snapshot(before)?;
         ensure!(
             self.metadata.current_schema_id() == self.schema(before)?.schema_id(),
@@ -169,13 +191,16 @@ impl PhysicalTable {
             .filter(|partition| !partition.rows.is_empty())
             .enumerate()
         {
-            let path = format!(
-                "{}/data/{}/{ordinal:05}-{token}.parquet",
-                self.metadata.location(),
-                partition
-                    .spec
-                    .partition_to_path(partition.member.partition(), schema.clone()),
-            );
+            let directory = partition
+                .spec
+                .partition_to_path(partition.member.partition(), schema.clone());
+            let root = data_root.unwrap_or(self.metadata.location());
+            let directory = if directory.is_empty() {
+                directory
+            } else {
+                format!("{directory}/")
+            };
+            let path = format!("{root}/data/{directory}{ordinal:05}-{token}.parquet");
             let file = self.write_data_file(&path, &schema, partition)?;
             let mut writer =
                 self.manifest_writer(&token, manifests.len(), id, &partition.spec, true)?;

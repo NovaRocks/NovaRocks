@@ -27,11 +27,13 @@ use std::{
 use novarocks_connector_api::connector::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncOutput as Output,
     ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart as Start, ConnectorMetadata,
-    ConnectorMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorRequestContext,
 };
-use novarocks_connector_types::{ConnectorTableObjectBindingFailure, LakePublicationDisposition};
+use novarocks_connector_types::{
+    ConnectorTableIdentity, ConnectorTableObjectBindingFailure, LakePublicationDisposition,
+};
 
-use super::super::orphan_files::{Deletions, OrphanScan};
+use super::super::orphan_files::{Deletions, MvCleanup, OrphanScan};
 use super::*;
 use crate::catalog::admission::{CatalogAdmissionRequest, CatalogOperation, connector_unsupported};
 use crate::catalog::{CatalogTableName, SnapshotLoading};
@@ -133,6 +135,11 @@ pub(super) fn install_in(
         .as_ref()
         .ok_or_else(|| invalid("cleanup start is absent"))?;
     if target.is_some()
+        || input
+            .mv_scope
+            .as_ref()
+            .and_then(|scope| scope.peer.as_ref())
+            .is_some_and(|peer| peer.table.catalog_name != adapter.key.catalog_name)
         || input.table.catalog_name != adapter.key.catalog_name
         || metadata.catalog_name() != &adapter.key.catalog_name
     {
@@ -184,25 +191,25 @@ pub(super) fn install_in(
                 CatalogTableName::new(namespace.to_string(), table.to_string()),
             ))
             .map_err(connector_unsupported)?;
-        let physical = adapter
-            .runtime
-            .observe_table_original_for_request_with_snapshots_async(
-                namespace,
-                table,
-                &input.context,
-                SnapshotLoading::All,
-            )
-            .await
-            .map_err(|error| {
-                if error.kind() == ConnectorErrorKind::NotFound {
-                    ConnectorError::table_object_binding(
-                        ConnectorTableObjectBindingFailure::Missing,
-                        "Iceberg table no longer resolves for its original cleanup binding",
-                    )
-                } else {
-                    error
-                }
-            })?;
+        let physical = observe_table(&adapter, &input.table, &input.context).await?;
+        let peer = match input
+            .mv_scope
+            .as_ref()
+            .and_then(|scope| scope.peer.as_ref())
+        {
+            Some(peer) => {
+                input.original.check_active().map_err(scope_error)?;
+                let loaded = observe_table(&adapter, &peer.table, &input.context).await?;
+                Some((loaded, &peer.object))
+            }
+            None => None,
+        };
+        let mv = input.mv_scope.as_ref().map(|scope| MvCleanup {
+            view_metadata: &scope.view_metadata,
+            peer: peer
+                .as_ref()
+                .map(|(loaded, object)| (&loaded.table, *object)),
+        });
         let table_name = format!("{namespace}.{table}");
         let admission = adapter.runtime.novarocks_catalog().listing_admission();
         let binding = adapter
@@ -223,7 +230,12 @@ pub(super) fn install_in(
             configuration: adapter.runtime.control_state().configuration(),
             deletions: &scan_deletions,
         }
-        .execute(&physical.table, &input.expected_object, input.older_than_ms)
+        .execute(
+            &physical.table,
+            &input.expected_object,
+            input.older_than_ms,
+            mv,
+        )
         .await?;
         Ok(Output {
             owner: adapter.key,
@@ -243,6 +255,32 @@ pub(super) fn install_in(
         },
     )));
     Ok(())
+}
+
+async fn observe_table(
+    adapter: &IcebergCleanupMaintenanceAdapter,
+    table: &ConnectorTableIdentity,
+    context: &ConnectorRequestContext,
+) -> Result<crate::loaded_table::IcebergPhysicalTable, ConnectorError> {
+    adapter
+        .runtime
+        .observe_table_original_for_request_with_snapshots_async(
+            &table.namespace,
+            &table.table,
+            context,
+            SnapshotLoading::All,
+        )
+        .await
+        .map_err(|error| {
+            if error.kind() == ConnectorErrorKind::NotFound {
+                ConnectorError::table_object_binding(
+                    ConnectorTableObjectBindingFailure::Missing,
+                    "Iceberg table no longer resolves for its original cleanup binding",
+                )
+            } else {
+                error
+            }
+        })
 }
 
 pub(in crate::catalog_control) fn scope_error(

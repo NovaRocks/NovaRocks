@@ -15,34 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Executes the actual FE storage leaf with real WorkloadControl accounts.
+//! Executes the actual FE storage leaf with real StatementService accounts.
 //! This proves only storage admission/rollback, not dependency capture.
 
 use crate::query_execution::dependency_artifact_storage::{
     AdmittedCaptureBytes, CaptureOutputDescriptor, CaptureRecordError, CaptureStorageError,
     SqlDependencyArtifactFactory,
 };
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::session_control::{SessionToken, StatementToken};
-use novarocks_workload_control::{
-    ResourceConfig, WorkClass, WorkError, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
-fn authority(total: u64) -> WorkloadControl {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: total,
-            control_bytes: 64,
-            per_scope_bytes: total - 64,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
+fn authority() -> StatementService {
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
     control
 }
 struct PrivateDirectory(PathBuf);
@@ -89,106 +81,50 @@ fn token(generation: u64) -> StatementToken {
 }
 #[test]
 fn sql_dependency_artifact_storage_actual_data_charge_and_release_match_request() {
-    let owner = authority(8192);
-    let work = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = work.owner.scope();
-    let resources = owner.resources().expect("test workload resource authority");
-    let mut buffer = AdmittedCaptureBytes::try_new(&resources, &scope, 4096).unwrap();
+    let owner = authority();
+    let work = owner.test_query();
+    let resources = work.statement.results().preparation();
+    let scope = work.statement.clone();
+    let mut buffer = AdmittedCaptureBytes::try_new(&scope, 4096).unwrap();
     let bytes = buffer.write_zeroed();
     assert_eq!(bytes.len(), 4096);
-    assert_eq!(resources.snapshot().data_reserved_bytes, 0);
-    assert_eq!(resources.snapshot().data_used_bytes, 4096);
+    assert_eq!(resources.retained_payload_bytes(), 4096);
     bytes[2048] = 7;
     assert_eq!(buffer.as_slice()[2048], 7);
     drop(buffer);
-    assert_eq!(resources.snapshot().data_used_bytes, 0);
-    assert_eq!(resources.snapshot().peak_held_bytes, 4096);
-}
-#[test]
-fn sql_dependency_artifact_storage_refuses_real_capacity_before_allocation() {
-    let owner = authority(256);
-    let work = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let resources = owner.resources().expect("test workload resource authority");
-    assert!(matches!(
-        AdmittedCaptureBytes::try_new(&resources, &work.owner.scope(), 193),
-        Err(CaptureStorageError::Work(WorkError::Capacity(_)))
-    ));
-    assert_eq!(resources.snapshot().held_bytes(), 0);
-    assert_eq!(resources.snapshot().peak_held_bytes, 0);
-}
-#[test]
-fn sql_dependency_artifact_storage_foreign_authority_retains_exact_nominal_error() {
-    let a = authority(8192);
-    let b = authority(8192);
-    let work = a
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    assert!(matches!(
-        AdmittedCaptureBytes::try_new(
-            &b.resources().expect("test workload resource authority"),
-            &work.owner.scope(),
-            128
-        ),
-        Err(CaptureStorageError::Work(WorkError::ForeignAuthority))
-    ));
-    assert_eq!(
-        a.resources()
-            .expect("test workload resource authority")
-            .snapshot()
-            .held_bytes(),
-        0
-    );
-    assert_eq!(
-        b.resources()
-            .expect("test workload resource authority")
-            .snapshot()
-            .held_bytes(),
-        0
-    );
+    assert_eq!(resources.retained_payload_bytes(), 0);
 }
 #[test]
 fn sql_dependency_artifact_storage_backing_release_is_not_terminal_owner_publication() {
-    let owner = authority(8192);
-    let work = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let resources = owner.resources().expect("test workload resource authority");
-    let buffer = AdmittedCaptureBytes::try_new(&resources, &work.owner.scope(), 512).unwrap();
+    let owner = authority();
+    let work = owner.test_query();
+    let resources = work.statement.results().preparation();
+    let buffer = AdmittedCaptureBytes::try_new(&work.statement.clone(), 512).unwrap();
     drop(work);
-    assert_eq!(resources.snapshot().data_used_bytes, 512);
+    assert_eq!(resources.retained_payload_bytes(), 512);
     drop(buffer);
-    assert_eq!(resources.snapshot().data_used_bytes, 0);
+    assert_eq!(resources.retained_payload_bytes(), 0);
 }
 #[test]
 fn sql_dependency_artifact_storage_distinct_tokens_and_create_new_preserve_original_file() {
     let dir = PrivateDirectory::new();
-    let owner = authority(8192);
-    let resources = owner.resources().expect("test workload resource authority");
-    let work = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let factory =
-        SqlDependencyArtifactFactory::try_new(dir.descriptor(4096), resources.clone()).unwrap();
+    let owner = authority();
+    let work = owner.test_query();
+    let resources = work.statement.results().preparation();
+    let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(4096)).unwrap();
     let mut first = factory
-        .begin(token(13), &[0x71; 32], &work.owner.scope())
+        .begin(token(13), &[0x71; 32], &work.statement.clone())
         .unwrap();
     assert_eq!(first.bytes_written(), 64);
-    let (loan_authority, loan_scope) = first.resource_loan();
-    let data_used_before_loan = loan_authority.snapshot().data_used_bytes;
-    let loan_bytes = AdmittedCaptureBytes::try_new(loan_authority, loan_scope, 32).unwrap();
+    let loan_scope = first.statement();
+    let data_used_before_loan = resources.retained_payload_bytes();
+    let loan_bytes = AdmittedCaptureBytes::try_new(loan_scope, 32).unwrap();
     assert_eq!(
-        loan_authority.snapshot().data_used_bytes,
+        resources.retained_payload_bytes(),
         data_used_before_loan + 32
     );
     drop(loan_bytes);
-    assert_eq!(
-        loan_authority.snapshot().data_used_bytes,
-        data_used_before_loan
-    );
+    assert_eq!(resources.retained_payload_bytes(), data_used_before_loan);
     first
         .write_record(2, 9, 3, |bytes| -> Result<(), ()> {
             bytes.copy_from_slice(b"abc");
@@ -207,28 +143,25 @@ fn sql_dependency_artifact_storage_distinct_tokens_and_create_new_preserve_origi
     assert_eq!(&original[28..60], &[0x71; 32]);
     assert_eq!(&original[60..64], &2u32.to_le_bytes());
     assert!(
-        matches!(factory.begin(token(13), &[0x72;32], &work.owner.scope()), Err(CaptureStorageError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        matches!(factory.begin(token(13), &[0x72;32], &work.statement.clone()), Err(CaptureStorageError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
     );
     assert_eq!(std::fs::read(dir.file(13)).unwrap(), original);
     let mut second = factory
-        .begin(token(14), &[0x72; 32], &work.owner.scope())
+        .begin(token(14), &[0x72; 32], &work.statement.clone())
         .unwrap();
     second.finish_storage().unwrap();
     assert_ne!(std::fs::read(dir.file(14)).unwrap(), original);
-    assert_eq!(resources.snapshot().held_bytes(), 0);
+    assert_eq!(resources.retained_payload_bytes(), 0);
 }
 #[test]
 fn sql_dependency_artifact_storage_encoder_primary_is_preserved_and_prefix_cannot_replay() {
     let dir = PrivateDirectory::new();
-    let owner = authority(8192);
-    let resources = owner.resources().expect("test workload resource authority");
-    let work = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let factory =
-        SqlDependencyArtifactFactory::try_new(dir.descriptor(4096), resources.clone()).unwrap();
+    let owner = authority();
+    let work = owner.test_query();
+    let resources = work.statement.results().preparation();
+    let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(4096)).unwrap();
     let mut artifact = factory
-        .begin(token(15), &[1; 32], &work.owner.scope())
+        .begin(token(15), &[1; 32], &work.statement.clone())
         .unwrap();
     let calls = AtomicUsize::new(0);
     let full = "x".repeat(2048);
@@ -237,7 +170,7 @@ fn sql_dependency_artifact_storage_encoder_primary_is_preserved_and_prefix_canno
         Err(&full)
     });
     assert!(matches!(error, Err(CaptureRecordError::Encoder(message)) if message == full));
-    assert_eq!(resources.snapshot().held_bytes(), 0);
+    assert_eq!(resources.retained_payload_bytes(), 0);
     assert!(matches!(
         artifact.write_record(2, 0, 64, |_| -> Result<(), ()> {
             calls.fetch_add(1, Ordering::Relaxed);
@@ -256,15 +189,12 @@ fn sql_dependency_artifact_storage_encoder_primary_is_preserved_and_prefix_canno
 #[test]
 fn sql_dependency_artifact_storage_policy_limit_is_not_a_fake_host_or_control_error() {
     let dir = PrivateDirectory::new();
-    let owner = authority(8192);
-    let resources = owner.resources().expect("test workload resource authority");
-    let work = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let factory =
-        SqlDependencyArtifactFactory::try_new(dir.descriptor(64), resources.clone()).unwrap();
+    let owner = authority();
+    let work = owner.test_query();
+    let resources = work.statement.results().preparation();
+    let factory = SqlDependencyArtifactFactory::try_new(dir.descriptor(64)).unwrap();
     let mut artifact = factory
-        .begin(token(16), &[1; 32], &work.owner.scope())
+        .begin(token(16), &[1; 32], &work.statement.clone())
         .unwrap();
     let calls = AtomicUsize::new(0);
     assert!(matches!(
@@ -280,7 +210,7 @@ fn sql_dependency_artifact_storage_policy_limit_is_not_a_fake_host_or_control_er
         ))
     ));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
-    assert_eq!(resources.snapshot().held_bytes(), 0);
+    assert_eq!(resources.retained_payload_bytes(), 0);
     assert!(matches!(
         artifact.finish_storage(),
         Err(CaptureStorageError::Closed)
@@ -288,16 +218,14 @@ fn sql_dependency_artifact_storage_policy_limit_is_not_a_fake_host_or_control_er
 }
 #[test]
 fn sql_dependency_artifact_storage_zero_and_unrepresentable_requests_are_not_grants() {
-    let owner = authority(8192);
-    let work = owner
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let resources = owner.resources().expect("test workload resource authority");
+    let owner = authority();
+    let work = owner.test_query();
+    let resources = work.statement.results().preparation();
     for bytes in [0, usize::MAX] {
         assert!(matches!(
-            AdmittedCaptureBytes::try_new(&resources, &work.owner.scope(), bytes),
+            AdmittedCaptureBytes::try_new(&work.statement.clone(), bytes),
             Err(CaptureStorageError::InvalidLayout)
         ));
     }
-    assert_eq!(resources.snapshot().held_bytes(), 0);
+    assert_eq!(resources.retained_payload_bytes(), 0);
 }

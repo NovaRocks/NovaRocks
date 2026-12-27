@@ -17,12 +17,12 @@
 
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
+use crate::cancellation::deadlines::StatementContext;
 #[cfg(any(test, feature = "test-support", novarocks_dev_controls))]
 use novarocks_coordination::delivery::ExecutionControl;
 use novarocks_coordination::delivery::StartedOutput;
 #[cfg(test)]
-use novarocks_workload_control::CancellationReason;
-use novarocks_workload_control::WorkOwner;
+use novarocks_query_admission::CancellationReason;
 
 use super::{AttemptPreparationPort, InternalComputationConsumer};
 use crate::admitted_query_context::QueryResultCapacityBinding;
@@ -171,9 +171,8 @@ pub use novarocks_coordination_types::{QueryExecutionError, QueryExecutionErrorK
 
 pub use crate::coordination::{
     LocalExecutionDisposition, LogicalActorExitPhase, LogicalExecutionExitObserver,
-    LogicalExecutionExitReceipt, LogicalExecutionExitView, LogicalExecutionStartAttempt,
-    LogicalOwnerFailureObservation, OriginalBackgroundActionInput, OriginalLogicalStartInput,
-    RemoteExecutionDisposition,
+    LogicalExecutionExitReceipt, LogicalExecutionExitView, LogicalOwnerFailureObservation,
+    OriginalLogicalStartInput, RemoteExecutionDisposition,
 };
 
 pub type QueryExecutionFuture = Pin<
@@ -257,7 +256,7 @@ pub(crate) trait QueryExecutionDriver: Send + Sync + 'static {
     fn start_observed_in(
         &self,
         _input: &mut Option<OriginalLogicalStartInput>,
-        _owner: &mut Option<WorkOwner>,
+        _owner: &mut Option<StatementContext>,
         _ready: &mut Option<QueryExecutionFuture>,
         _exit: &mut Option<LogicalExecutionExitObserver>,
     ) -> Result<(), QueryExecutionError> {
@@ -266,35 +265,10 @@ pub(crate) trait QueryExecutionDriver: Send + Sync + 'static {
             "this driver has no original observed-start source",
         ))
     }
-    fn prepare_background_action_in(
-        &self,
-        _owner: &Option<WorkOwner>,
-        _context: &mut Option<crate::admitted_query_context::QueryExecutionContext>,
-        _permit: &mut Option<novarocks_workload_control::QueryConcurrencyPermit>,
-        _action: &mut Option<Box<dyn crate::session_control::GovernedBackgroundAction>>,
-        _destination: &mut Option<crate::coordination::OriginalBackgroundActionInput>,
-    ) -> Result<(), QueryExecutionError> {
-        Err(QueryExecutionError::new(
-            QueryExecutionErrorKind::InvalidRequest,
-            "this driver has no original background action source",
-        ))
-    }
-    fn start_background_action_in(
-        &self,
-        _input: &mut Option<crate::coordination::OriginalBackgroundActionInput>,
-        _owner: &mut Option<WorkOwner>,
-        _ready: &mut Option<crate::session_control::BackgroundActionReady>,
-        _exit: &mut Option<LogicalExecutionExitObserver>,
-    ) -> Result<LogicalExecutionStartAttempt, QueryExecutionError> {
-        Err(QueryExecutionError::new(
-            QueryExecutionErrorKind::InvalidRequest,
-            "this driver has no original background action source",
-        ))
-    }
     fn start(
         &self,
         request: QueryExecutionRequest,
-        owner: WorkOwner,
+        owner: StatementContext,
         reserved: Option<ReservedExecutionIdentity>,
     ) -> QueryExecutionFuture;
 }
@@ -346,38 +320,17 @@ impl QueryExecutionClient {
     pub fn start_observed_in(
         &self,
         input: &mut Option<OriginalLogicalStartInput>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         ready: &mut Option<QueryExecutionFuture>,
         exit: &mut Option<LogicalExecutionExitObserver>,
     ) -> Result<(), QueryExecutionError> {
         self.driver.start_observed_in(input, owner, ready, exit)
     }
-    /// Install exact already-admitted job inputs in their stable original Source.
-    /// Refusal preserves all source and destination slots; no Root is acquired.
-    pub fn prepare_background_action_in(
+    pub fn start(
         &self,
-        owner: &Option<WorkOwner>,
-        context: &mut Option<crate::admitted_query_context::QueryExecutionContext>,
-        permit: &mut Option<novarocks_workload_control::QueryConcurrencyPermit>,
-        action: &mut Option<Box<dyn crate::session_control::GovernedBackgroundAction>>,
-        destination: &mut Option<crate::coordination::OriginalBackgroundActionInput>,
-    ) -> Result<(), QueryExecutionError> {
-        self.driver
-            .prepare_background_action_in(owner, context, permit, action, destination)
-    }
-    /// Move the original Root into the same bank. Finish the returned tail only
-    /// after every publisher lock exits and both receivers are stable.
-    pub fn start_background_action_in(
-        &self,
-        input: &mut Option<crate::coordination::OriginalBackgroundActionInput>,
-        owner: &mut Option<WorkOwner>,
-        ready: &mut Option<crate::session_control::BackgroundActionReady>,
-        exit: &mut Option<LogicalExecutionExitObserver>,
-    ) -> Result<LogicalExecutionStartAttempt, QueryExecutionError> {
-        self.driver
-            .start_background_action_in(input, owner, ready, exit)
-    }
-    pub fn start(&self, request: QueryExecutionRequest, owner: WorkOwner) -> QueryExecutionFuture {
+        request: QueryExecutionRequest,
+        owner: StatementContext,
+    ) -> QueryExecutionFuture {
         self.driver.start(request, owner, None)
     }
 
@@ -388,7 +341,7 @@ impl QueryExecutionClient {
     pub fn start_reserved(
         &self,
         request: QueryExecutionRequest,
-        owner: WorkOwner,
+        owner: StatementContext,
         reserved: ReservedExecutionIdentity,
     ) -> QueryExecutionFuture {
         self.driver.start(request, owner, Some(reserved))
@@ -468,11 +421,10 @@ mod tests {
     };
 
     use super::*;
-    use novarocks_coordination::delivery::ExecutionOutput;
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
 
+    use crate::cancellation::deadlines::StatementService;
+    use novarocks_coordination::delivery::ExecutionOutput;
+    use novarocks_query_admission::AdmissionConfig;
     struct RecordingControl(Arc<AtomicBool>);
 
     impl ExecutionControl for RecordingControl {
@@ -501,77 +453,32 @@ mod tests {
 
     #[test]
     fn execution_output_obligation_requests_cancellation_without_owning_work() {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .unwrap();
-        control.mark_ready().unwrap();
-        let work = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = work.owner.scope();
-        let obligation = ExecutionOutputObligation::new(
-            work.owner.cancellation_requester(),
-            ExecutionOutput::Completion,
-        );
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let work = control.test_query();
+        let scope = work.statement.clone();
+        let obligation =
+            ExecutionOutputObligation::new(work.statement.clone(), ExecutionOutput::Completion);
 
         obligation.request_cancel().unwrap();
         assert_eq!(
-            scope.cancellation().unwrap().reason(),
+            scope.cancellation().reason(),
             Some(CancellationReason::Requested)
         );
-        assert_eq!(control.snapshot().root_responsibilities, 1);
 
         drop(obligation);
-        work.owner.complete();
-        work.business.release();
+        work.statement.settle();
     }
 
-    #[tokio::test]
-    async fn cancellation_refusal_retains_the_actual_released_work_fact() {
-        use crate::execution_error::ExecutionFailureSite;
-        use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .unwrap();
-        control.mark_ready().unwrap();
-        let work = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = work.owner.scope();
-        let requester = work.owner.cancellation_requester();
-        work.owner.complete();
-        work.business.release();
-        scope.wait_released().await;
-        let original = requester
-            .request(CancellationReason::Requested)
-            .unwrap_err();
-        assert!(matches!(
-            original,
-            novarocks_workload_control::WorkError::Released
-        ));
-        let error = ExecutionControl::request_cancel(&requester).unwrap_err();
-        let input = error
-            .execution_failure()
-            .expect("original Work fact must survive the control boundary");
-        assert_eq!(input.fact(), original.failure_fact());
-        assert_eq!(input.fact().evidence(), FailureEvidence::StopObservation);
-        assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
-        assert_eq!(
-            input.detail().as_str(),
-            "query workload control refused the cancellation request"
-        );
-        assert_eq!(control.snapshot().root_responsibilities, 0);
+    #[test]
+    fn cancellation_after_success_preserves_the_sealed_outcome() {
+        let service = StatementService::test_ready(AdmissionConfig::default());
+        let statement = service.test_query().statement;
+        statement.place().seal_success();
+        statement.settle();
+        ExecutionControl::request_cancel(&statement).unwrap();
+        assert!(statement.cancellation().reason().is_none());
+        service.assert_idle();
     }
 }

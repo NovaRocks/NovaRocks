@@ -18,6 +18,7 @@ use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_query::api::QueryExecutionKind;
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::preparation::{
     CompletedPhysicalPlanCandidate, ExecutionResourceRequirements, FrozenCostEstimate,
     FrozenEstimateUnknownReason, FrozenExecutionDescription, OutputContract,
@@ -31,12 +32,12 @@ use novarocks_query::{
         GovernedQueryStatementOwner, QueryControlService, QuerySessionLease, SessionIdentity,
     },
 };
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
     SqlSessionContext, SqlStatementInput,
 };
-use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
 use std::sync::Arc;
 pub(super) fn table_free_sql(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     table_free_sql_with(sql, SqlCompileControl::unbounded())
@@ -161,7 +162,7 @@ pub(super) fn freeze(
 pub(super) fn governed_control() -> (
     Arc<QueryApplicationControl>,
     QueryControlService,
-    WorkloadControl,
+    StatementService,
 ) {
     let process = CoordinatorProcessId::try_from_bytes([
         0, 0, 0, 0, 0, 1, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1,
@@ -169,19 +170,21 @@ pub(super) fn governed_control() -> (
     .unwrap();
     let control = Arc::new(QueryApplicationControl::new(process));
     let service = QueryControlService::new(control.clone());
-    let workload = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: 1,
-        ..Default::default()
-    })
-    .unwrap()
-    .owner;
-    workload.mark_ready().unwrap();
+    let workload = StatementService::new(
+        AdmissionConfig {
+            query_concurrency_limit: 1,
+            ..Default::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
+    workload.admission.open();
     (control, service, workload)
 }
 
 pub(super) async fn active_client_statement(
     service: &QueryControlService,
-    workload: &WorkloadControl,
+    workload: &StatementService,
 ) -> (
     ClientQueryRegistration,
     QuerySessionLease,
@@ -209,13 +212,7 @@ pub(super) async fn active_client_statement(
         )
         .unwrap();
     let statement = service
-        .begin_queued_governed_query_statement(
-            lease.token(),
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_queued_governed_query_statement(lease.token(), &workload.clone(), None, None, None)
         .await
         .unwrap();
     (registration, lease, statement)

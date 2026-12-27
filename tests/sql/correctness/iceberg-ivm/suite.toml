@@ -93,6 +93,10 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[case_conditions.iceberg_ivm_a11_complete_mapping_rebind]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+
 [case_conditions.iceberg_ivm_a11_full_rebuild_after_evolution]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"

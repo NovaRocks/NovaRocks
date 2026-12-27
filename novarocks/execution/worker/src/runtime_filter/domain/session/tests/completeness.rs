@@ -140,7 +140,8 @@ impl Filter {
         )
         .unwrap()
         .with_coordinator_feedback_publication(
-            WorkerCoordinatorFeedbackPublication::new(owner, digest, FEEDBACK_BUDGET).unwrap(),
+            WorkerCoordinatorFeedbackPublication::new(tasks[0], owner, digest, FEEDBACK_BUDGET)
+                .unwrap(),
         )
         .unwrap();
         let session = Arc::new(

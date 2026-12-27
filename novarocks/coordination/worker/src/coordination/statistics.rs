@@ -34,6 +34,14 @@ use std::sync::{Arc, Mutex, Weak};
 
 type SplitSampler = Arc<dyn Fn() -> SplitProgressSnapshot + Send + Sync>;
 
+// Split and memory sampling can call other owners. Do that work without
+// the producer lock and defer reading cumulative counters until acceptance.
+struct PendingExecution {
+    ordinal: u64,
+    split_progress: SplitProgressSnapshot,
+    memory: Option<TaskResourceFacts>,
+}
+
 #[derive(Clone, Eq, PartialEq)]
 struct ExecutionSample {
     split_progress: SplitProgressSnapshot,
@@ -105,6 +113,7 @@ struct Producer {
     state: Mutex<State>,
 }
 
+// Design: ADR-0416 (docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
 #[derive(Clone)]
 pub struct TaskStatisticsProducer(Arc<Producer>);
 
@@ -184,10 +193,17 @@ impl TaskStatisticsProducer {
 
     /// A split can leave the queue without producing any rows or counters.
     pub fn sample_execution(&self, operators: Option<TerminalStatistics>) -> StatisticsSubmission {
+        let Some(pending) = self.collect_execution() else {
+            return StatisticsSubmission::Sealed;
+        };
+        self.record(operators.map(normalize), Some(pending))
+    }
+
+    fn collect_execution(&self) -> Option<PendingExecution> {
         let (ordinal, sampler) = {
             let mut state = self.0.state.lock().expect("Task statistics");
             if state.sealed {
-                return StatisticsSubmission::Sealed;
+                return None;
             }
             state.issued = state
                 .issued
@@ -202,32 +218,39 @@ impl TaskStatisticsProducer {
                 },
             )
         };
-        let sample = ExecutionSample {
+        Some(PendingExecution {
+            ordinal,
             split_progress: sampler.map(|sample| sample()).unwrap_or_default(),
-            counters: self.0.measurements.snapshot(),
             memory: self.0.measurements.sample_memory(),
-        };
-        self.record(operators.map(normalize), Some((ordinal, sample)))
+        })
     }
 
     fn record(
         &self,
         operators: Option<TerminalStatistics>,
-        execution: Option<(u64, ExecutionSample)>,
+        mut execution: Option<PendingExecution>,
     ) -> StatisticsSubmission {
         let mut state = self.0.state.lock().expect("Task statistics");
         if state.sealed {
             return StatisticsSubmission::Sealed;
         }
         let was_empty = !state.pending();
-        if let Some((ordinal, sample)) = execution
-            && ordinal > state.applied
-        {
-            state.applied = ordinal;
-            if state.latest_execution.as_ref() != Some(&sample) {
-                state.latest_execution = Some(sample);
+        let mut discarded = None;
+        if let Some(pending) = execution.take_if(|pending| pending.ordinal > state.applied) {
+            // Two samplers can finish collecting in either order. The short
+            // counters lock never calls back into this producer.
+            let sample = ExecutionSample {
+                split_progress: pending.split_progress,
+                counters: self.0.measurements.snapshot(),
+                memory: pending.memory,
+            };
+            state.applied = pending.ordinal;
+            discarded = if state.latest_execution.as_ref() != Some(&sample) {
                 state.pending_execution = true;
-            }
+                state.latest_execution.replace(sample)
+            } else {
+                Some(sample)
+            };
         }
         let previous = operators.and_then(|mut snapshot| {
             snapshot.truncated |= state
@@ -239,7 +262,7 @@ impl TaskStatisticsProducer {
         });
         let notify = was_empty && state.pending();
         drop(state);
-        drop(previous);
+        drop((previous, discarded, execution));
         if notify
             && self
                 .0
@@ -296,6 +319,7 @@ impl TaskStatisticsProducer {
         Option<TerminalStatistics>,
         Option<TaskResourceFacts>,
         SplitProgressSnapshot,
+        TaskExecutionCounters,
     ) {
         let (latest, sampler) = {
             let mut state = self.0.state.lock().expect("Task statistics");
@@ -316,6 +340,7 @@ impl TaskStatisticsProducer {
             operators,
             self.0.measurements.sample_memory(),
             sampler.map(|sample| sample()).unwrap_or_default(),
+            self.counters(),
         )
     }
 }
@@ -339,6 +364,7 @@ impl TaskStatisticsFinalizer {
         Option<TerminalStatistics>,
         Option<TaskResourceFacts>,
         SplitProgressSnapshot,
+        TaskExecutionCounters,
     ) {
         self.producer.seal(Some(snapshot))
     }
@@ -357,3 +383,31 @@ impl TaskMemorySampler {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct TestMeasurements(std::sync::atomic::AtomicU64);
+#[cfg(test)]
+impl TestMeasurements {
+    pub(super) fn advance(&self, amount: u64) {
+        self.0
+            .fetch_add(amount, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+#[cfg(test)]
+impl TaskMeasurements for TestMeasurements {
+    fn observes_memory(&self) -> bool {
+        false
+    }
+    fn sample_memory(&self) -> Option<TaskResourceFacts> {
+        None
+    }
+    fn snapshot(&self) -> TaskExecutionCounters {
+        let v = Some(self.0.load(std::sync::atomic::Ordering::SeqCst));
+        TaskExecutionCounters {
+            cpu_time_nanos: v,
+            physical_input_bytes: v,
+            ..TaskExecutionCounters::no_work()
+        }
+    }
+}

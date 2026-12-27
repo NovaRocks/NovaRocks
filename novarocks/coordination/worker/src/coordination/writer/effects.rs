@@ -161,6 +161,16 @@ impl NodeTask {
                         let mut snapshot = self.snapshot(task)?;
                         snapshot.counters = Some(counters);
                         self.tasks[&task].binding.commit(snapshot);
+                        #[cfg(novarocks_dev_controls)]
+                        publication::observe(
+                            &self.services.execution.ports,
+                            crate::TaskProtocolEvent::TaskUsage {
+                                identity: task,
+                                source: "stop",
+                                version: counters.version().get(),
+                                counters: counters.final_counters(),
+                            },
+                        );
                         self.publish(CoveredObservationFact::FinalCounters(counters))?;
                     }
                     Effect::LocalTaskProgress {
@@ -217,7 +227,12 @@ impl NodeTask {
                     }
                     Effect::SealRoot { reason } => self.seal_all(reason),
                     Effect::ReleaseHost => self.release(),
-                    Effect::Expired => self.report(Report::RetentionExpired),
+                    Effect::Expired => {
+                        if let Some(filters) = self.final_filters.take() {
+                            self.dispose(filters);
+                        }
+                        self.report(Report::RetentionExpired)
+                    }
                     Effect::Remove => self.removing = true,
                 }
             }
@@ -308,10 +323,29 @@ impl NodeTask {
         let commit = status
             .dynamic_filters()
             .and_then(|filter| row.execution.filters.commit(filter.version()));
-        if status.is_terminal() {
-            row.execution.filters.seal();
+        if status.is_terminal()
+            && let Some(read) = row.execution.filters.seal()
+            && let Some(final_filters) = self.final_filters.as_mut()
+        {
+            final_filters.insert(task, read);
         }
         let event = row.binding.commit(snapshot);
+        #[cfg(novarocks_dev_controls)]
+        if let Some(counters) = status.execution_counters() {
+            publication::observe(
+                &self.services.execution.ports,
+                crate::TaskProtocolEvent::TaskUsage {
+                    identity: task,
+                    source: if status.is_terminal() {
+                        "terminal"
+                    } else {
+                        "running"
+                    },
+                    version: status.version().get(),
+                    counters,
+                },
+            );
+        }
         self.publish(CoveredObservationFact::Status(status))?;
         if let Some(commit) = commit {
             self.cleanup_job(move || commit.finish())

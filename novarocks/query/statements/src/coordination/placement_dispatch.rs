@@ -26,7 +26,7 @@ use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 pub(super) struct PlacementDispatch {
     pub(super) executor: DispatchExecutor,
-    pub(super) cancellation: novarocks_workload_control::CancellationView,
+    pub(super) cancellation: crate::cancellation::deadlines::CancellationView,
 }
 
 impl Dispatch for PlacementDispatch {

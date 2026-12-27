@@ -242,7 +242,6 @@ impl StatementObservers {
         })
     }
 
-    #[cfg(test)]
     fn bound_statement(&self, statement: StatementToken) -> Option<StatementObservationHandle> {
         self.runs
             .iter()
@@ -699,7 +698,6 @@ impl StatementObservationOwner {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn bound_statement(
         self: &Arc<Self>,
         statement: StatementToken,
@@ -729,6 +727,30 @@ impl StatementObservationOwner {
             .collect()
     }
 
+    /// The memory registry may expose an installed computation before
+    /// attempt preparation publishes the first QueryExecutionId.
+    pub(crate) fn memory_probe_statements(
+        &self,
+        participants: &[String],
+    ) -> Option<Vec<StatementToken>> {
+        let mut state = self.state.lock().ok()?;
+        if !self.active(&mut state) {
+            return None;
+        }
+        Some(
+            participants
+                .iter()
+                .filter_map(|token| {
+                    state
+                        .runs
+                        .get(token)
+                        .filter(|run| run.binding_error.is_none())?
+                        .statement
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn root_observer_for_execution(
         self: &Arc<Self>,
         execution: QueryExecutionId,
@@ -755,6 +777,9 @@ impl StatementObservationOwner {
         }
     }
 }
+mod usage;
+pub(crate) use usage::UsageObservation;
+
 impl StatementObservationHandle {
     pub(crate) fn selected_work_hold(
         &self,
@@ -1952,6 +1977,44 @@ mod session_owner_tests {
             .unwrap()
             .target()
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn cluster_memory_probe_uses_the_original_statement_before_attempt_binding() {
+        let fixture = ObserverFixture::new();
+        let session = fixture.arm_session("selected", "SELECT 1");
+        let mut statement = fixture.service.begin_statement(session.token()).unwrap();
+        let participants = ["selected".to_owned()];
+        let owner = &fixture.owner;
+        assert!(
+            owner
+                .memory_probe_statements(&participants)
+                .unwrap()
+                .is_empty()
+        );
+        let _handle = owner
+            .bind_statement(statement.token(), "SELECT 1")
+            .unwrap()
+            .unwrap();
+        assert!(owner.observed_memory_queries().is_empty());
+        assert_eq!(
+            owner.memory_probe_statements(&participants).unwrap(),
+            [statement.token()]
+        );
+        assert!(
+            owner
+                .memory_probe_statements(&["unrelated".to_owned()])
+                .unwrap()
+                .is_empty()
+        );
+        statement.finish();
+        owner.drain("selected").unwrap();
+        assert!(
+            owner
+                .memory_probe_statements(&participants)
+                .unwrap()
+                .is_empty()
         );
     }
 

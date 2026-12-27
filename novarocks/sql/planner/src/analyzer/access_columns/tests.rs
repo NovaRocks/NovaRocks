@@ -404,7 +404,7 @@ impl PlannerTableProvider for ViewChain {
 fn stored_view_chain_keeps_the_group_source_and_inherited_delegation() {
     let statement = CheckContext::default();
     let body = |name, delegated| CheckContext {
-        subject: CheckSubject::Owner(owner(name)),
+        subject: CheckSubject::Explicit(owner(name)),
         delegated,
     };
     let etl = body("etl", true);
@@ -490,7 +490,7 @@ fn derived_metadata_view_preserves_the_definers_check_context() {
         assert_eq!(
             record.context,
             CheckContext {
-                subject: CheckSubject::Owner(owner("etl")),
+                subject: CheckSubject::Explicit(owner("etl")),
                 delegated: true
             }
         );
@@ -504,18 +504,17 @@ fn materialized_view_reads_use_the_identity_that_entered_each_definition() {
     const FROM_V: &str = "SELECT x FROM v";
     const FROM_DAILY: &str = "SELECT x FROM daily";
     let ordinary = |user| CheckContext {
-        subject: CheckSubject::Owner(owner(user)),
+        subject: CheckSubject::Explicit(owner(user)),
         delegated: false,
     };
     let delegated = |user| CheckContext {
-        subject: CheckSubject::Owner(owner(user)),
+        subject: CheckSubject::Explicit(owner(user)),
         delegated: true,
     };
     let statement = CheckContext::default;
-    // A refresh starts as the materialized view's owner. Without one, alice
-    // reads the SQL as an ordinary query or a new view's definition. `daily`
-    // is either served from its data or expanded as a stored definition.
-    for (refresh_owner, sql, views, available, expected) in [
+    // CREATE and REFRESH supply an explicit starting identity. An ordinary
+    // query uses the statement identity. A published MV can stop the walk.
+    for (explicit_user, sql, views, available, expected) in [
         (
             Some("etl"),
             BASE,
@@ -604,8 +603,8 @@ fn materialized_view_reads_use_the_identity_that_entered_each_definition() {
         for (name, user, body) in &views {
             chain.add(name, *user, body);
         }
-        let records = match refresh_owner {
-            Some(user) => chain.analyze_definition(CheckSubject::Owner(owner(user)), sql),
+        let records = match explicit_user {
+            Some(user) => chain.analyze_definition(CheckSubject::Explicit(owner(user)), sql),
             None => chain.analyze_sql("alice", sql),
         };
         let reads = records
@@ -623,7 +622,7 @@ fn materialized_view_reads_use_the_identity_that_entered_each_definition() {
             .into_iter()
             .map(|(table, column, context)| (table, names(&[column]), context))
             .collect::<Vec<_>>();
-        assert_eq!(reads, expected, "{refresh_owner:?} {sql} {views:?}");
+        assert_eq!(reads, expected, "{explicit_user:?} {sql} {views:?}");
     }
 }
 
@@ -641,14 +640,14 @@ fn materialized_view_creation_through_the_users_own_view_is_not_delegated() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        contexts(CheckSubject::Owner(submitted.clone())),
+        contexts(CheckSubject::Explicit(submitted.clone())),
         [
             CheckContext {
-                subject: CheckSubject::Owner(submitted),
+                subject: CheckSubject::Explicit(submitted),
                 delegated: false,
             },
             CheckContext {
-                subject: CheckSubject::Owner(owner("etl")),
+                subject: CheckSubject::Explicit(owner("etl")),
                 delegated: false,
             },
         ]

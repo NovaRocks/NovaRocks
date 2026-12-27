@@ -17,10 +17,9 @@
 
 //! Synchronous private artifact storage under the existing statement authority.
 //! This is storage, not kernel coverage, a source certificate, or formal MEM completion.
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::session_control::StatementToken;
-use novarocks_workload_control::{
-    AllocationCharge, LocalResourceAuthority, ResourceClass, WorkError, WorkScope,
-};
+use novarocks_query::statement_error::StatementError;
 use serde::Deserialize;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -91,7 +90,7 @@ impl CaptureOutputDescriptor {
 #[derive(Debug)]
 pub(crate) enum CaptureStorageError {
     Descriptor(&'static str),
-    Work(WorkError),
+    Work(StatementError),
     Allocation { bytes: usize },
     InvalidLayout,
     StatementLimit { requested: u64, ceiling: u64 },
@@ -117,49 +116,44 @@ impl fmt::Display for CaptureStorageError {
     }
 }
 impl std::error::Error for CaptureStorageError {}
-impl From<WorkError> for CaptureStorageError {
-    fn from(error: WorkError) -> Self {
+impl From<StatementError> for CaptureStorageError {
+    fn from(error: StatementError) -> Self {
         Self::Work(error)
     }
 }
 
-/// Exactly one global allocation request, admitted before allocation and charged
-/// only after success. No allocator fallback, guessed amount, or parallel wallet.
+/// Keep the payload receipt until the actual backing is freed.
 pub(crate) struct AdmittedCaptureBytes {
     data: NonNull<u8>,
     layout: Layout,
     initialized: usize,
-    _charge: AllocationCharge,
+    _receipt: novarocks_query_results::ResultPayloadBytes,
 }
 // SAFETY: The allocation is uniquely owned; slices require a borrow of this owner.
 unsafe impl Send for AdmittedCaptureBytes {}
 impl AdmittedCaptureBytes {
     pub(crate) fn try_new(
-        authority: &LocalResourceAuthority,
-        scope: &WorkScope,
+        scope: &StatementContext,
         bytes: usize,
     ) -> Result<Self, CaptureStorageError> {
         let layout = Layout::array::<u8>(bytes).map_err(|_| CaptureStorageError::InvalidLayout)?;
         if bytes == 0 {
             return Err(CaptureStorageError::InvalidLayout);
         }
-        let mut reservation = authority.reserve(scope, bytes as u64, ResourceClass::Data)?;
+        scope.check()?;
+        let receipt = scope
+            .results()
+            .preparation()
+            .track_payload_bytes(bytes as u64)
+            .map_err(StatementError::from)?;
         // SAFETY: The checked nonzero layout is the real global allocator request.
         let data = NonNull::new(unsafe { alloc(layout) })
             .ok_or(CaptureStorageError::Allocation { bytes })?;
-        let charge = match reservation.charge(bytes as u64) {
-            Ok(charge) => charge,
-            Err(error) => {
-                // SAFETY: This exact allocation has not escaped; the original layout is retained.
-                unsafe { dealloc(data.as_ptr(), layout) };
-                return Err(error.into());
-            }
-        };
         Ok(Self {
             data,
             layout,
             initialized: 0,
-            _charge: charge,
+            _receipt: receipt,
         })
     }
     pub(crate) fn as_slice(&self) -> &[u8] {
@@ -200,26 +194,22 @@ impl fmt::Write for AdmittedCaptureBytes {
 }
 impl Drop for AdmittedCaptureBytes {
     fn drop(&mut self) {
-        // SAFETY: The exact live allocation is uniquely owned and freed once, before its charge.
+        // SAFETY: The exact live allocation is uniquely owned and freed once, before its receipt drops.
         unsafe { dealloc(self.data.as_ptr(), self.layout) };
-        // _charge drops after backing deallocation, preserving release order.
     }
 }
 
 /// Immutable process composition input. Contains no statement registry or observer cache.
 pub(crate) struct SqlDependencyArtifactFactory {
     descriptor: Arc<CaptureOutputDescriptor>,
-    authority: LocalResourceAuthority,
 }
 impl SqlDependencyArtifactFactory {
     pub(crate) fn try_new(
         descriptor: CaptureOutputDescriptor,
-        authority: LocalResourceAuthority,
     ) -> Result<Self, CaptureStorageError> {
         descriptor.validate()?;
         Ok(Self {
             descriptor: Arc::new(descriptor),
-            authority,
         })
     }
     /// Called with the actual admitted token and actual original statement scope.
@@ -229,7 +219,7 @@ impl SqlDependencyArtifactFactory {
         &self,
         token: StatementToken,
         original_sql_sha256: &[u8; 32],
-        scope: &WorkScope,
+        scope: &StatementContext,
     ) -> Result<CaptureArtifact, CaptureStorageError> {
         let root = self
             .descriptor
@@ -242,7 +232,7 @@ impl SqlDependencyArtifactFactory {
             .checked_add(self.descriptor.run_namespace.len())
             .and_then(|n| n.checked_add(1 + 1 + 20 + 1 + 20 + 4))
             .ok_or(CaptureStorageError::InvalidLayout)?;
-        let mut path = AdmittedCaptureBytes::try_new(&self.authority, scope, path_bytes)?;
+        let mut path = AdmittedCaptureBytes::try_new(scope, path_bytes)?;
         write!(
             &mut path,
             "{root}/{}-{}-{}.cap",
@@ -259,7 +249,6 @@ impl SqlDependencyArtifactFactory {
         let file = options.open(path).map_err(CaptureStorageError::Io)?;
         let mut artifact = CaptureArtifact {
             file: Some(file),
-            authority: self.authority.clone(),
             scope: scope.clone(),
             max_statement_bytes: self.descriptor.max_statement_bytes,
             written: 0,
@@ -282,8 +271,7 @@ impl SqlDependencyArtifactFactory {
 /// Callers separately retain original codec scratch Reservations through DTO Drop.
 pub(crate) struct CaptureArtifact {
     file: Option<File>,
-    authority: LocalResourceAuthority,
-    scope: WorkScope,
+    scope: StatementContext,
     max_statement_bytes: u64,
     written: u64,
     failed: bool,
@@ -362,7 +350,7 @@ impl CaptureArtifact {
                 })
                 .map_err(CaptureRecordError::Storage);
         }
-        let mut output = AdmittedCaptureBytes::try_new(&self.authority, &self.scope, bytes)
+        let mut output = AdmittedCaptureBytes::try_new(&self.scope, bytes)
             .map_err(CaptureRecordError::Storage)?;
         let slice = output.write_zeroed();
         slice[0] = tag;
@@ -389,10 +377,8 @@ impl CaptureArtifact {
         self.file.take();
         Ok(())
     }
-    /// Loan the actual storage owner's pair. A record writer cannot invent
-    /// another authority/scope or substitute its artifact ceiling for stock.
-    pub(crate) fn resource_loan(&self) -> (&LocalResourceAuthority, &WorkScope) {
-        (&self.authority, &self.scope)
+    pub(crate) fn statement(&self) -> &StatementContext {
+        &self.scope
     }
     pub(crate) fn bytes_written(&self) -> u64 {
         self.written

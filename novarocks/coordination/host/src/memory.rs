@@ -17,7 +17,9 @@
 
 //! Frozen distributed limits and the original Root intervention.
 use novarocks_coordination_types::ClusterMemoryFailure;
-use novarocks_workload_control::{CancellationView, WorkCancellationRequestOutcome, WorkError};
+use novarocks_statement_context::deadlines::CancellationReceipt;
+use novarocks_statement_context::deadlines::CancellationView;
+use novarocks_statement_context::statement_error::StatementError;
 use std::sync::{Arc, MutexGuard};
 
 /// Effective FE limits for one logical query. Either limit may be lower
@@ -50,9 +52,13 @@ pub struct StatementMemoryControl {
 pub struct StatementRequestGuard<'a>(pub MutexGuard<'a, Option<StatementMemoryControl>>);
 
 pub trait MemoryRootPort: Send + Sync {
+    /// Session key and statement generation for the current observation.
+    #[cfg(novarocks_dev_controls)]
+    fn statement_token(&self) -> Option<(u64, u64)>;
+
     fn request(
         &self,
         reason: ClusterMemoryFailure,
         guard: StatementRequestGuard<'_>,
-    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError>;
+    ) -> Result<Option<CancellationReceipt>, StatementError>;
 }

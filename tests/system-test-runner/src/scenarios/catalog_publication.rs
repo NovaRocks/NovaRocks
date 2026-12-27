@@ -20,6 +20,7 @@
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
+mod expiry_reclamation;
 mod termination;
 
 use super::query_concurrency::statement_work;
@@ -111,6 +112,11 @@ impl Scenario for PublicationScenario {
                 primary: "catalog.publication",
                 secondary: &["query.cancel", "trino.protocol"],
             }
+        } else if matches!(self.property, Property::ExpiryConcurrency) {
+            ScenarioFeatures {
+                primary: "catalog.publication",
+                secondary: &["table-maintenance"],
+            }
         } else {
             ScenarioFeatures::primary("catalog.publication")
         }
@@ -131,6 +137,8 @@ impl Scenario for PublicationScenario {
             ));
             statement_work::declare(&mut declaration);
             declaration.owned_inputs.push(termination::input());
+        } else if matches!(self.property, Property::ExpiryConcurrency) {
+            declaration.owned_inputs.push(expiry_reclamation::input());
         }
         declaration
     }
@@ -241,6 +249,7 @@ impl Scenario for PublicationScenario {
                 maintenance_race(context, fixture, self.property)?;
                 if matches!(self.property, Property::ExpiryConcurrency) {
                     expiry_properties(context, fixture)?;
+                    expiry_reclamation::run(context, fixture)?;
                 }
                 Ok(())
             }

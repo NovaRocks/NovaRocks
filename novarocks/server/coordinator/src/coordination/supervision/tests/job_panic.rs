@@ -72,33 +72,42 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
+    use novarocks_attempt::input::{ObservationEvent, ObservationFact};
+    use novarocks_execution_types::TaskState;
+
     let mut rig = Rig::new().await;
     let split = Arc::new(OriginalSplitObservation::default());
     let (mut c, details) = rig.start_observed(Some(split.clone()), false).await;
     let root = c.root();
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
-    // Lost describes a Task the Worker took. An immediate panic can race
-    // ahead of Create, in which case there is no Task profile to lose.
+    // A failure racing ahead of Create can leave a rejected Task, whose
+    // details are Unavailable. Lost requires a Task the Worker actually ran.
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-    c.slot().slot.probe.applied.set(tx).unwrap();
+    let slot = c.slot().slot.clone();
+    slot.probe.applied.set(tx).unwrap();
     let (release, wait) = tokio::sync::oneshot::channel();
-    *c.slot().slot.probe.before_split_panic.lock() = Some(wait);
-    let observed = async {
-        use novarocks_attempt::input::{ObservationEvent, ObservationFact};
-        loop {
+    *slot.probe.before_split_panic.lock() = Some(wait);
+    let after_running = async {
+        while let Some(event) = events.recv().await {
             if let ObservationEvent::Fact {
                 fact: ObservationFact::Status(status),
                 ..
-            } = events.recv().await.unwrap()
+            } = event
+                && status.identity() == root
+                && status.state() == TaskState::Running
             {
-                assert_eq!(status.identity(), root);
                 release.send(()).unwrap();
-                break;
+                return;
             }
         }
+        panic!("the original Root never ran");
     };
-    let (result, ()) = tokio::join!(c.outcome(&[Fault::Split]), observed);
+    let (result, observed) = tokio::join!(
+        c.outcome(&[Fault::Split]),
+        tokio::time::timeout(WAIT, after_running)
+    );
+    observed.expect("the writer applied the original Running status");
     assert!(result.is_err());
     rig.finish(c, Retired::ByWriter).await;
     assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);

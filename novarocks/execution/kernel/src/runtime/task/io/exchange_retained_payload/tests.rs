@@ -53,7 +53,7 @@ fn soft_task_threshold_observes_actual_allocations_and_last_custody_holder() {
     let third = publish(4);
     assert!(buffer.writable(0, "publication_wait"));
     let fourth = publish(5);
-    let first_custody = first.send_buffer_obligation().unwrap();
+    let first_custody = first.send_buffer_charge().unwrap();
     let first_rpc = first.bytes().clone();
     assert_eq!(buffer.snapshot(), (13 * KIB, 10 * KIB));
     assert_eq!(process_retained.load(Ordering::Acquire), 13 * KIB);

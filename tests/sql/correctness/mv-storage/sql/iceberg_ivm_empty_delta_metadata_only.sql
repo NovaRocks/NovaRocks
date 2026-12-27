@@ -51,7 +51,7 @@ FROM orders
 WHERE amount > 100;
 
 -- query 2
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=1
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=1
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW orders_mv;
 
@@ -70,7 +70,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 -- query 5
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=4,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 6
@@ -92,7 +92,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=3,view=true,table-commits=4,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=3,view=true,table-commits=5,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 9
@@ -107,7 +107,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 -- query 11
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=3,view=true,table-commits=4,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=3,view=true,table-commits=5,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 12

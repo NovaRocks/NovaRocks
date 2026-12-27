@@ -554,7 +554,7 @@ fn gated(binding: ConnectorControlRoleBinding, gates: Arc<Gates>) -> ConnectorCo
 
 struct Lake<'a> {
     service: &'a CoordinatorQueryService,
-    workload: &'a novarocks_workload_control::WorkloadObservationHandle,
+    workload: &'a novarocks_query::cancellation::deadlines::StatementService,
     host: &'a ConnectorControlHost,
     gates: Arc<Gates>,
     policy: Arc<TestPolicy>,
@@ -646,7 +646,7 @@ impl Lake<'_> {
             ClientQueryConclusion::Finished,
             ClientQueryTime::now(),
         );
-        self.workload.wait_until_no_root_responsibilities().await;
+        self.workload.wait_until_idle().await;
         Outcome {
             result,
             planning: rows[0].planning,

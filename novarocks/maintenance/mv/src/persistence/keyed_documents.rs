@@ -271,6 +271,56 @@ fn validate_state_binding(
     }
 }
 
+/// Change only the public UUID in the staged B. In particular its aggregate
+/// layout and private state identity come from the published CREATE payload.
+pub fn bind_created_view(
+    staged: &KeyedCreateIntent,
+    uuid: [u8; 16],
+) -> Result<KeyedMvCreateBinding, MvDocumentError> {
+    let initial = staged
+        .documents
+        .versions
+        .iter()
+        .find(|version| {
+            version.owner() == MV_DOCUMENT_OWNER
+                && version.name() == "binding"
+                && staged.documents.roots.get(MV_DOCUMENT_OWNER) == Some(&version.identity())
+        })
+        .ok_or_else(|| MvDocumentError::Contract("CREATE has no original MV binding".into()))?;
+    let bound = bind_unpublished(initial, uuid)?;
+    Ok(KeyedMvCreateBinding {
+        target: staged.target.clone(),
+        create_operation: staged.admission.operation_id(),
+        initial: initial.clone(),
+        bound,
+    })
+}
+
+fn bind_unpublished(
+    initial: &ConnectorDocumentVersion,
+    uuid: [u8; 16],
+) -> Result<ConnectorDocumentVersion, MvDocumentError> {
+    let mut document = decode_binding(initial.content())?;
+    let view = document
+        .view
+        .as_mut()
+        .ok_or_else(|| MvDocumentError::Contract("CREATE has no public definition".into()))?;
+    if view.view_uuid.is_some() {
+        return contract("CREATE storage already has a public UUID");
+    }
+    view.view_uuid = Some(uuid);
+    version(
+        "binding",
+        document.format_version(),
+        initial
+            .references()
+            .iter()
+            .map(|(name, id)| (name.clone(), *id))
+            .collect(),
+        encode_binding(&document)?.into_bytes(),
+    )
+}
+
 pub fn keyed_view_create_document_set(
     interpretation: &InterpretationDocument,
     configuration: &ConfigurationDocument,
@@ -1441,6 +1491,8 @@ mod view_document_tests {
                     catalog: None,
                 },
             },
+            creation_operation: None,
+            metadata_location: None,
             storage_catalog_present: true,
             metadata: Ok(ConnectorViewMetadataValue {
                 execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,

@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_statement_context::deadlines::{AdmittedQuery, StatementService};
+
 use super::*;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{IdSeed, OperationIds};
 use novarocks_execution_types::failure::FailureClass;
 use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
-use novarocks_workload_control::CancellationReason;
+use novarocks_query_admission::CancellationReason;
 use std::{
     future::Future,
     pin::Pin,
@@ -349,23 +351,15 @@ fn backend_and_consumer_panic_projections_keep_distinct_original_reasons() {
 }
 
 fn cancellation_work() -> (
-    novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::RootWork,
+    novarocks_statement_context::deadlines::StatementService,
+    novarocks_statement_context::deadlines::AdmittedQuery,
 ) {
-    use novarocks_workload_control::*;
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1 << 12,
-            per_scope_bytes: 1 << 18,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    use novarocks_query_admission::*;
+    use novarocks_statement_context::deadlines::*;
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
+    let work = control.test_query();
     (control, work)
 }
 fn schedule() -> AttemptSchedule {
@@ -592,7 +586,7 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
             owner,
             activation(),
             &schedule,
-            work.owner.scope().cancellation().unwrap(),
+            work.statement.clone().cancellation(),
             panic,
         )
         .unwrap();
@@ -667,7 +661,7 @@ async fn exact_issued_activation_reaches_the_original_dormant_factory() {
         owner,
         activation(),
         &schedule,
-        work.owner.scope().cancellation().unwrap(),
+        work.statement.clone().cancellation(),
         original,
     )
     .unwrap();
@@ -706,7 +700,7 @@ async fn dormant_factory_panic_stays_in_original_custody_before_passive_fact() {
         owner,
         activation(),
         &schedule,
-        work.owner.scope().cancellation().unwrap(),
+        work.statement.clone().cancellation(),
         original,
     ) {
         Ok(_) => panic!("factory must fail"),
@@ -756,7 +750,7 @@ async fn successful_backend_output_survives_original_activation_future_drop_pani
         owner,
         original_activation,
         &schedule,
-        work.owner.scope().cancellation().unwrap(),
+        work.statement.clone().cancellation(),
         original,
     )
     .unwrap();
@@ -865,7 +859,7 @@ fn pending_storage() -> Storage {
 async fn cancellation_cut_survives_pending_activation_and_is_inherited_on_late_return() {
     let (_control, work) = cancellation_work();
     let schedule = schedule();
-    let view = work.owner.scope().cancellation().unwrap();
+    let view = work.statement.clone().cancellation();
     let (release, gate) = tokio::sync::oneshot::channel();
     let calls = Arc::new(AtomicUsize::new(0));
     let mut custody = crate::execution::BackendDormantCustody::test_owner(DormantFixture {
@@ -885,10 +879,9 @@ async fn cancellation_cut_survives_pending_activation_and_is_inherited_on_late_r
     }));
     let mut context = Context::from_waker(futures::task::noop_waker_ref());
     assert!(activating.as_mut().poll(&mut context).is_pending());
-    work.owner
-        .cancellation_requester()
-        .request(CancellationReason::DeadlineExceeded)
-        .unwrap();
+    work.statement
+        .clone()
+        .cancel(CancellationReason::DeadlineExceeded);
     let mut storage = pending_storage();
     let cut = MonotonicInstant::from_origin(Duration::from_secs(17));
     let deadline = cut.saturating_add(Duration::from_secs(3));
@@ -963,31 +956,28 @@ use crate::delivery::ResultCapacity as _;
 use capacity::{CapacityProbe, Consumer};
 
 fn owned_consumer_computation() -> (
-    novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::RootWork,
-    novarocks_workload_control::WorkOwner,
+    novarocks_statement_context::deadlines::StatementService,
+    novarocks_statement_context::deadlines::AdmittedQuery,
+    novarocks_statement_context::deadlines::StatementContext,
     CapacityProbe,
 ) {
-    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_statement_context::deadlines::StatementService;
     let count = 8;
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: count,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    control.mark_ready().unwrap();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let stage = scope.child_inherited().unwrap();
-    let window = novarocks_workload_control::ResultWindowAlias::from_root_scope(&scope).unwrap();
-    let binding = CapacityProbe::new(
-        stage.scope(),
-        window.for_child(&stage.scope()).unwrap(),
-        true,
-    );
+    let control = StatementService::new(
+        AdmissionConfig {
+            query_concurrency_limit: count,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let stage = scope.clone();
+    let window = scope.results().preparation();
+    let binding = CapacityProbe::new(scope.clone(), window, true);
     (control, root, stage, binding)
 }
 
@@ -1013,7 +1003,7 @@ impl ConsumerScript {
 struct ConsumerOriginalCause {
     label: &'static str,
     drops: Arc<AtomicUsize>,
-    original_window: Option<novarocks_workload_control::ResultWindowAlias>,
+    original_window: Option<novarocks_query_results::ResultWindowAlias>,
 }
 impl Drop for ConsumerOriginalCause {
     fn drop(&mut self) {
@@ -1022,7 +1012,7 @@ impl Drop for ConsumerOriginalCause {
 }
 struct ScriptedOriginalConsumer {
     mode: ConsumerScript,
-    window: novarocks_workload_control::ResultWindowAlias,
+    window: novarocks_query_results::ResultWindowAlias,
     factory_calls: Arc<AtomicUsize>,
     future_drops: Arc<AtomicUsize>,
     primary_drops: Arc<AtomicUsize>,
@@ -1039,7 +1029,7 @@ impl fmt::Debug for ScriptedOriginalConsumer {
 struct ScriptedConsumerFuture {
     activation: Option<crate::delivery::InternalConsumerActivation>,
     mode: ConsumerScript,
-    window: Option<novarocks_workload_control::ResultWindowAlias>,
+    window: Option<novarocks_query_results::ResultWindowAlias>,
     drops: Arc<AtomicUsize>,
     primary_drops: Arc<AtomicUsize>,
     cleanup_drops: Arc<AtomicUsize>,
@@ -1259,15 +1249,15 @@ async fn consumer_cause_remains_owned_through_actual_join() {
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(slot);
     drop((owner, source, cut, binding));
-    stage.complete();
-    work.business.release();
-    work.owner.complete();
+    drop(stage);
+
+    work.statement.settle();
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
+    assert_eq!(control.results.snapshot().held_positions[2], 0);
 }
 
 struct OpaqueConsumerReceiptForJoin {
-    window: Mutex<Option<novarocks_workload_control::ResultWindowAlias>>,
+    window: Mutex<Option<novarocks_query_results::ResultWindowAlias>>,
     cause_drops: Arc<AtomicUsize>,
 }
 impl fmt::Debug for OpaqueConsumerReceiptForJoin {
@@ -1373,14 +1363,14 @@ async fn opaque_consumer_receipt_join_cause_survives_actual_p1_release_until_ori
     );
     drop(retained_health); // Explicit process-exit disposition, never a positive close.
     drop((owner, source, cut, binding));
-    stage.complete();
-    work.business.release();
-    work.owner.complete();
+    drop(stage);
+
+    work.statement.settle();
     assert!(actual_panic && actual_original && unhandled);
     assert_eq!((before_join, after_join), (1, 0));
     assert_eq!(retained, 0);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
+    assert_eq!(control.results.snapshot().held_positions[2], 0);
 }
 
 impl crate::logical_source::LogicalFactSource for ConsumerFacts {
@@ -1619,7 +1609,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     drop(cleanup);
     assert_eq!(primary_drops.load(Ordering::SeqCst), 0);
     assert_eq!(cleanup_drops.load(Ordering::SeqCst), 0);
-    // Consume the same actual Tokio Join. This is not a credentialed FA
+    // Consume the same actual Tokio Join. This is not a supervised FA
     // task test, and Join cannot certify an F destructor which did not return.
     receive_tail_join(
         &joined.slot,
@@ -1659,10 +1649,10 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     );
     assert_eq!(binding.active_consumers(), 0);
     drop((owner, consumer, cut, binding));
-    stage.complete();
-    work.business.release();
-    work.owner.complete();
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
+    drop(stage);
+
+    work.statement.settle();
+    assert_eq!(control.results.snapshot().held_positions[2], 0);
 }
 #[tokio::test]
 async fn actual_consumer_factory_panic_keeps_original_reporter_cause_and_activity_until_join() {
@@ -1688,7 +1678,7 @@ async fn actual_consumer_domain_failure_settles_same_reporter_without_process_he
 
 struct RetiringOriginalPreparation {
     drops: Arc<AtomicUsize>,
-    _window: novarocks_workload_control::ResultWindowAlias,
+    _window: novarocks_query_results::ResultWindowAlias,
 }
 impl fmt::Debug for RetiringOriginalPreparation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1715,28 +1705,16 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
     use novarocks_execution_types::root_result::{
         RootReadOutcome, RootReadResponse, RootResultData, RootResultReply,
     };
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
     use novarocks_result_types::{RootOutputKind, RootProfileId};
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1 << 12,
-            per_scope_bytes: 1 << 18,
-        },
-    )
-    .unwrap();
-    let capacity = control.result_handles();
-    control.mark_ready().unwrap();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = work.owner.scope();
-    let window = capacity
-        .try_acquire(&scope, ResultWindowClass::Client)
-        .unwrap();
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    let capacity = control.results.clone();
+    control.admission.open();
+    let (work, window) = control.test_window(ResultWindowClass::Client);
+    let scope = work.statement.clone();
+
     let drops = Arc::new(AtomicUsize::new(0));
     let description = crate::execution::test_plan::Plan::completion([63; 16]);
     let seed = BackendLogicalExecutionSeed::issue(
@@ -1750,7 +1728,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         execution(1),
         description,
         scope.id(),
-        scope.cancellation().unwrap(),
+        scope.cancellation(),
         seed,
     );
     let mut session = accepted.accept(open.bind().unwrap()).unwrap();
@@ -1817,7 +1795,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         initial,
         Arc::new(schedule()),
         Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
-        scope.cancellation().unwrap(),
+        scope.cancellation(),
     );
     assert_eq!(capacity.snapshot().held_positions[0], 1);
     assert!(matches!(
@@ -1863,9 +1841,9 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    work.business.release();
-    work.owner.complete();
-    assert_eq!(control.snapshot().result_windows.held_positions[0], 0);
+
+    work.statement.settle();
+    assert_eq!(control.results.snapshot().held_positions[0], 0);
 }
 
 #[tokio::test]
@@ -1912,12 +1890,9 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
     }
     for dormant_drop_panic in [false, true] {
         let (_control, work) = cancellation_work();
-        let scope = work.owner.scope();
-        let cancellation = scope.cancellation().unwrap();
-        let stage = scope
-            .track_stage(novarocks_workload_control::Stage::Execution)
-            .unwrap();
-        work.business.release();
+        let scope = work.statement.clone();
+        let cancellation = scope.cancellation();
+
         let schedule = Arc::new(schedule());
         let source = OriginalLogicalExit::new();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -2084,8 +2059,8 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         assert_eq!(registry.recovery().count(), 1);
         registry.recovery().release_fixture();
         drop(std::mem::ManuallyDrop::into_inner(registry));
-        stage.release();
-        work.owner.complete();
+
+        work.statement.settle();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
@@ -2095,7 +2070,7 @@ mod root_ack;
 
 #[tokio::test]
 async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_panics() {
-    use novarocks_workload_control::ResultWindowClass;
+    use novarocks_query_results::ResultWindowClass;
     struct OriginalReadPort {
         drops: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
@@ -2104,7 +2079,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         fn read(
             &self,
             _: novarocks_execution_types::root_result::RootResultRead,
-            _: novarocks_workload_control::ResultWindowAlias,
+            _: novarocks_query_results::ResultWindowAlias,
         ) -> LogicalFuture<
             'static,
             Result<crate::delivery::RetainedRootReply, crate::delivery::RootResultFetchFailure>,
@@ -2182,9 +2157,9 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         }
     }
     struct Originals {
-        control: Option<novarocks_workload_control::WorkloadControl>,
-        work: Option<novarocks_workload_control::RootWork>,
-        window: Option<novarocks_workload_control::ResultWindowGrant>,
+        control: Option<novarocks_statement_context::deadlines::StatementService>,
+        work: Option<novarocks_statement_context::deadlines::AdmittedQuery>,
+        window: Option<novarocks_query_results::ResultWindowGrant>,
         registry: Option<crate::execution::LogicalExecutionRuntimeRegistry>,
         source: Option<Arc<OriginalLogicalExit>>,
         reservation: Option<crate::execution::BackendActivationReservationObligation>,
@@ -2208,26 +2183,16 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         }
     }
     let ordinal = 1;
-    let control = novarocks_workload_control::WorkloadControl::try_new(
-        novarocks_workload_control::WorkloadConfig::default(),
-        novarocks_workload_control::ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1 << 12,
-            per_scope_bytes: 1 << 18,
-        },
+    let control = novarocks_statement_context::deadlines::StatementService::new(
+        novarocks_query_admission::AdmissionConfig::default(),
+        std::task::Waker::wake,
     )
     .unwrap();
-    let capacity = control.result_handles();
-    control.mark_ready().unwrap();
-    let work = control
-        .try_begin_root(novarocks_workload_control::WorkRequest::new(
-            novarocks_workload_control::WorkClass::Query,
-        ))
-        .unwrap();
-    let scope = work.owner.scope();
-    let window = capacity
-        .try_acquire(&scope, ResultWindowClass::Client)
-        .unwrap();
+    let capacity = control.results.clone();
+    control.admission.open();
+    let (work, window) = control.test_window(ResultWindowClass::Client);
+    let scope = work.statement.clone();
+
     let registry = crate::execution::LogicalExecutionRuntimeRegistry::new();
     let source = OriginalLogicalExit::new();
     let initial_schedule = schedule();
@@ -2338,7 +2303,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
             owner,
             expected,
             &exact_schedule,
-            scope.cancellation().unwrap(),
+            scope.cancellation(),
             raw_activation,
         )
         .unwrap();
@@ -2468,15 +2433,10 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
     drop(source);
     drop(original.registry.take());
     let work = original.work.take().unwrap();
-    work.business.release();
-    work.owner.complete();
-    scope.wait_released().await;
-    original.control.as_ref().unwrap().close_admission();
-    if let Err(failure) = original.control.take().unwrap().shutdown() {
-        let (error, control) = failure.into_parts();
-        original.control = Some(control);
-        panic!("original return-custody component refused physical shutdown: {error}");
-    }
+
+    work.statement.settle();
+    original.control.as_ref().unwrap().admission.close();
+    original.control.take().unwrap().assert_idle();
 }
 
 #[path = "tests/streamed_preparation.rs"]

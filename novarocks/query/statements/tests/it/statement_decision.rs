@@ -24,8 +24,9 @@ use novarocks_query::{
         GovernedStatementFinishOutcome, GovernedStatementVisibilitySealOutcome, QueryCancelOutcome,
         QueryControlPort, SessionIdentity, SessionToken,
     },
+    statement_usage::StatementUsage,
 };
-use novarocks_workload_control::CancellationReason;
+use novarocks_query_admission::CancellationReason;
 use std::sync::Arc;
 
 fn register(control: &QueryApplicationControl, principal: &str) -> SessionToken {
@@ -45,13 +46,7 @@ async fn final_error_competes_with_cancellation_and_preserves_its_original_clock
     let session = register(&control, "root");
     for cancel_first in [false, true] {
         let owner = service
-            .begin_queued_governed_query_statement(
-                session,
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-            )
+            .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
             .await
             .unwrap();
         let decision = owner.decision().clone();
@@ -100,7 +95,7 @@ async fn sealed_statement_accepts_only_real_delivery_failure() {
     let mut owner = service
         .begin_queued_governed_query_statement(
             session,
-            &workload.root_admission(),
+            &workload.clone(),
             Some(tokio::time::Instant::now() + std::time::Duration::from_millis(5)),
             None,
             None,
@@ -134,13 +129,7 @@ async fn freeze_retains_original_operation_evidence_and_rejects_late_handoffs() 
     let (control, service, workload) = governed_control();
     let session = register(&control, "root");
     let mut owner = service
-        .begin_queued_governed_query_statement(
-            session,
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
         .await
         .unwrap();
     let decision = owner.decision().clone();
@@ -185,20 +174,74 @@ async fn freeze_retains_original_operation_evidence_and_rejects_late_handoffs() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn unknown_cleanup_batch_allows_next_send_and_keeps_confirmed_publication() {
+    use novarocks_query::{api::PublicationFacts, api::StatementExternalEffectDisposition::*};
+    let (control, service, workload) = governed_control();
+    let session = register(&control, "root");
+    let owner = service
+        .begin_queued_governed_query_statement(session, &workload, None, None, None)
+        .await
+        .unwrap();
+    let decision = owner.decision().clone();
+    assert_eq!(decision.facts(), PublicationFacts::default());
+    let publication = owner.query_cancellation().publication().unwrap();
+    let a = publication.operation().unwrap();
+    let b = publication.operation().unwrap();
+    assert!(a.authorize());
+    let committed = PublicationFacts {
+        disposition: Some(KnownCommitted),
+        confirmed_deletion: false,
+    };
+    a.observe(committed, true);
+    assert!(b.authorize());
+    b.observe(
+        PublicationFacts {
+            disposition: Some(CommitUnknown),
+            confirmed_deletion: false,
+        },
+        false,
+    );
+    assert_eq!(decision.facts(), committed);
+    assert!(b.authorize());
+    b.observe(
+        PublicationFacts {
+            confirmed_deletion: true,
+            ..committed
+        },
+        true,
+    );
+    assert_eq!(decision.facts().disposition, Some(KnownCommitted));
+    assert!(decision.facts().confirmed_deletion);
+    owner.protocol_fail();
+}
+
+#[tokio::test(start_paused = true)]
 async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan() {
     let (control, service, workload) = governed_control();
     let session = register(&control, "root");
     let mut statement = service
-        .begin_queued_governed_query_statement(
-            session,
-            &workload.root_admission(),
-            None,
-            None,
-            None,
-        )
+        .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
         .await
         .unwrap();
     let original = statement.decision().clone();
+    let reader = original.usage_reader();
+    let main = original.usage_writer();
+    let auxiliary = original.usage_writer();
+    const MIB: u64 = 1024 * 1024;
+    let usage = |cpu_time_millis, mib: u64| StatementUsage {
+        cpu_time_millis,
+        physical_input_bytes: mib * MIB,
+    };
+    assert_eq!(reader.read(), usage(0, 0));
+    main.add(12_000_000, 8 * MIB);
+    main.add(5_000_000, 4 * MIB);
+    assert_eq!(reader.read(), usage(17, 12));
+    main.add(2_000_000, 2 * MIB);
+    assert_eq!(reader.read(), usage(19, 14));
+    main.add(3_000_000, MIB);
+    assert_eq!(reader.read(), usage(22, 15));
+    auxiliary.add(6_000_000, 3 * MIB);
+    assert_eq!(reader.read(), usage(28, 18));
     let loan = statement.take_execution_owner().unwrap();
     assert_eq!(
         control.cancel_session_statement(session, QueryCancellationReason::ClientCancelRequested),
@@ -207,25 +250,78 @@ async fn due_cut_releases_generation_and_concurrency_while_execution_is_on_loan(
     assert!(service.cut_statement(&original, None).is_none());
     let first = original.due().await;
     assert_eq!(service.cut_statement(&original, None).unwrap().first, first);
+    assert_eq!(reader.read(), usage(28, 18));
     assert!(service.cut_statement(&original, None).is_none());
     let next = service
+        .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
+        .await
+        .unwrap();
+    assert_ne!(next.token(), original.token());
+    let next_reader = next.decision().usage_reader();
+    assert_eq!(next_reader.read(), usage(0, 0));
+    assert!(service.cut_statement(&original, None).is_none());
+    statement.restore_execution_owner(loan);
+    assert_eq!(statement.finish(), GovernedStatementFinishOutcome::Stale);
+    let retired = Arc::downgrade(&original);
+    drop(original);
+    assert!(retired.upgrade().is_none());
+    // The original execution can still contribute after its permit was returned.
+    main.add(3_000_000, MIB);
+    auxiliary.add(2_000_000, 0);
+    assert_eq!(reader.read(), usage(33, 19));
+    assert_eq!(next_reader.read(), usage(0, 0));
+    next.decision().usage_writer().add(12_000_000, 8 * MIB);
+    assert_eq!(next_reader.read(), usage(12, 8));
+    assert_eq!(reader.read(), usage(33, 19));
+    assert!(next.decision().first().is_none());
+    assert_eq!(workload.admission.snapshot().admitted_queries, 1);
+    next.finish();
+    assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+}
+
+#[tokio::test]
+async fn concurrent_executions_preserve_every_delta_and_each_read_is_monotonic() {
+    let (control, service, workload) = governed_control();
+    let owner = service
         .begin_queued_governed_query_statement(
-            session,
-            &workload.root_admission(),
+            register(&control, "root"),
+            &workload,
             None,
             None,
             None,
         )
         .await
         .unwrap();
-    assert_ne!(next.token(), original.token());
-    assert!(service.cut_statement(&original, None).is_none());
-    statement.restore_execution_owner(loan);
-    assert_eq!(statement.finish(), GovernedStatementFinishOutcome::Stale);
-    assert!(next.decision().first().is_none());
-    assert_eq!(workload.snapshot().admitted_queries, 1);
-    next.finish();
-    assert_eq!(workload.snapshot().admitted_queries, 0);
+    let reader = owner.decision().usage_reader();
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for (nanos, bytes) in [(600_000, 3), (200_000, 4)] {
+            let writer = owner.decision().usage_writer();
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..1_000 {
+                    writer.add(nanos, bytes);
+                }
+            });
+        }
+        let mut previous = reader.read();
+        start.wait();
+        for _ in 0..1_000 {
+            let current = reader.read();
+            assert!(current.cpu_time_millis >= previous.cpu_time_millis);
+            assert!(current.physical_input_bytes >= previous.physical_input_bytes);
+            previous = current;
+        }
+    });
+    assert_eq!(owner.finish(), GovernedStatementFinishOutcome::Completed);
+    assert_eq!(
+        reader.read(),
+        StatementUsage {
+            cpu_time_millis: 800,
+            physical_input_bytes: 7_000,
+        }
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -264,11 +360,11 @@ async fn final_business_error_prevents_a_management_receipt_before_execution_exi
         .unwrap();
     assert!(receipt.is_none());
     assert!(service.client_query_cancellation(&registration).is_none());
-    assert_eq!(workload.snapshot().admitted_queries, 1);
+    assert_eq!(workload.admission.snapshot().admitted_queries, 1);
     decision.due().await;
     let cut = service.cut_statement(&decision, None).unwrap();
-    assert_eq!(workload.snapshot().admitted_queries, 0);
-    original.complete();
+    assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+    drop(original);
     assert_eq!(decision.first(), Some(cut.first));
     assert_eq!(statement.finish(), GovernedStatementFinishOutcome::Stale);
 }
@@ -281,7 +377,7 @@ async fn statement_supervision_wakes_the_original_token_at_the_bound_deadline() 
     let owner = service
         .begin_queued_governed_query_statement(
             session,
-            &workload.root_admission(),
+            &workload.clone(),
             Some(deadline),
             Some(5000),
             None,
@@ -290,9 +386,11 @@ async fn statement_supervision_wakes_the_original_token_at_the_bound_deadline() 
         .unwrap();
     let token = owner.query_cancellation().stop_token();
     assert!(!token.is_stopped());
+    let stop = novarocks_resource_api::stop::StopSource::new();
     tokio::select! {
         biased;
         _ = token.stopped() => (),
+        _ = workload.run_deadlines(stop.view()) => panic!("deadline service exited early"),
         _ = owner.decision().due() => panic!("deadline must propagate before the cleanup cut"),
     }
     assert_eq!(tokio::time::Instant::now(), deadline);

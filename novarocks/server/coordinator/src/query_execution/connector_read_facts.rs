@@ -326,7 +326,7 @@ impl CoordinatorConnectorReadFacts {
     ) -> Result<Vec<ConnectorReadFact>, ConnectorReadError> {
         let mut facts = Vec::with_capacity(needs.len());
         // One original Source serializes its pure creators. This private body
-        // lock is never acquired by the worker; no WC/Core/registry lock spans
+        // lock is never acquired by the worker; no statement/Core/registry lock spans
         // Connector calls, publication, notification, actual Drop or an await.
         let mut source = self.source.lock().await;
         for need in needs {
@@ -486,7 +486,7 @@ impl CoordinatorConnectorReadFacts {
             let window = responsibility.window().map_err(ConnectorReadError::from)?;
             let backing = responsibility.retain_backing();
             let cancellation = novarocks_query::cancellation::QueryCancellationView::governed(
-                scope.cancellation().map_err(ConnectorReadError::from)?,
+                scope.cancellation(),
                 None,
             );
             let input = ConnectorReadCreatorInput::new(

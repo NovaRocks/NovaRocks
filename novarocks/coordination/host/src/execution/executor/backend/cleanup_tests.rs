@@ -16,6 +16,8 @@
 // under the License.
 
 //! Actual Session pending preparation and its original dormant cleanup owner.
+use novarocks_statement_context::deadlines::{AdmittedQuery, StatementService};
+
 use super::*;
 use crate::execution::{
     AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
@@ -26,9 +28,7 @@ use crate::execution::{
 use crate::{ExecutionSchedulingFacts, FragmentSchedulingFacts};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{AttemptId, QueryId};
-use novarocks_workload_control::{
-    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
 use std::{
     future::Future,
     ops::{Deref, DerefMut},
@@ -293,8 +293,8 @@ struct OriginalFixture {
     body: Arc<AsyncMutex<OriginalBackendPreparation>>,
     registry: Option<crate::execution::LogicalExecutionRuntimeRegistry>,
     reservation: Option<crate::execution::runtime_registry::LogicalExecutionRuntimeReservation>,
-    root: Option<RootWork>,
-    _control: WorkloadControl,
+    root: Option<AdmittedQuery>,
+    _control: StatementService,
     counts: Arc<Counts>,
     health: Arc<OriginalHealth>,
     execution: QueryExecutionId,
@@ -308,20 +308,11 @@ impl Fixture {
         let execution = original_execution();
         let counts = Arc::new(Counts::default());
         let health = Arc::new(OriginalHealth(execution, counts.clone()));
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1 << 20,
-                control_bytes: 1 << 12,
-                per_scope_bytes: 1 << 18,
-            },
-        )
-        .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         let description = crate::execution::test_plan::Plan::completion([171; 16]);
         let backends = vec![novarocks_cluster_types::testkit::worker_process_id()];
         let scheduling = scheduling();
@@ -355,7 +346,7 @@ impl Fixture {
             execution,
             description,
             scope.id(),
-            scope.cancellation().unwrap(),
+            scope.cancellation(),
             seed,
         );
         let session = accepted.accept(open.bind().unwrap()).unwrap();
@@ -384,7 +375,7 @@ impl Fixture {
             activation,
             schedule,
             Arc::new(Clock),
-            scope.cancellation().unwrap(),
+            scope.cancellation(),
         );
         let fixture = Self {
             original: Some(OriginalFixture {
@@ -484,8 +475,8 @@ impl Fixture {
             panic!("the original uninstalled registry must actually retire: {error:?}");
         }
         let root = original.root.take().unwrap();
-        root.business.release();
-        root.owner.complete();
+
+        root.statement.settle();
     }
 
     /// Explicit disposal of this task-free component probe. This does not
@@ -513,8 +504,8 @@ impl Fixture {
         drop(reservation);
         assert!(registry.unwrap().shutdown().is_ok());
         let root = root.unwrap();
-        root.business.release();
-        root.owner.complete();
+
+        root.statement.settle();
     }
 }
 impl Deref for Fixture {

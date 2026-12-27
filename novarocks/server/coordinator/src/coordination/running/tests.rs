@@ -19,23 +19,22 @@
 
 use super::*;
 use crate::coordination::message::Inbox;
-use novarocks_workload_control::{RootWork, WorkClass, WorkRequest, WorkloadControl};
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
 use std::time::Duration;
 
 /// The real work whose cancellation an accepted execution carries.
 pub(super) struct Work {
-    _control: WorkloadControl,
-    root: RootWork,
+    _control: StatementService,
+    root: AdmittedQuery,
 }
 
 impl Work {
     pub(super) fn new() -> Self {
-        let counted = WorkloadControl::try_new_counted(Default::default()).unwrap();
-        let control = counted.owner;
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let counted = StatementService::new(Default::default(), std::task::Waker::wake).unwrap();
+        let control = counted;
+        control.admission.open();
+        let root = control.test_query();
         Self {
             _control: control,
             root,
@@ -44,13 +43,13 @@ impl Work {
 
     pub(super) fn accept(&self, task: BoxFuture<'static, LogicalExit>) -> AcceptedExecution {
         AcceptedExecution {
-            cancel: self.root.owner.cancellation_requester(),
+            cancel: self.root.statement.clone(),
             task,
         }
     }
 
     fn cancelled(&self) -> Option<CancellationReason> {
-        self.root.owner.scope().cancellation().unwrap().reason()
+        self.root.statement.clone().cancellation().reason()
     }
 }
 
@@ -116,7 +115,7 @@ async fn stopping_cancels_an_execution_without_a_writer_and_refuses_new_ones() {
     let work = Work::new();
     let activation = crate::task_execution::tests::start().activation.identity;
     let id = activation.execution();
-    let cancellation = work.root.owner.scope().cancellation().unwrap();
+    let cancellation = work.root.statement.clone().cancellation();
     running
         .accept(
             &executor,

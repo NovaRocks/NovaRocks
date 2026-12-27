@@ -13,6 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-resource-group-types.workspace = true
 novarocks-access-control.workspace = true
 novarocks-coordination-runtime.workspace = true
 parking_lot.workspace = true
@@ -73,7 +74,8 @@ novarocks-coordinator-rpc.workspace = true
 novarocks-table-maintenance.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
-novarocks-workload-control.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-query-results.workspace = true
 prost.workspace = true
 recursive.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -85,6 +87,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+loom.workspace = true
 novarocks-coordination = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true, features = ["v4"] }
 novarocks-access-control-rules.workspace = true
@@ -113,6 +116,9 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "tes
 url.workspace = true
 
 [package.metadata.novarocks.test]
-ignored = []
+ignored = [
+    { filter = "test(=query_execution::internal_consumer::attempt_handoff::tests::loom_claim_and_retirement_move_the_original_payload_exactly_once)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=server::tests::reconciliation::loom_drain_observes_transfer_to_first_terminal_delivery)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+]
 runtime-inputs = []
 env-inputs = []

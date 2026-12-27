@@ -173,14 +173,7 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         task_key: UniqueId,
     ) -> Arc<dyn TaskEventSink>;
 
-    /// Offers this task as the node execution's dynamic filter carrier.
-    ///
-    /// The filter participant is the node execution's, but a status version and
-    /// a retained payload are a task's, so one task has to carry the node execution's
-    /// terminal feedback to the coordinator. A required scope selects the original
-    /// installed producer task. Ordinary feedback uses the first submitted
-    /// producer of a publishing channel. A query with no filter participant
-    /// on this backend answers `false`, which is the ordinary case.
+    /// Binds only the channels assigned to this local producer task.
     fn bind_runtime_filter_feedback(
         &self,
         execution: QueryExecutionId,
@@ -1089,6 +1082,17 @@ impl WorkerTaskExecutionHost {
             .with_edge_gates(Arc::clone(&edges));
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &self.test_controls {
+            if controls.has_memory_hold() {
+                context = context.with_memory_test_control(Arc::new(
+                    crate::memory_test_control::MemoryHold::new(
+                        identity,
+                        Arc::clone(controls),
+                        task_stop.view(),
+                        self.scan_stream_host.runtime_for_test().clone(),
+                        self.execution_runtime.node_memory().observation_origin(),
+                    ),
+                ));
+            }
             context = context.with_join_build_control(Some(Arc::new(
                 crate::join_build_test_control::JoinBuildHold::new(identity, Arc::clone(controls)),
             )));
@@ -1553,7 +1557,7 @@ impl WorkerTaskExecutionHost {
             identity,
             runtime.dynamic_filters.writer(),
         ) {
-            debug!("task {identity} carries its node execution's dynamic filter feedback");
+            debug!("task {identity} carries its assigned dynamic filter feedback");
         }
     }
 
@@ -2059,6 +2063,8 @@ pub(crate) mod tests {
     pub(in crate::worker_task_execution) mod receiver_probe;
     mod result;
     mod root_output;
+    #[cfg(novarocks_dev_controls)]
+    mod terminal_counters;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, CompositeTaskEventSink,
         EstablishedQueryOptions, PreparationStopGuard, ReceiverConstructionAborted,
@@ -2755,7 +2761,7 @@ pub(crate) mod tests {
             facts,
             Arc::new(crate::execution_test_support::UnusedTransport),
             Arc::clone(&runtime),
-            crate::ScanStreamHost::new(
+            crate::ScanStreamHost::for_test(
                 crate::ScanPreparationConfig::default(),
                 crate::execution_test_support::test_scan_stream_runtime(),
                 memory.create_service_observation(),
@@ -3978,6 +3984,10 @@ pub(crate) mod tests {
         >,
         reject_submit: AtomicBool,
         commit_pause: Mutex<Option<Arc<CallbackGate>>>,
+        #[cfg(novarocks_dev_controls)]
+        execution_pause: Mutex<Option<Arc<CallbackGate>>>,
+        #[cfg(novarocks_dev_controls)]
+        statistics: Mutex<BTreeMap<TaskIdentity, novarocks_worker::TaskStatisticsProducer>>,
         retire_pause: Mutex<Option<Arc<CallbackGate>>>,
         remove_pause: Mutex<Option<Arc<CallbackGate>>>,
         retired_mode: Mutex<Option<novarocks_worker::TaskIngressRetirement>>,
@@ -3993,6 +4003,10 @@ pub(crate) mod tests {
                 controls: Mutex::new(BTreeMap::new()),
                 reject_submit: AtomicBool::new(false),
                 commit_pause: Mutex::new(None),
+                #[cfg(novarocks_dev_controls)]
+                execution_pause: Mutex::default(),
+                #[cfg(novarocks_dev_controls)]
+                statistics: Mutex::default(),
                 retire_pause: Mutex::new(None),
                 remove_pause: Mutex::new(None),
                 retired_mode: Mutex::new(None),
@@ -4055,6 +4069,10 @@ pub(crate) mod tests {
             &self,
             stopped: crate::StoppedExecution,
         ) -> novarocks_worker::ExecutionOutcome {
+            #[cfg(novarocks_dev_controls)]
+            if let Some(gate) = self.owner.execution_pause.lock().unwrap().clone() {
+                wait_callback_gate(&gate);
+            }
             self.inner.retire_execution(stopped)
         }
         fn retire_receiver(&self, mode: novarocks_worker::TaskIngressRetirement) {
@@ -4073,6 +4091,11 @@ pub(crate) mod tests {
             stop: &novarocks_worker::StopToken,
         ) -> Result<Arc<dyn PreparedTask>, crate::PreparationFailure> {
             let task = work.descriptor.identity();
+            #[cfg(novarocks_dev_controls)]
+            self.statistics
+                .lock()
+                .unwrap()
+                .insert(task, work.statistics.clone());
             self.controls
                 .lock()
                 .unwrap()
@@ -6249,7 +6272,7 @@ pub(crate) mod tests {
                 facts,
                 Arc::new(crate::execution_test_support::UnusedTransport),
                 Arc::clone(&runtime),
-                crate::ScanStreamHost::new(
+                crate::ScanStreamHost::for_test(
                     crate::ScanPreparationConfig::default(),
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
@@ -6724,7 +6747,7 @@ pub(crate) mod tests {
                 facts,
                 Arc::new(crate::execution_test_support::UnusedTransport),
                 Arc::clone(&runtime),
-                crate::ScanStreamHost::new(
+                crate::ScanStreamHost::for_test(
                     crate::ScanPreparationConfig::default(),
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),

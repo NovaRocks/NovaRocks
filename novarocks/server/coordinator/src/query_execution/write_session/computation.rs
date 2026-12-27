@@ -239,7 +239,7 @@ impl WriteComputationDecode {
         let canonical_bytes = root.fragments.iter().try_fold(0usize, |sum, (_, bytes)| {
             sum.checked_add(bytes.len()).ok_or_else(|| {
                 RootWriteDecodeFailure::source(
-                    novarocks_workload_control::WorkError::ArithmeticOverflow,
+                    novarocks_query::statement_error::StatementError::ArithmeticOverflow,
                 )
             })
         })?;

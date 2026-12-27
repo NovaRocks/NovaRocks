@@ -75,7 +75,7 @@ fn connector_projection_keeps_the_original_typed_cause() {
     use novarocks_failure_types::FailureProjection;
     let original =
         ConnectorError::compile_interruption(novarocks_scalar_types::CompileControlError::Source(
-            novarocks_failure_types::SharedFailureCause::new(WorkError::Capacity(
+            novarocks_failure_types::SharedFailureCause::new(StatementError::Capacity(
                 "original read capacity",
             )),
         ));
@@ -112,14 +112,14 @@ fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
     use crate::query_execution::maintenance::io_admission::fixtures::original_governor;
     let (control, root) = original_governor();
     let io = MetadataIoAdmission::new(
-        root.owner.scope(),
+        root.statement.clone(),
         io_profile(),
         std::mem::size_of::<StatisticsReadAction>() as u64,
     )
     .unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
-    root.owner
-        .cancel(novarocks_workload_control::CancellationReason::Requested);
+    root.statement
+        .cancel(novarocks_query_admission::CancellationReason::Requested);
     let mut ordinary = None;
     let mut closed = false;
     assert!(matches!(
@@ -127,16 +127,13 @@ fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
         Poll::Ready(Ok(()))
     ));
     assert!(closed);
-    assert!(matches!(io.root_capacity(), Err(WorkError::Released)));
+    assert!(matches!(io.root_capacity(), Err(StatementError::Released)));
     assert!(io.health_failure().is_none());
     drop(io);
-    root.business.release();
-    root.owner.complete_after_terminal_cancel_settled();
-    control.close_admission();
-    assert!(
-        control.shutdown().is_ok(),
-        "the original reply and bootstrap actually retired"
-    );
+
+    root.statement.settle();
+    control.admission.close();
+    control.assert_idle();
 }
 
 #[test]
@@ -146,7 +143,7 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     use novarocks_resource_api::SharedDependency;
     let (control, root) = original_governor();
     let io = MetadataIoAdmission::new(
-        root.owner.scope(),
+        root.statement.clone(),
         io_profile(),
         std::mem::size_of::<StatisticsReadAction>() as u64,
     )
@@ -154,7 +151,7 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut ready = false;
     for _ in 0..256 {
-        ready = io.poll_progress(&root.owner, &mut cx).unwrap();
+        ready = io.poll_progress(&root.statement, &mut cx).unwrap();
         if ready {
             break;
         }
@@ -184,8 +181,8 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
             .poll_admitted_in(&mut refused_permit, &mut cx)
             .is_pending()
     );
-    root.owner
-        .cancel(novarocks_workload_control::CancellationReason::Requested);
+    root.statement
+        .cancel(novarocks_query_admission::CancellationReason::Requested);
     let mut refusal = None;
     for _ in 0..256 {
         io.poll_continuing(&mut cx).unwrap();
@@ -205,7 +202,8 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
         ConnectorErrorKind::Cancelled
     );
     assert!(refused_permit.is_none());
-    let cancelled = WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested);
+    let cancelled =
+        StatementError::Cancelled(novarocks_query_admission::CancellationReason::Requested);
     assert_eq!(io.failure(), Some(cancelled.clone()));
     drop(refused_request);
     let mut ordinary = None;
@@ -244,8 +242,8 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
         Poll::Ready(Ok(()))
     ));
     drop(io);
-    root.business.release();
-    root.owner.complete_after_terminal_cancel_settled();
-    control.close_admission();
-    assert!(control.shutdown().is_ok(), "same original WC really drains");
+
+    root.statement.settle();
+    control.admission.close();
+    control.assert_idle();
 }

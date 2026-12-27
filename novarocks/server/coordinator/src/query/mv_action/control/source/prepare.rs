@@ -145,11 +145,29 @@ impl ControlSource {
             .activity
             .protect(&current.view.table, &current.view.object_id);
         self.check_business_refusal()?;
+        let mv_scope = if properties
+            .iter()
+            .any(|(name, _)| name.as_ref() == "data_location")
+        {
+            let scope = crate::mv::domain::maintenance::storage_scope(
+                planning,
+                &public,
+                &current.view,
+                body.context.clone(),
+                &body.input.activity,
+            )
+            .await
+            .map_err(document_failure)?;
+            Some(Box::new(scope))
+        } else {
+            None
+        };
         body.exact_management_target = Some(current.management_target.clone());
         body.public_view = Some(public);
         body.operation = Some(ConnectorCatalogMutationOperation::SetTableProperties {
             table: current.view.table,
             properties: Arc::clone(properties),
+            mv_scope,
             expected_mv: Some((current.view.object_id, current.view.metadata_version)),
         });
         Ok(())

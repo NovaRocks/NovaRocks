@@ -29,7 +29,8 @@ use futures::{
 use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::input::RegistryClose;
-use novarocks_workload_control::{CancellationReason, WorkCancellationRequester};
+use novarocks_query_admission::CancellationReason;
+use novarocks_statement_context::deadlines::StatementContext;
 use parking_lot::Mutex;
 use std::{
     collections::BTreeMap,
@@ -46,7 +47,7 @@ struct Entry<A: Bindings> {
 
 /// Who can stop the execution. Before installation only its work can be cancelled.
 enum Control<A: Bindings> {
-    Accepted(WorkCancellationRequester),
+    Accepted(StatementContext),
     Installed(Weak<Handle<A>>),
 }
 
@@ -64,9 +65,16 @@ fn leave<A: Bindings>(table: &Weak<Mutex<Table<A>>>, id: QueryExecutionId) {
 }
 
 #[derive(Clone, Default)]
-pub struct Running<A: Bindings>(Arc<Mutex<Table<A>>>);
+pub struct Running<A: Bindings>(
+    Arc<Mutex<Table<A>>>,
+    pub(super) crate::execution::executor::RemoteTracking,
+);
 
 impl<A: Bindings> Running<A> {
+    pub fn snapshot(&self) -> (usize, crate::execution::executor::RemoteTrackingSnapshot) {
+        (self.0.lock().tasks.len(), self.1.snapshot())
+    }
+
     /// Starts the execution's own task. A refusal drops the task unpolled.
     pub fn accept(
         &self,
@@ -155,7 +163,7 @@ impl<A: Bindings> Running<A> {
         };
         for cancel in uninstalled {
             // An execution that already ended needs no cancellation.
-            let _ = cancel.request(CancellationReason::ServerShutdown);
+            let _ = cancel.cancel(CancellationReason::ServerShutdown);
         }
     }
 

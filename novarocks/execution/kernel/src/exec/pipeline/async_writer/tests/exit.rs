@@ -244,9 +244,11 @@ fn semantic_terminal_latch_does_not_prove_executor_wrapper_exit() {
         runtime
             .services()
             .sink_io()
-            .spawn(
-                &crate::runtime::execution_services::test_io_control(),
-                async {
+            .spawn_task_actor(
+                &Arc::new(RuntimeErrorState::default()),
+                None,
+                None,
+                || async {
                     std::future::pending::<()>().await;
                 },
             )
@@ -388,9 +390,11 @@ fn never_polled_executor_cancellation_releases_the_accepted_queue_and_typed_fund
     // This is the real one-worker sink executor. The original writer task
     // cannot run before its external cancellation request is installed.
     let blocker = executor
-        .spawn(
-            &crate::runtime::execution_services::test_io_control(),
-            async move {
+        .spawn_task_actor(
+            &Arc::new(RuntimeErrorState::default()),
+            None,
+            None,
+            || async move {
                 entered.send(()).unwrap();
                 let _ = released.recv();
             },
@@ -528,4 +532,205 @@ fn pending_exit_wakes_its_caller_when_the_actor_returns() {
             Poll::Ready(Ok(()))
         ));
     });
+}
+
+fn measured_frame(
+    owner: &mut AsyncWriterOwner<u64>,
+    readings: impl IntoIterator<Item = Option<u64>>,
+) -> WriterActorFrame<u64> {
+    let task = crate::runtime::task_control::test_support::Owner::new_measured();
+    let view = task.view(novarocks_execution_types::TaskFailurePhase::Execution);
+    view.execution_measurements()
+        .unwrap()
+        .set_cpu_readings(readings);
+    WriterActorFrame::new(
+        owner.start.take().unwrap(),
+        owner.shared.clone(),
+        owner.config,
+        Arc::new(RuntimeErrorState::for_task(Arc::new(view))),
+        None,
+    )
+}
+
+#[test]
+fn an_unpolled_writer_never_reads_the_clock() {
+    let mut owner = terminal_observation_owner();
+    let frame = measured_frame(&mut owner, []);
+    let signal = frame.signal.clone();
+    drop(supervise_actor(frame));
+    assert!(owner.is_done());
+    assert_eq!(
+        signal
+            .execution_measurements()
+            .unwrap()
+            .snapshot()
+            .cpu_time_nanos,
+        Some(0)
+    );
+}
+
+#[test]
+fn writer_polls_can_move_between_threads_without_charging_the_wait() {
+    fn poll_once(mut actor: Pin<&mut (impl Future<Output = ()> + Send)>) -> Poll<()> {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || actor.as_mut().poll(&mut ExitProbe::new().context()))
+                .join()
+                .unwrap()
+        })
+    }
+    let mut owner = terminal_observation_owner();
+    let frame = measured_frame(&mut owner, [100, 111, 2, 7].map(Some));
+    let signal = frame.signal.clone();
+    let task = signal.execution_measurements().unwrap();
+    let mut actor = Box::pin(supervise_actor(frame));
+    assert!(poll_once(actor.as_mut()).is_pending());
+    assert_eq!(task.snapshot().cpu_time_nanos, Some(11));
+    assert!(!owner.is_done());
+    owner.request_finish().unwrap();
+    assert!(poll_once(actor.as_mut()).is_ready());
+    assert_eq!(task.snapshot().cpu_time_nanos, Some(16));
+    assert_eq!(owner.poll_output().unwrap(), Poll::Ready(0));
+}
+
+#[test]
+fn a_failed_clock_read_blocks_success_but_cannot_replace_a_writer_panic() {
+    for panics in [false, true] {
+        let mut owner = terminal_observation_owner();
+        let mut frame = measured_frame(&mut owner, [Some(100), None]);
+        let signal = frame.signal.clone();
+        if panics {
+            frame.shared.phase(WriterPhase::Open);
+            frame.future = Some(Box::pin(async {
+                panic!("injected supervised writer panic")
+            }));
+        } else {
+            owner.request_finish().unwrap();
+        }
+        let mut actor = Box::pin(supervise_actor(frame));
+        assert!(
+            actor
+                .as_mut()
+                .poll(&mut ExitProbe::new().context())
+                .is_ready()
+        );
+        assert!(owner.is_done());
+        assert!(owner.take_output().is_none());
+        let primary = signal.error().unwrap();
+        assert!(owner.error().unwrap().same_occurrence(&primary));
+        if panics {
+            assert!(
+                primary
+                    .detail()
+                    .contains("injected supervised writer panic")
+            );
+            assert!(
+                owner
+                    .shared
+                    .take_abort_failure()
+                    .unwrap()
+                    .detail()
+                    .contains("thread CPU clock")
+            );
+        } else {
+            assert!(primary.detail().contains("thread CPU clock"));
+        }
+    }
+}
+
+#[test]
+fn a_timing_failure_wakes_the_idle_writer_for_abort() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let mut owner = terminal_observation_owner();
+    let frame = measured_frame(&mut owner, [None, Some(2), Some(7)]);
+    let signal = frame.signal.clone();
+    let mut actor = Box::pin(supervise_actor(frame));
+    let probe = ExitProbe::new();
+    assert!(actor.as_mut().poll(&mut probe.context()).is_pending());
+    assert!(probe.wakes() > 0);
+    assert!(
+        signal
+            .error()
+            .unwrap()
+            .detail()
+            .contains("thread CPU clock")
+    );
+    assert!(actor.as_mut().poll(&mut probe.context()).is_ready());
+    assert!(owner.is_done());
+    assert_eq!(
+        signal
+            .execution_measurements()
+            .unwrap()
+            .snapshot()
+            .cpu_time_nanos,
+        Some(5)
+    );
+}
+
+#[test]
+fn pending_append_keeps_its_owner_through_clock_failure_or_cancellation() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    for cancel in [false, true] {
+        let calls = Arc::new(Calls::default());
+        let gate = Arc::new(Notify::new());
+        let mut owner = AsyncWriterOwner::new(
+            Arc::new(ControlledExecution {
+                catalog_handle: catalog_handle(),
+                calls: calls.clone(),
+                append_gate: Some(gate.clone()),
+                fail_append: false,
+                fail_abort: false,
+            }),
+            request(),
+            AsyncWriterQueueConfig::default(),
+            Box::new(|rows, _| Ok(rows)),
+        );
+        let frame = measured_frame(
+            &mut owner,
+            [Some(100), cancel.then_some(111), Some(2), Some(7)],
+        );
+        let signal = frame.signal.clone();
+        let task = signal.execution_measurements().unwrap();
+        let mut actor = Box::pin(supervise_actor(frame));
+        let input = batch(1);
+        let bytes = crate::exec::chunk::record_batch_bytes(&input);
+        owner.enqueue(input, bytes).unwrap();
+        let probe = ExitProbe::new();
+        assert!(actor.as_mut().poll(&mut probe.context()).is_pending());
+        assert_eq!(calls.append_started.load(Ordering::Relaxed), 1);
+        if cancel {
+            owner.request_abort();
+            assert!(signal.error().is_none());
+        } else {
+            assert!(
+                signal
+                    .error()
+                    .unwrap()
+                    .detail()
+                    .contains("thread CPU clock")
+            );
+        }
+        assert_eq!(owner.queued_usage(), (1, bytes));
+        assert_eq!(calls.aborted.load(Ordering::Relaxed), 0);
+        assert!(!owner.is_done());
+        gate.notify_one();
+        assert!(actor.as_mut().poll(&mut probe.context()).is_ready());
+        assert!(owner.is_done());
+        assert_eq!(calls.appended.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.aborted.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.finished.load(Ordering::Relaxed), 0);
+        assert_eq!(owner.queued_usage(), (0, 0));
+        assert_eq!(
+            task.snapshot().cpu_time_nanos,
+            Some(if cancel { 16 } else { 5 })
+        );
+    }
 }

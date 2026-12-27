@@ -51,6 +51,27 @@ Spark 和容器内 Trino 走所选 Compose 网络，宿主 FE/BE 走生成的宿
 
 ## 需要独占项目的 SQL
 
+### 阿里云 OSS 开发机
+
+在已经配置 OSS 且预装两个 REST 镜像的 ECS 上，独占 MV SQL 可以直接复用同一任务的 OSS 配置和角色权限。确认独占项目空闲，使用共享项目的镜像清单生成两套端点。下列命令从仓库根目录执行，`NOVA_ENV_OBJECT_STORE_CONFIG` 指向本次任务的 OSS 配置文件。
+
+```bash
+fixture=docker/iceberg-rest
+python3 "$fixture/generate-config.py" --with-exclusive --object-store-config "$NOVA_ENV_OBJECT_STORE_CONFIG"
+(
+  source "$fixture/runtime/local/env-exclusive.sh"
+  docker compose --env-file "$NOVA_ENV_COMPOSE_ENV" -p "$NOVA_ENV_COMPOSE_PROJECT" \
+    -f "$NOVA_ENV_COMPOSE_FILE" up --pull never --no-build -d --wait rest rest-mv
+)
+source "$fixture/runtime/local/env.sh"
+```
+
+独占项目使用单独的网络、卷和端口（29002、29003），仓库位于任务前缀下的 `fixtures/exclusive/`。SQL runner 将 `ice_rest` 绑定到独占 MV REST，并保留 stock REST 供能力检查。FE、BE 按各自角色取得 OSS 凭据。无需 MinIO 或静态密钥。此 OSS 模板不发布 hook 控制端口，要求该端口或 MinIO 静态凭据的用例会在预检时拒绝。窗口结束后，使用上面子 shell 中的相同参数将 `up` 及其后续参数换成 `down -v`，只清理本次创建的独占项目。
+
+删除 schema 后仍可能有 OSS 文件。确认写者退出和目录回收后，按 SQL 回执的 `run_id` 和实际 schema 清理本次独占仓库子目录，或使用任务前缀的生命周期策略。
+
+### 本地 MinIO
+
 `nr-fixture-exclusive` 使用独立的网络和卷。MinIO、stock REST、带 hook 的 MV REST、
 Spark 和控制端点分别监听 29000、29002、29003、29004、29005。先取得该项目的使用窗口，
 再执行以下命令。开发运行按生成的独占端点使用已有项目。专用 CI 可显式启用
@@ -96,7 +117,7 @@ docker compose --env-file "$NOVA_ENV_COMPOSE_ENV" -p nr-fixture-shared -f "$NOVA
 - [标准 READY 数据集](../../tests/sql/fixtures/benchmarks/README.md) 由准备者显式生成或导入并深检。runner 读取当前选中比例的 READY 一次，按原 manifest 注册并读回，在清理时解除登记。
 - [HMS 手工准备](../iceberg-hive/README.md) 使用独立的 HMS 项目，保留准备输入中的快照和唯一名称。异常清理由准备者执行。
 - [参照输入供给](../fixture-inputs/README.md) 继续使用仓库声明。镜像命令使用 `--pull never`，非镜像输入由显式结果路径绑定。
-- [System runner](../../tests/system-test-runner/README.md) 按场景拥有私有 REST 和 MinIO。普通 SQL 完成 case/suite 清理后，按本次运行前缀尽力清理普通 REST schema，再实际退出所拥有的角色。
+- [System runner](../../tests/system-test-runner/README.md) 按场景拥有私有 REST，聚合恢复场景支持使用任务 OSS。普通 SQL 完成 case/suite 清理后，按本次运行前缀尽力清理普通 REST schema，再实际退出所拥有的角色。
 
 ## 旧项目的一次性人工清理
 

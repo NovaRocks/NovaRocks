@@ -31,6 +31,7 @@ use novarocks_connector_types::{
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{LocalResultProducer, StatementBackendHealthFailure},
@@ -40,6 +41,7 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_resource_api::SharedDependency;
 use novarocks_table_maintenance::{
     MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget, ProcedureMetrics,
@@ -49,7 +51,6 @@ use novarocks_table_maintenance::{
     },
     runtime::TerminalError,
 };
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError};
 use std::{
     future::Future,
     pin::Pin,
@@ -100,6 +101,7 @@ struct Body {
     session: Option<ConnectorCleanupAsyncExecution>,
 }
 struct State {
+    output: Option<crate::table_maintenance::result::StepOutput>,
     family: novarocks_result_types::ClientPresentationFamily,
     body: Arc<tokio::sync::Mutex<Body>>,
     dependencies: Vec<SharedDependency>,
@@ -110,7 +112,7 @@ struct State {
     wake: Arc<Wake>,
     future: Option<ProductF>,
     result: Option<Result<MaintenanceActionOutcome, TerminalError>>,
-    ordinary_io_failure: Option<WorkError>,
+    ordinary_io_failure: Option<StatementError>,
     product_exited: bool,
     source_closed: bool,
     selected: bool,
@@ -124,7 +126,7 @@ struct Residual {
 fn service(error: impl ToString) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, error.to_string())
 }
-fn original_service(error: WorkError) -> QueryServiceError {
+fn original_service(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::from_static_detail(
         error,
         "cleanup original admission failed",
@@ -146,6 +148,7 @@ pub(super) fn prepare(
     execution: &QueryExecutionContext,
     connector: &ConnectorRequestContext,
     family: novarocks_result_types::ClientPresentationFamily,
+    mv_step: Option<super::MvMaintenanceStep>,
 ) -> Result<Box<dyn GovernedStatementAction>, TerminalError> {
     let capacity = execution.result_capacity().ok_or_else(|| {
         TerminalError::pre_effect_failed("cleanup has no original result capacity")
@@ -153,7 +156,9 @@ pub(super) fn prepare(
     let origin = capacity
         .try_window_alias()
         .map_err(TerminalError::from_original_cause)?;
-    if origin.class() != ResultWindowClass::Local || !origin.is_for_scope(capacity.root_scope()) {
+    if origin.class() != ResultWindowClass::Local
+        || !origin.belongs_to(capacity.root_scope().results())
+    {
         return Err(TerminalError::pre_effect_failed(
             "cleanup requires its original SQL Local declaration",
         ));
@@ -178,12 +183,14 @@ pub(super) fn prepare(
         .map_err(TerminalError::pre_effect_failed)?
         .product;
     let wake = Arc::new(Wake::default());
+    let output = mv_step.as_ref().map(|s| s.output.clone());
     let body = Arc::new(tokio::sync::Mutex::new(Body {
         engine: RequestScopedMaintenanceEngine::new(
             kernel.clone(),
             execution.clone(),
             connector.clone(),
-        ),
+        )
+        .with_mv_step(mv_step),
         product,
         target,
         older_than,
@@ -200,6 +207,7 @@ pub(super) fn prepare(
     }));
     Ok(Box::new(Action {
         state: Some(State {
+            output,
             family,
             body,
             dependencies,
@@ -246,14 +254,14 @@ impl State {
         if !self
             .origin
             .as_ref()
-            .is_some_and(|origin| origin.is_for_scope(&scope))
+            .is_some_and(|origin| origin.belongs_to(scope.results()))
         {
             return Poll::Ready(Err(service("cleanup borrowed another original Root")));
         }
         // Freeze the original Local delivery allowance before the first
         // Connector effect; an observed successful terminal is not cancelled by
         // trying to acquire a fresh ticket after the commit.
-        if self.local.is_none() {
+        if self.local.is_none() && self.output.is_none() {
             let window = owner
                 .result_window_alias()
                 .ok_or_else(|| service("cleanup original Local result window is absent"))?;
@@ -267,7 +275,7 @@ impl State {
         let work = owner
             .execution_owner_slot()
             .as_ref()
-            .ok_or_else(|| service("cleanup original WorkOwner is absent"))?;
+            .ok_or_else(|| service("cleanup original StatementContext is absent"))?;
         if self.io.is_none() {
             self.io = Some(
                 MetadataIoAdmission::for_original_source(work, self.dependencies.clone())
@@ -300,11 +308,8 @@ impl State {
                 .execution
                 .for_statement_retention(capacity.clone())
                 .map_err(original_service)?;
-            body.engine = RequestScopedMaintenanceEngine::new(
-                body.engine.kernel.clone(),
-                execution,
-                body.context.clone(),
-            );
+            body.engine.execution = execution;
+            body.engine.connector_context = body.context.clone();
             let cpu = runtime
                 .execution
                 .0
@@ -365,6 +370,9 @@ impl State {
                 None => error,
             }
         })?;
+        if let Some(output) = &self.output {
+            return Poll::Ready(output.complete(outcome));
+        }
         let report = self
             .local
             .take()
@@ -485,7 +493,7 @@ impl GovernedStatementAction for Action {
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
     ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
-            return Err(health(WorkError::Conflict));
+            return Err(health(StatementError::Conflict));
         }
         if let Some(mut state) = self.state.take() {
             let local_delivery = (state.origin.take(), state.local.take());
@@ -568,6 +576,15 @@ async fn reject_mv(
     target: &MaintenanceTarget,
 ) -> Result<(), TerminalError> {
     let mut body = original.lock().await;
+    if let Some(step) = &body.engine.mv_step {
+        if step.target.table() != &RequestScopedMaintenanceEngine::target_identity(target)? {
+            return Err(TerminalError::pre_effect_failed(
+                "MV cleanup target changed",
+            ));
+        }
+        body.guarded_object = Some(step.target.object().clone());
+        return Ok(());
+    }
     let route = crate::catalog_application::resolver::ResolvedTableTarget {
         connector_name: body.cleanup_session.descriptor().connector_name.clone(),
         catalog: target.catalog.clone(),
@@ -604,6 +621,13 @@ async fn execute_cleanup(
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
     let mut body = original.lock().await;
     let cancellation = body.engine.execution.cancellation().clone();
+    let operation_id = ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+    body.engine.trace_mv_operation(operation_id);
+    let mv_scope = body
+        .engine
+        .mv_step
+        .as_ref()
+        .and_then(|step| step.scope.clone());
     let Body {
         context,
         target,
@@ -620,11 +644,12 @@ async fn execute_cleanup(
     } = &mut *body;
     // The Product has admitted this exact target and run the MV guard.
     *start = Some(ConnectorCleanupAsyncStart {
+        mv_scope,
         table: RequestScopedMaintenanceEngine::target_identity(target)?,
         expected_object: guarded_object.take().ok_or_else(|| {
             TerminalError::pre_effect_failed("cleanup requires the original guarded table object")
         })?,
-        operation_id: ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+        operation_id,
         older_than_ms: *older_than,
         retention: *retention,
         context: context.clone(),
@@ -713,9 +738,8 @@ fn source_terminal(
 mod tests {
     use super::*;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_workload_control::{
-        WorkClass, WorkRequest, WorkloadConfig, WorkloadControl, WorkloadShutdownError,
-    };
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
 
     #[test]
     fn partial_cleanup_keeps_external_effect_with_the_original_failure() {
@@ -757,31 +781,24 @@ mod tests {
 
     #[test]
     fn cleanup_local_delivery_retires_without_retiring_the_same_root_data() {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        control.mark_ready().unwrap();
-        let (root, local) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let occupied = control.snapshot().result_windows.held_positions;
+        control.admission.open();
+        let (root, local) = control.test_window(ResultWindowClass::Local);
+        let occupied = control.results.snapshot().held_positions;
         assert_eq!(occupied.iter().sum::<usize>(), 1);
-        let retained = QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap();
+        let retained = QueryResultCapacityBinding::preparation(&root.statement).unwrap();
         assert!(retained.is_root_backed_internal());
         assert_eq!(
-            control.snapshot().result_windows.held_positions,
+            control.results.snapshot().held_positions,
             occupied,
             "root-only cleanup retention occupies no Internal computation position"
         );
         let allowance = retained.window_alias().track_payload_bytes(16).unwrap();
         let original_bytes = vec![0u8; 16];
         let producer = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             local.retain_alias(),
             novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
@@ -810,23 +827,19 @@ mod tests {
         drop(local);
         drop(result);
         assert_eq!(
-            control.snapshot().result_windows.held_positions,
+            control.results.snapshot().held_positions,
             [0; 4],
             "cleanup residual retention cannot pin the Local delivery window"
         );
         assert_eq!(retained.window_alias().retained_payload_bytes(), 16);
-        root.owner.complete();
-        root.business.release();
-        control.close_admission();
-        let stopped = match control.shutdown() {
-            Err(error) => error,
-            Ok(_) => panic!("original retained data must prevent root drain"),
-        };
-        let (reason, control) = stopped.into_parts();
-        assert_eq!(reason, WorkloadShutdownError::NotDrained);
+        root.statement.settle();
+
+        control.admission.close();
+        assert_eq!(control.admission.snapshot().admitted_queries, 0);
+        assert!(control.results.snapshot().retained_bytes >= 16);
         drop(original_bytes);
         drop(allowance);
         drop(retained);
-        assert!(control.shutdown().is_ok());
+        control.assert_idle();
     }
 }

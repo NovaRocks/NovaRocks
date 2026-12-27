@@ -25,14 +25,14 @@
 
 use std::sync::Arc;
 
+use crate::cancellation::deadlines::{StatementContext, StatementService};
+use crate::test_support::AdmittedQuery;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompiler, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
     SqlRuleStatisticsObserver, SqlSessionContext, SqlStatementInput,
-};
-use novarocks_workload_control::{
-    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkScope, WorkloadConfig, WorkloadControl,
 };
 
 use crate::preparation::{
@@ -104,21 +104,12 @@ pub(crate) fn completed_noop_plan(version: [u8; 16]) -> CompletedPlanWithAccess<
         .expect("no connector reads")
 }
 
-fn query_scope() -> (RootWork, WorkScope) {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024,
-            control_bytes: 128,
-            per_scope_bytes: 896,
-        },
-    )
-    .expect("workload control");
-    control.mark_ready().expect("workload control ready");
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .expect("query root");
-    let scope = root.owner.scope();
+fn query_scope() -> (AdmittedQuery, StatementContext) {
+    let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+        .expect("query admission");
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
     (root, scope)
 }
 

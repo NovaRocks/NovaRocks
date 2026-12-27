@@ -119,6 +119,80 @@ fn periodic_publication_coalesces_memory_progress_counters_and_writer_facts() {
     assert_eq!(m.core.next_due(at(0)), Some(at(30)));
 }
 
+fn usage(value: u64) -> TaskExecutionCounters {
+    TaskExecutionCounters {
+        total_drivers: Some(1),
+        cpu_time_nanos: Some(value),
+        physical_input_bytes: Some(value),
+        completed_drivers: Some(1),
+        ..TaskExecutionCounters::no_work()
+    }
+}
+
+fn outcome_with_counters(value: u64) -> Input {
+    let mut input = final_outcome(value);
+    let Input::ExecutionOutcome { outcome, .. } = &mut input else {
+        unreachable!()
+    };
+    outcome.counters = Some(usage(value));
+    input
+}
+
+#[test]
+fn logical_status_refreshes_the_whole_sample_and_only_exit_reports_final_counters() {
+    let running = TaskExecutionCounters {
+        running_drivers: Some(1),
+        completed_drivers: Some(0),
+        ..usage(2)
+    };
+    let earlier = || {
+        sample(Statistics {
+            counters: Some(running),
+            ..Default::default()
+        })
+    };
+    for previous in [None, Some(running)] {
+        for stopped in [Some(usage(9)), Some(usage(12)), None] {
+            let mut m = Model::running();
+            if previous.is_some() {
+                m.send(earlier());
+            }
+            assert_eq!(
+                m.core.status(task(1)).unwrap().execution_counters(),
+                previous
+            );
+            m.send(Input::DriversStopped { task: task(1) });
+            let published = m.send(outcome_with_counters(9));
+            let status = m.core.status(task(1)).unwrap().clone();
+            assert_eq!(status.state(), TaskState::Finished);
+            assert_eq!(status.execution_counters(), Some(usage(9)));
+            assert!(published.iter().any(|effect| matches!(effect,
+                Effect::PublishTask {snapshot, convergence, ..}
+                    if snapshot == &status && !convergence.actual_stopped() && convergence.final_counters().is_none()
+            )));
+            assert!(
+                !published
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::PublishFinalCounters(_)))
+            );
+            assert!(m.send(earlier()).is_empty());
+            assert_eq!(m.core.status(task(1)), Some(&status));
+
+            let joined = m.send(Input::ExecutionExited {
+                task: task(1),
+                counters: stopped,
+            });
+            let receipt = counters(&joined);
+            assert_eq!(receipt.final_counters(), stopped.unwrap_or_default());
+            let actual = m.core.decided_task(task(1)).unwrap().convergence();
+            assert!(actual.actual_stopped());
+            assert_eq!(actual.final_counters(), Some(receipt.final_counters()));
+            assert!(m.send(earlier()).is_empty());
+            assert_eq!(m.core.status(task(1)), Some(&status));
+        }
+    }
+}
+
 #[test]
 fn the_exact_stop_version_precedes_later_convergence_and_compaction() {
     let mut m = Model::running();
@@ -173,6 +247,10 @@ fn missing_final_counters_never_inherit_a_running_sample_or_imply_zero() {
         ..Default::default()
     }));
     m.finish(true);
+    assert_eq!(
+        m.core.status(task(1)).unwrap().execution_counters(),
+        Some(TaskExecutionCounters::no_work())
+    );
     let final_counters = counters(&m.send(exited(1)));
     assert_eq!(
         final_counters.final_counters(),
@@ -220,9 +298,12 @@ fn final_operator_facts_are_exact_and_survive_late_samples_until_their_own_expir
 fn a_second_outcome_cannot_replace_a_sealed_sample() {
     let mut m = Model::running();
     m.send(Input::DriversStopped { task: task(1) });
-    m.send(final_outcome(7));
-    m.reject(final_outcome(12));
-    assert_eq!(m.state(1), TaskState::Finished);
+    m.send(outcome_with_counters(9));
+    let status = m.core.status(task(1)).unwrap().clone();
+    m.reject(outcome_with_counters(12));
+    assert_eq!(status.state(), TaskState::Finished);
+    assert_eq!(status.execution_counters(), Some(usage(9)));
+    assert_eq!(m.core.status(task(1)), Some(&status));
 }
 
 #[test]
@@ -317,7 +398,7 @@ fn final_progress_and_memory_are_published_with_the_terminal_state() {
 }
 
 #[test]
-fn filter_advertisements_and_reads_share_the_same_version_until_join() {
+fn filter_advertisements_and_reads_survive_retirement() {
     let mut m = Model::running();
     let version = DomainVersion::FIRST;
     m.send(Input::FilterPublished {
@@ -337,14 +418,19 @@ fn filter_advertisements_and_reads_share_the_same_version_until_join() {
         matches!(reply(&result).body.as_ref(), Body::ReadPayload { version: v, payload: PayloadId(17), outcome: OperationOutcome::Accepted } if *v == version)
     );
     expect(
-        &m.command(read(Some(version))),
-        OperationOutcome::Idempotent,
+        &m.command(read(Some(DomainVersion::new(2).unwrap()))),
+        OperationOutcome::InvalidStateOrRequest,
     );
     m.finish(true);
     m.send(exited(1));
-    let after = m.command(read(None));
-    assert!(matches!(
-        reply(&after).body.as_ref(),
-        Body::Verdict(RequestResult::Outcome(OperationOutcome::Idempotent))
-    ));
+    for _ in 0..2 {
+        let after = m.command(read(None));
+        assert!(
+            matches!(reply(&after).body.as_ref(), Body::ReadPayload { version: v, payload: PayloadId(17), outcome: OperationOutcome::Accepted } if *v == version)
+        );
+    }
+    expect(
+        &m.command(read(Some(version))),
+        OperationOutcome::Idempotent,
+    );
 }

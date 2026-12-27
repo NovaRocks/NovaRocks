@@ -7,10 +7,13 @@
 
 use super::documents::MvDocumentError;
 use super::identity::{DocumentRevision, PublicationIdentity};
+#[cfg(test)]
 use super::keyed_documents::MV_DOCUMENT_OWNER;
+#[cfg(test)]
+use novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME;
 use novarocks_connector_api::connector::{
     ConnectorMvRefreshState, ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity,
-    KeyedDocumentReadError, KeyedSnapshotObservation, MV_STORAGE_RESET_RECORD_NAME,
+    KeyedDocumentReadError, KeyedSnapshotObservation,
 };
 use std::collections::BTreeSet;
 
@@ -120,17 +123,6 @@ pub(super) fn resolve_refresh_state(
     })
 }
 
-fn check_publication_pair(standard: bool, private: bool) -> Result<(), MvDocumentError> {
-    if standard == private {
-        return Ok(());
-    }
-    Err(MvDocumentError::Contract(if standard {
-        "MV refresh-state has no matching private publication record".into()
-    } else {
-        "MV private publication record has no matching refresh-state".into()
-    }))
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplicablePublication {
     Bound(PublicationIdentity),
@@ -138,57 +130,17 @@ pub enum ApplicablePublication {
     Unattributed,
 }
 
-pub(super) struct CurrentPublicationRecords<'a> {
-    pub(super) publication: Option<&'a ConnectorSnapshotRecord>,
-    pub(super) reset: Option<DocumentIdentity>,
-}
-
-/// Only the native publication pair and the empty reset boundary participate
-/// in this lookup. Other records retain their own owners and semantics.
 pub(super) fn current_publication_records(
     snapshot: Option<i64>,
     snapshot_records: &[ConnectorSnapshotRecord],
     has_standard: bool,
-) -> Result<CurrentPublicationRecords<'_>, MvDocumentError> {
-    let mut publication = None;
-    let mut reset = None;
-    for record in snapshot_records {
-        if record.owner != MV_DOCUMENT_OWNER {
-            continue;
-        }
-        let slot = match record.name.as_str() {
-            "publication" => &mut publication,
-            MV_STORAGE_RESET_RECORD_NAME => &mut reset,
-            _ => continue,
-        };
-        if slot.replace(record).is_some() {
-            return Err(MvDocumentError::Contract(
-                "duplicate MV record on one snapshot".into(),
-            ));
-        }
-    }
-    check_publication_pair(has_standard, publication.is_some())?;
-    if (publication.is_some() || reset.is_some()) && snapshot.is_none() {
-        return Err(MvDocumentError::Contract(
-            "MV publication or reset has no carrier snapshot".into(),
-        ));
-    }
-    let reset = if let Some(record) = reset {
-        if publication.is_some() {
-            return Err(MvDocumentError::Contract(
-                "MV reset snapshot carries an active publication".into(),
-            ));
-        }
-        if !record.payload.is_empty() || record.binding.is_none() {
-            return Err(MvDocumentError::Contract(
-                "MV storage reset requires a binding and an empty payload".into(),
-            ));
-        }
-        record.binding
-    } else {
-        None
-    };
-    Ok(CurrentPublicationRecords { publication, reset })
+) -> Result<novarocks_connector_api::connector::MvPublicationRecords<'_>, MvDocumentError> {
+    novarocks_connector_api::connector::mv_publication_records(
+        snapshot,
+        snapshot_records,
+        has_standard,
+    )
+    .map_err(|error| MvDocumentError::Contract(error.message().to_owned()))
 }
 
 #[cfg(test)]

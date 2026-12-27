@@ -238,6 +238,7 @@ pub(crate) async fn run(
         value,
         Arc::clone(&request.access.policy),
     )
+    .with_selection_inputs(request.take_selection_inputs())
     .with_client_query_claim(claim);
     let mut admission = session_request.admission().subscribe();
     let mut session = match sessions.open_statement_session(session_request) {
@@ -570,7 +571,7 @@ async fn delivery_gate(entry: &QueryEntry) {
 fn initialize(
     entry: &QueryEntry,
     schema: &novarocks_result_types::ClientRenderSchema,
-    window: novarocks_workload_control::ResultWindowAlias,
+    window: novarocks_query_results::ResultWindowAlias,
 ) -> Result<(), QueryServiceError> {
     // These are immutable protocol metadata. The frozen presentation bounds
     // the column graph and its encoded shape independently of the result window.

@@ -37,7 +37,9 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorWriteOperationId;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -46,7 +48,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 
 struct OriginalInput {
@@ -204,7 +205,7 @@ struct MutationAction {
     #[cfg(novarocks_dev_controls)]
     finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     original: Arc<OriginalInput>,
-    root: WorkScope,
+    root: StatementContext,
     io: Option<Arc<MetadataIoAdmission>>,
     session_receiving: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>,
     context: ConnectorRequestContext,
@@ -281,7 +282,7 @@ impl MutationAction {
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| internal_error("mutation lost its original Root owner"))?;
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             return Poll::Ready(Err(internal_error("mutation has a foreign Root")));
         }
         match self.io.as_ref().unwrap().poll_progress(root_owner, cx) {
@@ -726,7 +727,7 @@ struct MutationResidual {
     session: Option<Arc<ConnectorWriteSession>>,
     publication: Option<StatementPublication>,
     io: Option<Arc<MetadataIoAdmission>>,
-    continuation_error: Option<WorkError>,
+    continuation_error: Option<StatementError>,
     cleanup_refusal: Option<novarocks_connector_types::ConnectorError>,
     failure: Option<DmlExecutionError>,
     health: StatementBackendHealthFailure,

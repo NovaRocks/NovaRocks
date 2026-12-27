@@ -45,6 +45,7 @@ use crate::runtime::execution_services::IoExecutor;
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task_measurements::measure_cpu;
 use novarocks_failure_types::BoundedDetail;
 use novarocks_failure_types::ResourceDimension;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
@@ -503,34 +504,24 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             sender.prepare(memory)?;
         }
         self.memory = memory.cloned();
-        let task = runtime_error.task_execution_control();
-        // Existing unit tests deliberately keep a Local error/health oracle.
-        // Their explicit fixture token does not exist in a production target.
-        #[cfg(test)]
-        let local_test_token = task
-            .is_none()
-            .then(crate::runtime::execution_services::test_io_control);
-        #[cfg(test)]
-        let task = task.or(local_test_token.as_ref());
-        let task = task.ok_or_else(|| {
-            ExecutionFailure::from_domain(crate::runtime::task_control::MissingTaskExecutionControl)
-        })?;
         let start = self.start.take().ok_or(WriterFailure::AlreadyBound)?;
         let shared = Arc::clone(&self.shared);
         let config = self.config;
         self.runtime_error = Some(runtime_error.clone());
         // The frame owns the receiver and every accepted command from here on,
         // so cancelling an unpolled task still releases them.
-        self.join = Some(executor.spawn_task_actor(task, memory, observation, || {
-            let frame = WriterActorFrame::new(
-                start,
-                shared,
-                config,
-                runtime_error.clone(),
-                memory.cloned(),
-            );
-            supervise_actor(frame)
-        })?);
+        self.join = Some(
+            executor.spawn_task_actor(&runtime_error, memory, observation, || {
+                let frame = WriterActorFrame::new(
+                    start,
+                    shared,
+                    config,
+                    runtime_error.clone(),
+                    memory.cloned(),
+                );
+                supervise_actor(frame)
+            })?,
+        );
         Ok(())
     }
 
@@ -1118,24 +1109,39 @@ async fn supervise_actor<O: Send + 'static>(mut frame: WriterActorFrame<O>) {
     let shared = frame.shared.clone();
     let signal = frame.signal.clone();
     let memory = frame.memory.clone();
-    let outcome = futures::future::poll_fn(|cx| {
+    let mut timing_failed = false;
+    let output = futures::future::poll_fn(|cx| {
         let future = frame.future.as_mut().expect("one original writer body");
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx))) {
-            Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
-            Err(payload) => Poll::Ready(Err(payload)),
+        let (outcome, timing) = measure_cpu(signal.execution_measurements(), || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx)))
+        });
+        let panicked = outcome.is_err();
+        let progress = outcome.unwrap_or_else(|payload| {
+            shared.report_panic(shared.current_phase(), payload, &signal);
+            Poll::Ready(None)
+        });
+        if let Err(error) = timing {
+            timing_failed = true;
+            if panicked
+                || shared.abort_requested.load(Ordering::Acquire)
+                || signal.is_stopped()
+                || shared.error.lock().unwrap().is_some()
+            {
+                shared.record_cleanup(error.into());
+            } else {
+                shared.set_error(error.into(), &signal);
+                // Wake an idle receiver or a cancel-safe open. Leave an
+                // in-flight append, finish or abort with its original owner.
+                shared.abort_notify.notify_one();
+            }
         }
+        progress
     })
     .await;
-    let output = match outcome {
-        Ok(output) => output,
-        Err(payload) => {
-            shared.report_panic(shared.current_phase(), payload, &signal);
-            None
-        }
-    };
     frame.retire();
-    if let Some(output) = output
+    if timing_failed {
+        shared.dispose(output, None);
+    } else if let Some(output) = output
         && let Err(error) = shared.publish_terminal_success(output, memory.as_ref())
     {
         shared.set_error(error, &signal);

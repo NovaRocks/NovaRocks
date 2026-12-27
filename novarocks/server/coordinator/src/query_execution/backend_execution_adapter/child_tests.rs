@@ -15,56 +15,45 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_workload_control::{
-    ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowClass;
 use std::{sync::Arc, time::Duration};
 
-pub(crate) fn fixture() -> (
-    WorkloadControl,
-    novarocks_workload_control::ResultCapacityHandle,
-) {
+pub(crate) fn fixture() -> (StatementService, novarocks_query_results::QueryResults) {
     let (control, capacity) = fixture_before_ready();
-    control.mark_ready().unwrap();
+    control.admission.open();
     (control, capacity)
 }
-pub(crate) fn fixture_before_ready() -> (
-    WorkloadControl,
-    novarocks_workload_control::ResultCapacityHandle,
+pub(crate) fn fixture_before_ready() -> (StatementService, novarocks_query_results::QueryResults) {
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    let capacity = control.results.clone();
+    (control, capacity)
+}
+pub(crate) fn finish(
+    control: StatementService,
+    root: novarocks_query::test_support::AdmittedQuery,
 ) {
-    let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
-    let capacity = control.result_handles();
-    (control, capacity)
-}
-pub(crate) fn finish(control: WorkloadControl, root: novarocks_workload_control::RootWork) {
-    root.owner.complete();
-    root.business.release();
-    control.close_admission();
-    assert!(
-        control.shutdown().is_ok(),
-        "all original child scopes drained"
-    );
+    root.statement.settle();
+
+    control.admission.close();
+    control.assert_idle();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn actual_scan_receiving_cell_holds_child_through_original_close_job() {
+async fn actual_scan_receiving_cell_holds_window_through_original_close_job() {
     use crate::task_execution::blocking_io::{
         ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor,
     };
     let (control, capacity) = fixture();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let grant = capacity
-        .try_acquire(&scope, ResultWindowClass::Client)
-        .unwrap();
+    let (root, grant) = control.test_window(ResultWindowClass::Client);
+    let scope = root.statement.clone();
+
     let alias = grant.retain_alias();
     let mut admission = ConnectorBlockingIoResponsibility::request(&scope, &alias).unwrap();
     let responsibility = admission.take().unwrap();
-    let child_id = responsibility.scope().unwrap().id();
+    assert!(scope.same_statement(&responsibility.scope().unwrap()));
     let backing = responsibility.retain_backing();
     let (release, blocked) = std::sync::mpsc::channel();
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -81,21 +70,16 @@ async fn actual_scan_receiving_cell_holds_child_through_original_close_job() {
         )
         .unwrap();
     entered.notified().await;
-    assert!(
-        control.snapshot().scopes.iter().any(|s| s.id == child_id),
-        "source close has not actually exited"
-    );
+    drop((admission, alias, grant));
+    assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
     release.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(3), job.finish())
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
     drop(backing);
-    assert!(
-        !control.snapshot().scopes.iter().any(|s| s.id == child_id),
-        "actual original close and final backing are the exit cut"
-    );
-    drop((admission, alias, grant, capacity, scope));
+    assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     supervisor
         .shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
         .await

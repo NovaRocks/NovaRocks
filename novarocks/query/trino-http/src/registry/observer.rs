@@ -83,28 +83,18 @@ pub(super) async fn observe(registry: std::sync::Weak<TrinoQueryRegistry>, entry
             }
         }
 
+        // Check activity under the same request lock that accepts GET and HEAD.
+        // A valid parked GET disarms the timer until the last reader leaves.
         let mut expiry = None;
-        if !stop.stopping
-            && !matches!(state.phase, Phase::Expired)
-            && entry.long_polls.load(Ordering::Acquire) == 0
-        {
-            let touched = *entry.touched.lock().expect("query clock");
-            let idle = touched + registry.timeout;
-            let now = Instant::now();
-            if now >= idle {
-                state.end_terminal_wait(&entry);
-            } else if state.first_terminal == crate::entry::FirstTerminal::Pending {
-                expiry = Some(Deadline::from_std(idle));
-            }
-            if !matches!(state.phase, Phase::Finishing { .. }) {
-                let deadline =
-                    state.cached_at.map_or(touched, |at| at.max(touched)) + registry.timeout;
-                if now >= deadline {
-                    expire(&registry.control, &entry, &mut state);
-                } else {
-                    let at = Deadline::from_std(deadline);
-                    expiry = Some(expiry.map_or(at, |earlier| earlier.min(at)));
-                }
+        if !stop.stopping && !matches!(state.phase, Phase::Expired) {
+            expiry = entry
+                .delivery
+                .lock()
+                .expect("result delivery")
+                .deadline(registry.timeout);
+            if expiry.is_some_and(|at| at <= Deadline::now()) {
+                expire(&registry, &entry, &mut state);
+                expiry = None;
             }
         }
         let registered = matches!(state.phase, Phase::Registered);
@@ -194,7 +184,9 @@ fn transfer(
     );
 }
 
-fn expire(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut EntryState) {
+fn expire(registry: &TrinoQueryRegistry, entry: &Arc<QueryEntry>, state: &mut EntryState) {
+    let control = &registry.control;
+    entry.finish_terminal_delivery(FirstDelivery::Abandoned);
     reconcile(control, entry, state);
     match state.phase {
         Phase::Registered => {
@@ -208,12 +200,22 @@ fn expire(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut En
             state.phase = Phase::Expired;
         }
         Phase::Settled { .. } => {
+            // A late immutable page has its own replay lifetime. It cannot
+            // renew the original client's demand for first delivery.
+            if entry
+                .delivery
+                .lock()
+                .expect("result delivery")
+                .deadline(registry.timeout)
+                .is_some_and(|at| at > Deadline::now())
+            {
+                return;
+            }
             state.retained.take();
             state.phase = Phase::Expired;
         }
         Phase::Executing => {
             cancel_locked(control, entry, state, Disposition::Abandon);
-            entry.touch();
             tracing::debug!(query_id = %entry.id, "Trino query abandoned");
         }
         Phase::Expired | Phase::Finishing { .. } => {}

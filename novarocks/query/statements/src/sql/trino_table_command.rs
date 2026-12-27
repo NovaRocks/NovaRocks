@@ -37,8 +37,8 @@ use super::property_evaluation::{
     evaluate_ddl_properties, statement_property_assignments,
 };
 use super::table_procedure::{
-    BoundTableProcedure, TableProcedureBindingSource, TableProcedureInputArgument, bind_arguments,
-    resolve_table_procedure,
+    BoundTableProcedure, TableProcedure, TableProcedureBindingSource, TableProcedureInputArgument,
+    bind_arguments, resolve_table_procedure,
 };
 use super::trino_admission::unsupported_statement;
 use super::{
@@ -426,14 +426,9 @@ pub fn bind_trino_table_execute<'a>(
             "ALTER TABLE EXECUTE with WHERE",
         ));
     }
-    let mut arguments = Vec::with_capacity(statement.arguments.len());
-    for argument in &statement.arguments {
-        check(control)?;
-        arguments.push(TableProcedureInputArgument::from(argument));
-    }
-    bind_arguments(
+    bind_execute_arguments(
         procedure,
-        &arguments,
+        &statement.arguments,
         TableProcedureBindingSource {
             sql: source,
             catalog,
@@ -442,6 +437,59 @@ pub fn bind_trino_table_execute<'a>(
         constants,
         control,
     )
+}
+
+/// Resolve the declaration in the same catalog as the public view. Only
+/// storage maintenance is applicable, even if other procedures are registered.
+pub fn bind_trino_materialized_view_execute<'a>(
+    source: &str,
+    statement: &'a ast::TrinoMaterializedViewExecute,
+    connector: &ConnectorName,
+    constants: &mut dyn DdlPropertyConstantPort,
+    catalog: &str,
+    control: &dyn PureCompileControl,
+) -> Result<BoundTableProcedure<'a>, QueryServiceError> {
+    let procedure = resolve_table_procedure(connector, &statement.procedure_name)?;
+    if !procedure.kind().supports_materialized_view() {
+        return Err(unsupported_statement(
+            source,
+            statement.procedure_name.span,
+            &format!("ALTER MATERIALIZED VIEW EXECUTE {}", procedure.name()),
+        ));
+    }
+    if let Some(selection) = &statement.selection {
+        return Err(unsupported_statement(
+            source,
+            selection.span(),
+            "ALTER MATERIALIZED VIEW EXECUTE with WHERE",
+        ));
+    }
+    bind_execute_arguments(
+        procedure,
+        &statement.arguments,
+        TableProcedureBindingSource {
+            sql: source,
+            catalog,
+            statement_span: statement.span,
+        },
+        constants,
+        control,
+    )
+}
+
+fn bind_execute_arguments<'a>(
+    procedure: &'static TableProcedure,
+    inputs: &'a [ast::CallArgument],
+    source: TableProcedureBindingSource<'_>,
+    constants: &mut dyn DdlPropertyConstantPort,
+    control: &dyn PureCompileControl,
+) -> Result<BoundTableProcedure<'a>, QueryServiceError> {
+    let mut arguments = Vec::with_capacity(inputs.len());
+    for argument in inputs {
+        check(control)?;
+        arguments.push(TableProcedureInputArgument::from(argument));
+    }
+    bind_arguments(procedure, &arguments, source, constants, control)
 }
 
 fn evaluate_statement_properties(

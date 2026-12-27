@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::statement_error::StatementError;
 use novarocks_execution_types::TaskIdentity;
-use novarocks_workload_control::WorkError;
 /// Minted only after this original pump consumed Root End, drained its
 /// real delivery/read slots and obtained its accepted completion or exact Internal Ready. Moving this
 /// token out is not P retirement: the original exit owner consumes it only
@@ -25,7 +25,7 @@ pub(crate) struct StatementProducerCut {
     source: crate::admitted_query_context::StreamedComputationCutHandle,
     _activation: novarocks_coordination_types::AttemptActivationIdentity,
     _root: TaskIdentity,
-    sealing: Result<(), WorkError>,
+    sealing: Result<(), StatementError>,
 }
 impl StatementProducerCut {
     pub(crate) fn new(
@@ -48,7 +48,7 @@ impl StatementProducerCut {
     ) -> bool {
         self.source.same_source(source)
     }
-    pub(crate) async fn retire_after_pump_exit(self) -> Result<(), WorkError> {
+    pub(crate) async fn retire_after_pump_exit(self) -> Result<(), StatementError> {
         self.sealing.clone()?;
         let source = self.source.clone();
         source.retire_after_pump_exit(self).await

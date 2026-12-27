@@ -11,6 +11,10 @@ workspace = true
 test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
+novarocks-query-admission.workspace = true
+novarocks-statement-context.workspace = true
+novarocks-query-results.workspace = true
+novarocks-resource-group-types.workspace = true
 novarocks-access-control.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
@@ -37,7 +41,6 @@ novarocks-process-stop.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
-novarocks-workload-control.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

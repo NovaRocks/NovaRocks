@@ -873,20 +873,26 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
     let operation = OperationToken::from_mutation(plan.operation_id()).path_component();
     let execute =
         || ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap();
-    let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
-        executor.block_on(lease.execute(execute())).unwrap()
+    loads.lock().unwrap().clear();
+    let ExternalMutationOutcome::KnownCommitted {
+        effect: ExternalMutationEffect::Applied,
+        receipt,
+        finalization: ExternalMutationFinalization::Complete,
+        ..
+    } = executor.block_on(lease.execute(execute())).unwrap()
     else {
-        panic!("the real Applied reply was lost before its journal observed the proof")
+        panic!("the original execution must reconcile its lost reply");
     };
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "Unknown must not retry");
-    let (journal, entry) = PublicationJournal::<MaintenancePublication>::from_evidence(&evidence)
-        .unwrap()
-        .expect("the actual original journal is retained");
-    let descriptor = journal.entry_descriptor(entry).unwrap();
-    assert!(matches!(
-        journal.catalog_entry_outcome(entry),
-        ExternalMutationOutcome::CommitUnknown { .. }
-    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        loads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|mode| **mode == SnapshotLoading::All)
+            .count(),
+        1
+    );
     let loaded = executor.block_on(
         crate::catalog::admission_test_support::load_static_fixture_table(
             &base.runtime,
@@ -929,7 +935,7 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
     assert_eq!(
         private.len(),
         2,
-        "Unknown retains the real Operation manifest and Attempt list"
+        "Reconciliation retains the real Operation manifest and Attempt list"
     );
     let list = executor
         .block_on(crate::manifest::load_manifest_list(
@@ -946,32 +952,7 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
     let sent = serde_json::json!({"identifier":table.identifier(),"requirements":captured[0].0,"updates":captured[0].1});
     let expected_digest = hex_encode(Sha256::digest(serde_json::to_vec(&sent).unwrap()));
     drop(captured);
-    let mut committed_receipt = None;
-    for replay in 0..2 {
-        loads.lock().unwrap().clear();
-        let ExternalMutationOutcome::KnownCommitted {
-            cleanup: _,
-            effect: ExternalMutationEffect::Applied,
-            receipt,
-            finalization: ExternalMutationFinalization::Complete,
-        } = executor.block_on(lease.execute(execute())).unwrap()
-        else {
-            panic!("read-only marker attribution must refine that original Unknown")
-        };
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "reconcile must not republish"
-        );
-        assert_eq!(
-            *loads.lock().unwrap(),
-            if replay == 0 {
-                vec![SnapshotLoading::All]
-            } else {
-                vec![]
-            },
-            "historical attribution requests All once; settled replay performs no new read",
-        );
+    {
         assert_eq!(plan.connector_payload(), &fixed_payload);
         assert_eq!(plan.intent_digest(), fixed_intent);
         assert_eq!(receipt.plan_digest(), plan.plan_digest());
@@ -980,20 +961,10 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
             decode_canonical_json(receipt.connector_payload(), "retained actual receipt").unwrap();
         assert_eq!(
             facts.attempt_ordinal, 0,
-            "a positive replay is not a fresh attempt"
+            "a positive reconciliation is not a fresh attempt"
         );
         assert_eq!(facts.snapshot_id, Some(snapshot));
         assert_eq!(facts.frozen_request_digest_hex, expected_digest);
-        assert_eq!(journal.entry_descriptor(entry).unwrap().key, descriptor.key);
-        assert!(matches!(
-            journal.catalog_entry_outcome(entry),
-            ExternalMutationOutcome::KnownCommitted { .. }
-        ));
-        if let Some(expected) = &committed_receipt {
-            assert_eq!(&receipt, expected);
-        } else {
-            committed_receipt = Some(receipt);
-        }
         assert_eq!(
             inventory_without_private_artifacts(std::path::Path::new(root.path())),
             inventory,

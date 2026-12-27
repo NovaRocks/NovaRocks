@@ -36,7 +36,8 @@ use std::{
 };
 
 struct Candidate {
-    read: TaskDynamicFilterRead,
+    channel: u32,
+    payload: Arc<dyn CodecOwnedContent>,
     notice: Option<Box<dyn TaskDynamicFilterCommittedNotice>>,
 }
 
@@ -71,7 +72,9 @@ impl TaskDynamicFilterProducer {
             TaskDynamicFilters {
                 task,
                 pending,
-                current: None,
+                frozen: false,
+                committed: None,
+                domains: BTreeMap::new(),
             },
         )
     }
@@ -92,8 +95,7 @@ impl TaskDynamicFilterWriter {
 
     pub fn submit(
         &self,
-        version: DomainVersion,
-        domains: u32,
+        channel: u32,
         payload: Arc<dyn CodecOwnedContent>,
         notice: Option<Box<dyn TaskDynamicFilterCommittedNotice>>,
     ) -> DynamicFilterSubmission {
@@ -101,21 +103,31 @@ impl TaskDynamicFilterWriter {
             return DynamicFilterSubmission::Sealed;
         };
         let candidate = Candidate {
-            read: TaskDynamicFilterRead::new(version, payload),
+            channel,
+            payload,
             notice,
         };
         let mut pending = publisher.pending.lock().expect("dynamic filter publisher");
-        if pending.sealed || pending.last.is_some_and(|last| last >= version) {
+        if pending.sealed {
             return DynamicFilterSubmission::Sealed;
         }
-        // Serialize competing producers through the enqueue. A later version
-        // must never enter the node queue ahead of one it supersedes.
+        // Allocate the version under the enqueue lock. An unsuccessful send
+        // cannot consume a version or leave a candidate behind.
+        let Some(version) = pending.last.map_or(Some(DomainVersion::FIRST), |last| {
+            last.get()
+                .checked_add(1)
+                .and_then(|n| DomainVersion::new(n).ok())
+        }) else {
+            pending.sealed = true;
+            tracing::warn!(task=%publisher.task, "dynamic filter version space exhausted");
+            return DynamicFilterSubmission::Sealed;
+        };
         if publisher
             .sender
             .send(NodeMessage::FilterPublished {
                 task: publisher.task,
                 version,
-                domain_count: domains,
+                domain_count: 1,
             })
             .is_err()
         {
@@ -128,33 +140,37 @@ impl TaskDynamicFilterWriter {
     }
 }
 
+// Design: ADR-0415 (docs/adr/ADR-0415-deliver-runtime-filter-feedback-by-original-task.md)
 /// Owned by the node writer. Retire this object on a cleanup job with any
 /// candidates that reached the queue after the Task became terminal.
 pub(crate) struct TaskDynamicFilters {
     task: TaskIdentity,
     pending: Arc<Mutex<Pending>>,
-    current: Option<TaskDynamicFilterRead>,
+    frozen: bool,
+    committed: Option<DomainVersion>,
+    domains: BTreeMap<u32, (DomainVersion, Arc<dyn CodecOwnedContent>)>,
 }
 
 impl TaskDynamicFilters {
     /// Status and read effects are applied in order, even when several filter
     /// advertisements and reads were decided in the same writer turn.
     pub fn commit(&mut self, version: DomainVersion) -> Option<FilterCommit> {
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|current| current.version() == version)
-        {
+        if self.committed == Some(version) {
             return None;
         }
-        let Candidate { read, notice } = self
+        let Candidate {
+            channel,
+            payload,
+            notice,
+        } = self
             .pending
             .lock()
             .expect("dynamic filter publisher")
             .versions
             .remove(&version)
             .expect("advertised filter version");
-        let previous = self.current.replace(read);
+        let previous = self.domains.insert(channel, (version, payload));
+        self.committed = Some(version);
         Some(FilterCommit {
             task: self.task,
             version,
@@ -163,24 +179,39 @@ impl TaskDynamicFilters {
         })
     }
 
-    /// A domain version is nonzero and unique within this Task. The decision
-    /// core carries it as the payload identifier without inspecting the body.
-    pub fn read(
-        &self,
-        version: DomainVersion,
-        payload: PayloadId,
-    ) -> Option<TaskDynamicFilterRead> {
-        self.current
-            .as_ref()
-            .filter(|current| current.version() == version && payload.0 == version.get())
-            .cloned()
+    fn snapshot(&self, version: DomainVersion) -> TaskDynamicFilterRead {
+        TaskDynamicFilterRead::new(version, self.domains.values().cloned())
     }
 
-    pub fn seal(&self) {
-        self.pending
-            .lock()
-            .expect("dynamic filter publisher")
-            .sealed = true;
+    pub fn read(
+        &mut self,
+        version: DomainVersion,
+        payload: PayloadId,
+        acknowledged: Option<DomainVersion>,
+    ) -> Option<TaskDynamicFilterRead> {
+        if self.committed != Some(version)
+            || payload.0 != version.get()
+            || acknowledged > self.committed
+        {
+            return None;
+        }
+        if let Some(ack) = acknowledged {
+            self.domains.retain(|_, (v, _)| *v > ack);
+        }
+        Some(self.snapshot(version))
+    }
+
+    /// Pending candidates remain with the execution for disposal on its cleanup job.
+    pub fn seal(&mut self) -> Option<TaskDynamicFilterRead> {
+        let mut pending = self.pending.lock().expect("dynamic filter publisher");
+        if self.frozen {
+            return None;
+        }
+        self.frozen = true;
+        pending.sealed = true;
+        drop(pending);
+        self.committed
+            .map(|v| TaskDynamicFilterRead::new(v, std::mem::take(&mut self.domains).into_values()))
     }
 }
 
@@ -188,7 +219,7 @@ impl TaskDynamicFilters {
 pub(crate) struct FilterCommit {
     task: TaskIdentity,
     version: DomainVersion,
-    previous: Option<TaskDynamicFilterRead>,
+    previous: Option<(DomainVersion, Arc<dyn CodecOwnedContent>)>,
     notice: Option<Box<dyn TaskDynamicFilterCommittedNotice>>,
 }
 

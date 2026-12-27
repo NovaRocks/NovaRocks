@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0414
+  - id: ADR-0417
     scope: "Only the placement of distributed execution coordination inside Query Application in rule 2. Statement and product policy stay in their original domains."
-    link: "ADR-0414-separate-coordination-from-statements-and-worker-execution.md"
+    link: "ADR-0417-separate-coordination-from-statements-and-worker-execution.md"
 date: 2026-09-11
 provenance:
   - "PR: <backfill after merge>"

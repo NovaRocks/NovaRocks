@@ -3309,6 +3309,7 @@ dependencies = [
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination-runtime",
  "novarocks-failure-types",
  "novarocks-fs",
  "novarocks-iceberg",
@@ -3489,6 +3490,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-coordination-runtime",
  "novarocks-coordination-types",
+ "novarocks-dev-controls",
  "novarocks-execution-types",
  "novarocks-failure-types",
  "novarocks-logical-execution",
@@ -3496,13 +3498,16 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-process-stop",
+ "novarocks-query-admission",
+ "novarocks-query-results",
  "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-scalar-types",
- "novarocks-workload-control",
+ "novarocks-statement-context",
  "parking_lot",
  "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "uuid",
@@ -3537,6 +3542,7 @@ dependencies = [
  "futures",
  "h2",
  "hex",
+ "loom",
  "mime",
  "novarocks-access-control",
  "novarocks-access-control-rules",
@@ -3580,7 +3586,10 @@ dependencies = [
  "novarocks-process-stop",
  "novarocks-proto",
  "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-query-results",
  "novarocks-resource-api",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -3596,7 +3605,6 @@ dependencies = [
  "novarocks-user-error",
  "novarocks-value-arrays",
  "novarocks-value-functions",
- "novarocks-workload-control",
  "once_cell",
  "parking_lot",
  "parquet",
@@ -3729,6 +3737,7 @@ dependencies = [
  "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
+ "novarocks-process-stop",
  "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
@@ -3819,6 +3828,7 @@ version = "0.1.0"
 dependencies = [
  "novarocks-config-value",
  "novarocks-java-pattern",
+ "novarocks-resource-group-types",
  "serde_json",
 ]
 
@@ -4375,16 +4385,19 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-process-stop",
+ "novarocks-query-admission",
+ "novarocks-query-results",
  "novarocks-resource-api",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql",
  "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-statement-context",
  "novarocks-user-error",
  "novarocks-value-functions",
- "novarocks-workload-control",
  "serde",
  "serde_json",
  "tokio",
@@ -4393,11 +4406,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-query-admission"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "novarocks-failure-types",
+ "novarocks-resource-api",
+ "novarocks-resource-group-types",
+ "tokio",
+]
+
+[[package]]
+name = "novarocks-query-results"
+version = "0.1.0"
+dependencies = [
+ "novarocks-resource-api",
+]
+
+[[package]]
 name = "novarocks-resource-api"
 version = "0.1.0"
 dependencies = [
  "loom",
  "url",
+]
+
+[[package]]
+name = "novarocks-resource-group-types"
+version = "0.1.0"
+dependencies = [
+ "indexmap 2.12.1",
 ]
 
 [[package]]
@@ -4572,6 +4610,7 @@ dependencies = [
  "novarocks-plan-codec",
  "novarocks-proto",
  "novarocks-query",
+ "novarocks-query-admission",
  "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -4585,7 +4624,6 @@ dependencies = [
  "novarocks-worker-execution",
  "novarocks-worker-rpc",
  "novarocks-worker-server",
- "novarocks-workload-control",
  "parquet",
  "prost 0.13.5",
  "rcgen",
@@ -4731,6 +4769,18 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-statement-context"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "novarocks-failure-types",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "tokio",
 ]
 
 [[package]]
@@ -4965,6 +5015,7 @@ dependencies = [
  "novarocks-access-control-rules",
  "novarocks-access-control-testkit",
  "novarocks-cluster-types",
+ "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-coordination",
@@ -4973,12 +5024,14 @@ dependencies = [
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-sql",
  "novarocks-sql-parser",
  "novarocks-user-error",
- "novarocks-workload-control",
  "prometheus",
  "rand 0.8.8",
  "serde",
@@ -5145,6 +5198,7 @@ dependencies = [
  "novarocks-memory-failure",
  "novarocks-observation-markers",
  "novarocks-plan-codec",
+ "novarocks-process-stop",
  "novarocks-proto",
  "novarocks-resource-api",
  "novarocks-result-types",
@@ -5218,16 +5272,6 @@ dependencies = [
  "tower 0.5.2",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "novarocks-workload-control"
-version = "0.1.0"
-dependencies = [
- "loom",
- "novarocks-failure-types",
- "novarocks-resource-api",
- "tokio",
 ]
 
 [[package]]

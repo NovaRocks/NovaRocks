@@ -31,12 +31,13 @@ use futures::future::BoxFuture;
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_execution_types::{QueryExecutionId, SafeDetail, failure::FailureProjection};
-use novarocks_workload_control::{CancellationReason, Stage, WorkOwner};
+use novarocks_query_admission::CancellationReason;
+use novarocks_statement_context::deadlines::StatementContext;
 use tokio::sync::oneshot;
 
 use super::original_exit::OriginalLogicalExit;
 use super::placement::{PlacementMaterials, place};
-use super::supervisor::{LogicalExecutionSupervisorConfig, cancellation_error, work_error};
+use super::supervisor::{LogicalExecutionSupervisorConfig, cancellation_error};
 use super::{LogicalExecutionRuntimeRegistryError, LogicalExecutionRuntimeRegistryHandle};
 use crate::dispatch::{Dispatch, PlacementFailure};
 use crate::execution::logical_runtime::{InstalledRun, LogicalExit};
@@ -71,23 +72,23 @@ struct Started {
 pub fn accept_execution(
     installer: &dyn super::logical_runtime::LogicalRuntimeInstall,
     execution: QueryExecutionId,
-    owner: &WorkOwner,
+    owner: &StatementContext,
 ) -> Result<
-    oneshot::Sender<(WorkOwner, ExecutionStart)>,
+    oneshot::Sender<(StatementContext, ExecutionStart)>,
     super::logical_runtime::LogicalInstallRefusal,
 > {
     let (accepted, materials) = oneshot::channel();
     installer.accept(
         execution,
         super::logical_runtime::AcceptedExecution {
-            cancel: owner.cancellation_requester(),
+            cancel: owner.clone(),
             task: Box::pin(run(materials)),
         },
     )?;
     Ok(accepted)
 }
 
-async fn run(accepted: oneshot::Receiver<(WorkOwner, ExecutionStart)>) -> LogicalExit {
+async fn run(accepted: oneshot::Receiver<(StatementContext, ExecutionStart)>) -> LogicalExit {
     let Ok((owner, start)) = accepted.await else {
         return LogicalExit::Completed;
     };
@@ -121,7 +122,7 @@ async fn run(accepted: oneshot::Receiver<(WorkOwner, ExecutionStart)>) -> Logica
     }
 }
 
-async fn start_and_close_uninstalled(owner: WorkOwner, start: ExecutionStart) -> Started {
+async fn start_and_close_uninstalled(owner: StatementContext, start: ExecutionStart) -> Started {
     let source = Arc::clone(&start.source);
     let consumer = source
         .backend
@@ -144,7 +145,7 @@ async fn start_and_close_uninstalled(owner: WorkOwner, start: ExecutionStart) ->
     started
 }
 
-async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
+async fn start_execution(owner: StatementContext, start: ExecutionStart) -> Started {
     let ExecutionStart {
         dispatch,
         source,
@@ -155,22 +156,20 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
         clock,
         registry,
     } = start;
-    let mut pending_owner = PendingWorkOwner(Some(owner));
-    let requester = pending_owner.owner().cancellation_requester();
-    let scope = pending_owner.owner().scope();
+    let scope = owner;
+    let requester = scope.clone();
     let backend_body = Arc::clone(&source.backend);
     let mut backend_guard = backend_body.clone().lock_owned().await;
     let body = &mut *backend_guard;
     let request = body.start.as_ref().expect("original stable start input");
     if let Err(error) = request.validate_internal_consumer() {
-        return fail_uninstalled_start(pending_owner, reply, error);
+        return fail_uninstalled_start(reply, error);
     }
     if let Err(error) = request.validate_result_capacity(&scope) {
-        return fail_uninstalled_start(pending_owner, reply, error);
+        return fail_uninstalled_start(reply, error);
     }
     if !request.parts_match() {
         return fail_uninstalled_start(
-            pending_owner,
             reply,
             QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
@@ -193,10 +192,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     let internal_consumer = body.consumer.clone();
     let internal = internal_consumer.is_some();
     let result_schema = description.result_schema();
-    let cancellation = match scope.cancellation() {
-        Ok(cancellation) => cancellation,
-        Err(error) => return fail_uninstalled_start(pending_owner, reply, work_error(error)),
-    };
+    let cancellation = scope.cancellation();
     let (request, acceptance) = LogicalBackendOpenRequest::issue(
         initial_execution,
         Arc::clone(&description),
@@ -213,7 +209,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
         .unwrap()
         .bind_in(&mut body.open, &mut body.session);
     if let Err(error) = opened {
-        return fail_uninstalled_start(pending_owner, reply, backend_open_error(error));
+        return fail_uninstalled_start(reply, backend_open_error(error));
     }
     if let Err(error) = body
         .acceptance
@@ -221,7 +217,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
         .unwrap()
         .validate(body.session.as_ref().unwrap())
     {
-        return fail_uninstalled_start(pending_owner, reply, contract_error(error));
+        return fail_uninstalled_start(reply, contract_error(error));
     }
     drop(body.acceptance.take());
     body.session
@@ -234,7 +230,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
         .unwrap()
         .begin_preparation(initial_execution)
     {
-        return fail_uninstalled_start(pending_owner, reply, contract_error(error));
+        return fail_uninstalled_start(reply, contract_error(error));
     }
     let materials = PlacementMaterials::new(std::mem::take(body));
     // A cancelled wait leaves the job behind. It releases the materials on its
@@ -245,37 +241,25 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     .await
     {
         Ok(Ok(placed)) => placed,
-        Ok(Err(error)) => return fail_uninstalled_start(pending_owner, reply, error),
+        Ok(Err(error)) => return fail_uninstalled_start(reply, error),
         Err(PlacementFailure::Cancelled) => {
             let reason = cancellation.cancelled().await;
-            let _ = requester.request(reason.clone());
-            return fail_uninstalled_start(
-                pending_owner,
-                reply,
-                pre_install_cancellation_error(reason),
-            );
+            let _ = requester.cancel(reason.clone());
+            return fail_uninstalled_start(reply, pre_install_cancellation_error(reason));
         }
         Err(PlacementFailure::Failed(error)) => {
-            return fail_uninstalled_start(pending_owner, reply, error);
+            return fail_uninstalled_start(reply, error);
         }
     };
     let schedule = placed.schedule;
     *body = placed.materials.into_body();
     if let Some(reason) = cancellation.reason() {
-        return fail_uninstalled_start(
-            pending_owner,
-            reply,
-            pre_install_cancellation_error(reason),
-        );
+        return fail_uninstalled_start(reply, pre_install_cancellation_error(reason));
     }
     let session = body
         .session
         .as_mut()
         .expect("placement returns its session");
-    let stage = match scope.track_stage(Stage::Execution) {
-        Ok(stage) => stage,
-        Err(error) => return fail_uninstalled_start(pending_owner, reply, work_error(error)),
-    };
     let node_executions = schedule.node_executions().to_vec();
     let mut reservation = match registry.reserve_with_original_exit(
         initial_execution,
@@ -284,17 +268,14 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     ) {
         Ok(reservation) => reservation,
         Err(error) => {
-            drop(stage);
-            return fail_uninstalled_start(pending_owner, reply, registry_error(error));
+            return fail_uninstalled_start(reply, registry_error(error));
         }
     };
     let row_carrier = if internal || result_schema.is_some() {
         match description.row_carrier() {
             Ok(carrier) => Some(carrier),
             Err(error) => {
-                drop(stage);
                 return fail_uninstalled_start(
-                    pending_owner,
                     reply,
                     QueryExecutionError::new(QueryExecutionErrorKind::InvalidRequest, error),
                 );
@@ -313,8 +294,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     let composition = match session.take_runtime_composition() {
         Ok(original) => original,
         Err(error) => {
-            drop(stage);
-            return fail_uninstalled_start(pending_owner, reply, error);
+            return fail_uninstalled_start(reply, error);
         }
     };
     let (installer, attempts, observations) = composition.into_parts();
@@ -360,9 +340,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
         started_at,
     };
     if let Err(error) = start.validate() {
-        drop(stage);
         return fail_uninstalled_start(
-            pending_owner,
             reply,
             QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
@@ -404,21 +382,10 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     let consumer = match consumer {
         Ok(original) => original,
         Err(error) => {
-            drop(stage);
-            return fail_uninstalled_start(pending_owner, reply, error);
+            return fail_uninstalled_start(reply, error);
         }
     };
-    let governance = match GovernanceExecutor::new(activation, pending_owner.take(), stage) {
-        Ok(original) => Arc::new(original),
-        Err(refusal) => {
-            drop(refusal.stage);
-            return fail_uninstalled_start(
-                PendingWorkOwner(Some(refusal.owner)),
-                reply,
-                refusal.error,
-            );
-        }
-    };
+    let governance = Arc::new(GovernanceExecutor::new(activation, scope.clone()));
     let consumer = Arc::new(match consumer {
         Some(original) => original.with_start_reply(requester, reply),
         None => ConsumerExecutor::new_completion(activation, requester, reply),
@@ -441,7 +408,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
         backend,
         consumer: consumer.clone(),
         cancel: Arc::new(CancelObserver::new(cancellation)),
-        governance: governance.clone(),
+        governance,
     };
     // No original body mutex is held when FA binds ports or makes a Source
     // visible. Every earlier header wake remains behind the Registry gate.
@@ -458,7 +425,7 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
             );
             consumer.begin_supervised_failure(error);
             return Started {
-                failure: governance.close_uninstalled().err(),
+                failure: None,
                 run: None,
             };
         }
@@ -482,43 +449,10 @@ async fn start_execution(owner: WorkOwner, start: ExecutionStart) -> Started {
     }
 }
 
-pub(super) struct PendingWorkOwner(pub(super) Option<WorkOwner>);
-
-impl PendingWorkOwner {
-    fn owner(&self) -> &WorkOwner {
-        self.0
-            .as_ref()
-            .expect("pending start retains its work owner")
-    }
-
-    fn take(&mut self) -> WorkOwner {
-        self.0
-            .take()
-            .expect("pending start transfers its work owner once")
-    }
-
-    /// Actor control can be settled before installation; the fixed original
-    /// Backend body/footer separately retains every preparation source until its
-    /// actual close. This does not assert that all Backend custody has exited.
-    pub(super) fn complete_uninstalled_failure(mut self) {
-        self.take().complete_after_terminal_cancel_settled();
-    }
-}
-
-impl Drop for PendingWorkOwner {
-    fn drop(&mut self) {
-        if let Some(owner) = self.0.take() {
-            owner.complete_after_terminal_cancel_settled();
-        }
-    }
-}
-
 fn fail_uninstalled_start(
-    owner: PendingWorkOwner,
     reply: crate::delivery::StartSink,
     error: QueryExecutionError,
 ) -> Started {
-    owner.complete_uninstalled_failure();
     reply.send(Err(error));
     Started {
         failure: None,

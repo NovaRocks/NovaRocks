@@ -29,7 +29,7 @@ use crate::session_control::GovernedStatementFinishOutcome;
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use crate::sql::session::SessionSqlState;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_workload_control::CancellationReason as WorkCancellationReason;
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
 
 pub fn governed_query_deadline(
     state: &SessionSqlState,
@@ -153,17 +153,22 @@ pub fn governed_statement_begin_error(
     error: crate::session_control::GovernedQueryStatementBeginError,
 ) -> QueryServiceError {
     use crate::session_control::GovernedQueryStatementBeginError;
-    use novarocks_workload_control::WorkError;
+    use crate::statement_error::StatementError;
 
     match error {
-        GovernedQueryStatementBeginError::Admission(WorkError::Cancelled(reason)) => {
+        GovernedQueryStatementBeginError::Admission(StatementError::Admission(
+            novarocks_query_admission::AdmissionError::Closed,
+        )) => QueryServiceError::coordinator_draining(),
+        GovernedQueryStatementBeginError::Admission(StatementError::Cancelled(reason)) => {
             governed_cancellation_error(reason)
         }
         GovernedQueryStatementBeginError::Admission(
-            error @ (WorkError::QueryQueueFull(_)
-            | WorkError::Capacity(_)
-            | WorkError::CapacityWaitTimeout
-            | WorkError::ArithmeticOverflow),
+            error @ (StatementError::Admission(
+                novarocks_query_admission::AdmissionError::QueryQueueFull(_)
+                | novarocks_query_admission::AdmissionError::NonPositiveQueryPriority,
+            )
+            | StatementError::Capacity(_)
+            | StatementError::ArithmeticOverflow),
         ) => QueryServiceError::from_failure_cause(
             novarocks_failure_types::SharedFailureCause::new(error),
         ),
@@ -356,7 +361,7 @@ mod tests {
     #[test]
     fn a_planning_timeout_shows_the_planning_limit_and_not_the_statement_timeout() {
         let limit =
-            novarocks_workload_control::PlanningTimeLimit::new(Duration::from_mins(10), "10.00m");
+            novarocks_query_admission::PlanningTimeLimit::new(Duration::from_mins(10), "10.00m");
         for error in [
             cancellation_error(QueryCancellationReason::PlanningTimeExceeded {
                 limit: limit.clone(),
@@ -383,7 +388,7 @@ mod tests {
             ),
             (
                 QueryCancellationReason::ExecutionOwnerDropped,
-                WorkCancellationReason::OwnerDropped,
+                WorkCancellationReason::StatementAbandoned,
                 "Query execution protocol owner was dropped",
             ),
             (
@@ -489,7 +494,7 @@ mod tests {
         }
         for reason in [
             WorkCancellationReason::Requested,
-            WorkCancellationReason::OwnerDropped,
+            WorkCancellationReason::StatementAbandoned,
             WorkCancellationReason::ExplicitKill {
                 requester_session: 1188237,
             },
@@ -575,10 +580,10 @@ mod tests {
     #[test]
     fn admission_deadline_keeps_the_original_typed_cause() {
         use crate::session_control::GovernedQueryStatementBeginError;
-        use novarocks_workload_control::WorkError;
+        use crate::statement_error::StatementError;
 
         let error = governed_statement_begin_error(GovernedQueryStatementBeginError::Admission(
-            WorkError::Cancelled(WorkCancellationReason::DeadlineExceeded),
+            StatementError::Cancelled(WorkCancellationReason::DeadlineExceeded),
         ));
         assert_eq!(
             error,
@@ -590,12 +595,11 @@ mod tests {
     #[test]
     fn admission_capacity_refusals_keep_the_original_resource_fact_and_source() {
         use crate::session_control::GovernedQueryStatementBeginError;
-        use novarocks_workload_control::WorkError;
+        use crate::statement_error::StatementError;
 
         for original in [
-            WorkError::Capacity("complete result window"),
-            WorkError::CapacityWaitTimeout,
-            WorkError::ArithmeticOverflow,
+            StatementError::Capacity("complete result window"),
+            StatementError::ArithmeticOverflow,
         ] {
             let error = governed_statement_begin_error(
                 GovernedQueryStatementBeginError::Admission(original.clone()),
@@ -609,7 +613,10 @@ mod tests {
                 novarocks_execution_types::failure::FailureClass::Resource
             );
             assert_eq!(
-                error.failure_cause().unwrap().downcast_ref::<WorkError>(),
+                error
+                    .failure_cause()
+                    .unwrap()
+                    .downcast_ref::<StatementError>(),
                 Some(&original)
             );
         }

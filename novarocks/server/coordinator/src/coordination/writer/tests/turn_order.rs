@@ -30,7 +30,7 @@ fn output_precedes_consumer_failure_and_the_terminal_cut_precedes_cleanup() {
     let register = script.log.0[0].action;
     script.apply(LogicalInput::ActionResult {
         action: register,
-        result: ActionResult::Governance(GovernanceFact::ObligationRegistered {
+        result: ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
             activation: script.activation,
         }),
     });
@@ -47,7 +47,7 @@ fn output_precedes_consumer_failure_and_the_terminal_cut_precedes_cleanup() {
             matches!(
                 e.body,
                 Effect::Governance(
-                    novarocks_logical_execution::effect::GovernanceEffect::ResolveObligation { .. }
+                    novarocks_logical_execution::effect::GovernanceEffect::SettleRemoteTracking { .. }
                 )
             )
         })
@@ -55,7 +55,7 @@ fn output_precedes_consumer_failure_and_the_terminal_cut_precedes_cleanup() {
         .action;
     script.apply(LogicalInput::ActionResult {
         action,
-        result: ActionResult::Governance(GovernanceFact::ObligationResolved {
+        result: ActionResult::Governance(GovernanceFact::RemoteTrackingSettled {
             activation: script.activation,
         }),
     });

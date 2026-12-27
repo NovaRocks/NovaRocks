@@ -431,7 +431,7 @@ impl PreparedListing {
             let preparation_root = root.join("real-rest-preparation");
             std::fs::create_dir(&preparation_root)?;
             let preparation_root = preparation_root.canonicalize()?;
-            let rest = fixture.rest_fixture();
+            let rest = fixture.rest_fixture()?;
             let endpoints = rest.endpoints();
             let runtime = rest.runtime_identity()?;
             let image = runtime

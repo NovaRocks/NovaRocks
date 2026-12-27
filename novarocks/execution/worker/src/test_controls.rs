@@ -49,6 +49,7 @@ struct Claimed {
     grant_id: String,
     binding: StatementExecutionBinding,
     selected_task: Option<(u32, u32)>,
+    memory_hold: Option<novarocks_dev_controls::memory::TaskHold>,
     ended: Arc<AtomicBool>,
     root: PathBuf,
     permission: Mutex<ActionClaim>,
@@ -337,6 +338,7 @@ impl Drop for RpcReplayTargetReservation {
 /// into only the RPC domain owners. There is no process-global accessor.
 #[derive(Debug)]
 pub struct RpcTestControls {
+    pub(crate) root_backings: OnceLock<crate::memory_test_control::RootBackings>,
     observation: OnceLock<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     failure: Arc<OnceLock<String>>,
     faults: Vec<FaultGrant>,
@@ -356,6 +358,7 @@ impl RpcTestControls {
         let (faults, holds) = RpcBindings::from_grants(handles)?.into_grants();
         Ok(Self {
             failure: Arc::default(),
+            root_backings: OnceLock::new(),
             observation: OnceLock::new(),
             faults,
             holds,
@@ -737,7 +740,7 @@ impl RpcTestControls {
             process,
             persistent,
             allow_dormant_visible_prefix,
-            task,
+            (task, None),
         )
         .inspect_err(|error| {
             self.failure.get_or_init(|| {
@@ -749,6 +752,48 @@ impl RpcTestControls {
         })
     }
 
+    pub fn install_root_backings(
+        &self,
+        scope: &novarocks_dev_controls::scope::SessionScope,
+    ) -> Result<(), String> {
+        self.root_backings
+            .set(crate::memory_test_control::RootBackings::bind(scope)?)
+            .map_err(|_| "Root backing grants already installed".into())
+    }
+
+    pub fn release_root_backings(&self, directory: Option<&Path>) {
+        if let Some(backings) = self.root_backings.get() {
+            backings.release(directory);
+        }
+    }
+
+    pub(crate) fn claim_memory(
+        &self,
+        task: TaskIdentity,
+        point: novarocks_dev_controls::memory::MemoryPoint,
+    ) -> Result<Option<(RpcFaultClaim, u64)>, String> {
+        let claim = self.try_claim(
+            QueryLifecycleFaultKind::TaskMemoryHold,
+            task.query_execution_id(),
+            task.worker_process_id(),
+            false,
+            false,
+            (Some(task), Some(point)),
+        )?;
+        Ok(claim.map(|claim| {
+            let bytes = claim
+                .inner
+                .memory_hold
+                .expect("validated Task memory hold")
+                .reserve_bytes;
+            (claim, bytes)
+        }))
+    }
+
+    pub(crate) fn has_memory_hold(&self) -> bool {
+        self.faults.iter().any(|grant| grant.memory_hold.is_some())
+    }
+
     fn try_claim(
         &self,
         kind: QueryLifecycleFaultKind,
@@ -756,7 +801,10 @@ impl RpcTestControls {
         process: WorkerProcessId,
         persistent: bool,
         allow_dormant_visible_prefix: bool,
-        task: Option<TaskIdentity>,
+        (task, point): (
+            Option<TaskIdentity>,
+            Option<novarocks_dev_controls::memory::MemoryPoint>,
+        ),
     ) -> Result<Option<RpcFaultClaim>, String> {
         if allow_dormant_visible_prefix
             && kind != QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix
@@ -785,7 +833,11 @@ impl RpcTestControls {
             }
             return Ok(Some(scope.clone()));
         }
-        for grant in self.faults.iter().filter(|grant| grant.kind == kind) {
+        for grant in self
+            .faults
+            .iter()
+            .filter(|grant| grant.kind == kind && grant.memory_hold.map(|hold| hold.point) == point)
+        {
             if !grant.handle.cancellation().is_active()
                 || grant.handle.cancellation().process() != ProcessBinding::Worker(process)
             {
@@ -860,6 +912,7 @@ impl RpcTestControls {
             } else if matches!(
                 kind,
                 QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters
+                    | QueryLifecycleFaultKind::TaskMemoryHold
                     | QueryLifecycleFaultKind::SplitConsumptionHold
                     | QueryLifecycleFaultKind::ConnectorReadReaderCloseHold
             ) {
@@ -891,6 +944,7 @@ impl RpcTestControls {
                     grant_id: grant.handle.grant_id().to_owned(),
                     binding,
                     selected_task,
+                    memory_hold: grant.memory_hold,
                     ended: Arc::clone(&grant.ended),
                     root: grant.root.clone(),
                     permission: Mutex::new(permission),

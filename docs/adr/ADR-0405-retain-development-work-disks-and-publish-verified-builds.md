@@ -5,6 +5,10 @@ domain: [test-fixtures]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0413
+    scope: "Rules 1 and 2 on disk ownership and publication, rules 3 through 5, and the build snapshot inputs of rule 6."
+    link: "ADR-0413-pin-development-runtime-scripts-independently-of-system-images.md"
 partially-supersedes:
   - id: ADR-0299
     scope: "Rules 2 and 3 for independent work disks. Retain the disk and launch the configured image without requiring a qualification report."

@@ -24,11 +24,9 @@ use crate::execution::{BackendInstalledAttemptPort, StatementBackendHealthFailur
 use novarocks_execution_types::root_result::{
     RootReadOutcome, RootReadResponse, RootResultRead, RootResultReply,
 };
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_result_types::{RootOutputKind, RootProfileId};
-use novarocks_workload_control::{
-    ResourceConfig, ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
-};
 
 struct Probe {
     root: TaskIdentity,
@@ -76,25 +74,15 @@ struct Fixture {
     installed: Arc<Installed>,
     registry: LogicalExecutionRuntimeRegistry,
     runtime_exit: Box<dyn FnOnce() + Send>,
-    work: RootWork,
-    control: WorkloadControl,
+    work: AdmittedQuery,
+    control: StatementService,
 }
 impl Fixture {
     fn new() -> Self {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1 << 20,
-                control_bytes: 1 << 12,
-                per_scope_bytes: 1 << 18,
-            },
-        )
-        .unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
-        let work = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let (work, window) = control.test_window(ResultWindowClass::Client);
         let schedule = Arc::new(schedule());
         let root = schedule.root();
         let registry = LogicalExecutionRuntimeRegistry::new();
@@ -116,16 +104,14 @@ impl Fixture {
             activation,
             schedule.clone(),
             Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
-            work.owner.scope().cancellation().unwrap(),
+            work.statement.clone().cancellation(),
         ));
         let probe = Arc::new(Probe {
             root,
             ack_polls: Arc::new(AtomicUsize::new(0)),
             ack_failure: AtomicBool::new(false),
         });
-        let window = capacity
-            .try_acquire(&work.owner.scope(), ResultWindowClass::Client)
-            .unwrap();
+
         let binding = RootRelayBinding {
             port: probe.clone(),
             frontier: RootRelayFrontier::new(
@@ -209,9 +195,9 @@ impl Fixture {
             .await
             .unwrap();
         drop(probe);
-        work.business.release();
-        work.owner.complete();
-        assert_eq!(control.snapshot().root_responsibilities, 0);
+
+        work.statement.settle();
+        control.assert_idle();
     }
 }
 #[tokio::test]
@@ -251,7 +237,7 @@ async fn a_pending_or_refused_final_ack_does_not_hold_resource_release() {
         assert!(!f.backend.tails_exited(activation));
         let obligation = std::future::poll_fn(|cx| f.backend.poll_tail_work(cx)).await;
         let (future, joined) = obligation.into_future();
-        // This is the actual component Tokio Join, not a credentialed FA Join.
+        // This is the actual component Tokio Join, not a supervised FA Join.
         #[expect(
             clippy::disallowed_methods,
             reason = "This component test retains and joins the original backend future or thread to observe its real body and capture exit."
@@ -488,7 +474,7 @@ async fn writer_joins_relay_start_and_stop_and_replies_in_place() {
     let consumer = consumer_owner_for_join_fixture();
     let activation = activation();
     let relay = Arc::new(RelayExecutor::new(
-        f.work.owner.scope(),
+        f.work.statement.clone(),
         f.backend.clone(),
         consumer,
     ));

@@ -125,6 +125,8 @@ impl ManifestAttemptInputs {
             inputs: self,
             prices,
             publications: ManifestPublications {
+                #[cfg(novarocks_dev_controls)]
+                usage_observation: None,
                 protocol,
                 protocol_facts: Some(protocol_facts),
                 unobserved_statement: None,
@@ -134,6 +136,8 @@ impl ManifestAttemptInputs {
 }
 
 pub(crate) struct ManifestPublications {
+    #[cfg(novarocks_dev_controls)]
+    pub(super) usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
     pub(in crate::task_execution) protocol: AttemptProtocolFactsPublisher,
     pub(crate) protocol_facts: Option<AttemptProtocolFactsReceiver>,
     pub(in crate::task_execution) unobserved_statement: Option<(
@@ -151,6 +155,23 @@ pub(crate) struct PreparedManifestAttempt {
 impl PreparedManifestAttempt {
     pub(crate) fn graph(&self) -> &TaskGraph {
         &self.inputs.graph
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn bind_usage_observation(
+        &mut self,
+        observer: Option<crate::preparation_diagnostics::UsageObservation>,
+    ) {
+        self.publications.usage_observation = observer;
+    }
+
+    /// The attempt owns the per-Task baselines. They leave with its publisher
+    /// and do not consume result-window retention for optional details.
+    pub(crate) fn bind_statement_usage(
+        &mut self,
+        writer: novarocks_query::statement_usage::StatementUsageWriter,
+    ) {
+        self.publications.protocol.bind_statement_usage(writer);
     }
 
     /// Try to retain optional statistics backing before the host issues work.

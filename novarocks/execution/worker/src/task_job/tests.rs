@@ -110,7 +110,10 @@ impl Host {
         }
     }
 }
-struct Fake(Arc<Host>);
+struct Fake(
+    Arc<Host>,
+    Mutex<Option<novarocks_worker::TaskStatisticsFinalizer>>,
+);
 /// A failed preparation that still has local work.
 struct Leaving(Arc<Host>);
 impl PreparationRollback for Leaving {
@@ -163,7 +166,10 @@ impl TaskPreparer for Host {
                 rollback: Some(Box::new(Leaving(self.clone()))),
             });
         }
-        Ok(Arc::new(Fake(self)))
+        Ok(Arc::new(Fake(
+            self,
+            Mutex::new(Some(work.final_statistics)),
+        )))
     }
 }
 impl TaskEndpoints for Host {
@@ -233,7 +239,14 @@ impl PreparedTask for Fake {
     }
     fn retire_execution(&self, _: StoppedExecution) -> ExecutionOutcome {
         self.0.record(Stage::Retiring);
+        let finalizer = self.1.lock().unwrap().take().unwrap();
+        let (_, _, _, counters) =
+            finalizer.seal_execution(novarocks_worker::TaskTerminalStatistics {
+                statistics: Vec::new(),
+                truncated: false,
+            });
         ExecutionOutcome {
+            counters: Some(counters),
             intent: TerminalIntent::FinishExistingTermination { output: None },
             final_memory: None,
             final_split_progress: Default::default(),

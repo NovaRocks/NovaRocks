@@ -79,22 +79,22 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
         query_control::QueryApplicationControl,
         session_control::{GovernedStatementFinishOutcome, QueryControlService, SessionIdentity},
     };
-    use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
+    use novarocks_query_results::ResultWindowClass;
     use std::{future::poll_fn, sync::Arc, time::Duration};
 
     let mut host = open_serving_test_host().await;
     let process = host.execution_process();
-    let control = QueryControlService::new(Arc::new(
-        QueryApplicationControl::with_client_query_history(
-            host.coordinator_process_id(),
-            Default::default(),
-        ),
-    ))
-    .with_reclaimer(process.reaper.clone());
+    let business = Arc::new(QueryApplicationControl::with_client_query_history(
+        host.coordinator_process_id(),
+        Default::default(),
+    ));
+    let control = QueryControlService::new(business.clone()).with_reclaimer(process.reaper.clone());
+    host.serving_lifecycle()
+        .install_business(&business, process.running.clone());
     host.install_statement_control(control.clone()).unwrap();
     let (request, shutdown) = role_stop_channel();
     assert!(host.mark_ready_before_stop(&shutdown).unwrap());
-    let admission = host.workload_root_admission();
+    let admission = host.statement_service();
     let lease = control
         .register_session(SessionIdentity::client_statement(
             control.mint_client_query_id(),
@@ -109,6 +109,7 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
             None,
             None,
             ResultWindowClass::Internal,
+            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
         )
         .await
         .unwrap();
@@ -128,7 +129,11 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
             host.begin_serving_drain(Duration::from_secs(30));
             assert!(
                 admission
-                    .try_begin_root(WorkRequest::new(WorkClass::Query))
+                    .statement(None)
+                    .submit(
+                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                        None
+                    )
                     .is_err()
             );
         }
@@ -138,9 +143,8 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
         start.bind_statement_execution(&statement.action_context(Some(&window)));
         let (description, plan) = count_description();
         let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
-        let owner = scope.child_inherited().unwrap();
-        let binding =
-            QueryResultCapacityBinding::from_internal_computation(&scope, &owner).unwrap();
+        let owner = scope.clone();
+        let binding = QueryResultCapacityBinding::internal(&scope).unwrap();
         let (mut logical, output) = install_writer_recipe(
             Some(start),
             rig.serving_context(&host, &process),
@@ -204,8 +208,6 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
     );
     assert!(decision.associated_executions().is_empty());
     drop((state, decision, lease, process, control, admission));
-    tokio::time::timeout(Duration::from_secs(8), scope.wait_released())
-        .await
-        .unwrap();
+    assert!(!scope.place().is_granted());
     host.shutdown().await.unwrap();
 }

@@ -66,7 +66,7 @@ impl ClientFailure for StatementFeedback {
 
 impl ExecutionStatement for StatementFeedback {
     fn associate_execution(&self, query: novarocks_execution_types::QueryId) {
-        self.decision.place.associate(query);
+        self.decision.associate_execution(query);
     }
     fn query_id(&self) -> &Arc<str> {
         self.decision.query_id()

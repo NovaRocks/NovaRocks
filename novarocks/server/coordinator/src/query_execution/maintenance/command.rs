@@ -28,7 +28,9 @@ use novarocks_query::api::CommandError;
 use novarocks_table_maintenance::runtime::TerminalError;
 
 mod table_execute;
-pub(crate) use table_execute::{PreparedTableExecute, PreparedTableProcedureMutation};
+pub(crate) use table_execute::{
+    BoundMaintenanceProcedure, PreparedTableExecute, PreparedTableProcedureMutation,
+};
 
 /// Foreground maintenance command capability.  Each invocation creates a
 /// short-lived engine carrying only the Coordinator-composed maintenance ports
@@ -186,7 +188,7 @@ impl MetadataProductPreparation {
     fn bind_metadata_cpu(
         &self,
         io: &super::io_admission::MetadataIoAdmission,
-    ) -> Result<MetadataCpu, novarocks_workload_control::WorkError> {
+    ) -> Result<MetadataCpu, novarocks_query::statement_error::StatementError> {
         let runtime = self.kernel.rewrite_runtime()?;
         let capacity = io.root_capacity()?;
         let wake = Arc::new(MetadataCpuWake::default());
@@ -226,6 +228,7 @@ impl MetadataProductPreparation {
             self.execution,
             connector.clone(),
         )
+        .with_mv_step(retained.mv_step)
         .with_metadata_target(retained.target, retained.planning);
         let call =
             crate::connector::metadata_maintenance::MetadataMaintenanceCall::try_new_on_session(
@@ -238,6 +241,7 @@ impl MetadataProductPreparation {
                 connector,
             )
             .map_err(|error| TerminalError::from(format!("{error:?}")))?;
+        engine.trace_mv_operation(call.operation_id());
         original.install_call(call).map_err(TerminalError::from)?;
         original
             .install_engine(engine.clone())
@@ -379,11 +383,11 @@ impl MaintenanceCommandCall {
             })
     }
 
-    /// Only the original registered Source borrows its stable WorkOwner.
+    /// Only the original registered Source borrows its stable StatementContext.
     /// A cancelled UI never owns this sole owner, Product F, or request table.
     pub fn poll_result(
         &mut self,
-        owner: &novarocks_workload_control::WorkOwner,
+        owner: &novarocks_query::cancellation::deadlines::StatementContext,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<
         Result<MaintenanceStatementResult, novarocks_table_maintenance::runtime::TerminalError>,
@@ -653,7 +657,7 @@ mod original_producer_tests {
 }
 
 fn io_terminal_error(
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> novarocks_table_maintenance::runtime::TerminalError {
     use novarocks_failure_types::FailureProjection;
     novarocks_table_maintenance::runtime::TerminalError::from(format!(

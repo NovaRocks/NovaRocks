@@ -300,14 +300,17 @@ async fn freeze_mv_rewrite_definition_async(
     {
         return Err("MV rewrite inventory and current public object differ".into());
     }
+    let proven = read
+        .sources
+        .as_ref()
+        .ok_or("MV rewrite has no source proof")?;
     let published = &frozen.versions.binding_document;
     let mut requested_relations = Vec::new();
     let sources = published
         .occurrences
         .iter()
         .map(|occurrence| {
-            let revision = read
-                .sources
+            let revision = proven
                 .get(&occurrence.occurrence_id)
                 .ok_or("MV rewrite source has no exact statement observation")?;
             let physical = occurrence_table(occurrence);
@@ -352,8 +355,7 @@ async fn freeze_mv_rewrite_definition_async(
         &frozen.interpretation,
         functions,
     )?;
-    let selection =
-        freeze_mv_rewrite_selection(frozen, read.revision.clone(), Some(&read.sources))?;
+    let selection = freeze_mv_rewrite_selection(frozen, read.revision.clone(), Some(proven))?;
     let target = &frozen.view.table;
     let definition_facts = SqlMvRewriteDefinitionFacts::try_new(
         indexed.identity(),
@@ -697,6 +699,51 @@ mod tests {
                 &SqlMvViewDependency::try_from_definition(&current, 1).unwrap(),
             )];
             assert!(!mv_read_binding_matches(&published, &observed));
+        }
+    }
+
+    #[tokio::test]
+    async fn binding_recovery_qualifies_the_same_index_revision_without_a_write() {
+        use crate::query::mv_read_action::tests::source_projection_tests::SourceFixture;
+        use novarocks_catalog_types::naming::TableIdentity;
+        use novarocks_mv::rewrite_index::{Candidate, RewriteIndex};
+        use std::{sync::atomic::Ordering, time::Duration};
+        for partial in [false, true] {
+            let source = SourceFixture::for_read(partial);
+            let read = source.read.as_ref().unwrap();
+            let index = RewriteIndex::default();
+            let bases = HashSet::from([TableIdentity::new("ice", "sales", "orders")]);
+            let candidate = Candidate::from_current(&source.current);
+            index
+                .write(Some(read.runtime), read.runtime, candidate)
+                .unwrap();
+            let original = index.snapshot_hits(&bases).pop().unwrap();
+            let ticket = index.begin_install();
+            for changed in [true, false] {
+                read.changed_mapping.store(changed, Ordering::SeqCst);
+                let hit = index.snapshot_hits(&bases).pop().unwrap();
+                assert!(Arc::ptr_eq(&hit.candidate, &original.candidate));
+                let physical = bases.clone();
+                source
+                    .with_read_catalog(
+                        index.clone(),
+                        Duration::from_secs(1),
+                        |catalog, _| async move {
+                            let result = catalog
+                                .qualify_indexed_view_storage(&hit, &physical)
+                                .await
+                                .unwrap();
+                            assert_eq!(result.is_some(), !changed);
+                        },
+                    )
+                    .await;
+                assert!(!ticket.changed_since(&original.candidate.public_name));
+            }
+            assert_eq!(read.windows.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                read.completions.load(Ordering::SeqCst),
+                if partial { 3 } else { 0 }
+            );
         }
     }
 

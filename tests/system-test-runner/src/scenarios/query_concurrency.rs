@@ -429,9 +429,10 @@ impl Scenario for RemoteCleanupRetires {
             |state| {
                 let governance = &state.workload.governance;
                 governance.admitted_queries == 0
-                    && governance.obligations <= baseline_governance.obligations
-                    && governance.obligations_tracking_ended_remote_unknown
-                        > baseline_governance.obligations_tracking_ended_remote_unknown
+                    && governance.remote_tracking.active
+                        <= baseline_governance.remote_tracking.active
+                    && governance.remote_tracking.ended_unknown
+                        > baseline_governance.remote_tracking.ended_unknown
             },
         )?;
         ensure!(
@@ -444,9 +445,9 @@ impl Scenario for RemoteCleanupRetires {
             "finite FE retirement required replacing BE[{target}]"
         );
         context.action(format!(
-            "retired q1 remote observation with obligations={} and remote_unknown_endings={} while BE[{target}] remained live",
-            retired.workload.governance.obligations,
-            retired.workload.governance.obligations_tracking_ended_remote_unknown,
+            "retired q1 remote observation with active_remote_tracking={} and remote_unknown_endings={} while BE[{target}] remained live",
+            retired.workload.governance.remote_tracking.active,
+            retired.workload.governance.remote_tracking.ended_unknown,
         ));
 
         stream.retired_abort(context, &selected)?;
@@ -525,8 +526,8 @@ impl Scenario for LateNodeExecutionAbandonment {
             |state| {
                 let governance = &state.workload.governance;
                 governance.admitted_queries == 0
-                    && governance.obligations_tracking_ended_remote_unknown
-                        > baseline_governance.obligations_tracking_ended_remote_unknown
+                    && governance.remote_tracking.ended_unknown
+                        > baseline_governance.remote_tracking.ended_unknown
             },
         )?;
         ensure!(
@@ -636,14 +637,18 @@ struct ActiveWorkloads {
 }
 
 #[derive(Debug, Deserialize)]
+struct RemoteTracking {
+    active: usize,
+    settled_with_evidence: u64,
+    ended_unknown: u64,
+}
+
+#[derive(Debug, Deserialize)]
 struct Governance {
-    root_responsibilities: usize,
     admitted_queries: usize,
-    preparation: usize,
-    execution: usize,
-    obligations: usize,
-    obligations_settled_with_evidence: usize,
-    obligations_tracking_ended_remote_unknown: usize,
+    active_executions: usize,
+    pending_terminal_deliveries: usize,
+    remote_tracking: RemoteTracking,
     queued_queries: usize,
     peak_queued_queries: usize,
     result_window_positions: [usize; 4],
@@ -656,16 +661,15 @@ impl CoordinatorState {
         let workload = &self.workload;
         let governance = &workload.governance;
         format!(
-            "active_statement={} active_background={} roots={} admitted={} preparation={} execution={} obligations={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?}",
+            "active_statement={} active_background={} admitted={} pending_terminal={} executions={} remote_active={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?}",
             workload.active.statement,
             workload.active.background,
-            governance.root_responsibilities,
             governance.admitted_queries,
-            governance.preparation,
-            governance.execution,
-            governance.obligations,
-            governance.obligations_settled_with_evidence,
-            governance.obligations_tracking_ended_remote_unknown,
+            governance.pending_terminal_deliveries,
+            governance.active_executions,
+            governance.remote_tracking.active,
+            governance.remote_tracking.settled_with_evidence,
+            governance.remote_tracking.ended_unknown,
             governance.queued_queries,
             governance.result_window_positions,
         )
@@ -705,8 +709,8 @@ fn run_tier(
         let observed = await_governance(context, tier, &readers)?;
         assert_bounds(&observed, tier)?;
         context.action(format!(
-            "tier {tier} reached exact root admission with execution={} waiting={} peak_waiting={} result_window_positions={:?}",
-            observed.execution, observed.queued_queries, observed.peak_queued_queries, observed.result_window_positions
+            "tier {tier} reached exact statement admission with execution={} waiting={} peak_waiting={} result_window_positions={:?}",
+            observed.active_executions, observed.queued_queries, observed.peak_queued_queries, observed.result_window_positions
         ));
         if verify_zero_timeout {
             verify_zero_timeout_with_occupied_permits(context, &runtime, &readers, tier)?;
@@ -919,7 +923,7 @@ fn coordinator_state(context: &mut ScenarioContext) -> Result<CoordinatorState> 
     );
     let state: CoordinatorState = serde_json::from_str(&response.body)?;
     ensure!(
-        state.schema_version == 7,
+        state.schema_version == 8,
         "unexpected cluster management schema {}",
         state.schema_version
     );
@@ -932,31 +936,27 @@ fn await_governance(
     readers: &[TierReader],
 ) -> Result<Governance> {
     let mut peak_active = 0;
-    let mut peak_roots = 0;
+    let mut peak_running = 0;
     loop {
         let state = coordinator_state(context).with_context(|| {
             format!(
-                "observe exact {tier}-root admission (peak_active={peak_active}, peak_roots={peak_roots}, finished_readers={})",
+                "observe admission of {tier} statements (peak_active={peak_active}, peak_running={peak_running}, finished_readers={})",
                 readers.iter().filter(|reader| reader.is_finished()).count()
             )
         })?;
         peak_active = peak_active.max(state.workload.active.statement);
-        peak_roots = peak_roots.max(state.workload.governance.root_responsibilities);
-        // Root responsibilities include background scopes. Table maintenance
-        // can briefly hold one while probing an empty job queue, so account
-        // for those roots explicitly while requiring every query root.
+        peak_running = peak_running.max(state.workload.governance.active_executions);
         if state.workload.active.statement == tier
-            && state.workload.governance.execution == CONCURRENCY_LIMIT
+            && state.workload.governance.admitted_queries == CONCURRENCY_LIMIT
+            && state.workload.governance.active_executions == CONCURRENCY_LIMIT
             && state.workload.governance.queued_queries == tier - CONCURRENCY_LIMIT
-            && state.workload.governance.root_responsibilities
-                == tier + state.workload.active.background
         {
             return Ok(state.workload.governance);
         }
         let finished_readers = readers.iter().filter(|reader| reader.is_finished()).count();
         ensure!(
             finished_readers == 0,
-            "tier {tier} reached a client terminal before exact root admission: finished_readers={finished_readers}, peak_active={peak_active}, peak_roots={peak_roots}, FE workload state: {}",
+            "tier {tier} reached a client terminal before exact statement admission: finished_readers={finished_readers}, peak_active={peak_active}, peak_running={peak_running}, FE workload state: {}",
             state.diagnostic()
         );
         thread::sleep(
@@ -996,9 +996,10 @@ fn await_convergence(context: &mut ScenarioContext) -> Result<()> {
     loop {
         let state = coordinator_state(context)?;
         if state.workload.active.statement == 0
-            && state.workload.governance.root_responsibilities == 0
+            && state.workload.governance.active_executions == 0
+            && state.workload.governance.pending_terminal_deliveries == 0
             && state.workload.governance.queued_queries == 0
-            && state.workload.governance.obligations == 0
+            && state.workload.governance.remote_tracking.active == 0
             && state.workload.governance.result_window_positions == [0; 4]
             && state.workload.governance.admitted_queries == 0
         {
@@ -1589,6 +1590,65 @@ impl Scenario for GroupAdmission {
     }
 }
 
+/// Verify the error and history of the same submission while the holder stays live.
+fn check_priority_refusal(
+    client: &crate::actors::trino_protocol::TrinoClient,
+    sql: &str,
+    expected: (i64, &str, &str),
+) -> Result<()> {
+    use super::trino_protocol::{query_observation::with_original_query, require_error};
+    with_original_query(client, sql, |query| {
+        let page = loop {
+            let response = query.get(client)?;
+            if !query.open {
+                break require_error(&response, expected)?;
+            }
+            response.assert_success()?;
+        };
+        ensure!(page["id"] == query.id, "refusal changed query ID");
+        let info = query.details.read(None)?.assert_success()?;
+        ensure!(
+            info["state"] == "FAILED" && info["errorCode"]["code"] == expected.0,
+            "refusal was not retained in query history: {info}"
+        );
+        let nova = &info["nova"];
+        if expected.1 == "INVALID_SESSION_PROPERTY" {
+            ensure!(
+                page["error"]["message"].as_str().is_some_and(|message| {
+                    message.contains(
+                        "Session property 'required_workers_count' value must not be null",
+                    )
+                }),
+                "the second assignment should have failed: {page}"
+            );
+            ensure!(
+                info.get("resourceGroupId").is_none()
+                    && nova.get("resourceGroupWaitMillis").is_none(),
+                "invalid properties reached resource admission: {info}"
+            );
+        } else {
+            ensure!(
+                info["resourceGroupId"] == serde_json::json!(["global"])
+                    && nova["resourceGroupWaitMillis"] == 0,
+                "wrong group or wait duration: {info}"
+            );
+            if expected.1 == "GENERIC_INTERNAL_ERROR" {
+                ensure!(
+                    page["error"]["message"] == "Query priority must be positive",
+                    "unexpected refusal: {page}"
+                );
+            }
+        }
+        for event in ["queuedAt", "dequeuedAt", "grantedAt", "releasedAt"] {
+            ensure!(
+                nova.get(event).is_none(),
+                "refused query recorded {event}: {info}"
+            );
+        }
+        Ok(())
+    })
+}
+
 fn single_group(
     context: &mut ScenarioContext,
     actor: &crate::actors::trino_protocol::TrinoClient,
@@ -1612,6 +1672,30 @@ fn single_group(
         })?;
         Ok(())
     };
+    let zero = actor.with_session(&[("x-trino-session", "query_priority=0")]);
+    let mixed = || {
+        check_priority_refusal(
+            actor,
+            "WITH SESSION query_priority = 0, required_workers_count = NULL SELECT 1",
+            (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
+        )
+    };
+    let direct = [
+        (&zero, "SELECT 1"),
+        (actor, "WITH SESSION query_priority = 0 SELECT 1"),
+        (actor, "WITH SESSION query_priority = -1 SELECT 1"),
+    ];
+    mixed()?;
+    for (client, sql) in direct {
+        let pages = super::trino_protocol::success(client, sql)?;
+        let mut rows = Vec::new();
+        for page in pages {
+            if let Some(data) = page.json()?["data"].as_array() {
+                rows.extend_from_slice(data);
+            }
+        }
+        ensure!(rows == [json!([1])], "unexpected direct result for {sql}");
+    }
     with_original_query(actor, MULTI, |holder| {
         let mut count = 0usize;
         let consume =
@@ -1636,6 +1720,30 @@ fn single_group(
         }
         ensure!(count < 4);
         occupied(context, 0)?;
+        mixed()?;
+        occupied(context, 0)?;
+        for (client, sql) in direct.into_iter().chain([
+            (
+                actor,
+                "EXECUTE IMMEDIATE 'WITH SESSION query_priority = ? SELECT 1' USING 0",
+            ),
+            (
+                &actor.with_session(&[(
+                    "x-trino-prepared-statement",
+                    "p=WITH+SESSION+query_priority%3D0+SELECT+1",
+                )]),
+                "EXECUTE p",
+            ),
+        ]) {
+            holder.heartbeat(actor)?;
+            check_priority_refusal(
+                client,
+                sql,
+                (65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR"),
+            )?;
+            occupied(context, 0)?;
+        }
+        holder.heartbeat(actor)?;
         with_original_query(actor, MISSING, |waiting| {
             let queued = waiting.get(actor)?.assert_success()?;
             ensure!(queued["stats"]["state"] == "QUEUED" && waiting.open);
@@ -1648,6 +1756,18 @@ fn single_group(
                     && info["queryStats"]["executionStartTime"].is_null(),
                 "queued statement was already running: {info}"
             );
+            mixed()?;
+            occupied(context, 1)?;
+            for (client, sql) in direct {
+                holder.heartbeat(actor)?;
+                waiting.heartbeat(actor)?;
+                check_priority_refusal(
+                    client,
+                    sql,
+                    (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
+                )?;
+                occupied(context, 1)?;
+            }
             full(MISSING)?;
             full(&format!(
                 "CALL system.runtime.kill_query(query_id => '{}')",

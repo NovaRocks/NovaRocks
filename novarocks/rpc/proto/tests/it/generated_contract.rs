@@ -1307,6 +1307,13 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
         event.get_field_by_name("final_counters").unwrap().number(),
         12
     );
+    let counters = pool
+        .get_message_by_name("novarocks.TaskExecutionCounters")
+        .unwrap();
+    let cpu = counters.get_field_by_name("cpu_time_nanos").unwrap();
+    assert_eq!(cpu.number(), 9);
+    assert_eq!(cpu.kind(), prost_reflect::Kind::Uint64);
+    assert!(cpu.supports_presence());
 }
 
 /// All exchange frames and topology members name the original Tasks.

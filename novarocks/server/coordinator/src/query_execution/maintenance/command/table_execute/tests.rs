@@ -45,6 +45,9 @@ impl DdlPropertyConstantPort for LiteralValues {
     ) -> Result<ConstantValue, DdlPropertyConstantError> {
         let data: ArrayData = match expression {
             Expr::Literal(literal) => match (target, &literal.kind) {
+                (RequiredConstantTarget::Varchar, LiteralKind::Null) => {
+                    StringArray::from(vec![None::<&str>]).to_data()
+                }
                 (RequiredConstantTarget::Varchar, LiteralKind::String(text)) => {
                     StringArray::from(vec![text.as_str()]).to_data()
                 }
@@ -77,9 +80,10 @@ impl DdlPropertyConstantPort for LiteralValues {
             _ => panic!("the test port only supplies checked literal values"),
         };
         let data_type: DataType = data.data_type().clone();
+        let nullable = data.null_count() != 0;
         let pool = ConstantPool::try_new(
-            Arc::new(Field::new("argument", data_type.clone(), false)),
-            FunctionValueType::new(data_type, false),
+            Arc::new(Field::new("argument", data_type.clone(), nullable)),
+            FunctionValueType::new(data_type, nullable),
             data,
             crate::application::test_constant_policy(),
             CompilePhase::Validate,
@@ -112,6 +116,7 @@ fn project_at(
         bound,
         statement_started_at,
         &control,
+        |_| Ok(None),
         novarocks_iceberg::table_properties::extra_property_unsets,
     )
 }
@@ -264,7 +269,7 @@ fn unset_property_procedure_keeps_connector_key_rules_and_default() {
 fn relative_procedures_use_one_supplied_statement_start() {
     assert_eq!(
         project("ALTER TABLE lake.ns.t EXECUTE optimize_manifests").unwrap(),
-        Procedure::RewriteManifests,
+        Procedure::Maintenance(BoundMaintenanceProcedure::RewriteManifests),
     );
     for (sql, cutoff, count, duration, clean) in [
         ("expire_snapshots", 195_200_123, None, "7d", false),
@@ -293,12 +298,17 @@ fn relative_procedures_use_one_supplied_statement_start() {
         let source = format!("ALTER TABLE lake.ns.t EXECUTE {sql}");
         assert_eq!(
             project(&source).unwrap(),
-            Procedure::ExpireSnapshots {
+            Procedure::Maintenance(BoundMaintenanceProcedure::ExpireSnapshots {
                 older_than_ms: cutoff,
                 retain_last: count,
-                duration: ConnectorMaintenanceDuration::parse(duration).unwrap(),
-                clean_expired_metadata: clean,
-            },
+                inputs: ConnectorExpireSnapshotsExecute {
+                    retention: ConnectorMaintenanceRetention {
+                        requested: ConnectorMaintenanceDuration::parse(duration).unwrap(),
+                        session_minimum: None,
+                    },
+                    clean_expired_metadata: clean,
+                },
+            }),
         );
     }
     for (sql, cutoff, duration) in [
@@ -312,10 +322,13 @@ fn relative_procedures_use_one_supplied_statement_start() {
         let source = format!("ALTER TABLE lake.ns.t EXECUTE {sql}");
         assert_eq!(
             project(&source).unwrap(),
-            Procedure::RemoveOrphanFiles {
+            Procedure::Maintenance(BoundMaintenanceProcedure::RemoveOrphanFiles {
                 older_than_ms: cutoff,
-                duration: ConnectorMaintenanceDuration::parse(duration).unwrap(),
-            },
+                retention: ConnectorMaintenanceRetention {
+                    requested: ConnectorMaintenanceDuration::parse(duration).unwrap(),
+                    session_minimum: None,
+                },
+            }),
         );
     }
 }
@@ -347,12 +360,17 @@ fn relative_procedures_keep_typed_argument_errors_and_original_cutoff_limits() {
             start
         )
         .unwrap(),
-        Procedure::ExpireSnapshots {
+        Procedure::Maintenance(BoundMaintenanceProcedure::ExpireSnapshots {
             older_than_ms: 0,
             retain_last: None,
-            duration: ConnectorMaintenanceDuration::parse("7ms").unwrap(),
-            clean_expired_metadata: false,
-        },
+            inputs: ConnectorExpireSnapshotsExecute {
+                retention: ConnectorMaintenanceRetention {
+                    requested: ConnectorMaintenanceDuration::parse("7ms").unwrap(),
+                    session_minimum: None,
+                },
+                clean_expired_metadata: false,
+            },
+        }),
     );
     for source in [
         "ALTER TABLE t EXECUTE remove_orphan_files(retention_threshold => '7ms')",
@@ -410,9 +428,9 @@ fn optimize_preparation_passes_the_bound_threshold_without_replacing_zero() {
     ] {
         assert_eq!(
             project(source).unwrap(),
-            Procedure::Optimize {
+            Procedure::Maintenance(BoundMaintenanceProcedure::Optimize {
                 file_size_threshold_bytes: expected
-            },
+            }),
             "{source}",
         );
     }
@@ -494,4 +512,170 @@ async fn table_procedures_check_the_resolved_target_then_the_read_and_import_per
             assert_eq!(calls, expected[..(index + 1).min(expected.len())], "{sql}");
         }
     }
+}
+
+#[test]
+fn mv_projections_share_the_statement_time_and_leave_table_defaults_unresolved() {
+    use novarocks_connector_types::{
+        EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+        REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
+    };
+    let project_mv = |tail: &str| {
+        let sql = format!("ALTER MATERIALIZED VIEW lake.ns.v EXECUTE {tail}");
+        let TrinoStatement::MaterializedViewExecute(statement) = parse_statement(&sql).unwrap()
+        else {
+            panic!("materialized view procedure");
+        };
+        let control = SqlCompileControl::unbounded();
+        let bound = bind_trino_materialized_view_execute(
+            &sql,
+            &statement,
+            &ConnectorName::parse("iceberg").unwrap(),
+            &mut LiteralValues,
+            "lake",
+            &control,
+        )?;
+        project_maintenance(
+            &sql,
+            statement.span,
+            bound,
+            SystemTime::UNIX_EPOCH + Duration::from_millis(10),
+            &control,
+            |property| {
+                Ok(Some(
+                    ConnectorMaintenanceDuration::parse(match property {
+                        EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY => "0.4ms",
+                        REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY => "0.3ms",
+                        _ => panic!("unexpected retention property"),
+                    })
+                    .unwrap(),
+                ))
+            },
+        )
+    };
+    let expire = project_mv("expire_snapshots('0.5ms')").unwrap();
+    assert_eq!(expire.kind(), TableProcedureKind::ExpireSnapshots);
+    assert_eq!(
+        expire.report_shape(),
+        MaintenanceReportShape::ExpireSnapshots
+    );
+    let BoundMaintenanceProcedure::ExpireSnapshots {
+        older_than_ms,
+        retain_last,
+        inputs,
+    } = expire
+    else {
+        panic!("expiration");
+    };
+    assert_eq!(older_than_ms, 9);
+    assert_eq!(retain_last, None);
+    assert!(!inputs.clean_expired_metadata);
+    assert_eq!(
+        inputs.retention.requested,
+        ConnectorMaintenanceDuration::parse("0.5ms").unwrap()
+    );
+    assert_eq!(
+        inputs.retention.session_minimum,
+        ConnectorMaintenanceDuration::parse("0.4ms")
+    );
+    let cleanup = project_mv("remove_orphan_files(retention_threshold => '0.5ms')").unwrap();
+    let BoundMaintenanceProcedure::RemoveOrphanFiles {
+        older_than_ms: cutoff,
+        retention,
+    } = cleanup
+    else {
+        panic!("cleanup");
+    };
+    assert_eq!(older_than_ms, cutoff);
+    assert_eq!(retention.requested, inputs.retention.requested);
+    assert_eq!(
+        retention.session_minimum,
+        ConnectorMaintenanceDuration::parse("0.3ms")
+    );
+    for tail in [
+        "optimize(NULL)",
+        "expire_snapshots(NULL)",
+        "remove_orphan_files(NULL)",
+    ] {
+        let error = project_mv(tail).unwrap_err();
+        let user = error.user_error().unwrap();
+        assert_eq!(
+            user.code().as_str(),
+            "sql.admit.invalid_table_procedure_argument"
+        );
+        assert!(user.message().contains("cannot be NULL"));
+        assert!(user.location().is_some());
+    }
+    assert!(project_mv("remove_orphan_files('10ms')").is_err());
+    assert!(project_mv("expire_snapshots('10ms', 0)").is_err());
+    assert!(matches!(
+        project_mv("expire_snapshots('10ms', 3, true)").unwrap(),
+        BoundMaintenanceProcedure::ExpireSnapshots {
+            older_than_ms: 0,
+            retain_last: Some(3),
+            inputs: ConnectorExpireSnapshotsExecute {
+                clean_expired_metadata: true,
+                ..
+            }
+        }
+    ));
+    assert_eq!(
+        project_mv("optimize").unwrap(),
+        BoundMaintenanceProcedure::Optimize {
+            file_size_threshold_bytes: 104_857_600,
+        }
+    );
+    assert_eq!(
+        project_mv("optimize_manifests").unwrap(),
+        BoundMaintenanceProcedure::RewriteManifests
+    );
+}
+
+#[tokio::test]
+async fn mv_procedures_check_only_the_public_view_as_the_caller() {
+    use novarocks_access_control::{
+        AccessSubject, CatalogAction as Action, StatementAccess, TableName,
+    };
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    let sql = "ALTER MATERIALIZED VIEW lake.ns.v EXECUTE OPTIMIZE";
+    let TrinoStatement::MaterializedViewExecute(statement) = parse_statement(sql).unwrap() else {
+        panic!("materialized view procedure");
+    };
+    let policy = Arc::new(TestPolicy::default());
+    policy.decide(|_, _| Ok(()));
+    let access = StatementAccess {
+        subject: AccessSubject::new("alice", vec![]).unwrap(),
+        policy: policy.clone(),
+    };
+    let view = TableName::new("ns", "v");
+    MaintenanceCommandExecutor::check_mv_procedure(&access, "lake", view.clone(), &statement)
+        .await
+        .unwrap();
+    assert_eq!(
+        policy
+            .calls()
+            .into_iter()
+            .map(|(subject, call)| {
+                assert_eq!(subject.user().as_ref(), "alice");
+                call
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            Call::Catalog(
+                "lake".into(),
+                Action::ExecuteTableProcedure {
+                    table: view.clone(),
+                    procedure: "optimize".into(),
+                }
+            ),
+            Call::Catalog(
+                "lake".into(),
+                Action::SelectFromColumns {
+                    table: view,
+                    branch: None,
+                    columns: Default::default(),
+                }
+            ),
+        ]
+    );
 }

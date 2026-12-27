@@ -220,7 +220,7 @@ impl ManifestSplitSource {
         &mut self,
         ended: Result<Result<JobOutput, ConnectorError>, JoinError>,
     ) -> Result<(), ConnectorError> {
-        let output = ended.map_err(|error| ReadFailure::into_connector(job_failure(error)))??;
+        let output = ended.map_err(job_failure)??;
         match output {
             JobOutput::Selected(selected) => {
                 let SelectedScan {

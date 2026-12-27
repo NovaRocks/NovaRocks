@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::coordination::supervision::tests::{Case, Retired, Rig};
-use novarocks_workload_control::CancellationReason;
+use novarocks_query_admission::CancellationReason;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -118,15 +118,11 @@ async fn cancellation_while_waiting_returns_before_the_execution_exits() {
     let mut action = waiting(&dispatcher, &mut owner, &mut case, async move {
         snapshot.await.unwrap()
     });
-    let canceller = owner
-        .execution_owner_slot()
-        .as_ref()
-        .unwrap()
-        .cancellation_requester();
+    let canceller = owner.execution_owner_slot().as_ref().unwrap().clone();
     let (error, ()) = tokio::join!(act(&mut action, &mut owner), async {
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!publisher.is_closed(), "the wait still holds its receiver");
-        canceller.request(CancellationReason::Requested).unwrap();
+        canceller.cancel(CancellationReason::Requested);
     });
     assert_eq!(error.kind(), QueryServiceErrorKind::Interrupted);
     assert!(publisher.is_closed(), "no receiver keeps diagnostics alive");
@@ -159,14 +155,10 @@ async fn cancellation_after_the_snapshot_skips_the_text() {
     let mut case = rig.start(None).await;
     let (_workload, _capacity, mut owner, _session) = statement().await;
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
-    let canceller = owner
-        .execution_owner_slot()
-        .as_ref()
-        .unwrap()
-        .cancellation_requester();
+    let canceller = owner.execution_owner_slot().as_ref().unwrap().clone();
     // The snapshot arrives in the same poll that observes the cancellation.
     let mut action = waiting(&dispatcher, &mut owner, &mut case, async move {
-        canceller.request(CancellationReason::Requested).unwrap();
+        canceller.cancel(CancellationReason::Requested);
         unrendered()
     });
     let error = act(&mut action, &mut owner).await;

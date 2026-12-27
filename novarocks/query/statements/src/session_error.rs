@@ -1277,28 +1277,18 @@ mod publication_message_tests {
     }
 
     fn original_stop_root() -> (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::RootWork,
+        crate::cancellation::deadlines::StatementService,
+        crate::test_support::AdmittedQuery,
         crate::cancellation::QueryCancellationView,
     ) {
-        use novarocks_workload_control::{
-            ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-        };
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        use crate::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let root = control.test_query();
         let cancellation = crate::cancellation::QueryCancellationView::governed(
-            root.owner.scope().cancellation().unwrap(),
+            root.statement.clone().cancellation(),
             Some(250),
         );
         (control, root, cancellation)
@@ -1306,8 +1296,8 @@ mod publication_message_tests {
 
     fn original_stop_cause() -> novarocks_failure_types::SharedFailureCause {
         novarocks_failure_types::SharedFailureCause::from_static_detail(
-            novarocks_workload_control::WorkError::Cancelled(
-                novarocks_workload_control::CancellationReason::Requested,
+            crate::statement_error::StatementError::Cancelled(
+                novarocks_query_admission::CancellationReason::Requested,
             ),
             "state store original physical execution failed",
         )
@@ -1315,8 +1305,9 @@ mod publication_message_tests {
 
     #[test]
     fn local_stop_requires_actual_root_cancellation_and_preserves_original_source() {
+        use crate::statement_error::StatementError;
         use novarocks_execution_types::failure::FailureEvidence;
-        use novarocks_workload_control::{CancellationReason, WorkError};
+        use novarocks_query_admission::CancellationReason;
         let (_control, root, cancellation) = original_stop_root();
         let source = original_stop_cause();
         let original = QueryServiceError::from_failure_cause(source.clone());
@@ -1328,7 +1319,7 @@ mod publication_message_tests {
                 .reconcile_local_stop_observation(&cancellation),
             original,
         );
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
+        root.statement.cancel(CancellationReason::DeadlineExceeded);
         let expected = crate::session_outcome::cancellation_failure_input(
             cancellation
                 .reason()
@@ -1342,8 +1333,8 @@ mod publication_message_tests {
         assert_eq!(retained.failure_fact(), observed.fact());
         assert_eq!(retained.detail(), observed.detail().as_str());
         assert!(matches!(
-            retained.downcast_ref::<WorkError>(),
-            Some(WorkError::Cancelled(CancellationReason::Requested))
+            retained.downcast_ref::<StatementError>(),
+            Some(StatementError::Cancelled(CancellationReason::Requested))
         ));
         assert_eq!(
             selected
@@ -1352,14 +1343,13 @@ mod publication_message_tests {
             selected,
             "the accepted query verdict is not another stop observation",
         );
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
+        root.statement.settle();
     }
 
     #[test]
     fn typed_compiler_stop_requires_the_same_roots_actual_cancellation() {
+        use novarocks_query_admission::CancellationReason;
         use novarocks_scalar_types::CompileControlError;
-        use novarocks_workload_control::CancellationReason;
         for control in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -1380,7 +1370,7 @@ mod publication_message_tests {
                     original,
                     "a pure caller stop is not accepted query cancellation",
                 );
-                root.owner.cancel(reason);
+                root.statement.cancel(reason);
                 let expected = crate::session_outcome::cancellation_failure_input(
                     cancellation.reason().unwrap(),
                 );
@@ -1398,18 +1388,18 @@ mod publication_message_tests {
                         .reconcile_local_stop_observation(&cancellation),
                     selected,
                 );
-                root.owner.complete_after_terminal_cancel_settled();
-                root.business.release();
+                root.statement.settle();
             }
         }
     }
 
     #[test]
     fn compiler_stop_keeps_typed_sources_and_rejects_provenance_or_conflicting_causes() {
+        use crate::statement_error::StatementError;
+        use novarocks_query_admission::CancellationReason;
         use novarocks_scalar_types::{CompileControlError, CompileControlProvenance};
-        use novarocks_workload_control::{CancellationReason, WorkError};
         let (_control, root, cancellation) = original_stop_root();
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
+        root.statement.cancel(CancellationReason::DeadlineExceeded);
         let source = original_stop_cause();
         let typed = CompileControlError::Source(source.clone());
         let original = QueryServiceError::from_compile_control(typed.clone());
@@ -1440,7 +1430,7 @@ mod publication_message_tests {
         let mut conflicting =
             QueryServiceError::from_compile_control(CompileControlError::DeadlineExceeded);
         conflicting.failure_cause = Some(novarocks_failure_types::SharedFailureCause::new(
-            WorkError::ForeignAuthority,
+            StatementError::Conflict,
         ));
         let resource =
             QueryServiceError::from_compile_control(CompileControlError::ResourceExhausted);
@@ -1465,15 +1455,14 @@ mod publication_message_tests {
                 "late Root stop cannot replace a different original fact",
             );
         }
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
+        root.statement.settle();
     }
 
     #[test]
     fn local_stop_reconciliation_retains_both_knowledge_fields_and_compile_sidecars() {
-        use novarocks_workload_control::CancellationReason;
+        use novarocks_query_admission::CancellationReason;
         let (_control, root, cancellation) = original_stop_root();
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
+        root.statement.cancel(CancellationReason::DeadlineExceeded);
         let source = original_stop_cause();
         let terminal = publication(LakePublicationDisposition::KnownUncommitted);
         let original = QueryServiceError::from_failure_cause(source.clone())
@@ -1497,15 +1486,14 @@ mod publication_message_tests {
         ));
         assert_eq!(selected.message().matches("do_not_retry=true").count(), 1);
         assert!(!selected.message().contains("private-catalog"));
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
+        root.statement.settle();
     }
 
     #[test]
     fn local_stop_reconciliation_refuses_foreign_site_missing_or_mismatched_source() {
-        use novarocks_workload_control::CancellationReason;
+        use novarocks_query_admission::CancellationReason;
         let (_control, root, cancellation) = original_stop_root();
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
+        root.statement.cancel(CancellationReason::DeadlineExceeded);
         let source = original_stop_cause();
         let mut foreign = QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
             source.failure_fact(),
@@ -1522,7 +1510,7 @@ mod publication_message_tests {
         ));
         let mut mismatched = QueryServiceError::from_failure_cause(source);
         mismatched.failure_cause = Some(novarocks_failure_types::SharedFailureCause::new(
-            novarocks_workload_control::WorkError::ForeignAuthority,
+            crate::statement_error::StatementError::Conflict,
         ));
         let originating = QueryServiceError::from_failure_cause(
             novarocks_failure_types::SharedFailureCause::new(ConnectorError::new(
@@ -1538,8 +1526,7 @@ mod publication_message_tests {
                 original,
             );
         }
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
+        root.statement.settle();
     }
 }
 
@@ -1603,7 +1590,7 @@ mod external_effect_companion_tests {
             CommitUnknown as X, KnownCommitted as C, KnownUncommitted as U,
         };
         let source = novarocks_failure_types::SharedFailureCause::new(
-            novarocks_workload_control::WorkError::Capacity("original result backing"),
+            crate::statement_error::StatementError::Capacity("original result backing"),
         );
         for original in [
             QueryServiceError::new(

@@ -24,7 +24,7 @@ use novarocks_coordination::execution::logical_runtime::{
 };
 use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_logical_execution::input::RegistryClose;
-use novarocks_workload_control::CancellationReason;
+use novarocks_query_admission::CancellationReason;
 use std::{sync::Arc, time::Instant};
 mod tests;
 pub(crate) trait FinishUnproven {

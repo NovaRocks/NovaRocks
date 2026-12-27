@@ -45,26 +45,12 @@ async fn check_memory_target_retirement(outcome: OriginalOutcome) {
     use novarocks_coordination_types::{
         ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
     };
-    use novarocks_workload_control::{
-        CancellationReason, ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 128,
-            control_bytes: 16,
-            per_scope_bytes: 112,
-        },
-    )
-    .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let view = scope.cancellation().unwrap();
-    let mut owner = Some(root.owner);
+    use novarocks_query_admission::CancellationReason;
+    let control = crate::cancellation::deadlines::StatementService::test_ready(Default::default());
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let view = scope.cancellation();
+    let mut owner = Some(root.statement);
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let mut stale = None;
@@ -81,6 +67,8 @@ async fn check_memory_target_retirement(outcome: OriginalOutcome) {
         );
         let candidates = handle.memory_candidates(Default::default());
         assert_eq!(candidates.len(), 1);
+        #[cfg(novarocks_dev_controls)]
+        assert!(!handle.memory_candidates_belong_to(&candidates, &[]));
         let candidate = candidates[0];
         if let Some(old) = stale {
             assert!(matches!(
@@ -161,11 +149,7 @@ async fn check_memory_target_retirement(outcome: OriginalOutcome) {
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    owner
-        .take()
-        .unwrap()
-        .complete_after_terminal_cancel_settled();
-    root.business.release();
+    owner.take().unwrap().settle();
     if outcome == OriginalOutcome::Supervised {
         assert_eq!(observed.unwrap().get(), Some(MemoryEnd::Supervised));
         return;
@@ -190,20 +174,9 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
     use novarocks_coordination_types::{
         ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
     };
-    use novarocks_workload_control::{
-        CancellationReason, ResourceConfig, ResultWindowClass, WorkloadConfig, WorkloadControl,
-    };
-
-    let workload = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1023,
-        },
-    )
-    .unwrap();
-    workload.mark_ready().unwrap();
+    use novarocks_query_admission::CancellationReason;
+    use novarocks_query_results::ResultWindowClass;
+    let workload = crate::cancellation::deadlines::StatementService::test_ready(Default::default());
     let service = QueryApplicationControl::service();
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
@@ -225,16 +198,17 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         let mut statement = service
             .begin_queued_governed_query_statement_with_result(
                 lease.token(),
-                &workload.root_admission(),
+                &workload,
                 None,
                 None,
                 None,
                 ResultWindowClass::Local,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();
         statement.freeze_memory_limits(limits);
-        let place = statement.decision().place.clone();
+        let place = statement.decision().clone();
         let feedback = crate::coordination::feedback::StatementFeedback::bind(
             Some(statement.decision()),
             &Default::default(),
@@ -246,9 +220,12 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             &handle,
             statement.action_context(None).memory_control(),
             feedback.clone(),
-            || assert!(place.executions().is_empty()),
+            || assert!(place.associated_executions().is_empty()),
             move || {
-                assert_eq!(original_place.executions(), [execution().query_id()].into());
+                assert_eq!(
+                    original_place.associated_executions(),
+                    [execution().query_id()].into()
+                );
                 assert_eq!(
                     committed_registry
                         .memory_candidates(Default::default())
@@ -278,19 +255,29 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             || {},
         );
         feedback.as_ref().unwrap().associate_execution(t.query);
-        assert_eq!(place.executions(), both);
+        assert_eq!(place.associated_executions(), both);
         let candidates = handle.memory_candidates(Default::default());
         assert_eq!(candidates.len(), 1);
         let candidate = candidates[0];
         assert_eq!(candidate.query, table_s.query_id());
         assert_eq!(candidate.limits, limits);
+        #[cfg(novarocks_dev_controls)]
+        {
+            let token = statement.token();
+            let key = (token.session().key().get(), token.generation());
+            assert!(handle.memory_candidates_belong_to(&[candidate], &[key]));
+            assert!(!handle.memory_candidates_belong_to(&[candidate], &[(key.0, key.1 + 1)]));
+            let mut stale = candidate;
+            stale.generation += 1;
+            assert!(!handle.memory_candidates_belong_to(&[stale], &[key]));
+        }
         assert!(matches!(
             handle.request_memory_failure(t, Failure::Pressure, || true),
             MemoryRequest::Withdrawn
         ));
         assert!(statement.decision().first().is_none());
         table_t.finish(&handle).await;
-        assert_eq!(place.executions(), both);
+        assert_eq!(place.associated_executions(), both);
         let failure = Failure::TotalLimit(13);
         if let Some(reason) = &first {
             assert_eq!(
@@ -325,7 +312,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             )));
         }
         installed.finish(&handle).await;
-        assert_eq!(place.executions(), both);
+        assert_eq!(place.associated_executions(), both);
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(decision)
@@ -333,7 +320,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         feedback
             .unwrap()
             .associate_execution(execution().query_id());
-        assert!(place.executions().is_empty());
+        assert!(place.associated_executions().is_empty());
         drop(lease);
     }
     assert_eq!(

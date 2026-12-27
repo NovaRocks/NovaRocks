@@ -65,8 +65,232 @@ SELECT id, region, amount FROM mv_${uuid0} ORDER BY id;
 SELECT id, region, amount FROM base_${uuid0} ORDER BY id;
 
 -- query 9
+-- @skip_result_check=true
+CREATE TABLE orders (id INT, region VARCHAR, amount BIGINT) WITH (format_version = 3);
+INSERT INTO orders VALUES (1, 'east', 10), (2, 'east', 20);
+
+-- query 10
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW daily WHEN STALE FAIL AS SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY region;
+REFRESH MATERIALIZED VIEW daily;
+
+-- query 11
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW retained GRACE PERIOD INTERVAL '1' DAY WHEN STALE FAIL AS SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY region;
+REFRESH MATERIALIZED VIEW retained;
+
+-- query 12
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' orders drop-column amount
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' orders add-column amount long
+
+-- query 13
+-- @skip_result_check=true
+-- @result_rows_where=matched=2
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('daily', 'retained')
+  AND freshness = 'STALE';
+
+-- query 14
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+SELECT * FROM daily;
+
+-- query 15
+-- @skip_result_check=true
+-- @result_rows_where=region=east
+-- @result_rows_expect=n=2
+-- @result_rows_count=1
+SELECT region, n FROM retained;
+
+-- query 16
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
+
+-- query 17
+-- @skip_result_check=true
+-- @result_not_contains=rewritten with mv:
+EXPLAIN SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY region;
+
+-- query 18
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=1,view=true,full-refreshes=1
+EXPLAIN REFRESH MATERIALIZED VIEW daily;
+
+-- query 19
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true,full-refreshes=2,binding-changes=1,full-refresh-last=true
+REFRESH MATERIALIZED VIEW daily;
+
+-- query 20
+-- @skip_result_check=true
+-- @result_rows_where=n=0
+-- @result_rows_count=1
+SELECT count(*) AS n FROM daily;
+
+-- query 21
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=2,view=true,full-refreshes=2,binding-changes=1
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW daily;
+
+-- query 22
+-- @skip_result_check=true
+INSERT INTO orders (id, region, amount) VALUES (3, 'east', 30);
+
+-- query 23
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refreshes=2,binding-changes=1
+REFRESH MATERIALIZED VIEW daily;
+
+-- query 24
+-- @skip_result_check=true
+-- @result_rows_where=region=east
+-- @result_rows_expect=n=1
+-- @result_rows_count=1
+SELECT region, n FROM daily;
+
+-- query 25
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
+CREATE TABLE grouped_orders (id INT, region VARCHAR) WITH (format_version = 3);
+INSERT INTO grouped_orders VALUES (1, 'east'), (2, 'east');
+CREATE MATERIALIZED VIEW by_region AS SELECT region, count(*) AS n FROM grouped_orders GROUP BY region;
+CREATE MATERIALIZED VIEW by_order AS SELECT id, region FROM grouped_orders;
+REFRESH MATERIALIZED VIEW by_region;
+REFRESH MATERIALIZED VIEW by_order;
+
+-- query 26
+-- @skip_result_check=true
+-- @result_rows_where=region=east
+-- @result_rows_expect=n=2
+-- @result_rows_count=1
+SELECT region, n FROM by_region;
+
+-- query 27
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' grouped_orders drop-column region
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' grouped_orders add-column region string
+
+-- query 28
+-- @skip_result_check=true
+-- @result_rows_where=matched=2
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('by_region', 'by_order')
+  AND freshness = 'STALE';
+
+-- query 29
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.by_region,publications=2,view=true,full-refreshes=2,binding-changes=1,full-refresh-last=true
+REFRESH MATERIALIZED VIEW by_region;
+
+-- query 30
+-- @skip_result_check=true
+-- @result_rows_where=groups_seen=1
+-- @result_rows_expect=names_seen=0
+-- @result_rows_expect=entries=2
+-- @result_rows_count=1
+SELECT count(*) AS groups_seen, count(region) AS names_seen, max(n) AS entries FROM by_region;
+
+-- query 31
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.by_region,publications=2,view=true,full-refreshes=2,binding-changes=1
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW by_region;
+
+-- query 32
+-- @skip_result_check=true
+ALTER MATERIALIZED VIEW by_order SET PROPERTIES partitioning = ARRAY['id'];
+
+-- query 33
+-- @skip_result_check=true
+-- @result_rows_where=matched=1
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('by_order')
+  AND freshness = 'FRESH';
+
+-- query 34
+-- @skip_result_check=true
+-- @result_rows_where=n=2
+-- @result_rows_expect=named=0
+-- @result_rows_expect=total=3
+-- @result_rows_count=1
+SELECT count(*) AS n, count(region) AS named, sum(id) AS total FROM by_order;
+
+-- query 35
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.by_order,publications=2,view=true,full-refreshes=2,binding-changes=1
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW by_order;
+
+-- query 36
+-- @skip_result_check=true
+CREATE TABLE grades (id INT, grade INT) WITH (format_version = 3);
+INSERT INTO grades VALUES (1, 0), (2, 0);
+CREATE MATERIALIZED VIEW passed AS SELECT id FROM grades WHERE grade = 42;
+REFRESH MATERIALIZED VIEW passed;
+ALTER TABLE grades DROP COLUMN grade;
+ALTER TABLE grades ADD COLUMN grade INT DEFAULT 42;
+
+-- query 37
+-- @skip_result_check=true
+-- @result_rows_where=n=2
+-- @result_rows_expect=total=3
+-- @result_rows_count=1
+SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42;
+
+-- query 38
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.passed,publications=2,view=true,full-refreshes=2,binding-changes=1
+REFRESH MATERIALIZED VIEW passed;
+
+-- query 39
+-- @skip_result_check=true
+-- @result_rows_where=n=2
+-- @result_rows_expect=total=3
+-- @result_rows_count=1
+SELECT count(*) AS n, sum(id) AS total FROM passed;
+
+-- query 40
+-- @skip_result_check=true
+INSERT INTO grades (id) VALUES (3);
+
+-- query 41
+-- @skip_result_check=true
+-- @result_rows_where=n=3
+-- @result_rows_expect=total=6
+-- @result_rows_count=1
+SELECT count(*) AS n, sum(id) AS total FROM grades WHERE grade = 42;
+
+-- query 42
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.passed,publications=3,view=true,full-refreshes=2,binding-changes=1
+REFRESH MATERIALIZED VIEW passed;
+
+-- query 43
+-- @skip_result_check=true
+-- @result_rows_where=n=3
+-- @result_rows_expect=total=6
+-- @result_rows_count=1
+SELECT count(*) AS n, sum(id) AS total FROM passed;
+
+-- query 44
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS retained;
+DROP MATERIALIZED VIEW IF EXISTS daily;
+DROP MATERIALIZED VIEW IF EXISTS by_region;
+DROP MATERIALIZED VIEW IF EXISTS by_order;
+DROP MATERIALIZED VIEW IF EXISTS passed;
+DROP TABLE IF EXISTS orders;
+DROP TABLE IF EXISTS grouped_orders;
+DROP TABLE IF EXISTS grades;
 DROP MATERIALIZED VIEW mv_${uuid0};
 DROP TABLE ice_rest.ns_${uuid0}.base_${uuid0} ;
 DROP SCHEMA ice_rest.ns_${uuid0};

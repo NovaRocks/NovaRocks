@@ -140,7 +140,7 @@ async fn committed_identity_survives_blocked_activation_and_late_completion() {
         identity::StatementIdentity,
         session_control::{GovernedStatementFinishOutcome, QueryCancelOutcome, SessionIdentity},
     };
-    use novarocks_workload_control::CancellationReason;
+    use novarocks_query_admission::CancellationReason;
     for refuse in [false, true] {
         let mut rig = Rig::new().await;
         let lease = rig
@@ -155,11 +155,12 @@ async fn committed_identity_survives_blocked_activation_and_late_completion() {
             .control
             .begin_queued_governed_query_statement_with_result(
                 lease.token(),
-                &b.workload.root_admission(),
+                &b.workload,
                 None,
                 None,
                 None,
                 ResultWindowClass::Internal,
+                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
             )
             .await
             .unwrap();
@@ -250,7 +251,7 @@ async fn committed_identity_survives_blocked_activation_and_late_completion() {
         );
         assert!(decision.associated_executions().is_empty());
         drop((decision, lease));
-        rig.drive(scope.wait_released()).await;
+        assert!(!scope.place().is_granted());
         assert_eq!(split.closes.load(Ordering::Acquire), 1);
         assert_eq!(split.drops.load(Ordering::Acquire), 1);
         assert!(rig.peer.applied_requests().is_empty());
@@ -297,15 +298,8 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
 
     let mut rig = Rig::new().await;
     let b = rig.bootstrap.as_mut().unwrap();
-    let root = b
-        .workload
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let window = b
-        .capacity
-        .try_acquire(&scope, ResultWindowClass::Client)
-        .unwrap();
+    let (root, window) = b.workload.test_window(ResultWindowClass::Client);
+    let scope = root.statement.clone();
     let mut case = crate::fixtures::recipe::install_client_with(
         None,
         OriginalRecipeContext {
@@ -315,7 +309,7 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
             descriptor: b.descriptor.clone(),
             client: b.client.clone(),
         },
-        root.owner,
+        root.statement,
         QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap(),
         |installer| Arc::new(RegistryTaken(installer)),
     );
@@ -353,7 +347,6 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
     assert!(rig.peer.applied_requests().is_empty());
     assert_eq!(rig.peer.control_requests(), 0);
     drop((window, receipt, case));
-    root.business.release();
-    rig.drive(scope.wait_released()).await;
+    scope.settle();
     rig.drain(false).await;
 }

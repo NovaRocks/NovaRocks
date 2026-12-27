@@ -29,7 +29,7 @@ use novarocks_query::{
     query_control::{ClientQueryRegistration, ClientQueryText},
     session_effects::SessionEffects,
 };
-use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
+use novarocks_query_results::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -42,7 +42,7 @@ pub(crate) struct QueryResultsResponse {
     pub(crate) status: StatusCode,
     // A response body may outlive acknowledgement and must retain the original window.
     pub(crate) _window: Option<ResultWindowAlias>,
-    pub(crate) wire: Option<novarocks_workload_control::ResponseBytes>,
+    pub(crate) wire: Option<novarocks_query_results::ResponseBytes>,
 }
 pub(crate) struct StreamProgress {
     pub(crate) decision: Arc<novarocks_query::cancellation::StatementDecision>,
@@ -65,6 +65,13 @@ pub(crate) struct Production {
     pub(crate) update_count: Option<u64>,
 }
 impl Production {
+    /// An available prefix, or the last partial page once the producer ended.
+    pub(crate) fn data_ready(&self) -> bool {
+        self.pipeline
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.ready() || (!self.producing() && pipeline.has_rows()))
+    }
+
     pub(crate) fn stream_failed(&self) -> bool {
         self.stream
             .as_ref()
@@ -131,43 +138,12 @@ pub(crate) enum Phase {
         abandoned: bool,
     },
 }
-/// Access is serialized with the original token and page state. Once the
-/// client leaves, late completion cannot create a new delivery requirement.
-#[derive(Default, PartialEq, Eq)]
-pub(crate) enum FirstTerminal {
-    #[default]
-    Open,
-    Pending,
-    Done,
-}
-
 pub(crate) struct EntryState {
-    pub(crate) first_terminal: FirstTerminal,
-    pub(crate) cached_at: Option<Instant>,
     pub(crate) phase: Phase,
     pub(crate) next_token: u64,
     pub(crate) retained: Option<(u64, Arc<QueryResultsResponse>)>,
 }
 impl EntryState {
-    pub(crate) fn offer_terminal(&mut self, entry: &QueryEntry) {
-        if self.first_terminal == FirstTerminal::Open && matches!(self.phase, Phase::Executing) {
-            self.first_terminal = FirstTerminal::Pending;
-            entry.pending_terminals.send_modify(|count| *count += 1);
-            #[cfg(test)]
-            if let Some(hook) = entry.reader_test.terminal_offered.lock().unwrap().take() {
-                hook();
-            }
-        }
-    }
-
-    pub(crate) fn end_terminal_wait(&mut self, entry: &QueryEntry) {
-        if std::mem::replace(&mut self.first_terminal, FirstTerminal::Done)
-            == FirstTerminal::Pending
-        {
-            entry.pending_terminals.send_modify(|count| *count -= 1);
-        }
-    }
-
     /// Publish under the request lock before testing the production frontier.
     pub(crate) fn publish_page(
         &mut self,
@@ -213,9 +189,7 @@ pub(crate) struct QueryEntry {
     pub(crate) delivery_panic:
         Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
     pub(crate) progress: Arc<Notify>,
-    pub(crate) touched: Mutex<Instant>,
-    pub(crate) pending_terminals: watch::Sender<usize>,
-    pub(crate) long_polls: std::sync::atomic::AtomicUsize,
+    pub(crate) delivery: Mutex<crate::delivery::Delivery>,
     pub(crate) created: Instant,
     pub(crate) started: Mutex<Option<Instant>>,
     pub(crate) command: watch::Sender<Option<Disposition>>,
@@ -275,10 +249,5 @@ impl QueryEntry {
             .external_effect
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub(crate) fn touch(&self) {
-        *self.touched.lock().expect("query request clock") = Instant::now();
-        self.requests.notify_one();
     }
 }

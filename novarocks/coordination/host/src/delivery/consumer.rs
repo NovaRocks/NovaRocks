@@ -18,6 +18,8 @@
 //! Original result queues, decoded receipts and domain source capabilities.
 //! Logical decisions arrive as effects; no domain completeness rule lives here.
 
+use novarocks_statement_context::deadlines::StatementContext;
+
 use super::*;
 use crate::{PlanSeal, logical_source::*};
 use novarocks_coordination_types::QueryExecutionError;
@@ -39,7 +41,6 @@ use novarocks_logical_execution::{
     input::{ConsumerFact, FailureReport, InternalEndReceiptId, InternalRequest},
     start::{LogicalPlanIdentity, RootCarrier},
 };
-use novarocks_workload_control::WorkCancellationRequester;
 use std::{
     collections::BTreeMap,
     num::{NonZeroU64, NonZeroUsize},
@@ -189,11 +190,11 @@ struct Pending {
     reply: Reply,
 }
 struct StartReply {
-    requester: WorkCancellationRequester,
+    requester: StatementContext,
     reply: Option<StartSink>,
     published: Option<Result<(), QueryExecutionError>>,
 }
-type StartHandoff = (StartSink, WorkCancellationRequester);
+type StartHandoff = (StartSink, StatementContext);
 impl StartReply {
     fn reserve_success(&mut self) -> Result<Option<StartHandoff>, QueryExecutionError> {
         match &self.published {
@@ -326,7 +327,7 @@ impl ConsumerExecutor {
     /// belongs to the statement start. Completion owns no row/schema channel.
     pub fn new_completion(
         activation: AttemptActivationIdentity,
-        requester: WorkCancellationRequester,
+        requester: StatementContext,
         original_reply: StartSink,
     ) -> Self {
         let owner = Self::new(
@@ -341,7 +342,7 @@ impl ConsumerExecutor {
     }
     /// Bind the statement's SAME original reply before the carrier starts.
     /// Rows/Ready publication owns this reply; installation owns no success.
-    pub fn with_start_reply(self, requester: WorkCancellationRequester, reply: StartSink) -> Self {
+    pub fn with_start_reply(self, requester: StatementContext, reply: StartSink) -> Self {
         {
             let mut state = self.lock();
             assert!(

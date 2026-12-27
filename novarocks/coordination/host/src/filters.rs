@@ -81,19 +81,18 @@ pub struct FilterResult<E> {
 }
 
 struct Ready<R> {
-    request: AttemptRequestToken,
     task: TaskIdentity,
     payload: PayloadRef,
     read: R,
 }
 
-/// The attempt core selects one read at a time. Only an explicit admission
+/// Each Task may have a read in progress. Only its matching admission
 /// consumes its payload. The core owns advertisement checks and the cursor.
 pub struct DynamicFilters<P: FilterOwner> {
     pump: PayloadRef,
     owner: P,
     closed: AtomicBool,
-    ready: Mutex<Option<Ready<P::Read>>>,
+    ready: Mutex<std::collections::BTreeMap<AttemptRequestToken, Ready<P::Read>>>,
 }
 
 impl<P: FilterOwner> DynamicFilters<P> {
@@ -102,7 +101,7 @@ impl<P: FilterOwner> DynamicFilters<P> {
             pump,
             owner,
             closed: AtomicBool::new(false),
-            ready: Mutex::new(None),
+            ready: Mutex::default(),
         })
     }
 
@@ -115,6 +114,7 @@ impl<P: FilterOwner> DynamicFilters<P> {
     pub fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.owner.close();
+            self.ready.lock().expect("dynamic filter payload").clear();
         }
     }
 
@@ -151,12 +151,16 @@ impl<P: FilterOwner> DynamicFilters<P> {
             Ok(read) => match P::version(&read) {
                 Some(version) => {
                     let mut ready = self.ready.lock().expect("dynamic filter payload");
-                    *ready = Some(Ready {
-                        request,
-                        task,
-                        payload,
-                        read,
-                    });
+                    if !self.closed.load(Ordering::Acquire) {
+                        ready.insert(
+                            request,
+                            Ready {
+                                task,
+                                payload,
+                                read,
+                            },
+                        );
+                    }
                     DynamicFilterRead::Available {
                         version,
                         feedback: payload,
@@ -196,16 +200,19 @@ impl<P: FilterOwner> DynamicFilters<P> {
         payload: PayloadRef,
         inquiries: &[P::Inquiry],
     ) -> FilterResult<P::Failure> {
-        let ready = self
-            .ready
-            .lock()
-            .expect("dynamic filter payload")
-            .take_if(|held| {
-                held.request == request
-                    && held.task == task
-                    && held.payload == payload
-                    && P::version(&held.read) == Some(version)
-            });
+        let ready = {
+            let mut held = self.ready.lock().expect("dynamic filter payload");
+            match held.entry(request) {
+                std::collections::btree_map::Entry::Occupied(entry)
+                    if entry.get().task == task
+                        && entry.get().payload == payload
+                        && P::version(&entry.get().read) == Some(version) =>
+                {
+                    Some(entry.remove())
+                }
+                _ => None,
+            }
+        };
         let admitted = match ready {
             Some(ready) => self.owner.admit_read(task, ready.read),
             None => Err(P::refused(format!(
@@ -238,7 +245,11 @@ impl<P: FilterOwner> DynamicFilters<P> {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_pending_read(&self) -> bool {
-        self.ready.lock().unwrap().is_some()
+        self.pending_reads() != 0
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pending_reads(&self) -> usize {
+        self.ready.lock().unwrap().len()
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn owner(&self) -> &P {

@@ -45,11 +45,11 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
 | 配置项 | 取值依据 |
 |---|---|
 | `execution_kind`、`deployment_id`、`account_id`、`region` | 使用 `dev-task`、稳定部署名、已验证的账号和同地域 ECS / OSS。恢复时沿用同一配置。 |
-| `template`、`base_image_id`、`preparation_sha` | 使用部署模板 ID、固定数字版本号和启动模式。独立盘预装模式用 `template.image_id` 覆盖模板中的基础镜像。准备提交是生成或安装环境的可信版本。每轮产品候选通过 `dev-run --sha` 单独传入。 |
+| `template`、`base_image_id`、`preparation_sha` | 使用部署模板 ID、固定数字版本号和启动模式。独立盘预装模式用 `template.image_id` 覆盖模板中的基础镜像。顶层 `preparation_sha` 指定运行时脚本的完整受信 Git 提交。使用新脚本无需重制系统镜像。每轮产品候选通过 `dev-run --sha` 单独传入。 |
 | `instance_ram_role`、`ssh` | 本部署示例角色 `novarocks-ecs`；`ssh.transport` 选 `workbench`，填实际 Workbench profile、开发账户及其 home。镜像激活使用制镜时的账户和 home。 |
 | `oss`、`data` | 前者存控制记录、源码交付和归档，后者存 SQL 数据。可以共用桶，两条前缀必须互不包含。控制端会在数据前缀下分配 `<task>/<attempt>/`。 |
 | `deadline`、`launch_overrides` | 为编译测试、上传和释放留出时间。按部署给出所需安全组、交换机等，默认沿用模板的购买方式。 |
-| `work_disk` | 选择相同可用区、`cloud_essd`、`PL0` 和容量。关闭快照时设 `snapshots=false`。原申请按已保存参数恢复。 |
+| `work_disk` | 指定 `zone_id`、`category=cloud_essd`、`performance_level=PL0` 和新盘的 `size_gib`。指定已有盘时按实际容量登记。 |
 | `cargo_registry` | 独立工作盘部署的可选顶层字段。默认 `aliyun`，显式选择官方源用 `crates-io`。 |
 
 ## 冷机与预制机
@@ -83,9 +83,7 @@ cloud dev-status --task "$task" --follow --evidence-root "$evidence"
 
 控制端的 `cargo-registry.json` 和工作盘的 `~/.novarocks-dev/.cargo-registry.json` 记录实际源标识。换机时按原盘恢复公开源，以便复用缓存。自定义源只保存摘要，须在开发账户恢复原配置后继续。
 
-编译快照按实际源区分基线。发布要求 `preparation_sha` 生成的构建回执包含可重建的公开源。整理盘在临时 HOME 只重建该映射，离线复用对应的索引和包缓存。个人配置和凭据不进入快照。普通空盘任务更新控制端即可使用已封存的工具镜像。
-
-## 镜像资格与编译快照
+## 镜像资格
 
 独立部署固定北京 F 区 `novarocks-dev-compute` 的 `lt-2ze35zyxh9agmeeoynic` 第 1 版。原 `novarocks-dev` 模板不变。新建部署先核实账号、数字版本、交换机和授权。制镜、资格验证和业务任务各有自己的实例及费用。以下命令在本地可信控制端执行，`cloud` 取自[开发机技能](../SKILL.md#从本机提交第一轮)。
 
@@ -97,39 +95,27 @@ cloud dev-image build --build-id "$build_id" --evidence-root "$evidence" > "$evi
 cloud dev-image qualify --image-id "$image_id" --source "$repo" --sha "$sha" --evidence-root "$evidence"
 ```
 
-制镜任务由原实例上的 systemd 单元执行。云助手重启或工作站断线时，沿用原 `build_id` 和准备提交观察该单元。观察失败时先查原机、单元及自动释放时间。不要重复制镜或按观察错误直接释放。成功封存或单元明确失败才走正常停机和非强制释放。如需查验 `qualified.json`，核对镜像、准备提交、模板数字版本和绑定摘要。日常配置切换需要单独授权。
+制镜任务由原实例上的 systemd 单元执行。云助手重启或工作站断线时，沿用原 `build_id` 和准备提交观察该单元。观察失败时先查原机、单元及自动释放时间。不要重复制镜或按观察错误直接释放。成功封存或单元明确失败才走正常停机和非强制释放。如需查验 `qualified.json`，分别核对 `qualification.image_preparation_sha` 的制镜来源、`qualification.preparation_sha` 的脚本提交、待测 SHA、模板数字版本和绑定摘要。不同脚本版本的验证结果独立保存。日常配置切换需要单独授权。
 
-**选盘与恢复。** 默认 `work_disk.snapshots=false`，新任务直接建空盘，不配置 `snapshot_image`。只有主动启用编译快照时才需要目标工具链信息。将可信制镜输出中的四个字段随部署配置交付，控制端从配置计算兼容键，挂盘时来宾再核对实际工具。以下示例基于已指定同一预装镜像和准备提交的独立部署，输出到新文件。
+## 按 ID 交接工作盘
 
-```bash
-jq --slurpfile image "$evidence/build.json" '
-  .work_disk.snapshots = true |
-  .work_disk.snapshot_image = ($image[0] | {image_id, preparation_sha, home, build_tools})
-' "$dev_config" > "$snapshot_config"
-```
+同一受信开发环境内，一块盘同时只交给一个任务。用户用阿里云控制台或 `DescribeDisks` 选择盘。只传准确 DiskId，不按名称查找。核实同账号、部署、仓库、地域、可用区，盘为独立保留的数据盘。手动盘没有托管任务和原卷回执，不能直接交接。整盘保留本地文件，只在允许共享这些内容的任务间交接。
 
-新任务直接查询 ECS 上已发布的快照，已有请求继续使用原盘。分组依据是构建工具与原生依赖、主机和目标、固定绝对路径、构建命令、配置和增量设置。Git 提交、分支、依赖版本和实例 ID 不参与分组。同代保留完整可核实的增量会话，换代时移出活动目录。Cargo 自行判定源码和依赖升级后的重编范围。
-
-同一键内按创建时间、快照 ID 升序取最后一份已发布快照。没有匹配项或申请容量明确不足时记录原因并选空盘。查询不完整或恢复校验失败时停止。创盘明确返回 `InvalidSnapshotId.NotFound` 且原申请确定没有盘和实例，原轮次记 `not_started` 并关闭，随后用原输入重新选盘。其他结果未知时只查原请求。重连和换机均按原盘 ID 继续。已启用的每次新构建触发一次历史清理。每个键保留最新基线，仅对已核实没有派生盘且未使用的旧快照尝试普通删除。查看 `snapshot_cleanup` 核对跳过项和错误。
-
-**手动发起发布。** 来源须为最新已结束的受管构建或[手动构建回执](workbench.md#手动构建回执)。受管轮次必须已确认写者退出、清理和归档。编译结果与测试结论分别核对。先在本机选定一个来源并估算。省略授权文件时会读取原机和价格，不创建磁盘或快照。
+下面示例使用[开发机技能](../SKILL.md#从本机提交第一轮)的 `cloud` 函数。`task_a`、`task_b` 为两个不同的 Workbench 任务名。两项任务的实例和盘操作须获授权。先执行 A 的关闭，核实回执后再单独执行 B。
 
 ```bash
-source_args=(--task "$task" --attempt "$attempt" --round "$round")
-# For a manual build, use this instead.
-# source_args=(--instance-id "$instance_id" --build-record "$remote_record")
-publication_args=(--request-id "$request_id" --evidence-root "$evidence")
-cloud dev-snapshot-publish "${source_args[@]}" "${publication_args[@]}"
-cloud dev-snapshot-status "${publication_args[@]}"
+cloud dev-close --task "$task_a" --evidence-root "$a_close"
 ```
 
-将估算结果中的 `record_sha256`、原 `request_id`、费用承担方 `payer`、三盘并存的容量上限 `max_total_gib` 和小时费用上限 `max_disk_cny_per_hour` 与用户核实。授权文件还须提供配额中心核实的地域 ESSD 总额 `regional_essd_quota_gib` 和依据 `quota_source`，快照单价 `snapshot_cny_per_gib_month`、依据 `snapshot_price_source` 及月费用上限 `max_snapshot_cny_per_month`。以上十项组成单个 JSON 对象。容量用正整数，价格和金额用人民币正数，其他字段用非秘密字符串。只在获准后传入该文件。
+确认 `compute=released`、`disk.state=retained`，已挂载的盘有正常卸载记录，各轮写者均已退出且清理、归档已核实。按 `disk.disk_id` 对照阿里云，应为 `Available`、无挂载且 `DeleteWithInstance=false`。仅实例消失无法证明任务结束。原任务意外中断时先 `dev-resume` 检查现场，处理未决工作，再正常关闭。
 
 ```bash
-cloud dev-snapshot-publish "${source_args[@]}" "${publication_args[@]}" --authorization "$authorization"
-cloud dev-snapshot-status "${publication_args[@]}"
+cloud dev-run --task "$task_b" --source "$repo_b" --sha "$sha_b" \
+  --data-disk-id "$disk_id" --test oss-smoke --evidence-root "$b_first"
 ```
 
-原工作盘保留。整理盘用于离线重放，发布盘只接收清单文件，试创盘只读核对快照。核实试创盘脱离后才写入并回查 `Status=published`。中断时用原请求查 `resources.json`、`publication.jsonl` 和 ECS 实际状态，重提原命令核实未完成步骤。三块临时盘都独立计费，脱离后仍需逐 ID 确认删盘，试创盘还会阻止源快照清理。不得把发布、回收计算或删快照授权扩大为删盘授权。
-
-**权限。** 沿用任务所需的 ECS 实例、固定模板、镜像、云助手和 OSS 权限。工作盘与发布需要 `DescribeDisks`、`CreateDisk`、`AttachDisk`、`DetachDisk`。估算和查账使用 `DescribeAvailableResource`、`DescribePrice`、`DescribeSnapshotLinks`。发现及发布使用 `ListTagResources`、`DescribeSnapshots`、`CreateSnapshot`、`TagResources`，历史清理用 `DeleteSnapshot`。按账户、部署与资源作用域核准。任务记录和测试继续用原 OSS 前缀，快照发现直接查询 ECS。权限缺失时记录缺口，RAM 调整另行授权。
+- 首次省略 ID 会新建盘，容量可用 `--data-disk-size-gib` 覆盖。已有盘不能同时传容量。重试省略 ID 仍按原申请继续。接盘和旧任务换机竞争同一个后继记录。只有获选者能申请计算。失败时看原始回执，禁止改用其他盘重试同一任务。
+- B 的脚本、轮次、实例和 OSS 前缀单独固定。原卷按 UUID、设备和账户接回。工作树、Cargo 依赖和 `target/` 保留原路径。发现未提交、未跟踪或会被覆盖的忽略文件时停止切换，由原作者保存工作。Cargo 按当前锁文件自行判断复用。
+- 名称为 `nr-dev-<任务名>-<已核实提交前 12 位>`。例如 `nr-dev-BUILD-02-8ca24ee3c3fa`。从右侧取短 SHA，必要时用原轮次的完整提交与 tree 核对。在拥有两个提交的仓库内用 `git diff --stat "$old_sha" "$new_sha"` 比较。名称不表示 PR、通过状态、盘归属或缓存命中。
+- 每次源码核实后按单个 ID 更新，包括换任务沿用相同提交、后续测试失败的情况。仅挂回或导入失败保留原名。核对 `disk_name.expected`、`observed` 和 `state`。未确认时按 ID 查看实际名称与保留设置，原生结果照常记录。若无权限，不改 RAM。
+- 保留原实例、模板、镜像、云助手和任务 OSS 权限。工作盘使用 `DescribeDisks`、`CreateDisk` 和 `AttachDisk`。改名只向 `ModifyDiskAttribute` 传 `DiskId`、`DiskName`。关闭只回收计算。脱离的盘继续计费，删除须逐 ID 确认。

@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Application catalog registry and connector materialization.
+//! Query-local catalog and connector materialization.
 //!
 //! The SQL catalog vocabulary exposes neutral `ResolvedAnalyzerTable` facts.
-//! This module owns catalog registry membership and all connector control
+//! This module owns local catalog snapshots and the connector control
 //! acquisition needed to materialize them.
 //!
 //! The seam against query assembly runs through
@@ -35,13 +35,11 @@ use std::sync::{Arc, RwLock};
 use novarocks_sql::compiler::CatalogRelationMissingKind;
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
 
-mod registry;
 pub(crate) mod relation;
 mod service;
 #[cfg(test)]
 mod variant_identity;
 
-use registry::CatalogRegistry;
 pub use service::QueryCatalogService;
 
 /// Typed result of resolving one catalog relation for an admitted request.
@@ -481,15 +479,10 @@ pub fn connector_table_materialization_from_metadata(
     })
 }
 
-/// Create an empty Coordinator query-catalog runtime with the built-in local
-/// catalog registered. External catalog runtimes must be bound through
-/// [`crate::catalog_application::CatalogRuntimeProjection`] after the
-/// Coordinator has installed their Connector control generation.
+/// Create an empty local query catalog. External names come from catalog admission.
 pub fn new_query_catalog_service() -> QueryCatalogService {
     let local = Arc::new(RwLock::new(PlannerMemoryCatalog::default()));
-    let service = QueryCatalogService::new(Arc::clone(&local), CatalogRegistry::new());
-    service.register_catalog("default_catalog");
-    service
+    QueryCatalogService::new(local)
 }
 
 /// Narrow source for request-local catalog snapshots.
@@ -509,10 +502,9 @@ pub trait CatalogServiceSource {
 /// the snapshot operation does too: it reads catalog state and writes catalog
 /// state, and knows nothing about query compilation.
 pub fn catalog_service_snapshot(source: &impl CatalogServiceSource) -> QueryCatalogService {
-    QueryCatalogService::new(
-        Arc::new(RwLock::new(source.catalog_service().local_snapshot())),
-        source.catalog_service().registry_snapshot(),
-    )
+    QueryCatalogService::new(Arc::new(RwLock::new(
+        source.catalog_service().local_snapshot(),
+    )))
 }
 
 /// Query-local overlays never call this helper: they are scoped to their

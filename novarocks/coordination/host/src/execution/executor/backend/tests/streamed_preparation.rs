@@ -21,8 +21,8 @@ use crate::execution::{BackendLogicalExecutionSeed, LogicalBackendOpenRequest};
 #[tokio::test]
 async fn streamed_cut_retains_original_producer_after_preparation_exits() {
     let (control, work, stage, binding) = owned_consumer_computation();
-    let scope = work.owner.scope();
-    let cancellation = scope.cancellation().unwrap();
+    let scope = work.statement.clone();
+    let cancellation = scope.cancellation();
     let description = crate::execution::test_plan::Plan::completion([65; 16]);
     let drops = Arc::new(AtomicUsize::new(0));
     let seed = BackendLogicalExecutionSeed::issue(
@@ -85,7 +85,7 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
     let retirement = after(initial, root());
     assert!(matches!(
         source.begin(),
-        Err(novarocks_workload_control::WorkError::Conflict)
+        Err(novarocks_statement_context::statement_error::StatementError::Conflict)
     ));
     retirement.await.unwrap();
     drop(before);
@@ -95,8 +95,8 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    stage.complete();
-    work.business.release();
-    work.owner.complete();
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
+    drop(stage);
+
+    work.statement.settle();
+    assert_eq!(control.results.snapshot().held_positions[2], 0);
 }

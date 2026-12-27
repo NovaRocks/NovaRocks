@@ -153,15 +153,19 @@ impl JoinInputSinkOperator {
     #[cfg(novarocks_dev_controls)]
     fn observe_retained_payload(&self, closing: bool) -> Option<usize> {
         let scope = self.diagnostics.as_ref()?;
-        if !matches!(
-            self.declaration.program.graph().nodes()[self.declaration.node().index()].kind(),
+        let event = match self.declaration.program.graph().nodes()[self.declaration.node().index()]
+            .kind()
+        {
             ProgramNodeKind::Join {
                 join_type: novarocks_local_program::JoinType::LeftMark,
                 ..
-            }
-        ) {
-            return None;
-        }
+            } => "join_build_keys_retained",
+            ProgramNodeKind::Join {
+                join_type: novarocks_local_program::JoinType::Inner,
+                ..
+            } => "inner_join_build_keys_retained",
+            _ => return None,
+        };
         let rows = self.writer.as_ref()?.retained_key_rows()?;
         if rows == 0
             || (!closing
@@ -170,18 +174,42 @@ impl JoinInputSinkOperator {
         {
             return None;
         }
-        let memory = self.control.query_memory()?;
-        let query = memory.memory_context().query();
+        // Sample the shared build frame itself. A query-wide consumer ranking
+        // can include other stages, and can omit this particular instance.
+        let build = self.frame.as_ref()?.context()?;
+        let novarocks_memory::MemoryConsumer::Named(consumer) = build.consumer() else {
+            return None;
+        };
+        let query = build.query();
         let task = self.error.task_identity()?;
         let slot = self.slot?;
-        scope.emit("join_build_keys_retained", || {
+        scope.emit(event, || {
+            use arrow::datatypes::DataType;
+            let retained_text = self.declaration.requires_payload()
+                && self.declaration
+                    .build_layout()
+                    .schema()
+                    .fields()
+                    .iter()
+                    .any(|field| {
+                        let data_type = match field.data_type() {
+                            DataType::Dictionary(_, values) => values.as_ref(),
+                            other => other,
+                        };
+                        matches!(
+                            data_type,
+                            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                        )
+                    });
             format!(
-                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_generation={} query_memory_limit_per_node={}",
+                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_generation={} query_memory_limit_per_node={} peak_bytes={} consumer={consumer} builder_bytes={} retained_text={retained_text}",
                 task.query_execution_id().attempt_id().get(),
                 self.declaration.node().index(),
                 self.declaration.participants.inputs,
                 query.generation(),
                 query.limit_bytes(),
+                query.peak_bytes(),
+                build.accounted_bytes(),
             )
         });
         Some(rows)

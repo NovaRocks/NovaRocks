@@ -77,6 +77,13 @@ pub enum TaskProtocolEvent {
         node_execution: NodeExecutionRef,
         runtime_filter: RuntimeFilterSealObservation,
     },
+    #[cfg(novarocks_dev_controls)]
+    TaskUsage {
+        identity: TaskIdentity,
+        source: &'static str,
+        version: u64,
+        counters: novarocks_execution_types::TaskExecutionCounters,
+    },
     TaskTerminalRetained {
         identity: TaskIdentity,
         state: TaskState,

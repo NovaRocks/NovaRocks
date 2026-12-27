@@ -19,7 +19,9 @@ use super::*;
 use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::api::ReservedExecutionIdentity;
-use novarocks_workload_control::{ResultWindowClass, RootWork, WorkClass, WorkOwner, WorkRequest};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_results::ResultWindowClass;
 use std::{task::Waker, time::Duration};
 struct NoLaunch;
 impl LogicalExecutionLauncher for NoLaunch {
@@ -37,7 +39,7 @@ impl LogicalExecutionLauncher for NoLaunch {
     fn start_read_in(
         &self,
         _: &mut Option<crate::query_execution::completion::PreparedLogicalRead>,
-        _: &mut Option<novarocks_workload_control::WorkOwner>,
+        _: &mut Option<novarocks_query::cancellation::deadlines::StatementContext>,
         _: &QueryResultCapacityBinding,
         _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         _: &mut OriginalComputationStart,
@@ -50,7 +52,7 @@ impl LogicalExecutionLauncher for NoLaunch {
     fn start_computation_in(
         &self,
         _: &mut Option<crate::query_execution::logical_execution::PreparedLogicalComputation>,
-        _: &mut Option<WorkOwner>,
+        _: &mut Option<StatementContext>,
         _: &QueryResultCapacityBinding,
         _: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         _: &mut OriginalComputationStart,
@@ -65,12 +67,10 @@ impl LogicalExecutionLauncher for NoLaunch {
 #[tokio::test(flavor = "current_thread")]
 async fn read_error_hands_same_tail_to_residual_after_preparation() {
     let (control, capacity) = fixture();
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let cancellation = scope.cancellation().unwrap();
-    let mut work = Some(root.owner);
+    let (root, grant) = control.test_window(ResultWindowClass::Client);
+    let scope = root.statement.clone();
+    let cancellation = scope.cancellation();
+    let mut work = Some(root.statement);
     let profile = local_preparation_profile().unwrap();
     let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
     io.configure_read_source(&profile).unwrap();
@@ -101,9 +101,7 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
         wait.await.unwrap();
         Ok(Err(QueryServiceError::from_failure_cause(selected)))
     });
-    let grant = capacity
-        .try_acquire(&scope, ResultWindowClass::Client)
-        .unwrap();
+
     let alias = grant.retain_alias();
     let stage = StatementStageAdmission::new(scope.clone())
         .with_client_window(&alias)
@@ -154,7 +152,6 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
     assert!(!action.completed_preparation);
     assert!(action.connector_close_result.is_none());
     assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
-    assert_eq!(control.snapshot().root_responsibilities, 1);
     assert!(!action.result_transferred);
     release.send(()).unwrap();
     let result = tokio::time::timeout(
@@ -175,7 +172,6 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
         [0; 4],
         "business actual exit releases the Stage-only Client alias"
     );
-    assert_eq!(control.snapshot().root_responsibilities, 1);
     assert!(scope.check().is_ok());
     let mut residual_slot = None;
     action.handoff_residual_in(&mut residual_slot).unwrap();
@@ -198,9 +194,8 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
     drop(residual_slot);
     finish(
         control,
-        RootWork {
-            owner: work.take().unwrap(),
-            business: root.business,
+        AdmittedQuery {
+            statement: work.take().unwrap(),
         },
     );
 }

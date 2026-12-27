@@ -330,7 +330,7 @@ impl CoordinatorCompletionCustody {
     pub(crate) async fn bind_in(
         &self,
         request: novarocks_sql::compiler::SqlFinalPlanCompileRequest,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
     ) -> Result<Option<AuthorizedCompletion>, StatementBackendHealthFailure> {
@@ -358,7 +358,7 @@ impl CoordinatorCompletionCustody {
         &self,
         authorized: AuthorizedCompletion,
         workers: novarocks_sql::compiler::OptimizerWorkerCount,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
     ) -> Result<(), StatementBackendHealthFailure> {

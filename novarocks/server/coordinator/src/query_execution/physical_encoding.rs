@@ -72,7 +72,7 @@ use crate::rpc::fragment_encoder::submission::{finish_frozen_packages, freeze_co
 /// Pure semantic fixtures have no statement scope.
 #[derive(Clone, Copy)]
 pub(crate) enum EncodingAuthor<'a> {
-    Statement(&'a novarocks_workload_control::WorkScope),
+    Statement(&'a novarocks_query::cancellation::deadlines::StatementContext),
     #[cfg(test)]
     SemanticFixture,
 }
@@ -87,7 +87,7 @@ pub(crate) fn encoding_capacity(
         novarocks_plan_codec::PhysicalEncodeError::Control(
             novarocks_scalar_types::CompileControlError::Source(
                 novarocks_failure_types::SharedFailureCause::new(
-                    novarocks_workload_control::WorkError::NotReady,
+                    novarocks_query::statement_error::StatementError::NotReady,
                 ),
             ),
         )
@@ -1179,16 +1179,15 @@ mod tests {
     }
 
     use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::preparation::{
         FinalPlanCompletionDriver, ReadAccessSink, SqlCompletionFactSource,
     };
+    use novarocks_query_admission::AdmissionConfig;
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
         SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
         SqlSessionContext, SqlStatementInput,
-    };
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     use super::*;
@@ -3354,23 +3353,14 @@ mod tests {
     }
 
     fn query_scope() -> (
-        novarocks_workload_control::RootWork,
-        novarocks_workload_control::WorkScope,
+        novarocks_query::test_support::AdmittedQuery,
+        novarocks_query::cancellation::deadlines::StatementContext,
     ) {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .expect("workload control");
-        control.mark_ready().expect("workload control ready");
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("query root");
-        let scope = root.owner.scope();
+        let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+            .expect("query admission");
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         (root, scope)
     }
 

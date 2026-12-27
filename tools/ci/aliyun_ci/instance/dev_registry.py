@@ -77,7 +77,7 @@ def install(cargo, source):
             pass  # Read the winner below. Never truncate a competing configuration.
 
 
-def configure(home, requested, *, snapshot=False):
+def configure(home, requested):
     if requested not in CHOICES:
         raise ValueError('invalid development Cargo registry')
     cargo = home / '.cargo'
@@ -88,8 +88,6 @@ def configure(home, requested, *, snapshot=False):
         install(cargo, original if original is not None else requested)
         current = account_config(cargo)
     source = identify(current)
-    if snapshot and source != requested:
-        raise ValueError('effective Cargo source differs from the selected snapshot')
     if original is not None and source != original:
         raise ValueError('Cargo source changed on a retained work disk')
     if original is None:
@@ -105,7 +103,7 @@ def configure(home, requested, *, snapshot=False):
 
 
 if __name__ == '__main__':
-    home, requested, mode = sys.argv[1:]
+    home, requested = sys.argv[1:]
     if os.geteuid() == 0 or Path.home() != Path(home):
         raise ValueError('configure Cargo as the verified development account')
-    print(json.dumps({'source': configure(Path(home), requested, snapshot=mode == 'snapshot')}))
+    print(json.dumps({'source': configure(Path(home), requested)}))

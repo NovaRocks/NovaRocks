@@ -52,6 +52,9 @@ pub struct LocalTaskPrepareContext {
     #[cfg(novarocks_dev_controls)]
     task_protocol_test_observer: Option<Arc<dyn crate::runtime::exchange::TestEventObserver>>,
     #[cfg(novarocks_dev_controls)]
+    pub(crate) memory_test_control:
+        Option<std::sync::Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
+    #[cfg(novarocks_dev_controls)]
     join_build_control:
         Option<Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
     #[cfg(novarocks_dev_controls)]
@@ -103,6 +106,8 @@ impl Default for LocalTaskPrepareContext {
             #[cfg(novarocks_dev_controls)]
             task_protocol_test_observer: None,
             #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
+            #[cfg(novarocks_dev_controls)]
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: None,
@@ -147,6 +152,8 @@ impl LocalTaskPrepareContext {
             #[cfg(novarocks_dev_controls)]
             task_protocol_test_observer: None,
             #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
+            #[cfg(novarocks_dev_controls)]
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: None,
@@ -187,6 +194,15 @@ impl LocalTaskPrepareContext {
         binding: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     ) -> Self {
         self.query_memory = binding;
+        self
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn with_memory_test_control(
+        mut self,
+        control: Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>,
+    ) -> Self {
+        self.memory_test_control = Some(control);
         self
     }
 

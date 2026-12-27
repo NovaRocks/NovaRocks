@@ -16,7 +16,7 @@
 // under the License.
 
 mod feedback;
-mod original_exit;
+
 mod placement_dispatch;
 mod streamed_cut;
 mod supervisor;
@@ -26,7 +26,9 @@ pub use novarocks_coordination::execution::{
     LocalExecutionDisposition, LogicalActorExitPhase, LogicalExecutionExitView,
     LogicalOwnerFailureObservation, ProcessMonotonicClock, RemoteExecutionDisposition, executor,
 };
-pub use original_exit::{LogicalExecutionExitObserver, LogicalExecutionExitReceipt};
+pub use novarocks_coordination::execution::{
+    LogicalExecutionExitObserver, LogicalExecutionExitReceipt,
+};
 pub(crate) use streamed_cut::StatementProducerCut;
 pub use supervisor::*;
 

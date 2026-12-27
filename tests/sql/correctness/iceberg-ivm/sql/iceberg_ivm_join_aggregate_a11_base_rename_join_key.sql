@@ -57,7 +57,7 @@ python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'fact' rename-column d
 INSERT INTO fact VALUES ROW(4, 20, 80);
 
 -- query 6
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 
 -- query 7

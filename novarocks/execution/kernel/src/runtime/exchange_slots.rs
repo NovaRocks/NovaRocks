@@ -312,6 +312,11 @@ struct Candidate {
 }
 
 impl Window {
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn initial_occupancy(&self) -> (u64, u64) {
+        (self.granted_bytes, self.queued_bytes)
+    }
+
     pub(super) fn new(streams: Vec<ExchangeStreamIdentity>) -> Self {
         Self {
             ready_streams: Vec::with_capacity(streams.len()),
@@ -782,6 +787,8 @@ impl ExchangeReceiveEndpoint {
                 }
             };
             let window = &mut state.window;
+            #[cfg(novarocks_dev_controls)]
+            let (granted_before, queued_before) = (window.granted_bytes, window.queued_bytes);
             let flow = window
                 .streams
                 .get_mut(&candidate.stream)
@@ -790,6 +797,8 @@ impl ExchangeReceiveEndpoint {
                 .credit
                 .extend(flow.advertised.iter().take(granted).copied())
                 .expect("the chosen prefix is contiguous");
+            #[cfg(novarocks_dev_controls)]
+            let first = flow.advertised[0];
             let growth = credit.end_offset() - flow.facts.credit_end_offset;
             if let Some(new) = &mut replacement {
                 new.append(&mut flow.units);
@@ -834,9 +843,9 @@ impl ExchangeReceiveEndpoint {
                     sequence,
                     || {
                         format!(
-                            " previous_credit_end_offset={} credit_end_offset={} at_ns={at}",
+                            " previous_credit_end_offset={} credit_end_offset={} at_ns={at} head_sequence={} head_offset={} head_bytes={} window_bytes={} selected_occupancy={} granted_before={granted_before} queued_before={queued_before}",
                             facts.credit_end_offset - growth,
-                            facts.credit_end_offset
+                            facts.credit_end_offset,first.sequence.get(),first.start_offset,first.wire_bytes,self.window_bytes,candidate.occupied_bytes
                         )
                     },
                 );
@@ -1195,7 +1204,12 @@ impl CustodyObligation<'_> {
                 novarocks_observation_markers::EXCHANGE_UNIT_APPLIED,
                 self.stream,
                 self.range.sequence,
-                || format!(" wire_bytes={} at_ns={at}", self.range.wire_bytes),
+                || {
+                    format!(
+                        " wire_bytes={} start_offset={} at_ns={at}",
+                        self.range.wire_bytes, self.range.start_offset
+                    )
+                },
             );
         }
         Ok(true)

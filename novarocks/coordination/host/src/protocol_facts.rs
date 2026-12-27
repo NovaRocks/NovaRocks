@@ -17,6 +17,9 @@
 
 //! One activation's bounded, coalesced accepted Task-protocol projection.
 
+use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters};
+use novarocks_statement_context::statement_usage::StatementUsageWriter;
+
 use super::error::TaskExecutionError;
 use crate::PlanSeal;
 use crate::graph::TaskGraph;
@@ -246,6 +249,61 @@ impl AttemptProtocolProvenance {
     }
 }
 
+// Design: ADR-0416 (docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
+/// Private to the attempt writer. Both publication paths use the exact
+/// frozen Task index, without retaining histories or a second identity map.
+#[derive(Debug)]
+struct AttemptUsage {
+    writer: StatementUsageWriter,
+    tasks: Box<[TaskUsage]>,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct TaskUsage {
+    cpu_nanos: u64,
+    input_bytes: u64,
+    stopped: bool,
+}
+
+impl TaskUsage {
+    fn next(
+        self,
+        counters: TaskExecutionCounters,
+        stopped: bool,
+    ) -> Result<Option<Self>, TaskExecutionError> {
+        if self.stopped {
+            return Ok(None);
+        }
+        // Missing observations leave the previous contribution intact.
+        let cpu_nanos = counters.cpu_time_nanos.unwrap_or(self.cpu_nanos);
+        let input_bytes = counters.physical_input_bytes.unwrap_or(self.input_bytes);
+        if cpu_nanos < self.cpu_nanos {
+            return Err(protocol_error("Task execution CPU time regressed"));
+        }
+        if input_bytes < self.input_bytes {
+            return Err(protocol_error("Task physical input bytes regressed"));
+        }
+        Ok(Some(Self {
+            cpu_nanos,
+            input_bytes,
+            stopped,
+        }))
+    }
+}
+
+impl AttemptUsage {
+    /// The batch contains each slot at most once, and no other writer can
+    /// advance it between checking the counters and committing the delta.
+    fn commit(&mut self, index: usize, next: TaskUsage) {
+        let previous = &mut self.tasks[index];
+        self.writer.add(
+            next.cpu_nanos - previous.cpu_nanos,
+            next.input_bytes - previous.input_bytes,
+        );
+        *previous = next;
+    }
+}
+
 /// The attempt's original accepted-protocol publisher.
 #[derive(Debug)]
 pub struct AttemptProtocolFactsPublisher<W: StatementTasks> {
@@ -255,6 +313,7 @@ pub struct AttemptProtocolFactsPublisher<W: StatementTasks> {
     last_sealed: bool,
     revisions: watch::Sender<u64>,
     statement_execution: Option<W>,
+    usage: Option<AttemptUsage>,
 }
 /// Move-only: exactly one consumer drains the bounded coalesced dirty set.
 /// It retains its real current facts/tracker outside the transfer lock.
@@ -307,6 +366,7 @@ impl AttemptProtocolObservation {
 }
 pub struct Update {
     index: usize,
+    next_usage: Option<TaskUsage>,
     status: Option<Arc<TaskStatus>>,
     writer_witness: Option<Arc<TaskStatus>>,
 }
@@ -364,6 +424,7 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
                 last_sealed: false,
                 revisions,
                 statement_execution: None,
+                usage: None,
             },
             AttemptProtocolFactsReceiver {
                 shared,
@@ -371,6 +432,24 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
                 last_read: None,
             },
         )
+    }
+
+    pub fn bind_statement_usage(&mut self, writer: StatementUsageWriter) {
+        self.usage = Some(AttemptUsage {
+            writer,
+            tasks: vec![TaskUsage::default(); self.shared.frozen.tasks.len()].into_boxed_slice(),
+        });
+    }
+
+    /// A stop with no values still closes both dimensions to later statuses.
+    pub fn observe_stop(&mut self, receipt: TaskFinalCounters) -> Result<(), TaskExecutionError> {
+        if let Some(usage) = &mut self.usage {
+            let index = self.shared.frozen.index(receipt.identity())?;
+            if let Some(next) = usage.tasks[index].next(receipt.final_counters(), true)? {
+                usage.commit(index, next);
+            }
+        }
+        Ok(())
     }
 
     pub fn bind_statement_execution(&mut self, writer: W) {
@@ -466,6 +545,7 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
             }
             updates.push(Update {
                 index,
+                next_usage: None,
                 status,
                 writer_witness: change.first_writer_witness.clone().map(Arc::new),
             });
@@ -494,7 +574,7 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
     fn publish_updates_with_statement(
         &mut self,
         owner_revision: u64,
-        updates: Vec<Update>,
+        mut updates: Vec<Update>,
         failure: Option<&SelectedTaskTermination>,
         sealed: bool,
         statement_updates: Option<Vec<W::Observation>>,
@@ -514,7 +594,7 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
         if let Some(failure) = failure {
             self.shared.frozen.index(failure.identity())?;
         }
-        for update in &updates {
+        for update in &mut updates {
             let expected = self
                 .shared
                 .frozen
@@ -533,6 +613,13 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
                     "protocol update contradicts its exact frozen Task slot",
                 ));
             }
+            // Check the entire batch before either projection changes. The
+            // mirrored stop and the writer witness are not status samples.
+            if let Some(usage) = &self.usage
+                && let Some(counters) = update.status.as_ref().and_then(|s| s.execution_counters())
+            {
+                update.next_usage = usage.tasks[update.index].next(counters, false)?;
+            }
         }
         let revision = {
             let mut store = self
@@ -550,6 +637,11 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
                 writer.observe_tasks(changes)?;
             }
             for update in updates {
+                if let Some(usage) = &mut self.usage
+                    && let Some(next) = update.next_usage
+                {
+                    usage.commit(update.index, next);
+                }
                 let slot = &mut store.slots[update.index];
                 slot.status = update.status;
                 if slot.writer_witness.is_none() {

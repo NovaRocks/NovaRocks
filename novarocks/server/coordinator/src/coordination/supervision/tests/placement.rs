@@ -29,6 +29,7 @@ use crate::{
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination::AttemptSchedule;
 use novarocks_coordination::members::{FrozenMember, Members};
+use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
 use novarocks_query::{
     api::{
         AttemptActivationFuture, AttemptConvergenceFuture, AttemptPreparationError,
@@ -38,7 +39,7 @@ use novarocks_query::{
     },
     coordination::LogicalExecutionExitObserver,
 };
-use novarocks_workload_control::{CancellationReason, CancellationView, WorkCancellationRequester};
+use novarocks_query_admission::CancellationReason;
 use std::sync::{Mutex, Weak, atomic::AtomicUsize, mpsc};
 
 type Step = Box<dyn FnOnce() + Send>;
@@ -105,11 +106,11 @@ impl DormantAttemptOwner for Placed {
 }
 
 struct Uninstalled {
-    cancel: WorkCancellationRequester,
+    cancel: StatementContext,
     ready: QueryExecutionFuture,
     exit: LogicalExecutionExitObserver,
-    business: BusinessPermit,
-    scope: WorkScope,
+
+    scope: StatementContext,
     window: ResultWindowGrant,
     calls: Arc<AtomicUsize>,
     material: Weak<()>,
@@ -118,16 +119,10 @@ struct Uninstalled {
 impl Rig {
     fn place(&self, step: impl FnOnce() + Send + 'static) -> Uninstalled {
         let b = self.bootstrap.as_ref().unwrap();
-        let root = b
-            .workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
-        let cancel = root.owner.cancellation_requester();
-        let window = b
-            .capacity
-            .try_acquire(&scope, ResultWindowClass::Client)
-            .unwrap();
+        let (root, window) = b.workload.test_window(ResultWindowClass::Client);
+        let scope = root.statement.clone();
+        let cancel = root.statement.clone();
+
         let material = Arc::new(());
         let calls = Arc::new(AtomicUsize::new(0));
         let cell =
@@ -154,7 +149,7 @@ impl Rig {
                 .prepare_observed_start(request, None)
                 .unwrap_or_else(|(error, _, _)| panic!("start input: {error}")),
         );
-        let mut owner = Some(root.owner);
+        let mut owner = Some(root.statement);
         let (mut ready, mut exit) = (None, None);
         b.client
             .start_observed_in(&mut input, &mut owner, &mut ready, &mut exit)
@@ -163,7 +158,7 @@ impl Rig {
             cancel,
             ready: ready.unwrap(),
             exit: exit.unwrap(),
-            business: root.business,
+
             scope,
             window,
             calls,
@@ -195,16 +190,16 @@ impl Uninstalled {
     /// work is released.
     async fn finish(self) -> (QueryExecutionError, Weak<()>) {
         let (error, material, scope) = self.answer().await;
-        within(scope.wait_released()).await;
+        assert!(!scope.place().is_granted());
         (error, material)
     }
 
     /// The external end of the statement. A running job still counts as its work.
-    async fn answer(self) -> (QueryExecutionError, Weak<()>, WorkScope) {
+    async fn answer(self) -> (QueryExecutionError, Weak<()>, StatementContext) {
         let Self {
             ready,
             mut exit,
-            business,
+
             scope,
             window,
             material,
@@ -220,7 +215,8 @@ impl Uninstalled {
             LogicalActorExitPhase::Unreserved
         );
         drop((receipt, exit, window));
-        business.release();
+
+        scope.settle();
         (error, material, scope)
     }
 }
@@ -239,7 +235,7 @@ async fn cancellation_before_the_job_starts_never_places() {
     let rig = Rig::new().await;
     let case = rig.place(|| panic!("a cancelled execution must not place"));
     // The current-thread runtime has not polled the accepted task yet.
-    case.cancel.request(CancellationReason::Requested).unwrap();
+    case.cancel.cancel(CancellationReason::Requested);
     let calls = case.calls.clone();
     let (error, material) = case.finish().await;
     assert_eq!(error.kind(), QueryExecutionErrorKind::Cancelled);
@@ -260,17 +256,28 @@ async fn a_cancelled_statement_ends_before_its_running_job_and_a_sibling_complet
         hold.recv().unwrap();
     });
     within(running).await.unwrap();
+    let (executions, tracking) = rig.process.running.snapshot();
+    assert_eq!(executions, 1);
+    assert_eq!(tracking.active, 0);
+    assert_eq!(
+        (tracking.settled_with_evidence, tracking.ended_unknown),
+        (0, 0)
+    );
 
     let mut sibling = rig.start(None).await;
     rig.worker(&sibling);
     sibling.outcome(&[]).await.unwrap();
     rig.finish(sibling, Retired::ByWriter).await;
     let sent = rig.peer.applied_requests().len();
+    let before = rig.process.running.snapshot().1;
 
-    case.cancel.request(CancellationReason::Requested).unwrap();
+    case.cancel.cancel(CancellationReason::Requested);
     let (error, material, scope) = case.answer().await;
     assert_eq!(error.kind(), QueryExecutionErrorKind::Cancelled);
     rig.left_the_table().await;
+    let (executions, after) = rig.process.running.snapshot();
+    assert_eq!(executions, 0);
+    assert_eq!(before, after);
     assert_eq!(
         material.strong_count(),
         1,
@@ -278,7 +285,7 @@ async fn a_cancelled_statement_ends_before_its_running_job_and_a_sibling_complet
     );
     release.send(()).unwrap();
     released(&material).await;
-    within(scope.wait_released()).await;
+    assert!(!scope.place().is_granted());
     assert_eq!(rig.peer.applied_requests().len(), sent);
     rig.drain(false).await;
 }
@@ -305,7 +312,7 @@ async fn a_job_panic_fails_only_its_own_execution() {
 async fn cancellation_or_shutdown_after_placement_never_installs() {
     for shutdown in [false, true] {
         let rig = Rig::new().await;
-        let cancel = Arc::new(Mutex::new(None::<WorkCancellationRequester>));
+        let cancel = Arc::new(Mutex::new(None::<StatementContext>));
         let (armed, wait) = mpsc::channel::<()>();
         let case = rig.place({
             let (cancel, running) = (cancel.clone(), rig.process.running.clone());
@@ -316,7 +323,7 @@ async fn cancellation_or_shutdown_after_placement_never_installs() {
                     running.stop_accepting();
                 } else {
                     let cancel = cancel.lock().unwrap().take().unwrap();
-                    cancel.request(CancellationReason::Requested).unwrap();
+                    cancel.cancel(CancellationReason::Requested);
                 }
             }
         });

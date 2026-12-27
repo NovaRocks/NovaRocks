@@ -194,12 +194,12 @@ impl Fixture {
         let register = self.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
             )
         });
         self.ack(
             register.action,
-            ActionResult::Governance(GovernanceFact::ObligationRegistered {
+            ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
                 activation: activation(1),
             }),
         );

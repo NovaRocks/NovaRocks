@@ -24,7 +24,7 @@ use super::{
     ClientQueryTime, LiveQuery, ObservationTimes, StatementDetailStage, StatementExecutionSnapshot,
 };
 use crate::optimizer_rules::OptimizerRuleSummary;
-use novarocks_workload_control::ResultPayloadBytes;
+use novarocks_query_results::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{Arc, Weak};

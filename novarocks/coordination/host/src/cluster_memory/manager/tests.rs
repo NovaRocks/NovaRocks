@@ -285,70 +285,312 @@ async fn cluster_memory_pending_shutdown_retains_the_same_join() {
     assert!(!manager.join_pending());
 }
 
-/// Reconcile before deduplicating by sample version. Coalesced changes
-/// must invalidate a departed worker's reading even at the same address.
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn cluster_memory_drain_consumes_the_second_collection_on_the_next_tick() {
+    use novarocks_dev_controls::memory::ProbeStep::*;
+    use probes::Phase;
+
+    let mut sampler = Sampler::default();
+    let a = member(1);
+    let (publish, rx) = watch::channel(Arc::default());
+    sampler.reconcile(&BTreeMap::from([(a.process_id, a.clone())]));
+    let now = Instant::now();
+    let c = request(&mut sampler, &a, now, 10);
+    let (respond, result) = tokio::sync::oneshot::channel();
+    sampler.calls.push(async move { result.await.ok() }.boxed());
+
+    let drain = Phase::Pending(Drain);
+    assert!(!drain.dispatch(Some(Drain)));
+    sampler.collect_ready();
+    assert!(sampler.publish(now, &publish).is_empty());
+    assert_eq!(drain.ready(&sampler, false), None);
+    assert!(respond.send(c).is_ok());
+    sampler.collect_ready();
+    assert!(sampler.calls.is_empty() && sampler.pending.is_empty());
+    assert_eq!(drain.ready(&sampler, false), None);
+    assert!(rx.borrow().nodes[&a.process_id].usable().is_none());
+
+    let fresh = sampler.publish(now + PERIOD, &publish);
+    assert_eq!(fresh, BTreeSet::from([a.process_id]));
+    assert_eq!(rx.borrow().scores(&fresh).full, 1);
+    assert_eq!(drain.ready(&sampler, true), None);
+    assert_eq!(drain.ready(&sampler, false), Some(Drain));
+
+    let version = sampler.view.version;
+    let idle = sampler.publish(now + PERIOD * 2, &publish);
+    let scores = sampler.view.scores(&idle);
+    assert_eq!(scores.full, 1);
+    assert!(!scores.queries[&QueryId::new(1, 1)].fresh_pressure);
+    assert_eq!(sampler.view.version, version);
+    assert!(!Phase::Paused.dispatch(None));
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn cluster_memory_probe_batch_never_replaces_a_slow_or_expired_call() {
+    use novarocks_dev_controls::memory::ProbeStep::*;
+    use probes::Phase;
+
+    for step in [Prepare, Trigger] {
+        let batch = Phase::Pending(step);
+        let mut sampler = Sampler::default();
+        let (a, b) = (member(1), member(2));
+        sampler.reconcile(&BTreeMap::from([
+            (a.process_id, a.clone()),
+            (b.process_id, b.clone()),
+        ]));
+        let (publish, _) = watch::channel(Arc::default());
+        let now = Instant::now();
+        assert!(batch.dispatch(Some(step)));
+        finish(&mut sampler, &a, now, 12);
+        let late = request(&mut sampler, &b, now, 5);
+        let (pending, abort) = abortable(std::future::pending::<Completion>());
+        sampler.pending.get_mut(&b.process_id).unwrap().abort = abort;
+        sampler.calls.push(pending.map(Result::ok).boxed());
+        let first = sampler.publish(now, &publish);
+        assert_eq!(first, BTreeSet::from([a.process_id]));
+        assert!(sampler.view.scores(&first).queries[&QueryId::new(1, 1)].fresh_pressure);
+        assert_eq!(batch.ready(&sampler, false), None);
+        assert!(!batch.dispatch(None));
+
+        let expired = sampler.publish(late.deadline, &publish);
+        assert_eq!(expired, BTreeSet::from([b.process_id]));
+        assert_eq!(batch.ready(&sampler, false), None);
+        sampler.collect_ready();
+        sampler.complete(Some(late));
+        assert!(sampler.view.nodes[&b.process_id].usable().is_none());
+        assert_eq!(batch.ready(&sampler, true), Some(step));
+        assert!(!batch.dispatch(None));
+    }
+}
+
+#[cfg(all(unix, novarocks_dev_controls))]
 #[tokio::test]
-async fn membership_wakes_the_subscription_without_a_new_memory_sample() {
-    use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
+async fn cluster_memory_role_permits_one_batch_then_natural_reads_and_disconnect_releases() {
+    exercise_probe_exit(false).await;
+}
+
+#[cfg(all(unix, novarocks_dev_controls))]
+#[tokio::test]
+async fn cluster_memory_withdrawal_skips_queued_trigger_and_restores_natural_reads() {
+    exercise_probe_exit(true).await;
+}
+
+#[cfg(all(unix, novarocks_dev_controls))]
+async fn exercise_probe_exit(withdraw: bool) {
+    use crate::execution::LogicalExecutionRuntimeRegistry;
+    use novarocks_cluster_types::{
+        InstallationNodeId, NodeVersion, testkit::coordinator_process_id,
+    };
+    use novarocks_dev_controls::{
+        liveness::{PreparedRoleSession, RunnerSession},
+        memory::{PROBE_DOMAIN, ProbeControl, ProbePlan, ProbeStep::*, ProbeWindow},
+        scope::ProcessBinding,
+        session::{DomainGrant, SessionRole},
+        testkit::PrivateRoot,
+    };
     use novarocks_execution_types::WorkerProcessDescriptor;
-    let topology = Arc::new(CoordinatorNodeManager::new_transient_for_test(1));
+
+    let directory = PrivateRoot::create();
+    let mut declaration = directory.declaration(20_000);
+    declaration.role = SessionRole::Coordinator;
+    let windows = [ProbePlan::PrepareAndTrigger, ProbePlan::Trigger].map(|plan| {
+        let token = format!("participant-{plan:?}");
+        let path = directory.path().join(&token);
+        std::fs::create_dir(&path).unwrap();
+        let window = ProbeWindow {
+            plan,
+            directory: path,
+            participants: vec![token.clone()],
+        };
+        declaration.domain_grants.push(DomainGrant {
+            domain: PROBE_DOMAIN.into(),
+            grant_id: token,
+            parameters: serde_json::to_value(&window).unwrap(),
+        });
+        window
+    });
+    let path = directory.path().join("session.json");
+    declaration.write_private(&path).unwrap();
+    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator).unwrap();
+    let mut runner = RunnerSession::start(declaration).unwrap();
+    let mut role = prepared
+        .bind(ProcessBinding::Coordinator(coordinator_process_id()))
+        .unwrap();
+    let control = ProbeControl::bind(role.scope()).unwrap().unwrap();
+    let observer = ProbeControl::bind(role.scope()).unwrap().unwrap();
+    let mut probes = Some(Probes::new(control));
+    let mut registry = LogicalExecutionRuntimeRegistry::new();
+    let runtime = PendingReader;
+    let mut telemetry = ProbeObserver(observer);
+    telemetry.observe_probes();
+    let mut arbitration = Arbitration::new(
+        registry.handle(),
+        Default::default(),
+        Default::default(),
+        telemetry,
+    );
+    let topology = CoordinatorNodeManager::new_transient_for_test(1);
     let id = worker_process_id();
     let descriptor = WorkerProcessDescriptor::try_new(
         id,
-        RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], 9101).into()),
-        RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], 9102).into()),
+        RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], 9911).into()),
+        RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], 9912).into()),
         "topology-test",
         "test-build",
         NodeVersion::try_new("novarocks-00000071").unwrap(),
-        Some(InstallationNodeId::try_new("memory-subscription").unwrap()),
+        Some(InstallationNodeId::try_new("worker-probe-test").unwrap()),
     )
     .unwrap();
     topology.observe_backend_for_test(&descriptor);
-    let (publish, published) = watch::channel(Arc::default());
-    let mut reader = Subscription {
-        membership: topology.subscribe_memory_changes(),
-        topology: topology.clone(),
-        published,
-    };
+    let (stop, stopped) = watch::channel(false);
+    let (publish, _) = watch::channel(Arc::default());
     let mut sampler = Sampler::default();
-    let members = topology.memory_members();
-    let member = &members[&id];
-    sampler.reconcile(&members);
-    let at = Instant::now();
-    finish(&mut sampler, member, at, 32);
-    sampler.publish(at, &publish);
-    let success = reader.current();
-    assert_eq!(success.nodes[&id].last_result, Some(Ok(at)));
-    for round in 1..=2 {
-        let time = at + PERIOD * round;
-        let mut failure = request(&mut sampler, member, time, 0);
-        failure.result = Err(MemoryInfoError::Timeout);
-        sampler.complete(Some(failure));
-        sampler.publish(time, &publish);
-        reader.changed().await.unwrap();
-        let current = reader.current();
-        let node = &current.nodes[&id];
-        assert_eq!(
-            node.last_result,
-            Some(Err((time, MemoryInfoError::Timeout)))
-        );
-        assert!(node.usable().is_none());
-        let last = node.last_success.as_ref().unwrap();
-        assert_eq!(last.at, at);
-        assert!(Arc::ptr_eq(
-            &last.reading,
-            &success.nodes[&id].last_success.as_ref().unwrap().reading
-        ));
+    let tick = |sampler: &mut Sampler,
+                arbitration: &mut Arbitration<ProbeObserver>,
+                probes: &mut Option<Probes>| {
+        sampler.round(&topology, &publish, arbitration, &runtime, &stopped, probes)
+    };
+    // Inject each original completion before polling the socket. Preserve
+    // the real pending identity, deadline, abort and publication paths.
+    let complete = |sampler: &mut Sampler| {
+        let pending = &sampler.pending[&id];
+        pending.abort.abort();
+        let deadline = pending.deadline;
+        sampler.complete(Some(Completion {
+            id,
+            membership: sampler.view.nodes[&id].member.membership,
+            at: Instant::now(),
+            deadline,
+            result: Ok(MemoryInfo {
+                process_id: id,
+                capacity_bytes: 12,
+                accounted_bytes: 0,
+                residual_bytes: 0,
+                balances: BTreeMap::new(),
+            }),
+        }));
+    };
+    let first = &windows[0];
+    first.request(Drain).unwrap();
+    assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+    assert!(sampler.drained() && first.completed(Drain).unwrap());
+    for step in [Prepare, Trigger] {
+        first.request(step).unwrap();
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        assert_eq!(sampler.pending.len(), 1);
+        assert!(!first.completed(step).unwrap());
+        let before = sampler.view.version;
+        complete(&mut sampler);
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        assert_eq!(sampler.view.version, before + 1);
+        assert!(sampler.drained() && first.completed(step).unwrap());
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        assert!(sampler.drained());
     }
-    let version = reader.current().version;
-    topology.expire_for_test(at + Duration::from_secs(31));
-    assert!(topology.memory_members().is_empty());
-    topology.observe_backend_for_test(&descriptor);
-    assert!(reader.changed().now_or_never().unwrap().is_ok());
-    let next = reader.current();
-    assert_eq!(next.version, version);
-    assert_ne!(next.nodes[&id].member.membership, member.membership);
-    assert!(next.nodes[&id].last_result.is_none());
-    assert!(next.nodes[&id].last_success.is_none());
-    assert!(!topology.memory_members_current(&members));
+    let before = sampler.view.version;
+    first.request(Resume).unwrap();
+    assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+    assert!(first.completed(Resume).unwrap());
+    assert_eq!(sampler.calls.len(), 1);
+    complete(&mut sampler);
+    windows[1].request(Drain).unwrap();
+    assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+    assert_eq!(sampler.view.version, before + 1);
+    assert!(windows[1].completed(Drain).unwrap());
+    assert!(sampler.drained());
+    if withdraw {
+        windows[1].request(Trigger).unwrap();
+        windows[1].withdraw().unwrap();
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        assert!(probes.is_none() && sampler.drained());
+        assert!(!windows[1].directory.join("Trigger.done").exists());
+        assert!(windows[1].completed(Trigger).is_err());
+        // The session remains connected. The next original tick is natural.
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        role.close_and_join().unwrap();
+        runner.end_and_join().unwrap();
+    } else {
+        role.close_and_join().unwrap();
+        runner.end_and_join().unwrap();
+        assert!(tick(&mut sampler, &mut arbitration, &mut probes));
+        assert!(!windows[1].completed(Resume).unwrap());
+    }
+    assert!(probes.is_none());
+    assert_eq!(sampler.calls.len(), 1);
+    complete(&mut sampler);
+    stop.send_replace(true);
+    assert!(!tick(&mut sampler, &mut arbitration, &mut probes));
+    assert!(sampler.calls.is_empty());
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    registry.shutdown_until(deadline).await.unwrap();
 }
+
+#[cfg(all(unix, novarocks_dev_controls))]
+mod observer {
+    use crate::cluster_memory::*;
+    use std::time::Instant;
+    pub(super) struct ProbeObserver(pub(super) novarocks_dev_controls::memory::ProbeControl);
+    impl RoundObserver for ProbeObserver {
+        #[cfg(novarocks_dev_controls)]
+        fn observing(&self) -> bool {
+            self.0.active()
+        }
+        #[cfg(novarocks_dev_controls)]
+        fn observe_probes(&mut self) {}
+        #[cfg(novarocks_dev_controls)]
+        fn end_probes(&mut self) {}
+        #[cfg(novarocks_dev_controls)]
+        fn probe_participants(&self, _tokens: &[String]) -> bool {
+            true
+        }
+        #[cfg(novarocks_dev_controls)]
+        fn unresolved(&mut self) -> bool {
+            false
+        }
+        #[cfg(novarocks_dev_controls)]
+        fn time_us(&self, _at: Instant) -> u64 {
+            0
+        }
+        #[cfg(novarocks_dev_controls)]
+        fn finish_probes(&mut self, _facts: serde_json::Value) {}
+
+        fn begin(
+            &mut self,
+            _view: &ClusterMemoryView,
+            _fresh: &BTreeSet<WorkerProcessId>,
+            _now: Instant,
+            _policy: LowMemoryKillerPolicy,
+        ) {
+        }
+        #[cfg(novarocks_dev_controls)]
+        fn candidates(&mut self, _stage: Stage, _scores: &Scores, _candidates: &[MemoryCandidate]) {
+        }
+        fn submission(
+            &mut self,
+            _candidate: MemoryCandidate,
+            _reason: ClusterMemoryFailure,
+            _balance: Balance,
+            _outcome: &MemoryRequest,
+        ) {
+        }
+        fn wait(&mut self, _query: QueryId, _end: Option<MemoryEnd>, _state: Wait) {}
+        fn finish(&mut self, _decision: &Decision<MemoryEndObservation>, _waiting: bool) {}
+    }
+    #[derive(Clone)]
+    pub(super) struct PendingReader;
+    impl MemoryReader for PendingReader {
+        async fn read(
+            &self,
+            _endpoint: &RuntimeEndpoint,
+            _process_id: WorkerProcessId,
+            _deadline: Instant,
+        ) -> Result<MemoryInfo, MemoryInfoError> {
+            std::future::pending().await
+        }
+    }
+}
+#[cfg(all(unix, novarocks_dev_controls))]
+use observer::{PendingReader, ProbeObserver};

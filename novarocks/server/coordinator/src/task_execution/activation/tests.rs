@@ -161,3 +161,71 @@ async fn release_panic_leaves_remaining_originals_after_the_exit_error() {
     drop(slot);
     assert!(observed.upgrade().is_none());
 }
+
+#[test]
+fn declining_detail_retention_preserves_the_original_usage_binding() {
+    use crate::query_execution::logical_execution::{
+        OriginalComputationStart, StatementExecutionProjection,
+    };
+    use crate::task_execution::{
+        manifest_projection::ManifestAttemptInputs,
+        statement::tests::fixtures::with_statement_owner, tests::unstarted_chain_graph,
+    };
+    use novarocks_coordination::PlanSeal;
+    use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
+    use novarocks_physical_plan::PlanVersionId;
+
+    let graph = unstarted_chain_graph();
+    let root = graph.root_identity();
+    let inputs = ManifestAttemptInputs {
+        plan: PlanSeal::Version(PlanVersionId::try_new([192; 16]).unwrap()),
+        graph,
+        transport: novarocks_rpc_codec::TransportBudget::DEFAULT,
+        writers: Default::default(),
+        summary_sources: Default::default(),
+        members: Arc::from([]),
+        backends: Arc::from([]),
+        statement_detail: None,
+        statement_analyzed: false,
+        require_all_task_terminals: false,
+    };
+    let mut prepared = inputs.prepare_publications(Default::default()).unwrap();
+    let mut reader = None;
+    with_statement_owner(|owner, writer| {
+        reader = Some(owner.decision().usage_reader());
+        let mut original = OriginalComputationStart::default();
+        original.bind_statement_execution(&owner.action_context(None));
+        prepared.bind_statement_usage(original.statement_usage().unwrap());
+        let details = StatementExecutionProjection {
+            writer: writer.clone(),
+            output: true,
+            retention: None,
+        };
+        assert!(!prepared.bind_statement_execution(&details, None).unwrap());
+        assert!(
+            prepared
+                .publications
+                .protocol
+                .statement_execution()
+                .is_none()
+        );
+        assert!(prepared.publications.unobserved_statement.is_some());
+    });
+    // No optional writer remains in the accounting path. A late receipt
+    // belongs to this generation even after its result has been released.
+    prepared
+        .publications
+        .protocol
+        .observe_stop(TaskFinalCounters::actual_stopped(
+            root,
+            TaskStopVersion::FIRST,
+            TaskExecutionCounters {
+                cpu_time_nanos: Some(2_000_000),
+                physical_input_bytes: Some(17),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let usage = reader.unwrap().read();
+    assert_eq!((usage.cpu_time_millis, usage.physical_input_bytes), (2, 17));
+}

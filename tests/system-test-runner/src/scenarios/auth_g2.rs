@@ -56,7 +56,7 @@ use std::{
 use tempfile::TempDir;
 
 const SRC: &str = "tests/system-test-runner/src/scenarios";
-const CASES: [(&str, &str, &[&str]); 12] = [
+const CASES: [(&str, &str, &[&str]); 13] = [
     (
         "auth-g2/rule-lifecycle",
         "role.configuration",
@@ -108,6 +108,15 @@ const CASES: [(&str, &str, &[&str]); 12] = [
         "auth-g3/mv-ownership",
         "mv.lifecycle",
         &["view-mv-ownership"],
+    ),
+    (
+        "auth-g3/mv-maintenance",
+        "mv.admission",
+        &[
+            "view-mv-maintenance",
+            "view-mv-maintenance-limited",
+            "view-mv-maintenance-read-only",
+        ],
     ),
 ];
 
@@ -284,6 +293,13 @@ impl Scenario for AuthorizationScenario {
                     "trino.interop",
                 ],
                 "mv-ownership" => &["iceberg.rest", "sql.syntax", "trino.interop"],
+                "mv-maintenance" => &[
+                    "mv.storage",
+                    "table-maintenance",
+                    "sql.session",
+                    "trino.interop",
+                    "trino.protocol",
+                ],
                 _ => unreachable!("unknown authorization scenario"),
             },
         }
@@ -380,7 +396,7 @@ impl Scenario for AuthorizationScenario {
         });
         let rest = fixture.rest.as_ref().unwrap();
         let private = fixture.files.as_ref().unwrap().path().canonicalize()?;
-        let lake = rest.rest_fixture();
+        let lake = rest.rest_fixture()?;
         let endpoints = lake.endpoints();
         let identity = lake.static_s3_identity();
         let spark = self
@@ -392,7 +408,7 @@ impl Scenario for AuthorizationScenario {
             serde_json::to_vec(&json!({
                 "network":format!("{}_iceberg_net",endpoints.compose_project),
                 "warehouse":endpoints.rest_mv_warehouse,"rest":rest.rest_uri(),
-                "s3":rest.object_store_endpoint(),"access":identity.access_key_id,
+                "s3":rest.object_store_endpoint()?,"access":identity.access_key_id,
                 "secret":identity.secret_access_key,"spark":spark,
                 "case":self.case(),
             }))?,
@@ -619,7 +635,46 @@ impl Fixture {
             self.root.join(format!("{stage}-config.json")),
             cluster.effective_launch_config_evidence().artifact_bytes(),
         )?;
-        self.invoke(stage, deadline)?;
+        // The two later policies reuse the exact files published by the first
+        // deployment. A REST head alone cannot show a deletion without a commit.
+        if matches!(
+            stage,
+            "view-mv-maintenance-limited" | "view-mv-maintenance-read-only"
+        ) {
+            let rest = self
+                .rest
+                .as_ref()
+                .context("missing private lake")?
+                .rest_fixture()?;
+            let paths: Vec<String> =
+                serde_json::from_slice(&fs::read(self.root.join("maintenance-files.json"))?)?;
+            ensure!(!paths.is_empty(), "missing MV maintenance inventory");
+            let observe = |phase: &str| -> Result<_> {
+                let mut observed = BTreeMap::new();
+                for path in &paths {
+                    observed.insert(path, rest.read_object_digest(path)?);
+                }
+                fs::write(
+                    self.root.join(format!("{stage}-{phase}.json")),
+                    serde_json::to_vec_pretty(&observed)?,
+                )?;
+                ensure!(
+                    observed.values().all(Option::is_some),
+                    "missing MV storage file during {stage}"
+                );
+                Ok(observed)
+            };
+            let before = observe("before")?;
+            let invoked = self.invoke(stage, deadline);
+            let after = observe("after")?;
+            ensure!(
+                before == after,
+                "MV maintenance changed a retained file in {stage}"
+            );
+            invoked?;
+        } else {
+            self.invoke(stage, deadline)?;
+        }
         ensure!(cluster.recheck_live_process_launch_identities()? == roles);
         Ok(())
     }
@@ -629,7 +684,7 @@ impl Fixture {
         let root = dir.join(stage);
         fs::create_dir(&root)?;
         let mut cfg = ScenarioLaunchConfig::default();
-        let identity = rest.rest_fixture().static_s3_identity();
+        let identity = rest.rest_fixture()?.static_s3_identity();
         let credentials = ("AUTH_S3_KEY", "AUTH_S3_SECRET");
         for env in [&mut cfg.child_environment.fe, &mut cfg.child_environment.be] {
             env.insert(credentials.0.into(), identity.access_key_id.clone());
@@ -676,8 +731,8 @@ impl Fixture {
             let mut catalog = role_local_rest_catalog(
                 name,
                 rest.rest_uri(),
-                &rest.rest_fixture().endpoints().rest_mv_warehouse,
-                rest.object_store_endpoint(),
+                &rest.rest_fixture()?.endpoints().rest_mv_warehouse,
+                rest.object_store_endpoint()?,
                 credentials,
                 props,
             );
@@ -689,7 +744,7 @@ impl Fixture {
         }
         install_role_local_catalogs(&root, &mut cfg, &catalogs)?;
         let overlay = &mut cfg.config_overlay;
-        if stage == "read-only" {
+        if matches!(stage, "read-only" | "view-mv-maintenance-read-only") {
             overlay.read_only_topology = Some(crate::runner::read_only_topology);
         }
         let auth = matches!(stage, "queries" | "default" | "actions" | "connector");
@@ -747,7 +802,7 @@ impl Fixture {
                 );
             }
             let source = match stage {
-                "read-only" => Some(path("readonly.properties")),
+                "read-only" | "view-mv-maintenance-read-only" => Some(path("readonly.properties")),
                 "connector" | "catalog-only" | "view-catalog" | "view-mv-catalog" | "default"
                 | "seed" | "mv-seed" | "other-file" | "other-read-only" => None,
                 "sources" => Some(format!(
@@ -790,7 +845,32 @@ impl Fixture {
 #[test]
 fn authorization_stages_use_distinct_roles_and_require_all_three_workers() {
     let cases = scenarios();
-    assert_eq!(cases.len(), 12);
+    assert_eq!(cases.len(), 13);
+    let maintenance = cases
+        .iter()
+        .find(|case| case.name() == "auth-g3/mv-maintenance")
+        .unwrap();
+    assert!(
+        maintenance
+            .declaration()
+            .owned_inputs
+            .iter()
+            .any(|input| input.path.ends_with("auth_g2/mv_maintenance.py")
+                && matches!(input.kind, InputKind::Member))
+    );
+    let stages = CASES
+        .iter()
+        .find(|(id, _, _)| *id == maintenance.name())
+        .unwrap()
+        .2;
+    assert_eq!(
+        stages,
+        &[
+            "view-mv-maintenance",
+            "view-mv-maintenance-limited",
+            "view-mv-maintenance-read-only"
+        ]
+    );
     for case in cases {
         let d = case.declaration();
         assert!(d.check_fixed_inputs(1).is_err());

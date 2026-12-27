@@ -66,7 +66,7 @@ impl RootResultFetchFailure {
 pub struct RootRelayBinding {
     pub port: Arc<dyn BoundedRootReadPort>,
     pub frontier: super::RootRelayFrontier,
-    pub window: novarocks_workload_control::ResultWindowAlias,
+    pub window: novarocks_query_results::ResultWindowAlias,
     pub max_wait: std::time::Duration,
     /// How long consecutive transient read failures may last.
     pub error_window: std::time::Duration,

@@ -303,7 +303,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         Duration::from_secs(30),
         Duration::from_secs(60),
         novarocks_worker::TaskPreparationLimits::default(),
-        novarocks_worker_execution::ScanStreamHost::new(
+        novarocks_worker_execution::ScanStreamHost::for_test(
             novarocks_worker_execution::ScanPreparationConfig::try_new(
                 64 * 1024 * 1024,
                 4,
@@ -903,7 +903,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         Duration::from_secs(30),
         Duration::from_secs(60),
         novarocks_worker::TaskPreparationLimits::default(),
-        novarocks_worker_execution::ScanStreamHost::new(
+        novarocks_worker_execution::ScanStreamHost::for_test(
             novarocks_worker_execution::ScanPreparationConfig::try_new(
                 64 * 1024 * 1024,
                 4,

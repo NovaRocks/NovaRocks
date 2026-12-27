@@ -19,9 +19,10 @@ use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError, QueryFailureReason,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_workload_control::{
-    CancellationReason, CancellationReason as WorkCancellationReason, PlanningTimeLimit, WorkError,
-};
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
+use novarocks_query_admission::PlanningTimeLimit;
+use novarocks_statement_context::statement_error::StatementError;
 use std::{num::NonZeroUsize, time::Duration};
 /// Explicit process bounds used by the logical execution supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,13 +113,13 @@ pub fn governed_cancellation_failure_input(
             QueryFailureReason::Cancelled,
             "Query execution was interrupted because the server is shutting down".to_string(),
         ),
+        WorkCancellationReason::StatementAbandoned => (
+            QueryFailureReason::Cancelled,
+            "Query execution protocol owner was dropped".to_string(),
+        ),
         WorkCancellationReason::Requested => (
             QueryFailureReason::Cancelled,
             "Query execution cancellation was requested".to_string(),
-        ),
-        WorkCancellationReason::OwnerDropped => (
-            QueryFailureReason::Cancelled,
-            "Query execution protocol owner was dropped".to_string(),
         ),
     };
     ExecutionFailureInput::new(
@@ -148,8 +149,8 @@ pub fn cancellation_error(reason: CancellationReason, detail: &'static str) -> Q
     ))
 }
 
-pub fn work_error(error: WorkError) -> QueryExecutionError {
-    if let WorkError::Cancelled(CancellationReason::ClusterMemory(reason)) = error {
+pub fn work_error(error: StatementError) -> QueryExecutionError {
+    if let StatementError::Cancelled(CancellationReason::ClusterMemory(reason)) = error {
         return QueryExecutionError::from_execution(ExecutionFailureInput::cluster_memory(reason));
     }
     QueryExecutionError::from_execution(ExecutionFailureInput::new(

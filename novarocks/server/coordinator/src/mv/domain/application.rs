@@ -457,7 +457,9 @@ mod compile_error_tests {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         let error = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("refresh pin source refusal"),
+            novarocks_query::statement_error::StatementError::Capacity(
+                "refresh pin source refusal",
+            ),
         );
         let original = std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<SharedFailureCause>())
@@ -479,7 +481,7 @@ mod compile_error_tests {
             projected
                 .original_failure()
                 .unwrap()
-                .downcast_ref::<novarocks_workload_control::WorkError>()
+                .downcast_ref::<novarocks_query::statement_error::StatementError>()
                 .is_some()
         );
         assert_eq!(projected.compile_control_error(), None);

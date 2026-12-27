@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod cpu_time;
 mod handoff;
 
 fn assert_executor_shutdown(result: crate::runtime::task::ExecutionResult<()>) {

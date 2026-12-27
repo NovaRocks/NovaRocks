@@ -2,9 +2,9 @@
 id: ADR-0218
 title: "Work credentials stay with join owners and execution starts through credentialed entries"
 domain: [pipeline-execution, distributed-query-lifecycle, crate-boundary]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0414
 partially-superseded-by: [ADR-0378, ADR-0320, ADR-0340, ADR-0370, ADR-0387]
 partially-superseded-by-scope:
   ADR-0387: "Rules 3 and 6 for operator exit. Work that returned, failed or panicked has exited. Work credentials and start entries remain."

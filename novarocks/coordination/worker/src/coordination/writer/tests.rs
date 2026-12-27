@@ -574,6 +574,55 @@ async fn latest_authorized_arrival_survives_backlog_and_later_unobserved_turns()
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(start_paused = true)]
+async fn canceled_task_publishes_execution_counters_before_actual_stop() {
+    for previous in [None, Some(2)] {
+        let mut f = Fixture::active(false).await;
+        // No split or memory sampler, so only the controlled read can publish progress.
+        f.host.manual_sampling.store(true, Ordering::SeqCst);
+        f.running().await;
+        let execution = &f.writer.tasks[&task(1)].execution;
+        let measurements = f.host.measurements.clone();
+        let advance = |amount| measurements.advance(amount);
+        if let Some(value) = previous {
+            advance(value);
+            execution.statistics.sample_execution(None);
+            f.clock.advance(Duration::from_secs(1));
+            f.writer.turn().unwrap();
+        }
+        let binding = f.writer.route.published.binding(task(1)).unwrap();
+        let running = binding.snapshot().unwrap();
+        assert_eq!(running.status.state(), TaskState::Running);
+        let progress = running.status.execution_counters();
+        assert_eq!(
+            progress.map(|v| (v.cpu_time_nanos, v.physical_input_bytes)),
+            previous.map(|value| (Some(value), Some(value)))
+        );
+
+        advance(9 - previous.unwrap_or(0));
+        let cancel = f.cancel();
+        f.until(|w| w.core().status(task(1)).unwrap().is_terminal())
+            .await;
+        let terminal = binding.snapshot().unwrap();
+        assert_eq!(terminal.status.state(), TaskState::Canceled);
+        let logical = terminal.status.execution_counters().unwrap();
+        assert_eq!(logical.cpu_time_nanos, Some(9));
+        assert_eq!(logical.physical_input_bytes, Some(9));
+        assert!(!terminal.convergence.actual_stopped());
+        assert!(terminal.counters.is_none());
+
+        // Only a subsequent writer turn can join the receiver job.
+        f.until(|w| w.business.is_empty()).await;
+        assert!(cancel.await.is_ok());
+        let joined = binding.snapshot().unwrap();
+        assert!(joined.convergence.actual_stopped());
+        assert_eq!(joined.status, terminal.status);
+        assert_eq!(joined.counters.unwrap().final_counters(), logical);
+        f.shutdown().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn first_failure_wins_before_cancel_and_abort_but_a_late_failure_becomes_a_diagnostic() {
     for abort_first in [false, true] {
@@ -781,6 +830,65 @@ async fn retired_task_rejects_late_updates_even_while_the_previous_payload_is_be
     expect(next, OperationOutcome::TerminalRejected).await;
     assert!(abort.await.is_ok());
     f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_filter_read_after_host_release_keeps_both_domains_through_expiry() {
+    use novarocks_execution_types::DomainVersion;
+    let mut f = Fixture::active(false).await;
+    let (send, receive) = std::sync::mpsc::channel();
+    *f.host.capture_filters.lock().unwrap() = Some(send);
+    f.running().await;
+    let producer = receive.try_recv().unwrap();
+    let writer = producer.writer();
+    let first: Arc<dyn CodecOwnedContent> = Arc::new(Bytes);
+    let second: Arc<dyn CodecOwnedContent> = Arc::new(Bytes);
+    for (channel, payload) in [(13, &first), (7, &second)] {
+        assert_eq!(
+            writer.submit(channel, payload.clone(), None),
+            crate::DynamicFilterSubmission::Pending
+        );
+    }
+    drop(producer);
+    f.until(|w| {
+        w.core()
+            .status(task(1))
+            .and_then(|s| s.dynamic_filters().map(|d| d.version().get()))
+            == Some(2)
+    })
+    .await;
+    let abort = f.abort();
+    f.host.finish();
+    f.until(|w| w.release_published && w.cleanup.is_empty())
+        .await;
+    assert!(abort.await.is_ok());
+    assert!(f.writer.tasks.is_empty());
+    let read = f.enqueue(
+        task_operation_id(),
+        RequestKind::DynamicFilters {
+            task: task(1),
+            acknowledged: None,
+        },
+        200,
+    );
+    f.writer.turn().unwrap();
+    let Ok(Reply::DynamicFilters(_, pinned)) = read.await else {
+        panic!("expected the final feedback snapshot")
+    };
+    assert_eq!(pinned.version(), DomainVersion::new(2).unwrap());
+    f.shutdown().await;
+    assert_eq!(pinned.domains().len(), 2);
+    for (version, payload) in [(1, &first), (2, &second)] {
+        assert!(
+            pinned
+                .domains()
+                .iter()
+                .any(|(v, item)| v.get() == version && Arc::ptr_eq(payload, item))
+        );
+    }
+    drop(pinned);
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert_eq!(Arc::strong_count(&second), 1);
 }
 
 #[tokio::test(start_paused = true)]

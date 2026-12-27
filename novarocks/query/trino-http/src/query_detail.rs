@@ -333,7 +333,7 @@ impl Serialize for QueryInfo<'_> {
         query.serialize_entry("queryId", query_id)?;
         query.serialize_entry("state", base.state.as_str())?;
         if let Some(admission) = &base.admission {
-            query.serialize_entry("resourceGroupId", &[admission.group().as_str()])?;
+            query.serialize_entry("resourceGroupId", &[admission.admission.group().as_str()])?;
         }
         query.serialize_entry("queryStats", &stats)?;
         query.serialize_entry("pruned", &detail.pruned)?;
@@ -405,29 +405,29 @@ impl Serialize for QueryNova<'_> {
                 &base.resource_group_wait.as_millis(),
             )?;
             for (field, event) in [
-                ("queuedAt", admission.queued_at()),
-                ("dequeuedAt", admission.dequeued_at()),
-                ("grantedAt", admission.granted_at()),
-                ("releasedAt", admission.released_at()),
+                ("queuedAt", admission.admission.queued_at()),
+                ("dequeuedAt", admission.admission.dequeued_at()),
+                ("grantedAt", admission.admission.granted_at()),
+                ("releasedAt", admission.admission.released_at()),
             ] {
                 if let Some(time) = event.and_then(|event| base.group_event_time(event)) {
                     nova.serialize_entry(field, &timestamp(time))?;
                 }
             }
-            if admission.released_at().is_some() && base.end.is_some() {
+            if admission.admission.released_at().is_some() && base.end.is_some() {
                 let reason = base
                     .error
                     .map_or_else(|| base.state.as_str(), |error| error.name);
                 nova.serialize_entry("releaseReason", reason)?;
             }
-            let bytes = admission.result_bytes();
+            let bytes = admission.results.snapshot();
             nova.serialize_entry(
                 "resultBytes",
-                &ResultBytes::new(bytes.retained, bytes.current),
+                &ResultBytes::new(bytes.retained_bytes, bytes.current_bytes),
             )?;
             nova.serialize_entry(
                 "peakResultBytes",
-                &ResultBytes::new(bytes.peak_retained, bytes.peak),
+                &ResultBytes::new(bytes.peak_retained_bytes, bytes.peak_bytes),
             )?;
         }
         if let Some(nodes) = detail.execution.nodes {

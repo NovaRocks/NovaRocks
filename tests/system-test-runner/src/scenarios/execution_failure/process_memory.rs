@@ -3,99 +3,207 @@
 //! attempts. FE arbitration alone cannot witness post-purge resident bytes.
 use super::{probe::*, *};
 
+#[path = "process_memory/protection.rs"]
+mod protection;
+#[cfg(test)]
+#[path = "process_memory/tests.rs"]
+mod tests;
+
 pub(super) fn declaration() -> ScenarioDeclaration {
-    ScenarioDeclaration::member(file!())
+    let mut declaration = ScenarioDeclaration::container(file!());
+    declaration
+        .owned_inputs
+        .extend(protection::declaration().owned_inputs);
+    declaration
 }
 pub(super) const LAYOUT: Layout = Layout(410, 24, 340);
-pub(super) const SORT_ROWS: u64 = 3_145_728;
-const NORMAL_WIDTH_KIB: u64 = 4096;
-const NORMAL_PAYLOAD: i64 = ROWS * NORMAL_WIDTH_KIB as i64 * 1024;
-// The sort holds 225 MiB when it enters Arrow and 249 MiB once Arrow has
-// allocated its row indices. A balance between them proves that the original
-// call is running, so a cancelled sort keeps its memory until that call ends.
-const SORT_PAYLOAD: i64 = 240 * MIB as i64;
+use novarocks_dev_controls::memory::{PagePlan, PageWindow};
 
-// The balance of the first query that must precede its competitor's launch.
-// Below the process limit on its own, it leaves the crossing to that launch.
-pub(super) fn first_payload(name: &str) -> i64 {
-    if name == "normal" {
-        NORMAL_PAYLOAD
-    } else {
-        SORT_PAYLOAD
+// The physical fixtures target a Linux Worker built with 4 KiB pages. The
+// Worker must confirm both page granularities and the linked size classes.
+const PAGE: u64 = 4096;
+const MIN_SUBMISSION_NS: u64 = 500_000_000;
+
+pub(super) fn page_window(
+    plan: PagePlan,
+    backend_index: usize,
+    process_bytes: u64,
+    requested: u64,
+    other_bytes: u64,
+) -> Result<PageWindow> {
+    ensure!(
+        requested > 0 && requested.is_multiple_of(PAGE),
+        "invalid physical page request"
+    );
+    let mut remaining = requested;
+    let mut chunks = Vec::with_capacity(requested.count_ones() as usize);
+    while remaining != 0 {
+        let bit = 1u64 << remaining.trailing_zeros();
+        chunks.push(bit);
+        remaining -= bit;
     }
+    // One page for the bounded descriptor array plus a page per extent
+    // for allocator padding. The Worker confirms actual allocation sizes.
+    let overhead = PAGE * (1 + chunks.len() as u64);
+    let budget_bytes = requested
+        .checked_add(overhead)
+        .context("physical page budget overflow")?;
+    let total = budget_bytes
+        .checked_add(other_bytes)
+        .context("combined working set overflow")?;
+    match plan {
+        PagePlan::Correction => ensure!(
+            10 * u128::from(total) < 9 * u128::from(process_bytes),
+            "correction reaches the purge threshold"
+        ),
+        PagePlan::Overlap => ensure!(
+            total < process_bytes
+                && u128::from(requested)
+                    == 9 * u128::from(process_bytes) / (10 * u128::from(PAGE)) * u128::from(PAGE),
+            "invalid overlapping purge budget"
+        ),
+        _ => ensure!(
+            requested
+                == process_bytes
+                    .div_ceil(PAGE)
+                    .checked_mul(PAGE)
+                    .context("process layout overflow")?,
+            "wrong process page count"
+        ),
+    }
+    Ok(PageWindow {
+        plan,
+        backend_index,
+        directory: Default::default(),
+        root: Default::default(),
+        participants: Vec::new(),
+        process_bytes,
+        page_bytes: PAGE,
+        chunks,
+        budget_bytes,
+        other_bytes,
+    })
 }
 
-// Arrow performs the original lexical sort as a single batch operation.
-// Order by several low-cardinality columns and a deterministic final key
-// to keep the input and key columns referenced until the call returns.
-fn sorting(tag: u64) -> Query {
-    let keys = (4000000..=4000008)
-        .map(|m| format!("CAST(k / {m} AS TINYINT)"))
-        .collect::<Vec<_>>()
-        .join(",");
+// Each rpad result stays within the one MiB scalar limit. Different fill
+// characters force independent wide columns in the first accepted batch.
+fn wide(two_columns: bool) -> Query {
+    let extra = if two_columns {
+        ", rpad(CAST(row_no AS VARCHAR), width, 'y')"
+    } else {
+        ""
+    };
     Query {
         sql: format!(
-            "WITH SESSION novarocks_pipeline_dop = 1 SELECT k FROM memory_a.ns.sort_keys ORDER BY {keys}, k * {tag} % 1048573"
+            "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no, rpad(CAST(row_no AS VARCHAR), width, 'x'){extra} FROM memory_a.ns.input"
         ),
-        expected: vec![],
-        pause: false,
-        offset_ms: 0,
+        expected: vec![ROWS, if two_columns { 2 } else { 1 }],
+        union_rows: false,
     }
 }
+
+fn active_queries() -> Vec<Query> {
+    vec![wide(true), wide(false)]
+}
+
+fn retained_queries() -> Vec<Query> {
+    let mut queries = active_queries();
+    queries.push(Query {
+        sql: "WITH SESSION novarocks_pipeline_dop = 1 SELECT rpad(chr(1),width,chr(1)) FROM memory_a.ns.input WHERE row_no=1".into(),
+        expected: vec![1],
+        union_rows: false,
+    });
+    queries
+}
+
 pub(super) fn loads() -> Vec<Load> {
-    // Grow each payload in chunks once the sort is running. Appending one byte
-    // at a time can outlast the interval between protection rounds.
-    let fill = "x".repeat(64);
     vec![
         Load {
             name: "normal",
-            queries: vec![
-                Query::holder(NORMAL_WIDTH_KIB, 14, 0, "x"),
-                Query::holder(3072, 4, 0, "x"),
-            ],
+            queries: active_queries(),
         },
         Load {
             name: "slow",
-            queries: vec![sorting(12289), Query::holder(1536, 14, 0, &fill)],
+            queries: retained_queries(),
         },
         Load {
-            name: "rising",
-            queries: vec![
-                sorting(12293),
-                Query::holder(1536, 14, 0, &fill),
-                Query::holder(640, 3, 0, &fill),
-            ],
+            name: "competition",
+            queries: active_queries(),
         },
     ]
 }
 
-const MIN_SUBMISSION_NS: u64 = 500_000_000;
+pub(super) fn escalation() -> Load {
+    Load {
+        name: "rising",
+        queries: retained_queries(),
+    }
+}
 
-// FE acts on the previous poll every second. Two 500 ms BE intervals
-// plus sampling delays can exceed that second if FE sees growth right
-// after the first submission. Use the second half of the first interval
-// to allow for sampling delays and still grow before the second submission.
-pub(super) fn growth_window(cycles: &[Value]) -> Result<Option<u64>> {
-    let mut submissions = cycles
-        .iter()
-        .filter_map(|cycle| cycle["protection"]["submission"]["at_ns"].as_u64());
-    let Some(first) = submissions.next() else {
-        return Ok(None);
+pub(super) fn check_rows(query: &Query, data: &StatementResult) -> Result<()> {
+    ensure!(data.is_result_set(), "missing process memory result");
+    if query.expected == [1] {
+        ensure!(
+            matches!(data.columns.as_slice(),[payload] if payload.type_signature.raw_type=="varchar"),
+            "wrong escaped Root column"
+        );
+        let [row] = data.rows.as_slice() else {
+            anyhow::bail!("expected one escaped row")
+        };
+        ensure!(
+            matches!(row.as_slice(),[TrinoValue::Text(payload)] if payload.len()==MIB as usize && payload.bytes().all(|c|c==1)),
+            "wrong escaped Root data"
+        );
+        return Ok(());
+    }
+    let &[rows, fields] = query.expected.as_slice() else {
+        anyhow::bail!("missing wide row expectation")
     };
     ensure!(
-        submissions.next().is_none(),
-        "second protection preceded the additional allocation"
+        rows == ROWS && data.rows.len() == ROWS as usize,
+        "missing materialized rows"
     );
-    let latest = cycles.last().context("missing Worker cycle")?;
-    let elapsed = num(latest, "at_ns")?.saturating_sub(first);
-    if elapsed < MIN_SUBMISSION_NS / 2 {
-        return Ok(None);
+    ensure!(
+        matches!(fields, 1 | 2)
+            && data.columns.len() == fields as usize + 1
+            && data.columns[0].type_signature.raw_type == "bigint"
+            && data.columns[1..]
+                .iter()
+                .all(|field| field.type_signature.raw_type == "varchar"),
+        "wrong wide row columns"
+    );
+    let mut seen = [false; ROWS as usize];
+    let mut bytes = 0;
+    for row in &data.rows {
+        let [TrinoValue::Integer(key), payloads @ ..] = row.as_slice() else {
+            anyhow::bail!("wrong wide row type")
+        };
+        ensure!(
+            payloads.len() == fields as usize
+                && (1..=ROWS).contains(key)
+                && !std::mem::replace(&mut seen[*key as usize - 1], true),
+            "invalid wide row shape or key"
+        );
+        let prefix = key.to_string();
+        for (value, &fill) in payloads.iter().zip(b"xy") {
+            let TrinoValue::Text(payload) = value else {
+                anyhow::bail!("wide payload has wrong type")
+            };
+            ensure!(
+                payload.len() == MIB as usize
+                    && payload
+                        .strip_prefix(prefix.as_str())
+                        .is_some_and(|suffix| suffix.bytes().all(|c| c == fill)),
+                "wrong materialized payload for key {key}"
+            );
+            bytes += payload.len() as i64;
+        }
     }
     ensure!(
-        latest["purge"] == "succeeded" && num(&latest["after"], "j")? >= num(latest, "p")?,
-        "pressure cleared before the additional allocation"
+        bytes == fields * ROWS * MIB as i64,
+        "wrong total payload length"
     );
-    Ok(Some(elapsed))
+    Ok(())
 }
 
 fn size(bytes: u64) -> String {
@@ -107,191 +215,232 @@ fn size(bytes: u64) -> String {
 }
 
 pub(super) fn verify(h: &History, name: &str) -> Result<()> {
-    let mut issued = Vec::new();
-    ensure!(!h.decisions.is_empty(), "missing coordinator evidence");
-    for cycle in &h.cycles {
-        let report = &cycle["protection"];
-        if report.is_null() {
-            continue;
-        }
-        let p = num(cycle, "p")?;
-        let j = num(&cycle["after"], "j")?;
-        ensure!(
-            cycle["purge"] == "succeeded" && j >= p && report["covered"] == true,
-            "uncovered candidates or missing fresh purge"
-        );
-        let mut eligible = Vec::new();
-        for row in report["candidates"]
-            .as_array()
-            .context("candidates missing")?
-        {
-            let estimate = num(row, "q")?
-                .checked_sub(num(row, "f")?)
-                .context("negative estimated use")?;
-            ensure!(
-                row["estimated"] == estimate && estimate > 0,
-                "wrong materialized estimate"
-            );
-            for attempt in row["attempts"].as_array().context("attempts missing")? {
-                let target = &attempt["target"];
-                if !target.is_null() {
-                    ensure!(
-                        target["query"] == row["query"]
-                            && target["process"] == cycle["process"]
-                            && target["attempt"] == attempt["attempt"],
-                        "target registration changed"
-                    );
-                    eligible.push((estimate, target));
-                }
-            }
-        }
-        if eligible.is_empty() {
-            ensure!(
-                report["submission"].is_null() && report["selected"].is_null(),
-                "submitted without a target"
-            );
-            continue;
-        }
-        if issued.is_empty() {
-            ensure!(
-                eligible
-                    .iter()
-                    .map(|(_, target)| &target["query"])
-                    .any(|id| id == h.id(1)),
-                "no competing eligible holder"
-            );
-        }
-        let best = eligible.iter().map(|v| v.0).max().unwrap();
-        let selected = &report["selected"];
-        ensure!(
-            eligible
-                .iter()
-                .any(|&(estimate, target)| estimate == best && target == selected),
-            "ineligible target or wrong ranking"
-        );
-        let submission = &report["submission"];
-        if submission.is_null() {
-            ensure!(report["outcome"] == "Stale", "lost submission");
-            continue;
-        }
-        let at = num(submission, "at_ns")?;
-        ensure!(
-            at >= num(cycle, "at_ns")?
-                && at <= num(cycle, "end_ns")?
-                && submission["transferred"] == true
-                && submission["discarded"] == false
-                && submission["error"] == false,
-            "original failure was not transferred"
-        );
-        if let Some(&(previous, _, _)) = issued.last() {
-            ensure!(
-                at >= previous + MIN_SUBMISSION_NS
-                    && num(cycle, "spacing_ns")? >= MIN_SUBMISSION_NS,
-                "submission spacing violated"
-            );
-        }
-        let index = (0..h.clients.len())
-            .find(|&i| h.id(i) == &selected["query"])
-            .context("unobserved target")?;
-        let message = format!(
-            "Worker process reached its memory limit of {} (jemalloc resident after purge {})",
-            size(p),
-            size(j)
-        );
-        let cause = h.failure(
-            index,
-            131079,
-            "EXCEEDED_LOCAL_MEMORY_LIMIT",
-            &message,
-            "process",
-        )?;
-        let failure = &cause["failure"];
-        let resource = &h.clients[index]["terminal"]["failure_fact"]["resource"];
-        ensure!(
-            resource["constraint_scope"] == "Process"
-                && resource["limit"] == p
-                && resource["live"] == j
-                && failure["scope"] == "Process"
-                && failure["limit"] == p
-                && failure["live"] == j,
-            "physical and logical causes differ"
-        );
-        for key in ["stage", "task", "attempt", "process"] {
-            ensure!(failure["task"][key] == selected[key], "attempt changed");
-        }
-        issued.push((at, index, j));
-    }
+    let plan = match name {
+        "normal" => PagePlan::Normal,
+        "slow" => PagePlan::SlowExit,
+        "competition" => PagePlan::Competition,
+        "rising" => PagePlan::Escalation,
+        _ => anyhow::bail!("unknown process pressure fixture"),
+    };
+    let slow = matches!(plan, PagePlan::SlowExit | PagePlan::Escalation);
     ensure!(
-        issued.first().is_some_and(|v| v.1 == 0),
-        "first protection did not target the largest holder"
+        h.clients.len() == if slow { 3 } else { 2 },
+        "wrong participant count"
     );
-    for index in 0..h.clients.len() {
-        if !issued.iter().any(|v| v.1 == index) {
-            h.success(index)?;
-        }
-    }
-    ensure!(
-        h.decisions.iter().all(|row| row["requests"] == json!([])),
-        "FE intervened"
-    );
-    let launch = h
+    let action = &h
         .timeline
         .iter()
-        .find(|e| e["event"] == "submit" && e["client"] == 1)
-        .context("missing second holder launch")?;
-    let start = num(launch, "us")?;
+        .find(|row| row["event"] == "pages")
+        .context("missing page action")?["result"];
     ensure!(
-        h.samples
-            .iter()
-            .any(|s| num(s, "end_us").is_ok_and(|t| t <= start)
-                && h.balance(s, 0, 0).is_ok_and(|q| q >= first_payload(name))),
-        "missing original holder balance before competing launch"
+        action["error"].is_null()
+            && action["plan"] == json!(plan)
+            && action["process"] == h.cycles.first().context("missing Worker cycles")?["process"],
+        "wrong or unsuccessful Worker page action: {action}"
     );
-    if name == "normal" {
-        ensure!(issued.len() == 1, "unexpected extra cancellation");
+    protection::initial(h, action)?;
+    let allocation = &action["allocation"];
+    let p = num(&h.cycles[0], "p")?;
+    let window = page_window(plan, 0, p, p, 0)?;
+    let chunks = allocation["chunks"]
+        .as_array()
+        .context("missing allocation list")?;
+    ensure!(
+        allocation["page_bytes"] == PAGE
+            && allocation["x"] == p
+            && allocation["y"] == p
+            && allocation["m"] == window.budget_bytes - p
+            && chunks.len() == window.chunks.len(),
+        "wrong live page allocation"
+    );
+    for (chunk, bytes) in chunks.iter().zip(&window.chunks) {
+        ensure!(
+            chunk["inner"] == *bytes
+                && chunk["usable"] == *bytes
+                && num(chunk, "request")? < *bytes,
+            "wrong installed allocator class"
+        );
+    }
+    let competition = plan == PagePlan::Competition;
+    let issued = protection::submissions(h, competition)?;
+    let seen = action["submissions"]
+        .as_array()
+        .context("missing page submission report")?;
+    let ready = num(action, "ready_ns")?;
+    let released = num(action, "released_ns")?;
+    ensure!(
+        num(action, "started_ns")? <= ready && ready <= released && seen.len() <= issued.len(),
+        "invalid page lifetime"
+    );
+    for (raw, observed) in seen.iter().zip(&issued) {
+        ensure!(
+            raw["index"] == observed.index
+                && raw["at_ns"] == observed.at
+                && (ready..=released).contains(&observed.at),
+            "page lifetime missed original protection"
+        );
+    }
+    ensure!(
+        issued.first().is_none_or(|first| first.at >= ready),
+        "protection preceded the completed page action"
+    );
+    if competition {
+        ensure!(seen.len() <= 1, "competition held pages after submission");
+        competition_requests(h)?;
+        ensure!(
+            !issued.is_empty() || h.clients.iter().any(|c| c["error"]["errorCode"] == 131076),
+            "no natural pressure decision"
+        );
     } else {
         ensure!(
-            issued.len() >= 2,
-            "target released before next eligible round"
+            seen.len() == if slow { 2 } else { 1 },
+            "page action missed a required submission"
         );
-        let second = h
-            .cycles
-            .iter()
-            .find(|cycle| cycle["protection"]["submission"]["at_ns"] == issued[1].0)
-            .unwrap();
+        ensure!(issued[0].index == 0, "wrong first holder");
         ensure!(
-            second["protection"]["candidates"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["query"] == *h.id(0)
-                    && item["attempts"]
-                        .as_array()
-                        .is_some_and(|attempts| attempts.iter().all(|a| a["target"].is_null()))),
-            "no original ineligible holder"
+            slow || issued.len() == 1,
+            "unexpected additional submission"
         );
         ensure!(
-            h.samples
-                .last()
-                .is_some_and(|s| h.balance(s, 0, 0).is_ok_and(|v| v == 0))
-                && h.cycles
-                    .iter()
-                    .any(|c| c["at_ns"].as_u64().is_some_and(|t| t > issued[1].0)
-                        && c["before"]["q"] == c["before"]["residual"]),
-            "original balances did not drain"
+            !h.decisions.is_empty() && h.decisions.iter().all(|r| r["requests"] == json!([])),
+            "FE intervened"
         );
-        if name == "rising" {
+        if slow {
+            protection::retained(h, action, issued[0].at, issued[1].at)?;
             ensure!(
-                second["protection"]["candidates"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|item| item["query"] == *h.id(2)),
-                "additional allocation not observed"
+                num(action, "backings_released_ns")? >= released,
+                "Root released before pages drained"
             );
-            ensure!(issued[1].2 > issued[0].2, "resident did not rise");
+            if plan == PagePlan::Escalation {
+                let bounds = &action["advance_bounds_ns"];
+                let sent = bounds[0].as_u64().context("missing third Root permit")?;
+                let acknowledged = bounds[1]
+                    .as_u64()
+                    .context("missing third Root permit end")?;
+                ensure!(
+                    issued[0].at <= sent && sent <= acknowledged && acknowledged <= released,
+                    "third Root did not advance from the first submission"
+                );
+            } else {
+                ensure!(
+                    action["advance_bounds_ns"].is_null(),
+                    "slow exit advanced the third Root"
+                );
+            }
+            protection::continuous(&h.cycles[issued[0].cycle..=issued[1].cycle], h.id(0))?;
         }
     }
+    for index in 0..h.clients.len() {
+        if competition && h.clients[index]["error"]["errorCode"] == 131076 {
+            let cause=h.failure(index,131076,"CLUSTER_OUT_OF_MEMORY",
+                "Query killed because the cluster is out of memory. Please try again in a few minutes.","pressure")?;
+            ensure!(
+                h.decisions
+                    .iter()
+                    .any(
+                        |row| row["requests"].as_array().is_some_and(|requests| requests
+                            .iter()
+                            .any(|r| r["id"] == *h.id(index)
+                                && r["generation"] == cause["generation"]
+                                && r["result"] == "requested"))
+                    ),
+                "missing accepted FE request"
+            );
+        } else if let Some(issue) = issued.iter().find(|issue| issue.index == index) {
+            issue.verify_failure(h)?;
+        } else {
+            h.success(index)?;
+        }
+        ensure!(
+            h.balance(
+                h.samples.last().context("missing final Worker balances")?,
+                index,
+                0
+            )? == 0,
+            "original balance did not drain"
+        );
+    }
+    Ok(())
+}
+
+// Reconstruct the actual FE version. A surviving query can be the only
+// remaining candidate once the Worker has already stopped the first holder.
+fn competition_requests(h: &History) -> Result<()> {
+    let mut sampled = false;
+    for round in &h.decisions {
+        let requests = round["requests"]
+            .as_array()
+            .context("missing natural request log")?;
+        let nodes = round["nodes"]
+            .as_array()
+            .context("missing natural reports")?;
+        sampled |= nodes
+            .iter()
+            .any(|n| n["process"] == h.cycles[0]["process"] && n["fresh"] == true);
+        if round["pressure"]["skip_reason"] == "waiting" {
+            ensure!(
+                round["previous"].is_object() && requests.is_empty(),
+                "invalid pending pressure target"
+            );
+            continue;
+        }
+        ensure!(
+            round["policy"] == "TotalReservationOnBlockedNodes"
+                && round["pressure"]["coverage"] == "complete",
+            "unknown competition policy or incomplete coverage"
+        );
+        let mut best = None;
+        let mut triggered = false;
+        for candidate in round["pressure"]["candidates"]
+            .as_array()
+            .context("missing pressure candidates")?
+        {
+            let index = (0..h.clients.len())
+                .find(|&i| candidate["id"] == *h.id(i))
+                .context("unknown FE candidate")?;
+            let mut blocked = 0u128;
+            let mut trigger = false;
+            for (i, node) in nodes.iter().enumerate() {
+                if node["usable"] == true && report_full(node, u64::MAX)? {
+                    let q = h.balance(round, index, i)?.max(0) as u128;
+                    blocked += q;
+                    trigger |= q > 0 && node["fresh"] == true;
+                }
+            }
+            ensure!(
+                candidate["blocked"] == blocked.to_string() && candidate["trigger"] == trigger,
+                "incorrect FE score"
+            );
+            triggered |= trigger;
+            let rank = (blocked, std::cmp::Reverse(protection::id(h.id(index))?));
+            if best.is_none_or(|(previous, _)| rank > previous) {
+                best = Some((rank, candidate));
+            }
+        }
+        if !triggered {
+            ensure!(
+                requests.is_empty() && round["decision"] == "no_trigger",
+                "FE requested without fresh pressure"
+            );
+            continue;
+        }
+        let winner = best.context("missing FE winner")?.1;
+        let [request] = requests.as_slice() else {
+            anyhow::bail!("missing or repeated FE request")
+        };
+        ensure!(
+            request["reason"] == "pressure"
+                && request["stage"] == "pressure"
+                && request["id"] == winner["id"]
+                && request["generation"] == winner["generation"]
+                && matches!(
+                    request["result"].as_str(),
+                    Some("requested" | "sealed" | "withdrawn" | "already_requested")
+                ),
+            "invalid natural FE request"
+        );
+    }
+    ensure!(sampled, "no natural FE sample of the original Worker");
     Ok(())
 }
 
@@ -342,4 +491,108 @@ pub(super) fn intervals(h: &History) -> Value {
     }
     json!({"submissions":releases.len(),"additional":releases.len().saturating_sub(1),
         "releases":releases,"post_purge_peak":peak,"observed_pressure":pressure})
+}
+
+// Called only after the ordinary protection and lifetime checks. Never
+// substitute a later submission or a later allocator epoch for the second.
+pub(super) fn rise(h: &History) -> Result<bool> {
+    let action = &h
+        .timeline
+        .iter()
+        .find(|e| e["event"] == "pages")
+        .context("missing page action")?["result"];
+    let issued = protection::submissions(h, false)?;
+    let [first, second, ..] = issued.as_slice() else {
+        anyhow::bail!("missing protection submissions")
+    };
+    let first_cycle = &h.cycles[first.cycle];
+    let second_cycle = &h.cycles[second.cycle];
+    let sample = second_cycle["sample_bounds_ns"][1][0]
+        .as_u64()
+        .context("missing second sample start")?;
+    let token = &action["participants"][2];
+    let event = |phase: &str| {
+        h.events.iter().find(|e| {
+            e["token"] == *token
+                && e["phase"] == phase
+                && e["process"] == action["process"]
+                && (phase == "advanced" || e["backing"] == "segment")
+        })
+    };
+    let advance = event("advanced").context("missing third Root advance evidence")?;
+    let started = num(advance, "at_ns")?;
+    ensure!(
+        started
+            >= action["advance_bounds_ns"][0]
+                .as_u64()
+                .context("missing third Root permit")?
+            && started >= first.at,
+        "third Root advanced before permission"
+    );
+    let Some(held) = event("retained") else {
+        ensure!(event("relinquished").is_none(), "unmatched segment release");
+        ensure!(
+            started >= sample,
+            "missing segment evidence for an early Root advance"
+        );
+        return Ok(false);
+    };
+    let release = event("relinquished").context("missing segment release")?;
+    let finish = num(held, "at_ns")?;
+    let live_until = num(release, "at_ns")?;
+    ensure!(
+        started <= finish
+            && finish <= live_until
+            && second.at <= live_until
+            && live_until <= num(action, "backings_released_ns")?,
+        "segment lifetime does not cover second selection"
+    );
+    ensure!(
+        num(held, "backing_bytes")? > 0 && held["backing_bytes"] == release["backing_bytes"],
+        "missing independent live segment"
+    );
+    let baseline = &action["initial"][2];
+    let initial = num(baseline, "q")?
+        .checked_sub(num(baseline, "f")?)
+        .context("negative initial materialization")?;
+    let actual = num(held, "query_bytes")?
+        .checked_sub(num(held, "query_growth")?)
+        .context("negative retained materialization")?;
+    let j1 = num(&first_cycle["after"], "j")?;
+    let j2 = num(&second_cycle["after"], "j")?;
+    ensure!(
+        actual > initial,
+        "retained segment did not increase real query usage"
+    );
+    rise_window(first.at, started, finish, sample, second.at, j1, j2)
+}
+
+fn rise_window(
+    first: u64,
+    start: u64,
+    retained: u64,
+    sample: u64,
+    second: u64,
+    j1: u64,
+    j2: u64,
+) -> Result<bool> {
+    ensure!(
+        first <= start && start <= retained && first <= sample && sample <= second,
+        "inconsistent protection and allocation observations"
+    );
+    Ok(first < start && retained < sample && sample < second && j2 > j1)
+}
+
+#[cfg(test)]
+mod rise_tests {
+    use super::*;
+    #[test]
+    fn second_selection_cannot_backdate_allocation_to_its_sample() {
+        assert!(rise_window(1, 2, 3, 4, 5, 100, 101).unwrap());
+        assert!(!rise_window(1, 2, 4, 4, 5, 100, 101).unwrap());
+        assert!(!rise_window(1, 2, 5, 4, 6, 100, 101).unwrap());
+        assert!(!rise_window(1, 2, 3, 4, 5, 100, 100).unwrap());
+        assert!(rise_window(1, 0, 3, 4, 5, 100, 101).is_err());
+        assert!(rise_window(1, 2, 3, 6, 5, 100, 101).is_err());
+    }
 }

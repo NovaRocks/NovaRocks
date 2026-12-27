@@ -37,6 +37,7 @@ pub struct FaultGrant {
     pub kind: QueryLifecycleFaultKind,
     pub bind: bool,
     pub replay_barrier: bool,
+    pub memory_hold: Option<crate::memory::TaskHold>,
     pub remote_writer_sender: bool,
     pub left_mark_build: bool,
     pub target_session_id: String,
@@ -362,8 +363,22 @@ impl RpcBindings {
                     "join publication hold requires an exact left-mark-build Task selector".into(),
                 );
             }
+            let memory_hold = if action == "task-memory-hold" {
+                let hold: crate::memory::TaskHold = serde_json::from_value(
+                    parameters
+                        .get("memory_hold")
+                        .ok_or("missing Task memory hold")?
+                        .clone(),
+                )
+                .map_err(|e| e.to_string())?;
+                hold.validate()?;
+                Some(hold)
+            } else {
+                None
+            };
             if parameters.len()
                 != (if bind { 6 } else { 5 })
+                    + usize::from(memory_hold.is_some())
                     + usize::from(replay_barrier)
                     + usize::from(remote_writer_sender)
             {
@@ -441,6 +456,7 @@ impl RpcBindings {
                 kind,
                 bind,
                 replay_barrier,
+                memory_hold,
                 remote_writer_sender,
                 left_mark_build,
                 target_session_id,

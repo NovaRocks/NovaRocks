@@ -141,32 +141,6 @@ impl fmt::Debug for RestEndpoints {
     }
 }
 
-/// Typed conditional result; callers own the representation binding and may
-/// reuse only the exact complete metadata validated by this ETag.
-pub(crate) enum ConditionalTableLoad {
-    Complete {
-        table: Box<FrozenLoadTable>,
-        delegation: RestDelegation,
-        etag: Option<HeaderValue>,
-    },
-    NotModified,
-}
-
-/// A validator for exactly one complete representation from one immutable
-/// catalog generation/session/auth owner. Fields never leave this module.
-#[derive(Clone)]
-pub(crate) struct CatalogMetadataValidator {
-    endpoints: Arc<RestEndpoints>,
-    binding: Arc<SessionBinding>,
-    url: String,
-    etag: HeaderValue,
-}
-impl fmt::Debug for CatalogMetadataValidator {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CatalogMetadataValidator { .. }")
-    }
-}
-
 /// Where a NovaRocks read ended.
 enum Answer {
     /// A success status with its unread body.
@@ -594,44 +568,19 @@ impl RestEndpoints {
         }
     }
 
-    /// Complete metadata or a conditionally validated representation. A 304
-    /// never decodes a body or contributes storage credentials.
-    pub(crate) async fn load_table_conditional(
+    async fn load_table_request(
         &self,
         table: &TableIdent,
         delegated: bool,
-        etag: Option<&HeaderValue>,
-    ) -> Result<ConditionalTableLoad, ConnectorError> {
-        let binding = self.binding().await?;
-        self.load_table_conditional_request(
-            table,
-            delegated,
-            etag,
-            &binding,
-            binding.table_url(table)?,
-            &RequestContext::for_read(),
-        )
-        .await
-        .map_err(Into::into)
-    }
-
-    async fn load_table_conditional_request(
-        &self,
-        table: &TableIdent,
-        delegated: bool,
-        etag: Option<&HeaderValue>,
         binding: &SessionBinding,
         url: String,
         context: &RequestContext,
-    ) -> Result<ConditionalTableLoad, TableLoadError> {
+    ) -> Result<(FrozenLoadTable, RestDelegation), TableLoadError> {
         const OPERATION: &str = "load table";
         if delegated {
             self.authorize_credential_destination(&url)?;
         }
         let mut headers = binding.request_headers(delegated.then_some(VENDED_CREDENTIALS));
-        if let Some(etag) = etag {
-            headers.insert(reqwest::header::IF_NONE_MATCH, etag.clone());
-        }
         self.owner
             .authorize_in(&mut headers, context)
             .await
@@ -645,47 +594,34 @@ impl RestEndpoints {
             .http()
             .send_once(
                 Ok(RestRequest::new(Method::GET, url, headers)),
-                &[200, 304],
+                &[200],
                 context,
             )
             .await?;
         match (stage, body) {
             (RestSendStage::Status { code: 200, .. }, Some(body)) => {
-                let etag = body.header(reqwest::header::ETAG).cloned();
                 let bytes = body.read_to_end().await.map_err(table_body_failure)?;
                 let response: LoadTableResult = decode_document_bytes(OPERATION, &bytes, true)
                     .map_err(TableLoadError::Target)?;
-                let (table, delegation) =
-                    FrozenLoadTable::from_response(table.clone(), response, self.runtime.clone());
-                Ok(ConditionalTableLoad::Complete {
-                    table: Box::new(table),
-                    delegation,
-                    etag,
-                })
-            }
-            (RestSendStage::Status { code: 304, .. }, _) if etag.is_some() => {
-                Ok(ConditionalTableLoad::NotModified)
+                Ok(FrozenLoadTable::from_response(
+                    table.clone(),
+                    response,
+                    self.runtime.clone(),
+                ))
             }
             (stage, _) => Err(table_request_failure(stage)),
         }
     }
 
-    /// GC always asks for all valid snapshots. Conditional validation never
-    /// crosses endpoint generation, session/auth owner, route or query shape.
+    /// Maintenance needs all valid snapshots, including unreferenced history.
+    /// This request does not ask the catalog to delegate storage access.
     pub(crate) async fn load_complete_metadata(
-        self: &Arc<Self>,
+        &self,
         table: &TableIdent,
-        validator: Option<&CatalogMetadataValidator>,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<crate::catalog::CatalogMetadataLoad, ConnectorError> {
+    ) -> Result<crate::catalog::CatalogCommitBase, ConnectorError> {
         use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
-        if validator.is_some_and(|value| !Arc::ptr_eq(&value.endpoints, self)) {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Metadata validator belongs to another catalog generation",
-            ));
-        }
         let request_context = RequestContext::from_connector(context);
         let binding = self.binding_in(&request_context).await?;
         context.check_active()?;
@@ -702,48 +638,14 @@ impl RestEndpoints {
             ));
         }
         url.query_pairs_mut().append_pair("snapshots", "all");
-        let url = url.to_string();
-        if validator.is_some_and(|value| !Arc::ptr_eq(&value.binding, &binding) || value.url != url)
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Metadata validator belongs to another complete representation",
-            ));
-        }
-
-        let loaded = self
-            .load_table_conditional_request(
-                table,
-                false,
-                validator.map(|value| &value.etag),
-                &binding,
-                url.clone(),
-                &request_context,
-            )
+        let (loaded, _) = self
+            .load_table_request(table, false, &binding, url.into(), &request_context)
             .await?;
         context.check_active()?;
-        match loaded {
-            ConditionalTableLoad::Complete {
-                table,
-                delegation: _,
-                etag,
-            } => {
-                let validator = etag.map(|etag| CatalogMetadataValidator {
-                    endpoints: Arc::clone(self),
-                    binding,
-                    url,
-                    etag,
-                });
-                crate::catalog::metadata_read::complete_metadata(
-                    table.metadata().clone(),
-                    table.metadata_location(),
-                    validator,
-                )
-            }
-            ConditionalTableLoad::NotModified => {
-                Ok(crate::catalog::CatalogMetadataLoad::NotModified)
-            }
-        }
+        crate::catalog::metadata_read::complete_metadata(
+            loaded.metadata().clone(),
+            loaded.metadata_location(),
+        )
     }
 
     pub(crate) async fn load_table(
@@ -774,22 +676,14 @@ impl RestEndpoints {
         context: &RequestContext,
     ) -> Result<(FrozenLoadTable, RestDelegation), TableLoadError> {
         let binding = self.binding_in(context).await?;
-        match self
-            .load_table_conditional_request(
-                table,
-                delegated,
-                None,
-                &binding,
-                binding.load_table_url(table, snapshots)?,
-                context,
-            )
-            .await?
-        {
-            ConditionalTableLoad::Complete {
-                table, delegation, ..
-            } => Ok((*table, delegation)),
-            ConditionalTableLoad::NotModified => unreachable!("unconditional load rejects 304"),
-        }
+        self.load_table_request(
+            table,
+            delegated,
+            &binding,
+            binding.load_table_url(table, snapshots)?,
+            context,
+        )
+        .await
     }
 
     /// Namespace existence is a catalog fact and never requests storage authority.
@@ -1365,9 +1259,6 @@ fn table_request_failure(stage: RestSendStage) -> TableLoadError {
             ConnectorErrorKind::PermissionDenied,
             "Iceberg REST load table was denied with HTTP 403",
         )),
-        RestSendStage::Status { code: 304, .. } => TableLoadError::Target(unavailable(
-            "Iceberg REST load table returned 304 without a conditional request".into(),
-        )),
         RestSendStage::Status { code: 200, .. } => status_error(OPERATION, 200).into(),
         RestSendStage::Status { code, .. } => TableLoadError::Target(status_error(OPERATION, code)),
         RestSendStage::NotWritten(NotWrittenCause::Connect)
@@ -1511,7 +1402,7 @@ mod tests {
 
     use novarocks_connector_types::ConnectorErrorKind;
 
-    use super::{ConditionalTableLoad, RestEndpoints};
+    use super::RestEndpoints;
     use crate::iceberg::{NamespaceIdent, TableIdent};
     use crate::rest_protocol::test_server::{
         RecordedRequest, Reply, Script, TestServer, oauth2_identity,
@@ -2006,13 +1897,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(table.metadata().uuid(), uuid::Uuid::from_u128(1));
-        let ConditionalTableLoad::Complete { table, .. } = endpoints
-            .load_table_conditional(&space, false, None)
-            .await
-            .unwrap()
-        else {
-            panic!("expected a full representation")
-        };
+        let (table, _) = endpoints.load_table(&space, false).await.unwrap();
         assert_eq!(table.metadata().uuid(), uuid::Uuid::from_u128(2));
         assert_eq!(
             server.requests_to("GET", PLUS)[0].query(),
@@ -2249,78 +2134,6 @@ mod tests {
         assert_eq!(loads[0].target, loads[1].target);
         assert_eq!(server.count("POST", "/v1/oauth/tokens"), 1);
     }
-    #[tokio::test]
-    async fn conditional_load_preserves_raw_etag_and_304_has_no_document_or_credentials() {
-        let response = load_response(true);
-        let server = TestServer::start(
-            Script::new()
-                .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                .on_sequence(
-                    "GET",
-                    "/v1/namespaces/db/tables/t",
-                    vec![
-                        Reply::json(200, &response).with_header("etag", "W/\"opaque-value\""),
-                        Reply::bytes(304, b"invalid-json-with-credential-canary".to_vec()),
-                        Reply::status(304),
-                    ],
-                ),
-        );
-        let endpoints = generation(&server, &[], None).await;
-        let validator = match endpoints
-            .load_table_conditional(&table("t"), true, None)
-            .await
-            .unwrap()
-        {
-            ConditionalTableLoad::Complete {
-                etag: Some(etag), ..
-            } => etag,
-            _ => panic!("complete load retains the server ETag"),
-        };
-        assert_eq!(validator, "W/\"opaque-value\"");
-        assert!(matches!(
-            endpoints
-                .load_table_conditional(&table("t"), false, Some(&validator))
-                .await
-                .unwrap(),
-            ConditionalTableLoad::NotModified
-        ));
-        let loads = server.requests_to("GET", "/v1/namespaces/db/tables/t");
-        assert_eq!(loads.len(), 2);
-        assert_eq!(loads[0].header("if-none-match"), None);
-        assert_eq!(loads[1].header("if-none-match"), Some("W/\"opaque-value\""));
-        assert_eq!(loads[1].header("x-iceberg-access-delegation"), None);
-        assert_eq!(server.count("GET", "/v1/config"), 1);
-        assert!(
-            endpoints
-                .load_table(&table("t"), false)
-                .await
-                .unwrap_err()
-                .message()
-                .contains("304 without a conditional")
-        );
-    }
-
-    #[tokio::test]
-    async fn complete_load_without_etag_is_usable_and_does_not_invent_a_validator() {
-        let server = TestServer::start(
-            Script::new()
-                .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                .on(
-                    "GET",
-                    "/v1/namespaces/db/tables/t",
-                    Reply::json(200, &load_response(false)),
-                ),
-        );
-        let endpoints = generation(&server, &[], None).await;
-        assert!(matches!(
-            endpoints
-                .load_table_conditional(&table("t"), false, None)
-                .await
-                .unwrap(),
-            ConditionalTableLoad::Complete { etag: None, .. }
-        ));
-    }
-
     #[tokio::test]
     async fn invalid_optional_capability_keeps_reads_available_and_never_sends_a_key() {
         use super::super::configuration::IdempotencyCapability;

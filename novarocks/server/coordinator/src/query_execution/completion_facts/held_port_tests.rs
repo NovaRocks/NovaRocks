@@ -16,14 +16,12 @@
 // under the License.
 
 use super::*;
-use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogCreateCommand,
-    CatalogDropCommand, CatalogRuntimeObservation,
-};
+use novarocks_catalog::CatalogAdmission;
 use novarocks_connector_types::CatalogName;
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_results::ResultWindowClass;
 use novarocks_resource_api::stop::StopSource;
 use novarocks_sql::compiler::CatalogLookupTarget;
-use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -34,7 +32,6 @@ struct ActualPortDependency {
     drop_started: mpsc::Sender<()>,
     drop_release: Mutex<mpsc::Receiver<()>>,
     calls: Arc<AtomicUsize>,
-    other_calls: Arc<AtomicUsize>,
     exact: Arc<AtomicBool>,
     returned: Arc<AtomicBool>,
     destroyed: Arc<AtomicBool>,
@@ -71,23 +68,6 @@ impl CatalogApplicationPort for HeldCatalogApplication {
         CatalogAdmission::Unavailable {
             reason: "actual held admission is unavailable".into(),
         }
-    }
-    fn create_catalog(
-        &self,
-        _: CatalogCreateCommand,
-    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-        self.0.other_calls.fetch_add(1, Ordering::AcqRel);
-        Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::InvalidRequest,
-            "readonly fixture cannot create a catalog",
-        ))
-    }
-    fn drop_catalog(&self, _: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-        self.0.other_calls.fetch_add(1, Ordering::AcqRel);
-        Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::InvalidRequest,
-            "readonly fixture cannot drop a catalog",
-        ))
     }
 }
 
@@ -163,20 +143,17 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
     let mut owner = runtime
         .block_on(service.begin_queued_governed_query_statement_with_result(
             session.token(),
-            &fixture.control().root_admission(),
+            &fixture.control().clone(),
             None,
             None,
             None,
             class,
+            novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
         ))
         .unwrap();
-    let original_id = owner.scope().id();
-    let cancel = owner
-        .execution_owner_slot()
-        .as_ref()
-        .unwrap()
-        .cancellation_requester();
-    let observation = fixture.control().observation();
+
+    let cancel = owner.execution_owner_slot().as_ref().unwrap().clone();
+    let observation = fixture.control().results.clone();
     let capacity =
         QueryResultCapacityBinding::try_new(owner.scope(), owner.result_window_alias().unwrap())
             .unwrap();
@@ -184,13 +161,12 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         // Original Internal statement admission now pins its configured Root
         // byte owner, not a computation position or a fabricated payload.
         let retention = capacity.try_window_alias().unwrap();
-        assert!(retention.is_for_scope(owner.scope()));
-        assert!(retention.is_root_backed_internal());
+        assert!(retention.belongs_to(owner.scope().results()));
+        assert!(retention.is_preparation());
         assert_eq!(retention.class(), ResultWindowClass::Internal);
-        assert_eq!(observation.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(observation.snapshot().held_positions, [0; 4]);
     }
     let calls = Arc::new(AtomicUsize::new(0));
-    let other_calls = Arc::new(AtomicUsize::new(0));
     let exact = Arc::new(AtomicBool::new(false));
     let returned = Arc::new(AtomicBool::new(false));
     let destroyed = Arc::new(AtomicBool::new(false));
@@ -215,7 +191,6 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         drop_started,
         drop_release: Mutex::new(drop_held),
         calls: calls.clone(),
-        other_calls: other_calls.clone(),
         exact: exact.clone(),
         returned: returned.clone(),
         destroyed: destroyed.clone(),
@@ -324,7 +299,7 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
     });
     let call_entered = entered.recv_timeout(Duration::from_secs(2)).is_ok();
     stop.request_stop();
-    cancel.request(CancellationReason::Requested).unwrap();
+    cancel.cancel(CancellationReason::Requested);
     fixture.control().expire_deadlines();
     waiter.abort();
     let joined =
@@ -369,16 +344,9 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         // exact Root retention pin below must still survive actual exit.
         [0; 4]
     };
-    let held = [&during_call, &during_drop].iter().all(|facts| {
-        facts.result_windows.held_positions == expected
-            && facts.root_responsibilities == 1
-            && facts.scopes.iter().any(|s| {
-                s.id == original_id
-                    && s.parent.is_none()
-                    && !s.own_completed
-                    && s.resource_holders > 0
-            })
-    });
+    let held = [&during_call, &during_drop]
+        .iter()
+        .all(|facts| facts.held_positions == expected);
     let success = call_entered
         && cancelled
         && dependency_drop_entered
@@ -387,14 +355,12 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         && watchdog_joined
         && held
         && calls.load(Ordering::Acquire) == 1
-        && other_calls.load(Ordering::Acquire) == 0
         && drops.load(Ordering::Acquire) == 1
         && exact.load(Ordering::Acquire)
         && destroyed.load(Ordering::Acquire)
         && bindings_unchanged
         && !delivered.load(Ordering::Acquire)
-        && after.scopes.is_empty()
-        && after.result_windows.held_positions == [0; 4]
+        && after.held_positions == [0; 4]
         && shutdown.is_ok();
     if !success {
         eprintln!(
@@ -420,15 +386,10 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
     // Source retains this EXACT Root and result owner through callback and Drop.
     assert!(held);
     assert_eq!(calls.load(Ordering::Acquire), 1);
-    assert_eq!(other_calls.load(Ordering::Acquire), 0);
     assert_eq!(drops.load(Ordering::Acquire), 1);
     assert!(exact.load(Ordering::Acquire) && destroyed.load(Ordering::Acquire));
     assert!(bindings_unchanged && !delivered.load(Ordering::Acquire));
-    assert!(
-        after.scopes.is_empty()
-            && after.result_windows.held_positions == [0; 4]
-            && shutdown.is_ok()
-    );
+    assert!(after.held_positions == [0; 4] && shutdown.is_ok());
 }
 
 #[test]

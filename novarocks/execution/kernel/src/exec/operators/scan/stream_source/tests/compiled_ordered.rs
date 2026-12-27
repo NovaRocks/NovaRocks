@@ -644,41 +644,83 @@ fn compiled_ordered_source_bind_refusal_never_claims_a_stream_and_refunds_its_pr
     }
 }
 
+fn second_column_above_seven(
+    builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
+    scan: NodeId,
+    values: &[ValueId],
+) -> Box<[RootOrdinal]> {
+    let input = builder
+        .unit(scan)
+        .unwrap()
+        .add(
+            None,
+            FunctionValueType::new(DataType::Int64, true),
+            ExprKind::input(values[1]),
+        )
+        .unwrap();
+    let seven = builder.constant(
+        scan,
+        FunctionValueType::new(DataType::Int64, false),
+        crate::exec::operators::family_fixture::constant_sources::i64(7),
+    );
+    let definition = builder.operator(
+        scan,
+        novarocks_scalar_types::OperatorFunction::GreaterThan,
+        [input, seven],
+    );
+    Box::from([builder
+        .unit(scan)
+        .unwrap()
+        .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
+        .unwrap()])
+}
+
 #[test]
-fn compiled_ordered_source_actual_residual_finishes_before_live_key_evaluation() {
-    fn residual(
-        builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
-        scan: NodeId,
-        values: &[ValueId],
-    ) -> Box<[RootOrdinal]> {
-        let input = builder
-            .unit(scan)
-            .unwrap()
-            .add(
-                None,
-                FunctionValueType::new(DataType::Int64, true),
-                ExprKind::input(values[1]),
-            )
-            .unwrap();
-        let seven = builder.constant(
-            scan,
-            FunctionValueType::new(DataType::Int64, false),
-            crate::exec::operators::family_fixture::constant_sources::i64(7),
-        );
-        let definition = builder.operator(
-            scan,
-            novarocks_scalar_types::OperatorFunction::GreaterThan,
-            [input, seven],
-        );
-        Box::from([builder
-            .unit(scan)
-            .unwrap()
-            .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
-            .unwrap()])
-    }
+fn compiled_ordered_source_counts_only_residual_survivors_across_pages_before_limit() {
     let consumer = Consumer::with_fixture(
         Bind::Live,
-        ordered::ordered_fixture_with_residual(Some(residual)),
+        ordered::ordered_fixture_with_residual(Some(second_column_above_seven)),
+    );
+    consumer.script([rf::LivePollOutcome::Idle {
+        latest_version: None,
+        terminal: Some(rf::LiveTerminal::CompletedWithoutArtifact),
+    }]);
+    let mut source = SourceCase::new(consumer, Some(3));
+    // Page one yields c30. Page two yields a10, b20 and d40 before LIMIT.
+    for (offset, len) in [(0, 1), (1, 6), (7, 1)] {
+        source.source.pages.push(ordered::slice(
+            &source.consumer.fixture.input,
+            offset,
+            len,
+            source.consumer._creation.as_ref(),
+        ));
+    }
+    source.source.pages.end();
+    source.bind();
+    for (names, numbers) in [(vec!["c"], vec![30]), (vec!["a", "b"], vec![10, 20])] {
+        let output = source.pull().unwrap().unwrap();
+        let keys = output.columns()[0]
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        let values = output.columns()[1]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert!(keys.iter().eq(names.into_iter().map(Some)));
+        assert!(values.iter().eq(numbers.into_iter().map(Some)));
+    }
+    assert!(source.operator.is_finished());
+    assert!(source.pull().unwrap().is_none());
+    assert_eq!(source.source.pages.polls.load(Ordering::SeqCst), 2);
+    source.finish();
+}
+
+#[test]
+fn compiled_ordered_source_actual_residual_finishes_before_live_key_evaluation() {
+    let consumer = Consumer::with_fixture(
+        Bind::Live,
+        ordered::ordered_fixture_with_residual(Some(second_column_above_seven)),
     );
     let query = LiteralQuery::new();
     consumer.script([rf::LivePollOutcome::Updated {

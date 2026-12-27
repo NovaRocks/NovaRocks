@@ -19,6 +19,8 @@
 import base64
 from datetime import timedelta
 import json
+import shlex
+import subprocess
 import unittest
 from aliyun_ci import cloud_command
 from aliyun_ci.ports import APIError
@@ -39,6 +41,20 @@ class CommandTests(unittest.TestCase):
         self.config=validate_config(example())
         self.command={'instance_id':'i-exact','invoke_id':'invoke-original','dispatch_state':'accepted',
                       'deadline':timestamp(NOW+timedelta(hours=1))}
+
+    def test_receipt_keeps_guest_stderr_out_of_combined_json_and_reports_failures(self):
+        def run(exit_code):
+            command = shlex.join(['sh', '-c', 'echo diagnostic >&2; echo \'{"bytes":42}\'; exit "$1"',
+                                  'guest', str(exit_code)])
+            return subprocess.run(['sh', '-c', cloud_command.receipt_script(command)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        success = run(0)
+        self.assertEqual(success.returncode, 0)
+        self.assertEqual(json.loads(success.stdout), {'bytes':42})
+        failure = run(6)
+        self.assertEqual(failure.returncode, 6)
+        self.assertIn('diagnostic', failure.stdout)
 
     def test_dispatch_persists_before_effect_and_after_accepted_identity(self):
         saved=[]

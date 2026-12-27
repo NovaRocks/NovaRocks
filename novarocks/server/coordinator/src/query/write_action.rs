@@ -35,7 +35,9 @@ use novarocks_connector_api::connector::{
     ExternalMutationFinalization,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationDisposition};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{
@@ -43,7 +45,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Mutex,
     task::{Context, Poll},
@@ -79,7 +80,7 @@ pub(crate) trait WriteStatementFamily: Send + Sync + 'static {
 
 pub(crate) struct WriteStatementStart<P: WriteStatementFamily> {
     pub(crate) kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    pub(crate) root: WorkScope,
+    pub(crate) root: StatementContext,
     pub(crate) io: Arc<MetadataIoAdmission>,
     pub(crate) initial: InitialComputationReservation,
     pub(crate) credentials:
@@ -195,7 +196,7 @@ struct WriteStatementAction<P: WriteStatementFamily> {
     #[cfg(novarocks_dev_controls)]
     finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    root: WorkScope,
+    root: StatementContext,
     io: Option<Arc<MetadataIoAdmission>>,
     _credentials: Arc<crate::query_execution::logical_execution::InitialComputationCredentials>,
     input: Option<Arc<P::Input>>,
@@ -327,7 +328,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| internal_error("write statement lost its original Root owner"))?;
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             return Poll::Ready(Err(internal_error(
                 "write statement has a foreign original Root",
             )));
@@ -699,7 +700,7 @@ struct WriteCleanupResidual {
     // Action destruction and Connector/MIO retirement, before unknown custody.
     publication: Option<StatementPublication>,
     backend_tail: Option<StatementTail>,
-    continuation_error: Option<WorkError>,
+    continuation_error: Option<StatementError>,
     cleanup_refusal: Option<novarocks_connector_types::ConnectorError>,
     session: Option<Arc<ConnectorWriteSession>>,
     io: Option<Arc<MetadataIoAdmission>>,
@@ -999,7 +1000,9 @@ mod original_publication_failure_tests {
     fn selected_publication_refusal_preserves_the_actual_connector_source() {
         let error = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("original publication resource"),
+            novarocks_query::statement_error::StatementError::Capacity(
+                "original publication resource",
+            ),
         );
         let source = std::error::Error::source(&error)
             .unwrap()

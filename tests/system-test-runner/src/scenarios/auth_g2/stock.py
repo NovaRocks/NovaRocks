@@ -110,6 +110,11 @@ local.location=/tmp/warehouse
 hive.metastore.catalog.dir=local:///iceberg-catalog
 iceberg.materialized-views.hide-storage-table=false
 """ + (rules if stage == "view-mv-catalog" else "") + "EOF\n"
+    if stage == "view-mv-ownership":
+        # Both catalogs read the same metastore with different security modes.
+        command += """cp catalog/mv.properties catalog/mv_system.properties
+echo iceberg.security=SYSTEM >>catalog/mv_system.properties
+"""
     if stage == "read-only":
         command += "cp /auth/readonly.properties access-control.properties\n"
     elif stage not in ("default", "connector", "catalog-only", "view-catalog",
@@ -132,6 +137,13 @@ export G2_INTERNAL=$(cat /auth/jwt.key)
 """.replace("$ENV_SECRET", "$" + "{ENV:G2_INTERNAL}")
     if stage == "queries":
         command += "printf '\\nquery.max-history=0\\nquery.min-expire-age=15s\\n' >> config.properties\n"
+    if stage == "view-mv-maintenance-read-only":
+        # Keep the TESTING_FILE_METASTORE and the data files from the writable
+        # setup when restarting this same container under a read-only policy.
+        command = """if test -e /tmp/g2/.enable-read-only; then
+    cp /auth/readonly.properties /tmp/g2/access-control.properties
+else
+""" + command + "\nfi\n"
     command += "cd /usr/lib/trino; exec bin/launcher run --etc-dir /tmp/g2"
     cid = docker("run", "--name", name, "--pull=never", "--network", cfg["network"],
                  "-d", "-p", "127.0.0.1::8080", "-p", "127.0.0.1::8443",
@@ -140,6 +152,17 @@ export G2_INTERNAL=$(cat /auth/jwt.key)
     record["id"] = cid
     registration.write_text(json.dumps(record))
 
+    return wait_for_server(p, cid)
+
+
+def restart_read_only(p):
+    check(p.stage == "view-mv-maintenance-read-only", "unexpected stock restart")
+    docker("exec", p.stock, "touch", "/tmp/g2/.enable-read-only")
+    docker("restart", p.stock)
+    return wait_for_server(p, p.stock)
+
+
+def wait_for_server(p, cid):
     def port(number):
         return int(docker("port", cid, str(number) + "/tcp").splitlines()[0].split(":")[-1])
 

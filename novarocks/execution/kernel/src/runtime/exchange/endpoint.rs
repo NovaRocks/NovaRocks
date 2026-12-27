@@ -58,7 +58,7 @@ mod factory;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub use consumer::ExchangeReceiverPin;
-pub(crate) use consumer::{ExchangeHandoffObligation, ExchangeInputUnit, ExchangeUnitPoll};
+pub(crate) use consumer::{ExchangeInputHandoff, ExchangeInputUnit, ExchangeUnitPoll};
 #[cfg(novarocks_dev_controls)]
 pub use events::ExchangeEndpointObserver;
 use factory::FactoryCore;
@@ -337,6 +337,8 @@ impl ExchangeEndpointFactory {
             })?,
             None => build(),
         };
+        #[cfg(novarocks_dev_controls)]
+        let initial = window.initial_occupancy();
         // The answers after closing belong to the process, not to the Task.
         let endpoint = self.core.run_service(|| {
             Arc::new(ExchangeReceiveEndpoint {
@@ -364,6 +366,8 @@ impl ExchangeEndpointFactory {
                 observer,
             })
         });
+        #[cfg(novarocks_dev_controls)]
+        endpoint.observe_open(senders, initial);
         self.core.observe(&endpoint);
         if let Some(context) = intake.memory_context() {
             context

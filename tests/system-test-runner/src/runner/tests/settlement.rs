@@ -93,6 +93,8 @@ impl Scenario for Fixture {
 }
 fn config(root: &Path) -> RunnerConfig {
     RunnerConfig {
+        peer: None,
+        memory_warm: false,
         reference: Default::default(),
         build: crate::build_information::BuildInformation::fixture(),
         binary: root.join("deliberately-missing-binary"),

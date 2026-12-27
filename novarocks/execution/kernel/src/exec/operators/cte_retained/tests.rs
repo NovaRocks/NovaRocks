@@ -540,3 +540,57 @@ fn retained_dictionary_is_compacted_before_first_visibility_for_all_readers() {
     drop(slow);
     assert_eq!(compacted.strong_count(), 0);
 }
+
+#[test]
+fn a_single_lane_may_take_all_remaining_batches_and_readers_keep_real_aliases() {
+    // Vary the split including either lane receiving no input. One reader
+    // advances normally, the other owns an alias across directory cleanup.
+    const TOTAL: usize = 4;
+    for split in 0..=TOTAL {
+        let context = test_task_memory_context(TOTAL as u64 * WIDE_CHARGE);
+        let allocator = Arc::new(AttributingAllocator::new(System));
+        let lanes = [split, TOTAL - split].map(|count| {
+            let lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
+            for _ in 0..count {
+                let chunk =
+                    prepared_chunk(&context, || vec![column(buffer(&allocator, WIDE_BYTES))]);
+                assert!(
+                    lane.append_prepared(chunk, || check_context(&context))
+                        .unwrap()
+                );
+                let (cursor, read) = borrow(&lane, 0);
+                assert_eq!(read.len(), ROWS);
+                lane.acknowledge(0, cursor).unwrap();
+                assert_eq!(lane.cleanup_turn().removed_batches, 0);
+            }
+            lane.seal();
+            assert!(matches!(lane.read(0).unwrap(), RetainedRead::End));
+            assert_eq!(lane.snapshot(Some(1)).unwrap().reader_lag, Some(count));
+            (lane, count)
+        });
+        let total = TOTAL as u64 * WIDE_CHARGE;
+        assert_eq!(allocator.snapshot().live_bytes, total);
+        let mut outstanding = vec![];
+        for (lane, count) in lanes {
+            for _ in 0..count {
+                let (cursor, alias) = borrow(&lane, 1);
+                outstanding.push(alias);
+                lane.acknowledge(1, cursor).unwrap();
+                assert_eq!(lane.cleanup_turn().removed_batches, 1);
+            }
+            assert!(matches!(lane.read(1).unwrap(), RetainedRead::End));
+            lane.withdraw(0).unwrap();
+            lane.withdraw(1).unwrap();
+            assert_eq!(lane.cleanup_turn().progress, CleanupProgress::Idle);
+        }
+        assert_eq!(allocator.snapshot().live_bytes, total);
+        while let Some(alias) = outstanding.pop() {
+            drop(alias);
+            assert_eq!(
+                allocator.snapshot().live_bytes,
+                outstanding.len() as u64 * WIDE_CHARGE
+            );
+        }
+        assert_eq!(context.accounted_bytes(), 0);
+    }
+}

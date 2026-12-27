@@ -39,7 +39,7 @@ use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, OperationOutcome, failure::FailureProjection,
     testkit::task_operation_id,
 };
-use novarocks_workload_control::WorkError;
+use novarocks_query::statement_error::StatementError;
 use report::Reporter;
 use std::panic::AssertUnwindSafe;
 
@@ -85,12 +85,11 @@ fn local_refusals_preserve_the_original_workload_type_for_every_operation() {
         Arc::new(crate::task_execution::clock::ManualClock::new()),
     );
     for error in [
-        WorkError::Released,
-        WorkError::Closed,
-        WorkError::NotReady,
-        WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested),
-        WorkError::CapacityWaitTimeout,
-        WorkError::Conflict,
+        StatementError::Released,
+        StatementError::Closed,
+        StatementError::NotReady,
+        StatementError::Cancelled(novarocks_query_admission::CancellationReason::Requested),
+        StatementError::Conflict,
     ] {
         let mut failures = SendFailures::default();
         let (mut state, report, mut rx) = scripted(&batch, &mut roster);
@@ -109,7 +108,7 @@ fn local_refusals_preserve_the_original_workload_type_for_every_operation() {
                 observation.reply.dispatch_result(),
                 OperationDispatchResult::NonWorkerRejected
             );
-            if error == WorkError::Conflict {
+            if error == StatementError::Conflict {
                 assert!(observation.reply.host_failure().is_none());
             } else {
                 let original = observation.reply.host_failure().unwrap();

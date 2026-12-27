@@ -271,15 +271,39 @@ async fn show_entry_checks_the_admitted_user_before_discovery_and_filters_catalo
         }
     });
     policy.hide_catalog("default_catalog");
+    policy.hide_catalog("external");
     let mut owners = fixture.owners.clone();
     owners.connector_control = Arc::new(
         ConnectorControlHost::new()
             .with_system_policies(vec![policy.clone()])
             .unwrap(),
     );
+    use novarocks_catalog::{
+        CatalogApplicationService, CatalogDesiredStateSource, CatalogDesiredStateSourceInput,
+        test_support,
+    };
+    let source = CatalogDesiredStateSource::from_input(
+        CatalogDesiredStateSourceInput::DevMemory,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+    )
+    .unwrap();
+    owners.catalog_application = Some(Arc::new(CatalogApplicationService::new(
+        source,
+        owners.connector_control.clone(),
+        crate::catalog_application::CatalogRuntimeProjection::new().publisher(),
+        tokio::runtime::Handle::current(),
+    )));
+    test_support::register_binding(
+        &owners.connector_control,
+        test_support::test_control_binding_for(
+            novarocks_connector_types::CatalogName::parse("external").unwrap(),
+            1,
+        ),
+    )
+    .unwrap();
     let catalogs = session_catalog_resolver(SessionCatalogPorts::new(
         owners.catalog_service.clone(),
-        None,
+        owners.catalog_application.clone(),
         owners.connector_control.clone(),
         properties.clone(),
         owners.system_relations.clone(),
@@ -346,7 +370,9 @@ async fn show_entry_checks_the_admitted_user_before_discovery_and_filters_catalo
                 };
                 assert_eq!(width.length(), "system".len() as u32);
             }
-            assert!(matches!(call,Call::Catalogs(names) if names.contains("default_catalog")));
+            assert!(
+                matches!(call,Call::Catalogs(names) if names.contains("default_catalog") && names.contains("external"))
+            );
         }
         source.close().await.unwrap();
     }

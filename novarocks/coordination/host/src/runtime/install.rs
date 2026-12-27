@@ -91,6 +91,7 @@ impl<A: Bindings> LogicalRuntimeInstall for Installer<A> {
             .process
             .upgrade()
             .ok_or(LogicalInstallRefusal::RuntimeClosed)?;
+        executors.governance.observe_with(process.running.1.clone());
         let activation = start.first_attempt.activation;
         let slot = ActivationSlot::new(ActivationRequest {
             wait_caps,

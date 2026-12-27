@@ -183,7 +183,7 @@ async fn original_fe_completion_materializes_reads_joins_aggregates_and_analyze_
         drop(counted);
         drop(cpu);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -313,7 +313,7 @@ async fn original_fe_completion_rejects_a_connector_carrier_type_mismatch_as_int
     drop(faulty);
     drop(cpu);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -386,5 +386,5 @@ async fn original_fe_completion_carries_typed_state_table_declaration_into_compi
     drop(counted);
     drop(cpu);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }

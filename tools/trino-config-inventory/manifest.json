@@ -366,7 +366,7 @@
           "project": "trino"
         }
       ],
-      "owner": "novarocks-workload-control",
+      "owner": "novarocks-query-admission",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [

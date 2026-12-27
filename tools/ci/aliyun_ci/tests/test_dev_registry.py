@@ -22,12 +22,12 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 from aliyun_ci import dev_transport
 from aliyun_ci.config import validate_config
 from aliyun_ci.instance import dev_registry as registry
-from .test_dev_snapshot import example
+from .test_dev_disk import example
 from .test_dev_task import config
 
 
@@ -85,13 +85,6 @@ class RegistryTests(unittest.TestCase):
             registry.configure(self.home, 'aliyun')
         self.assertFalse(self.config.exists())
 
-    def test_snapshot_source_mismatch_does_not_rewrite_user_file(self):
-        self.config.write_text(registry.MIRROR)
-        with self.assertRaisesRegex(ValueError, 'snapshot'):
-            registry.configure(self.home, 'crates-io', snapshot=True)
-        self.assertEqual(self.config.read_text(), registry.MIRROR)
-        self.assertFalse((self.disk / '.cargo-registry.json').exists())
-
     def test_staging_configures_the_account_before_transferring_the_round(self):
         for mode in ('cold', 'prebaked'):
             guest = Mock(opening={'disk_owner': 1, 'cargo_registry': 'aliyun', 'template': {'mode': mode}})
@@ -108,10 +101,22 @@ class RegistryTests(unittest.TestCase):
             registry.configure(self.home, 'aliyun')
         self.assertEqual(self.config.read_text(), explicit)
 
+    def test_missing_trusted_commit_never_runs_a_local_registry_script(self):
+        guest = Mock(opening={'preparation_sha': 'c' * 40})
+        with patch.object(dev_transport.subprocess, 'check_output', side_effect=OSError('unavailable revision')):
+            with self.assertRaisesRegex(OSError, 'unavailable revision'):
+                dev_transport.SSHGuest.configure_registry(guest)
+        guest._run.assert_not_called()
+
     def test_controller_passes_the_selected_source_to_the_development_account(self):
-        guest = Mock(opening={'work_disk': {'source': 'empty'}, 'cargo_registry': 'aliyun'},
+        revision = 'c' * 40
+        guest = Mock(opening={'cargo_registry': 'aliyun',
+                              'preparation_sha': revision},
                      home=str(self.home), directory=self.home)
         guest._run.return_value = b'{"source":"aliyun"}'
-        dev_transport.SSHGuest.configure_registry(guest)
-        self.assertEqual(guest._run.call_args.args[0][-3:], [str(self.home), 'aliyun', 'empty'])
+        with patch.object(dev_transport.subprocess, 'check_output', return_value='pinned script') as read:
+            dev_transport.SSHGuest.configure_registry(guest)
+        self.assertEqual(read.call_args.args[0][-1], revision + ':tools/ci/aliyun_ci/instance/dev_registry.py')
+        self.assertEqual(guest._run.call_args.args[0][-3], 'pinned script')
+        self.assertEqual(guest._run.call_args.args[0][-2:], [str(self.home), 'aliyun'])
         self.assertEqual(json.loads((self.home / 'cargo-registry.json').read_bytes()), {'source': 'aliyun'})

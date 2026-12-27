@@ -17,6 +17,9 @@
 
 //! Dynamic filter reads and feedback.
 
+#[cfg(novarocks_dev_controls)]
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{
     rpc::task_result_transport::{
         DynamicFilterRead as HostRead, DynamicFilterReadError, RpcTaskResultTransport,
@@ -40,6 +43,8 @@ use std::sync::Arc;
 pub(crate) type FilterResult = filters::FilterResult<TaskExecutionError>;
 pub(crate) type DynamicFilters = filters::DynamicFilters<Feedback>;
 pub(crate) struct Feedback {
+    #[cfg(novarocks_dev_controls)]
+    read_started: AtomicBool,
     transport: Arc<RpcTaskResultTransport>,
     feedback: Arc<RuntimeFilterFeedbackState>,
     #[cfg(novarocks_dev_controls)]
@@ -53,9 +58,15 @@ pub(crate) fn bind(
         crate::preparation_diagnostics::StatementObservationHandle,
     >,
 ) -> Arc<DynamicFilters> {
+    #[cfg(novarocks_dev_controls)]
+    if observation.is_some() {
+        feedback.observe_publishers();
+    }
     DynamicFilters::new(
         pump,
         Feedback {
+            #[cfg(novarocks_dev_controls)]
+            read_started: AtomicBool::new(false),
             transport,
             feedback,
             #[cfg(novarocks_dev_controls)]
@@ -67,17 +78,27 @@ impl FilterOwner for Feedback {
     type Read = HostRead;
     type Inquiry = ScanInquiry;
     type Failure = TaskExecutionError;
-    fn read(
+    async fn read(
         &self,
         operation: TaskOperationId,
         task: TaskIdentity,
         acknowledged: Option<DomainVersion>,
-    ) -> impl Future<Output = Result<HostRead, DynamicFilterReadError>> + Send {
+    ) -> Result<HostRead, DynamicFilterReadError> {
+        // Hold only the selected read job. Other Task reads and the writer keep running.
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = &self.observation
+            && !self.read_started.swap(true, Ordering::AcqRel)
+            && let Some(hold) = observer.selected_work_hold()
+            && let Err(error) = hold.wait(novarocks_dev_controls::HOLD_FEEDBACK_READ).await
+        {
+            return Err(DynamicFilterReadError::Refused(error));
+        }
         self.transport
             .dynamic_filters_async(operation, task, acknowledged)
+            .await
     }
     fn version(read: &HostRead) -> Option<DomainVersion> {
-        read.version()
+        read.version().filter(|_| !read.feedback().is_empty())
     }
     fn answer(&self, inquiry: &ScanInquiry) -> ScanAnswer {
         inquiry.answer(&self.feedback)
@@ -120,6 +141,19 @@ impl FilterOwner for Feedback {
                 ),
             };
             return Err(TaskExecutionError::Schedule(detail));
+        }
+        #[cfg(novarocks_dev_controls)]
+        if self.observation.is_some() {
+            let execution = task.query_execution_id();
+            let query = execution.query_id();
+            for value in read.feedback() {
+                tracing::info!(
+                    execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), execution.attempt_id().get()),
+                    worker = %task.worker_process_id(),stage=task.stage_id().get(),task=task.task_id().get(),
+                    channel=value.channel_id(), version=read.version().expect("nonempty feedback").get(),
+                    "{}",novarocks_observation_markers::RF_FEEDBACK_ADMITTED,
+                );
+            }
         }
         Ok(())
     }

@@ -54,7 +54,7 @@ pub(crate) enum ExchangeUnitPoll {
 /// The driver holds this with the candidate until the execution edge accepts
 /// the data. Dropping an unaccepted candidate never advances a stream.
 #[must_use]
-pub(crate) struct ExchangeHandoffObligation {
+pub(crate) struct ExchangeInputHandoff {
     endpoint: Arc<ExchangeReceiveEndpoint>,
     consumer: u64,
     through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
@@ -62,15 +62,15 @@ pub(crate) struct ExchangeHandoffObligation {
     observe: Option<Box<dyn FnOnce() + Send>>,
 }
 
-impl std::fmt::Debug for ExchangeHandoffObligation {
+impl std::fmt::Debug for ExchangeInputHandoff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ExchangeHandoffObligation")
+        f.debug_struct("ExchangeInputHandoff")
             .field("through", &self.through)
             .finish_non_exhaustive()
     }
 }
 
-impl ExchangeHandoffObligation {
+impl ExchangeInputHandoff {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_observation(mut self, observe: impl FnOnce() + Send + 'static) -> Self {
         self.observe = Some(Box::new(observe));
@@ -196,8 +196,8 @@ impl ExchangeReceiverPin {
     pub(crate) fn handoff(
         &self,
         through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
-    ) -> ExchangeHandoffObligation {
-        ExchangeHandoffObligation {
+    ) -> ExchangeInputHandoff {
+        ExchangeInputHandoff {
             endpoint: Arc::clone(&self.endpoint),
             consumer: self.consumer,
             through,

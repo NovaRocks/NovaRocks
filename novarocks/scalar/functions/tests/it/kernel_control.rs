@@ -159,3 +159,64 @@ fn evaluation_checkpoints_finish_can_refuse_its_remainder() {
     assert_eq!(meter.finish(), Err(cause));
     assert_eq!(control.trace(), [1]);
 }
+
+#[test]
+fn regexp_progress_flushes_the_original_work_even_with_the_default_callback() {
+    for refuse in [false, true] {
+        let control = if refuse {
+            RecordingControl::refusing(0, KernelFailure::Cancelled)
+        } else {
+            RecordingControl::default()
+        };
+        let mut work = EvaluationCheckpoints::new(&control);
+        work.advance(17).unwrap();
+        let progress = work.regexp_search_progress(256);
+        assert_eq!(control.trace(), [17]);
+        if refuse {
+            assert_eq!(progress, Err(KernelFailure::Cancelled));
+            assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
+            assert_eq!(control.trace(), [17]);
+        } else {
+            progress.unwrap();
+            work.finish().unwrap();
+            assert_eq!(control.trace(), [17, 0]);
+        }
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn regexp_callback_only_refusal_does_not_report_a_flush_failure() {
+    struct Boundary(Mutex<Vec<&'static str>>);
+    impl KernelEvaluationControl for Boundary {
+        fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+            assert_eq!(units, 3);
+            self.0.lock().unwrap().push("flush");
+            Ok(())
+        }
+        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+            panic!("unexpected wait")
+        }
+        fn before_regexp_search_flush(&self, _: usize) -> bool {
+            self.0.lock().unwrap().push("before");
+            true
+        }
+        fn regexp_search_flush_refused(&self, _: usize, _: u32) {
+            panic!("a callback refusal cannot be a checkpoint refusal")
+        }
+        fn regexp_search_progress(&self, _: usize) -> Result<(), KernelFailure> {
+            self.0.lock().unwrap().push("callback");
+            Err(KernelFailure::Cancelled)
+        }
+    }
+    let control = Boundary(Mutex::default());
+    let observer = novarocks_functions::kernel_control::KernelControlObservation::new(&control);
+    let mut work = EvaluationCheckpoints::new(&observer);
+    work.advance(3).unwrap();
+    assert_eq!(
+        work.regexp_search_progress(256),
+        Err(KernelFailure::Cancelled)
+    );
+    assert_eq!(work.finish(), Err(KernelFailure::Cancelled));
+    assert_eq!(*control.0.lock().unwrap(), ["before", "flush", "callback"]);
+}

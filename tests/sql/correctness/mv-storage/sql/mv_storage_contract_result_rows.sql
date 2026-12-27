@@ -45,7 +45,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- visible row for either legal file layout. Spark checks the actual files below.
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=2,view=true,source=fact,slot-changes=0,logical-rows=1,full-refreshes=1,table-commits=3
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=2,view=true,source=fact,slot-changes=0,logical-rows=1,full-refreshes=1,table-commits=4
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 9
@@ -72,7 +72,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- This refresh accepts one new row, while the complete target contains two.
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=3,view=true,source=fact,slot-changes=0,logical-rows=2,full-refreshes=1,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=3,view=true,source=fact,slot-changes=0,logical-rows=2,full-refreshes=1,table-commits=5
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 14
@@ -96,14 +96,14 @@ DELETE FROM fact WHERE k = 'quiet';
 -- query 17
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,view=true,source=fact,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=5
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,view=true,source=fact,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=6
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 18
 -- The completed zero-delta window must be skipped without another S commit.
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,view=true,source=fact,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=5
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,view=true,source=fact,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=6
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 19
@@ -128,7 +128,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- Deleting both remaining rows accepts two changes, but leaves zero target rows.
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=5,view=true,source=fact,slot-changes=0,logical-rows=0,full-refreshes=1,table-commits=6
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=5,view=true,source=fact,slot-changes=0,logical-rows=0,full-refreshes=1,table-commits=7
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 24
@@ -174,7 +174,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW partitioned_rows_mv;
 -- query 30
 -- @skip_result_check=true
 -- @expect_update_count=3
--- @mv_rest_document_graph=ns_${uuid0}.partitioned_rows_mv,publications=2,view=true,logical-rows=12,full-refreshes=1,table-commits=3
+-- @mv_rest_document_graph=ns_${uuid0}.partitioned_rows_mv,publications=2,view=true,logical-rows=12,full-refreshes=1,table-commits=4
 REFRESH MATERIALIZED VIEW partitioned_rows_mv;
 
 -- query 31

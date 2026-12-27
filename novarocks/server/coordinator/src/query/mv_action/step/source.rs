@@ -62,13 +62,13 @@ use novarocks_mv::{
     product::{MvRefreshAttemptIdentity, MvTarget as ProductMvTarget},
     publication::{MvRefreshPublicationFinalizationFacts, MvRefreshPublicationIntent},
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
-use novarocks_workload_control::WorkScope;
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
@@ -118,9 +118,9 @@ struct Body {
     input: Arc<CommandInput>,
     context: ConnectorRequestContext,
     attempt: MvRefreshAttemptIdentity,
-    root: WorkScope,
+    root: StatementContext,
     capacity: QueryResultCapacityBinding,
-    window: novarocks_workload_control::ResultWindowAlias,
+    window: novarocks_query_results::ResultWindowAlias,
     execution: QueryExecutionContext,
     cpu: InternalResultCpu,
     cancellation: QueryCancellationView,

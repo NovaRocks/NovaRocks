@@ -22,11 +22,12 @@ use super::{
     local_owned::{local_error, local_work_error},
 };
 use crate::session_error::QueryServiceError;
+use crate::statement_error::StatementError;
 use arrow::{
     array::StringArray,
     buffer::{BooleanBuffer, NullBuffer, OffsetBuffer, ScalarBuffer},
 };
-use novarocks_workload_control::{ResultPayloadBytes, WorkError};
+use novarocks_query_results::ResultPayloadBytes;
 use std::alloc::Layout;
 
 /// Collects the declared UTF-8 values directly into paid Arrow backing.
@@ -46,7 +47,7 @@ impl LocalUtf8Column {
     ) -> Result<Self, QueryServiceError> {
         let offset_count = rows
             .checked_add(1)
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         let mut offsets = LocalResultBuffer::new();
         offsets.reserve_exact(producer, offset_count)?;
         offsets.extend(producer, &[0])?;
@@ -182,14 +183,14 @@ impl LocalByteBlocks {
                 .blocks
                 .capacity()
                 .checked_mul(2)
-                .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?
+                .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?
                 .max(1);
             let layout = Layout::array::<LocalResultBuffer<u8>>(capacity)
-                .map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
+                .map_err(|_| local_work_error(StatementError::ArithmeticOverflow))?;
             let next_receipt = producer.reserve(layout.size())?;
             let mut next = Vec::new();
             next.try_reserve_exact(capacity).map_err(|_| {
-                local_work_error(WorkError::Capacity("Local block directory allocation"))
+                local_work_error(StatementError::Capacity("Local block directory allocation"))
             })?;
             next.append(&mut self.blocks);
             self.blocks = next;
@@ -201,8 +202,8 @@ impl LocalByteBlocks {
                 || !matches!(
                     error
                         .failure_cause()
-                        .and_then(|cause| cause.downcast_ref::<WorkError>()),
-                    Some(WorkError::Capacity(_))
+                        .and_then(|cause| cause.downcast_ref::<StatementError>()),
+                    Some(StatementError::Capacity(_))
                 )
             {
                 return Err(error);
@@ -224,7 +225,7 @@ impl LocalByteBlocks {
         let len = self
             .len
             .checked_add(bytes.len())
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         let preference = if self.blocks.is_empty() {
             8
         } else {

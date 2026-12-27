@@ -18,7 +18,9 @@
 //! Observe the original activity across consumer joins. The statement
 //! tests exercise the admitted capacity and its retirement protocol.
 use crate::delivery::{ConsumerActivity, ResultCapacity, SealProducer, StreamedProducer};
-use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
+use novarocks_query_results::ResultWindowAlias;
+use novarocks_statement_context::deadlines::StatementContext;
+use novarocks_statement_context::statement_error::StatementError;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -26,7 +28,7 @@ use std::sync::{
 
 #[derive(Clone)]
 pub(super) struct CapacityProbe {
-    scope: WorkScope,
+    scope: StatementContext,
     window: ResultWindowAlias,
     source: Option<Probe>,
 }
@@ -43,9 +45,9 @@ impl Drop for Consumer {
     }
 }
 impl Probe {
-    pub(super) fn begin(&self) -> Result<Consumer, WorkError> {
+    pub(super) fn begin(&self) -> Result<Consumer, StatementError> {
         if self.sealed.load(Ordering::SeqCst) {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         self.active.fetch_add(1, Ordering::SeqCst);
         Ok(Consumer(self.active.clone()))
@@ -62,14 +64,14 @@ impl StreamedProducer for Probe {
             Box::pin(async { Ok(()) })
         })
     }
-    fn body_exited(&self) -> Result<(), WorkError> {
+    fn body_exited(&self) -> Result<(), StatementError> {
         self.exit();
         Ok(())
     }
 }
 impl CapacityProbe {
-    pub(super) fn new(scope: WorkScope, window: ResultWindowAlias, streamed: bool) -> Self {
-        assert!(window.is_for_scope(&scope));
+    pub(super) fn new(scope: StatementContext, window: ResultWindowAlias, streamed: bool) -> Self {
+        assert!(window.belongs_to(scope.results()));
         Self {
             scope,
             window,
@@ -84,7 +86,7 @@ impl CapacityProbe {
     }
 }
 impl ResultCapacity for CapacityProbe {
-    fn scope(&self) -> &WorkScope {
+    fn scope(&self) -> &StatementContext {
         &self.scope
     }
     fn window_alias(&self) -> ResultWindowAlias {
@@ -99,7 +101,7 @@ impl ResultCapacity for CapacityProbe {
     fn streamed_producer(&self) -> Option<Box<dyn StreamedProducer>> {
         self.source.clone().map(|s| Box::new(s) as _)
     }
-    fn begin_consumer_activity(&self) -> Result<Option<Box<dyn ConsumerActivity>>, WorkError> {
+    fn begin_consumer_activity(&self) -> Result<Option<Box<dyn ConsumerActivity>>, StatementError> {
         self.source
             .as_ref()
             .map(|s| s.begin().map(|a| Box::new(a) as _))

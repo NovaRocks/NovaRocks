@@ -85,7 +85,7 @@ printf '%s\n' "$spark_out" | grep -F MV_EXTERNAL_CLEANUP_OK
 -- The retained P's old dependencies are still in current properties; no old
 -- metadata log or document sidecar is needed. Counts remain cumulative at REST.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=5
 -- @result_rows_where=name=cleanup_mv
 -- @result_rows_count=1
 -- @result_rows_expect=manageability=MANAGEABLE
@@ -94,7 +94,7 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=5
 REFRESH MATERIALIZED VIEW cleanup_mv;
 
 -- query 9

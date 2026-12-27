@@ -47,7 +47,9 @@ use novarocks_connector_types::{
     ConnectorError, LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
     LakePublicationStatementTag, LakePublicationTarget,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{
@@ -55,7 +57,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Mutex,
     task::{Context, Poll},
@@ -232,7 +233,7 @@ struct CtasAction {
 }
 struct CtasSource {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    root: WorkScope,
+    root: StatementContext,
     io: Arc<MetadataIoAdmission>,
     _credentials: Arc<InitialComputationCredentials>,
     context: ConnectorRequestContext,
@@ -258,7 +259,7 @@ struct CtasSource {
     target_abort: PhaseSlot<
         Result<novarocks_connector_api::connector::ConnectorStagedCreateAbortOutcome, CtasFailure>,
     >,
-    continuation_error: Option<WorkError>,
+    continuation_error: Option<StatementError>,
     cleanup_refusal: Option<CtasFailure>,
     target: Option<PreparedStandardCtasTarget>,
     stage_effect: Option<(
@@ -309,7 +310,7 @@ pub(crate) struct CtasExecutionInput {
     pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
-fn execution_root(context: &RequestContext) -> Result<WorkScope, DmlError> {
+fn execution_root(context: &RequestContext) -> Result<StatementContext, DmlError> {
     Ok(context
         .execution()
         .result_capacity()
@@ -323,7 +324,7 @@ fn prepare_from_preflight(
     command: CtasCommand,
     input: CtasExecutionInput,
     preflight: PreparedCtasTargetPreflight,
-    root: WorkScope,
+    root: StatementContext,
     io: Arc<MetadataIoAdmission>,
 ) -> Result<Box<dyn GovernedStatementAction>, DmlError> {
     let current_catalog = input
@@ -772,7 +773,7 @@ impl CtasSource {
             self.close_failure = Some(self.health.clone());
             return Poll::Pending;
         };
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             self.close_failure = Some(self.health.clone());
             return Poll::Pending;
         }

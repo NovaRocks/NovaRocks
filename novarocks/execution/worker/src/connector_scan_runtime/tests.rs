@@ -312,3 +312,25 @@ fn writer_view_checks_required_growth_before_allocation_and_layout_after_success
         overrun.failure_fact()
     );
 }
+
+#[tokio::test]
+async fn live_scan_hosts_do_not_own_the_timer_join() {
+    let memory = LocalMemoryManager::for_coordinator(64 << 20);
+    let mut owner =
+        crate::ScanPreparationTimerService::start(memory.create_service_observation()).unwrap();
+    let host = ScanStreamHost::new(
+        ScanPreparationConfig::default(),
+        tokio::runtime::Handle::current(),
+        owner.scheduler(),
+    );
+    let other = host.clone();
+    drop(host);
+    owner
+        .shutdown_before(Some(
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        ))
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(other.timer(), &owner.scheduler()));
+    assert!(owner.poll_failure().is_none());
+}

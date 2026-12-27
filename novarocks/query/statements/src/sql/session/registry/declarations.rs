@@ -526,6 +526,16 @@ pub(super) fn system_declarations(
             _ => {}
         }
     }
+    // Admission reads the signed override directly. Only entering a queue
+    // requires a positive value, and FIFO ordering is independent of it.
+    values.push(PropertyDeclaration::catalog(
+        QUERY_PRIORITY,
+        SessionPropertyType::Integer,
+        Some(V::Integer(QueryPriority::DEFAULT.value)),
+        "Query priority. Must be positive when entering a queue",
+        false,
+        |value| check(Constraint::Any, value),
+    )?);
     let mut run_time = PropertyDeclaration::catalog(
         "query_max_run_time",
         SessionPropertyType::Varchar,

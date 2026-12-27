@@ -18,12 +18,12 @@
 //! Development-only result-stream and frozen-schedule fixtures. They expose
 //! observed transport behavior without granting production construction rights.
 
+use crate::cancellation::deadlines::StatementService;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::ResultPacketSequence;
-use novarocks_workload_control::{
-    CancellationReason, LocalResourceAuthority, ResourceConfig, RootWork, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+use novarocks_query_results::ResultWindowClass;
+
 use tokio::sync::watch;
 
 use crate::api::{ExecutionOutputObligation, QueryExecutionError};
@@ -65,10 +65,10 @@ pub struct ResultStreamTestProducer {
     execution_id: QueryExecutionId,
     transport: QueryResultTransport,
     failure: watch::Sender<Option<QueryExecutionError>>,
-    _workload: WorkloadControl,
-    root: Option<RootWork>,
-    window: Option<novarocks_workload_control::ResultWindowGrant>,
-    capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
+    _workload: StatementService,
+    root: Option<AdmittedQuery>,
+    window: Option<novarocks_query_results::ResultWindowGrant>,
+    capacity: Option<novarocks_query_results::QueryResults>,
 }
 
 impl ResultStreamTestProducer {
@@ -76,21 +76,12 @@ impl ResultStreamTestProducer {
         execution_id: QueryExecutionId,
         fields: Vec<ResultField>,
         delivery_capacity: usize,
-        resource_config: ResourceConfig,
-    ) -> Result<
-        (
-            Self,
-            ExecutionOutputObligation,
-            LocalResourceAuthority,
-            TestResultDeliveryReceipt,
-        ),
-        QueryExecutionError,
-    > {
+    ) -> Result<(Self, ExecutionOutputObligation, TestResultDeliveryReceipt), QueryExecutionError>
+    {
         Self::open_with_carrier(
             execution_id,
             fields,
             delivery_capacity,
-            resource_config,
             novarocks_coordination::delivery::ResultRowCarrier::relayed(
                 novarocks_result_types::RootOutputKind::ClientRows,
                 Some(
@@ -108,38 +99,19 @@ impl ResultStreamTestProducer {
         execution_id: QueryExecutionId,
         fields: Vec<ResultField>,
         delivery_capacity: usize,
-        resource_config: ResourceConfig,
         carrier: novarocks_coordination::delivery::ResultRowCarrier,
-    ) -> Result<
-        (
-            Self,
-            ExecutionOutputObligation,
-            LocalResourceAuthority,
-            TestResultDeliveryReceipt,
-        ),
-        QueryExecutionError,
-    > {
-        let workload = WorkloadControl::try_new(WorkloadConfig::default(), resource_config)
-            .expect("test result workload config must be valid");
-        let capacity = Some(workload.result_handles());
-        workload
-            .mark_ready()
-            .expect("test result workload becomes ready");
-        let root = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("test result root work is admitted");
-        let window = capacity.as_ref().map(|capacity| {
-            let class = match carrier {
-                novarocks_coordination::delivery::ResultRowCarrier::Relayed {
-                    kind: novarocks_result_types::RootOutputKind::ClientRows,
-                    ..
-                } => novarocks_workload_control::ResultWindowClass::Client,
-                _ => novarocks_workload_control::ResultWindowClass::Internal,
-            };
-            capacity
-                .try_acquire(&root.owner.scope(), class)
-                .expect("test root window")
-        });
+    ) -> Result<(Self, ExecutionOutputObligation, TestResultDeliveryReceipt), QueryExecutionError>
+    {
+        let workload = StatementService::test_ready(AdmissionConfig::default());
+        let class = match carrier {
+            novarocks_coordination::delivery::ResultRowCarrier::Relayed {
+                kind: novarocks_result_types::RootOutputKind::ClientRows,
+                ..
+            } => ResultWindowClass::Client,
+            _ => ResultWindowClass::Internal,
+        };
+        let (root, window) = workload.test_window(class);
+        let capacity = Some(workload.results.clone());
         let schema = ResultSchema::new(fields);
         let (transport, schema_receipt, failure, stream) =
             novarocks_coordination::delivery::testing::channel(
@@ -148,11 +120,9 @@ impl ResultStreamTestProducer {
                 carrier,
                 delivery_capacity,
             )?;
-        let obligation = ExecutionOutputObligation::new(
-            root.owner.cancellation_requester(),
-            ExecutionOutput::Rows(stream),
-        );
-        let resources = workload.resources().unwrap();
+        let obligation =
+            ExecutionOutputObligation::new(root.statement.clone(), ExecutionOutput::Rows(stream));
+
         Ok((
             Self {
                 execution_id,
@@ -160,16 +130,15 @@ impl ResultStreamTestProducer {
                 failure,
                 _workload: workload,
                 root: Some(root),
-                window,
+                window: Some(window),
                 capacity,
             },
             obligation,
-            resources,
             TestResultDeliveryReceipt(schema_receipt),
         ))
     }
 
-    pub fn result_capacity(&self) -> novarocks_workload_control::ResultCapacityHandle {
+    pub fn result_capacity(&self) -> novarocks_query_results::QueryResults {
         self.capacity
             .as_ref()
             .expect("test relayed capacity")
@@ -405,10 +374,8 @@ impl ResultStreamTestProducer {
         self.root
             .as_ref()
             .expect("test result root remains active")
-            .owner
-            .scope()
+            .statement
             .cancellation()
-            .expect("test result scope remains observable")
             .reason()
     }
 
@@ -416,8 +383,7 @@ impl ResultStreamTestProducer {
         drop(self.transport);
         drop(self.failure);
         let root = self.root.take().expect("test result root finishes once");
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 }
 
@@ -452,5 +418,6 @@ pub fn protocol_fixture_schedule(
         .map_err(|error| error.to_string())
 }
 
+pub use novarocks_statement_context::deadlines::AdmittedQuery;
 mod governed_stream;
 pub use governed_stream::GovernedStreamProducer;

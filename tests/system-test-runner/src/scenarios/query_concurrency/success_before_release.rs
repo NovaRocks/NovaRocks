@@ -20,6 +20,7 @@
 use super::node_execution::{field, marked, wait};
 use super::*;
 use crate::scenarios::paimon::scan_statement_actor::combine;
+use crate::scenarios::statement_usage::{self, Check};
 use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
@@ -34,16 +35,32 @@ const SQL: &str = "SELECT sleep(1) FROM TABLE(sequence(1, 1))";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
+    AfterGather,
     Complete,
     Cutoff,
     Deadline,
     Lost,
 }
-const CASES: [Case; 4] = [Case::Complete, Case::Cutoff, Case::Deadline, Case::Lost];
+const CASES: [Case; 5] = [
+    Case::AfterGather,
+    Case::Complete,
+    Case::Cutoff,
+    Case::Deadline,
+    Case::Lost,
+];
 
 impl Case {
     fn statement(self) -> StatementSpec {
-        let mut query = spec(SQL);
+        // The ordered stream holds the last stop. For a distributed
+        // sequence that can be an upstream Task whose terminal need not
+        // reach the FE before success. Depend on the final count to
+        // place the sleep after the gather, then check the actual
+        // withheld identity against the terminals accepted before return.
+        let mut query = spec(if self == Self::AfterGather {
+            "SELECT sleep(count(*)) FROM TABLE(sequence(1, 1))"
+        } else {
+            SQL
+        });
         if self == Self::Deadline {
             query.sql = format!("WITH SESSION query_max_run_time = '2s' {SQL}");
         }
@@ -73,7 +90,7 @@ impl Scenario for SuccessBeforeReleaseAck {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
-            .with_observation(ScenarioObservation::Prelaunch("Authorize exact counter and release reply barriers and a replacement for the lost process"))
+            .with_observation(ScenarioObservation::Prelaunch("Authorize versioned Task usage, exact counter and release reply barriers and a replacement for the lost process"))
             .with_observation(ScenarioObservation::DuringExecution("Observe the released permit, typed successor, statistics cutoff, stable replay and retired cleanup attempts"));
         for path in [
             "src/scenarios/query_concurrency.rs",
@@ -87,7 +104,7 @@ impl Scenario for SuccessBeforeReleaseAck {
                 ));
         }
         statement_work::declare(&mut declaration);
-        declaration
+        statement_usage::declare(declaration)
     }
     fn name(&self) -> &'static str {
         "query-concurrency/success-before-release-ack"
@@ -187,7 +204,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
     let baseline = await_coordinator_state(
         context,
         "retire preceding remote cleanup before measuring the next case",
-        |s| s.workload.governance.obligations == 0,
+        |s| s.workload.governance.remote_tracking.active == 0,
     )?
     .workload
     .governance;
@@ -283,7 +300,8 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
             let state = loop {
                 let state = coordinator_state(context)?;
                 let governance = &state.workload.governance;
-                if governance.admitted_queries == 0 && governance.obligations > baseline.obligations
+                if governance.admitted_queries == 0
+                    && governance.remote_tracking.active > baseline.remote_tracking.active
                 {
                     break state;
                 }
@@ -302,6 +320,16 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 "unexpected queue: {}",
                 state.diagnostic()
             );
+            statement_usage::verify(
+                context,
+                &selected.token,
+                Check::Held {
+                    execution: &stream.execution,
+                    backend: &stream.backend,
+                    delivered: &withheld,
+                    after_gather: case == Case::AfterGather,
+                },
+            )?;
             let detail = query.details.read(None)?.assert_success()?;
             ensure!(
                 detail["nova"]["releasedAt"].is_string(),
@@ -312,13 +340,13 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 state.diagnostic()
             ));
             match case {
-                Case::Complete => {
+                Case::AfterGather | Case::Complete => {
                     execute_follow_up_query(context)?;
                     let current = coordinator_state(context)?.workload.governance;
                     ensure!(
-                        current.obligations > baseline.obligations
-                            && current.obligations_tracking_ended_remote_unknown
-                                == baseline.obligations_tracking_ended_remote_unknown
+                        current.remote_tracking.active > baseline.remote_tracking.active
+                            && current.remote_tracking.ended_unknown
+                                == baseline.remote_tracking.ended_unknown
                             && !stream.exited(&context.handle().be_log_contents(index)?)?,
                         "original observation or cleanup stopped before successor finished: {stream:?}, {current:?}"
                     );
@@ -375,7 +403,8 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 stats["state"] == "FINISHED",
                 "success changed during settlement: {body}"
             );
-            if case == Case::Complete {
+            if matches!(case, Case::AfterGather | Case::Complete) {
+                statement_usage::verify(context, &selected.token, Check::Complete)?;
                 ensure!(
                     stats["physicalWrittenBytes"] == 0
                         && stats["completedSplits"].is_u64()
@@ -407,9 +436,9 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                     "await exhausted normal cleanup budget",
                     |state| {
                         let g = &state.workload.governance;
-                        g.obligations <= baseline.obligations
-                            && g.obligations_tracking_ended_remote_unknown
-                                > baseline.obligations_tracking_ended_remote_unknown
+                        g.remote_tracking.active <= baseline.remote_tracking.active
+                            && g.remote_tracking.ended_unknown
+                                > baseline.remote_tracking.ended_unknown
                     },
                 )?;
                 let count = stream.sends(context, "Release", CLEANUP_MS)?;

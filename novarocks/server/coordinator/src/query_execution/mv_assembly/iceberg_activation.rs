@@ -1115,7 +1115,7 @@ mod tests {
         for denied in [false, true] {
             let error = ConnectorError::from_domain(
                 ConnectorErrorKind::ResourceExhausted,
-                novarocks_workload_control::WorkError::Capacity(
+                novarocks_query::statement_error::StatementError::Capacity(
                     "actual MV write preparation refusal",
                 ),
             )
@@ -1220,7 +1220,7 @@ mod tests {
             assert_eq!(source.failure_fact(), fact);
             assert!(
                 source
-                    .downcast_ref::<novarocks_workload_control::WorkError>()
+                    .downcast_ref::<novarocks_query::statement_error::StatementError>()
                     .is_some()
             );
         }

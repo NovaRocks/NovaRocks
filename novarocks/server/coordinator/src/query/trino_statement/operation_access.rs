@@ -289,6 +289,22 @@ impl<'a> CommandAccess<'a> {
                 }
                 Ok(())
             }
+            Prep::MaterializedViewExecute(node) => {
+                if declared_table_procedure_kind(&node.procedure_name)
+                    .is_some_and(|kind| kind.supports_materialized_view())
+                {
+                    let (_, target) =
+                        resolve_trino_target(&node.table.name, self.catalog, self.database)?;
+                    super::MaintenanceCommandExecutor::check_mv_procedure(
+                        self.access,
+                        &target.catalog,
+                        TableName::new(target.namespace, target.table),
+                        node,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
             Prep::TableExecute(node) => {
                 let Some(kind) = declared_table_procedure_kind(&node.procedure_name) else {
                     return Ok(());

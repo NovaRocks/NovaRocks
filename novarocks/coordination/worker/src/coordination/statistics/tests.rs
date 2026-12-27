@@ -23,6 +23,11 @@ use novarocks_execution_types::{
 };
 
 fn fixture() -> (Inbox, TaskStatisticsProducer, TaskStatisticsFinalizer) {
+    measured(Arc::new(IdleMeasurements))
+}
+fn measured(
+    m: Arc<dyn TaskMeasurements>,
+) -> (Inbox, TaskStatisticsProducer, TaskStatisticsFinalizer) {
     let inbox = Inbox::default();
     let task = TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(8, 37), AttemptId::new(1).unwrap()).unwrap(),
@@ -30,8 +35,7 @@ fn fixture() -> (Inbox, TaskStatisticsProducer, TaskStatisticsFinalizer) {
         TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let (producer, finalizer) =
-        TaskStatisticsProducer::new(task, inbox.sender.clone(), Arc::new(IdleMeasurements));
+    let (producer, finalizer) = TaskStatisticsProducer::new(task, inbox.sender.clone(), m);
     (inbox, producer, finalizer)
 }
 
@@ -135,6 +139,83 @@ fn backing_capacity_is_released_and_only_omitted_entries_set_truncation() {
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn overlapping_samples_read_counters_in_acceptance_order() {
+    let measurements = Arc::new(TestMeasurements::default());
+    let (mut inbox, producer, _finalizer) = measured(measurements.clone());
+    let advance = |amount| measurements.advance(amount);
+    let expected = |value| TaskExecutionCounters {
+        cpu_time_nanos: Some(value),
+        physical_input_bytes: Some(value),
+        ..TaskExecutionCounters::no_work()
+    };
+
+    // Both samplers have collected their inputs while the counters read 2.
+    // The writer consumes A before B returns, so coalescing cannot mask a stale read.
+    advance(2);
+    let a = producer.collect_execution().unwrap();
+    let b = producer.collect_execution().unwrap();
+    advance(5);
+    producer.record(None, Some(a));
+    assert_eq!(take(&mut inbox, &producer).counters, Some(expected(7)));
+    advance(2);
+    producer.record(None, Some(b));
+    assert_eq!(take(&mut inbox, &producer).counters, Some(expected(9)));
+
+    // The later ordinal wins even if it changes no value and sends no wake.
+    // The displaced sampler may still supply an independent operator update.
+    let a = producer.collect_execution().unwrap();
+    let b = producer.collect_execution().unwrap();
+    producer.record(None, Some(b));
+    assert_eq!(inbox.sender.snapshot().messages, 0);
+    advance(3);
+    producer.record(Some(sample(3, false)), Some(a));
+    let independent = take(&mut inbox, &producer);
+    assert_eq!(independent.operators, Some(sample(3, false)));
+    assert_eq!(independent.counters, None);
+    producer.sample_execution(None);
+    producer.submit(sample(4, false));
+    let next = take(&mut inbox, &producer);
+    assert_eq!(next.operators, Some(sample(4, false)));
+    assert_eq!(next.counters, Some(expected(12)));
+}
+
+#[test]
+fn seal_supersedes_pending_and_in_flight_samples_with_fresh_counters() {
+    let bytes = Arc::new(TestMeasurements::default());
+    let (mut inbox, producer, finalizer) = measured(bytes.clone());
+    let weak = Arc::downgrade(&producer.0);
+    producer.bind_split_sampler(move || {
+        // This includes the final callback made after sealing.
+        assert!(weak.upgrade().unwrap().state.try_lock().is_ok());
+        SplitProgressSnapshot::default()
+    });
+    producer.initial_split_progress();
+    bytes.advance(2);
+    producer.sample_execution(None);
+    let in_flight = producer.collect_execution().unwrap();
+    bytes.advance(7);
+    let (_, _, _, latest) = finalizer.seal_execution(sample(0, false));
+    assert_eq!(latest.physical_input_bytes, Some(9));
+    bytes.advance(3);
+    assert_eq!(
+        producer.record(Some(sample(1, false)), Some(in_flight)),
+        StatisticsSubmission::Sealed
+    );
+    inbox.mark_batch();
+    assert!(matches!(
+        inbox.next_in_batch(),
+        Some(NodeMessage::SnapshotReady { .. })
+    ));
+    assert!(inbox.next_in_batch().is_none());
+    assert!(producer.take().is_none());
+    assert_eq!(
+        producer.0.measurements.snapshot().physical_input_bytes,
+        Some(12)
+    );
+}
+
 #[test]
 fn split_dequeue_without_rows_wakes_the_writer_and_seal_reads_the_final_queue() {
     let (mut inbox, producer, finalizer) = fixture();
@@ -171,7 +252,7 @@ fn split_dequeue_without_rows_wakes_the_writer_and_seal_reads_the_final_queue() 
     assert_eq!(second.operators, Some(sample(0, false)));
     assert_eq!(second.split_progress[0], *progress.lock().unwrap());
     progress.lock().unwrap().closed = true;
-    let (_, _, final_progress) = finalizer.seal_execution(sample(0, false));
+    let (_, _, final_progress, _) = finalizer.seal_execution(sample(0, false));
     assert_eq!(final_progress[0], *progress.lock().unwrap());
     drop(producer);
     sampler.sample();

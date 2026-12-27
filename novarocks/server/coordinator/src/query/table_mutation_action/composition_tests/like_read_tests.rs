@@ -146,10 +146,7 @@ async fn drop_borrowed_wait_during_capture(fixture: &mut Fixture, read: &mut Lik
     .await
     .expect("the original LIKE capture must start");
     fixture.retire_current();
-    assert!(
-        fixture.host.take_ready_retires().unwrap().is_empty(),
-        "the same live LIKE source retains its original generation"
-    );
+    fixture.assert_original_generation_retained();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -183,7 +180,7 @@ async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_
             .is_ready()
     );
     assert!(read.local_health_failure().is_none());
-    assert!(fixture.host.take_ready_retires().unwrap().is_empty());
+    fixture.assert_original_generation_retained();
     drop(read);
 
     let witness = Arc::new(CpuWitness {
@@ -348,7 +345,7 @@ async fn real_like_capture_settles_original_cpu_and_io_after_root_cancellation()
     .await
     .expect("the cancelled LIKE source must retain every original until close");
     assert!(!read.capture_in_flight_for_test());
-    assert!(fixture.host.take_ready_retires().unwrap().is_empty());
+    fixture.assert_original_generation_retained();
     drop(read);
     fixture.close_retired_resources(true).await;
 }

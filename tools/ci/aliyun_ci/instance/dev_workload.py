@@ -251,7 +251,7 @@ class Workload:
     def qualify_sdk(self, config, desired):
         python = self.env['NOVA_OSS_OPS_PYTHON']
         baked = read_json(Path('/opt/novarocks-dev/image.json'))
-        if (baked['preparation_sha'] != self.request['preparation_sha'] or baked['sdk_python'] != python
+        if (baked['preparation_sha'] != self.request['image_preparation_sha'] or baked['sdk_python'] != python
                 or baked['uid'] != os.geteuid() or baked['gid'] != os.getegid()
                 or Path(baked['home']) != Path.home()):
             raise ValueError('active SDK or development account differs from the captured image')
@@ -262,7 +262,7 @@ class Workload:
             if image['Id'] != reference['id'] or (image['Os'], image['Architecture']) != ('linux', 'amd64'):
                 raise ValueError(f'active image {name} differs from the captured development input')
             images[name] = image['Id']
-        reuse = {'images': images, 'sdk_python': python, 'uid': os.geteuid(), 'gid': os.getegid(),
+        reuse = {'preparation_sha': baked['preparation_sha'], 'images': images, 'sdk_python': python, 'uid': os.geteuid(), 'gid': os.getegid(),
                  'home': str(Path.home())}
         if self.request.get('storage_layout') == 'system-tools':
             home = Path.home()
@@ -352,13 +352,10 @@ class Workload:
 
     def prepare_build(self):
         """Bind the first prepare output before fixture-facing test execution."""
-        owner = dict(self.request['build_owner'])
         volume = read_json(dev_build.DISK)
-        if volume['uuid'] != owner['uuid'] or volume['format_state'] != 'formatted':
-            raise ValueError('build record requires the original work volume')
-        owner.update(kind='managed', disk_id=volume['disk_id'], uid=os.geteuid(), gid=os.getegid(),
-                     **{k: self.request[k] for k in ('instance_id', 'task', 'attempt', 'round')})
-        env, binding, generation, before = dev_build.prepare(self.checkout, Path.home(), self.env['CARGO_BUILD_JOBS'])
+        if volume['uuid'] != self.request['volume_uuid'] or volume['format_state'] != 'formatted':
+            raise ValueError('build requires the original work volume')
+        env = dev_build.prepare(self.checkout, Path.home(), self.env['CARGO_BUILD_JOBS'])
         expected = {k: self.request[k] for k in ('sha', 'tree')}
         prepared = self.directory
         if self.request['test'] == 'rust':
@@ -368,7 +365,9 @@ class Workload:
             command = ['tools/ci/dev-test.sh', 'prepare', prepared / dev_build.RECEIPT]
         self.event('cargo_start')
         self.command(command, cwd=self.checkout, build_env=env)
-        dev_build.finish(prepared, self.directory / 'build.json', owner, expected, binding, generation, env, before)
+        if dev_build.source_identity(self.checkout, env) != expected:
+            raise ValueError('build checkout changed')
+        dev_build.verify_receipt(prepared, dev_build.layout(Path.home(), self.checkout), expected, env)
         return prepared
 
     def execute_prepared_rust(self, prepared, selection):
@@ -390,7 +389,7 @@ class Workload:
         if self.request['test'] == 'regression':
             return self.execute_regression()
         self.prepare_fixture()
-        prepared = self.prepare_build() if 'build_owner' in self.request else None
+        prepared = self.prepare_build() if 'volume_uuid' in self.request else None
         test = self.checkout / 'tools/ci/dev-test.sh'
         if self.request['test'] == 'rust':
             selection = self.request.get('rust_filter')

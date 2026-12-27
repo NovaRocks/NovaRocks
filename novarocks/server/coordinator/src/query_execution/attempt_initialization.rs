@@ -24,6 +24,8 @@
 //! [`AttemptReady`] can hand the artifacts,
 //! source plan, and sealed credential leases to task-round construction.
 
+use novarocks_coordination::split::ScanNodeKey;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -55,9 +57,9 @@ use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
     ConnectorBlockingIoSupervisor,
 };
-use novarocks_coordination::split::ScanNodeKey;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
+use novarocks_query_results::ResultWindowAlias;
 
 fn failed(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::Failed, message)
@@ -220,13 +222,13 @@ trait SerialAttemptInitialization: Send + Sized + 'static {
 #[derive(Clone)]
 struct AttemptInitializationLifecycle {
     deadline: Instant,
-    cancellation: novarocks_workload_control::CancellationView,
+    cancellation: novarocks_query::cancellation::deadlines::CancellationView,
 }
 
 impl AttemptInitializationLifecycle {
     fn governed(
         deadline: Instant,
-        cancellation: novarocks_workload_control::CancellationView,
+        cancellation: novarocks_query::cancellation::deadlines::CancellationView,
     ) -> Self {
         Self {
             deadline,
@@ -406,7 +408,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
 }
 
 struct ProductionInitializationState {
-    work_scope: WorkScope,
+    work_scope: StatementContext,
     result_window: ResultWindowAlias,
     execution_id: QueryExecutionId,
     artifacts: Option<PreparedDistributedQuery>,
@@ -423,7 +425,7 @@ struct ProductionInitializationState {
     connector_context: ConnectorRequestContext,
     metadata_preparation:
         Option<Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>>,
-    cancellation: novarocks_workload_control::CancellationView,
+    cancellation: novarocks_query::cancellation::deadlines::CancellationView,
     runtime: tokio::runtime::Handle,
     feedback: Arc<RuntimeFilterFeedbackState>,
     sources: OpenRoundSplitSources,
@@ -442,7 +444,7 @@ struct ProductionSourceRecipe {
     connector_context: ConnectorRequestContext,
     metadata_preparation:
         Option<Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>>,
-    cancellation: novarocks_workload_control::CancellationView,
+    cancellation: novarocks_query::cancellation::deadlines::CancellationView,
     runtime: tokio::runtime::Handle,
     feedback: Arc<RuntimeFilterFeedbackState>,
     blocking_io: ConnectorBlockingIoSupervisor,
@@ -1182,7 +1184,7 @@ impl AttemptInitializing {
     )]
     fn from_lifecycle(
         execution_id: QueryExecutionId,
-        work_scope: WorkScope,
+        work_scope: StatementContext,
         result_window: ResultWindowAlias,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
@@ -1250,14 +1252,14 @@ impl AttemptInitializing {
     )]
     pub(crate) fn new_governed_in(
         execution_id: QueryExecutionId,
-        work_scope: WorkScope,
+        work_scope: StatementContext,
         result_window: ResultWindowAlias,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
         feedback: Arc<RuntimeFilterFeedbackState>,
         initial_dynamic_filter_wait_cap: Duration,
         connector_context: ConnectorRequestContext,
-        cancellation: novarocks_workload_control::CancellationView,
+        cancellation: novarocks_query::cancellation::deadlines::CancellationView,
         runtime: CoordinatorDataRuntime,
         metadata_preparation: Option<
             Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,

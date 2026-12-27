@@ -95,12 +95,12 @@ impl StatementActionSource {
                 if state.failure.is_some() {
                     return None;
                 }
-                self.decision.as_ref()?.cleanup_due_now(state.local_since)?
+                self.decision.cleanup_due_now(state.local_since)?
             };
             state.detached = true;
             start
         };
-        self.wake.background.wake();
+        self.wake.command.wake();
         service
             .port
             .retire_statement_action_source(self)
@@ -113,7 +113,7 @@ impl StatementActionSource {
     ) -> crate::reclaim::RemainingQueryWork {
         self.abandoned.store(true, Ordering::Release);
         self.waiter.wake();
-        self.wake.background.wake();
+        self.wake.command.wake();
         self.changed.notify_one();
         Box::pin(async move {
             let _control = service;
@@ -158,7 +158,7 @@ impl StatementActionSource {
         if !blocked {
             return false;
         }
-        let decision = self.decision.as_ref().expect("SQL registration");
+        let decision = &self.decision;
         decision.fail(QueryServiceError::new(
             crate::session_error::QueryServiceErrorKind::Internal,
             "statement action could not confirm local exit",
@@ -168,7 +168,7 @@ impl StatementActionSource {
     }
 
     async fn observe(self: Arc<Self>, service: QueryControlService) {
-        let decision = self.decision.as_ref().expect("SQL registration").clone();
+        let decision = Arc::clone(&self.decision);
         let reclaimer = service.reclaimer().expect("role cleanup").clone();
         let info = |kind, at: Instant| DetachedQuery {
             query_id: decision.query_id().clone(),
@@ -243,7 +243,7 @@ impl StatementActionWaiter {
             return None;
         }
         Some(std::future::poll_fn(move |cx| {
-            source.wake.background.register(cx.waker());
+            source.wake.command.register(cx.waker());
             source.poll();
             if source.is_detached() || source.can_retire() || source.failure().is_some() {
                 Poll::Ready(())

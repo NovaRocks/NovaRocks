@@ -34,6 +34,7 @@ use crate::runtime::execution_services::run_with_memory_observation;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task_measurements::{TaskExecutionMeasurements, measure_cpu};
 
 use std::collections::{TryReserveError, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -484,21 +485,60 @@ impl DriverRunner {
     /// A panic here gives up on this runner only. Its caller drops it, and
     /// the drop returns its share of the group.
     pub(crate) fn exit_step(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        match catch_unwind(AssertUnwindSafe(|| self.leave(cx))) {
-            Ok(progress) => progress,
-            Err(payload) => {
-                let cause = super::driver_failure::DriverFailure::from_panic(payload.as_ref());
-                dispose_payload(payload);
-                self.completion.control.report_cleanup(&cause.into());
-                Poll::Ready(())
-            }
-        }
+        // Work that was never submitted is retired by the execution job.
+        self.advance_exit(cx, None)
     }
 
-    fn leave(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    fn advance_exit(
+        &mut self,
+        cx: &mut Context<'_>,
+        measurements: Option<&TaskExecutionMeasurements>,
+    ) -> Poll<()> {
         if self.exited {
             return Poll::Ready(());
         }
+        let (outcome, timing) = measure_cpu(measurements, || {
+            catch_unwind(AssertUnwindSafe(|| self.leave(cx)))
+        });
+        let control = &self.completion.control;
+        let report_panic = |payload: Box<dyn std::any::Any + Send>| {
+            let cause = super::driver_failure::DriverFailure::from_panic(payload.as_ref());
+            dispose_payload(payload);
+            control.report_cleanup(&cause.into());
+        };
+        let progress = outcome.map_err(report_panic);
+        if let Err(error) = timing {
+            // A synchronous stop observer must not unwind past the last share.
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                if progress.is_err() || control.is_stopped() {
+                    control.report_cleanup(&error.into());
+                } else {
+                    control.set_error(error);
+                }
+            })) {
+                report_panic(payload);
+            }
+        }
+
+        // A panicked exit still gives its share back through Drop. Otherwise
+        // retire CPU before returning the last share, keeping completion and
+        // scheduler callbacks inside their original isolation boundary.
+        let Ok(progress) = progress else {
+            return Poll::Ready(());
+        };
+        let scheduler = ready!(progress);
+        self.exited = true;
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            if self.completion.driver_finished() {
+                scheduler.shutdown();
+            }
+        })) {
+            report_panic(payload);
+        }
+        Poll::Ready(())
+    }
+
+    fn leave(&mut self, cx: &mut Context<'_>) -> Poll<Arc<EventScheduler>> {
         let control = Arc::clone(&self.completion.control);
         let observation = self
             .task_ctx()
@@ -524,12 +564,41 @@ impl DriverRunner {
         });
         // The executor may close before the group reports that it stopped.
         drop(self.driver_live_guard.take());
-        self.exited = true;
         measurement_phase.retire(&control);
-        if self.completion.driver_finished() {
-            scheduler.shutdown();
+        Poll::Ready(scheduler)
+    }
+
+    fn process_on_worker(&mut self) -> DriverState {
+        let driver = self.driver.as_mut().expect("live runner driver");
+        let (outcome, timing) =
+            measure_cpu(self.completion.control.execution_measurements(), || {
+                catch_unwind(AssertUnwindSafe(|| driver.process(self.time_slice)))
+            });
+        let state = outcome.unwrap_or_else(|payload| {
+            let cause: ExecutionFailure =
+                super::driver_failure::DriverFailure::from_panic(payload.as_ref()).into();
+            // Siblings stop on the original cause before this driver's operators leave.
+            self.fail(cause.clone());
+            dispose_payload(payload);
+            self.driver_mut()
+                .finish_with_state(DriverState::Failed(cause))
+        });
+        if let Err(error) = timing {
+            if matches!(state, DriverState::Failed(_) | DriverState::Canceled)
+                || self.should_abort()
+            {
+                self.completion.control.report_cleanup(&error.into());
+            } else {
+                let cause = ExecutionFailure::from(error);
+                self.fail(cause.clone());
+                // Even when the owner decides asynchronously, do not reschedule
+                // data work after a failed measurement.
+                return self
+                    .driver_mut()
+                    .finish_with_state(DriverState::Failed(cause));
+            }
         }
-        Poll::Ready(())
+        state
     }
 
     /// The driver only has its exit left.
@@ -541,7 +610,11 @@ impl DriverRunner {
     fn exit_step_on_worker(&mut self) -> Poll<()> {
         let started = Instant::now();
         let waker = self.driver().exit_waker();
-        let progress = self.exit_step(&mut Context::from_waker(&waker));
+        let control = Arc::clone(&self.completion.control);
+        let progress = self.advance_exit(
+            &mut Context::from_waker(&waker),
+            control.execution_measurements(),
+        );
         if progress.is_pending() {
             observe_driver_turn(DriverTurnEnd::PendingFinish, started.elapsed(), 0);
         }
@@ -843,7 +916,7 @@ impl GlobalDriverExecutor {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "Process driver-pool construction and owned worker lifecycle; see ADR-0218."
+        reason = "Process driver-pool construction and owned worker lifecycle; see ADR-0414."
     )]
     pub(crate) fn with_queue_observation(
         num_threads: usize,
@@ -993,7 +1066,7 @@ impl GlobalDriverExecutor {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "The driver service retains and joins the original worker handles; see ADR-0218."
+        reason = "The driver service retains and joins the original worker handles; see ADR-0414."
     )]
     fn start_shutdown_reaper(&self) {
         self.begin_shutdown();
@@ -1131,21 +1204,7 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
             .memory_observation()
             .cloned();
         let running = RunningDriver::enter(&shared.running_drivers);
-        let time_slice = task.time_slice;
-        let state = run_with_memory_observation(observation.as_ref(), || {
-            catch_unwind(AssertUnwindSafe(|| task.driver_mut().process(time_slice))).unwrap_or_else(
-                |payload| {
-                    let cause: ExecutionFailure =
-                        super::driver_failure::DriverFailure::from_panic(payload.as_ref()).into();
-                    // Siblings stop on the original cause before this
-                    // driver's operators leave.
-                    task.fail(cause.clone());
-                    dispose_payload(payload);
-                    task.driver_mut()
-                        .finish_with_state(DriverState::Failed(cause))
-                },
-            )
-        });
+        let state = run_with_memory_observation(observation.as_ref(), || task.process_on_worker());
         drop(running);
 
         if shared.admission_closed.load(Ordering::Acquire) || task.should_abort() {

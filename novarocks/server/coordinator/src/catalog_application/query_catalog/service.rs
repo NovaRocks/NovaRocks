@@ -19,27 +19,17 @@ use std::sync::{Arc, RwLock};
 
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
 
-use super::registry::CatalogRegistry;
-
 pub struct QueryCatalogService {
     local: Arc<RwLock<PlannerMemoryCatalog>>,
-    registry: RwLock<CatalogRegistry>,
 }
 
 impl QueryCatalogService {
-    pub fn new(local: Arc<RwLock<PlannerMemoryCatalog>>, registry: CatalogRegistry) -> Self {
-        Self {
-            local,
-            registry: RwLock::new(registry),
-        }
+    pub fn new(local: Arc<RwLock<PlannerMemoryCatalog>>) -> Self {
+        Self { local }
     }
 
     pub fn local(&self) -> &Arc<RwLock<PlannerMemoryCatalog>> {
         &self.local
-    }
-
-    pub fn registry(&self) -> &RwLock<CatalogRegistry> {
-        &self.registry
     }
 
     pub fn local_snapshot(&self) -> PlannerMemoryCatalog {
@@ -47,27 +37,6 @@ impl QueryCatalogService {
             .read()
             .expect("catalog service local read lock")
             .clone()
-    }
-
-    pub fn registry_snapshot(&self) -> CatalogRegistry {
-        self.registry
-            .read()
-            .expect("catalog service registry read lock")
-            .clone()
-    }
-
-    pub fn register_catalog(&self, name: &str) {
-        self.registry
-            .write()
-            .expect("catalog service registry write lock")
-            .register(name);
-    }
-
-    pub fn unregister_catalog(&self, name: &str) {
-        self.registry
-            .write()
-            .expect("catalog service registry write lock")
-            .unregister(name);
     }
 }
 
@@ -78,7 +47,6 @@ mod current_tests {
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use novarocks_catalog_types::schema::ColumnDef;
 
-    use super::super::registry::CatalogRegistry;
     use super::QueryCatalogService;
     use novarocks_sql::planning::catalog::{
         PlannerMemoryCatalog, local_catalog_table, register_test_connector_read_table,
@@ -96,9 +64,7 @@ mod current_tests {
 
     fn service() -> QueryCatalogService {
         let local = Arc::new(RwLock::new(PlannerMemoryCatalog::default()));
-        let mut registry = CatalogRegistry::new();
-        registry.register("named");
-        QueryCatalogService::new(local, registry)
+        QueryCatalogService::new(local)
     }
 
     fn register_local(service: &QueryCatalogService, column_name: &str) {
@@ -112,7 +78,7 @@ mod current_tests {
     }
 
     #[test]
-    fn exposes_the_shared_local_catalog_and_named_registry() {
+    fn exposes_the_shared_local_catalog() {
         let service = service();
         register_local(&service, "revision_1");
         let local = service.local().read().expect("local read lock");
@@ -122,14 +88,6 @@ mod current_tests {
                 .columns[0]
                 .name,
             "revision_1"
-        );
-        assert!(
-            service
-                .registry()
-                .read()
-                .expect("registry read lock")
-                .require_catalog("NAMED")
-                .is_ok()
         );
     }
 
@@ -157,41 +115,6 @@ mod current_tests {
             .columns[0]
                 .name,
             "revision_2"
-        );
-    }
-
-    #[test]
-    fn registry_snapshot_clones_registry_membership() {
-        let service = service();
-        let mut snapshot = service.registry_snapshot();
-        snapshot.unregister("named");
-
-        assert_eq!(
-            snapshot.require_catalog("named"),
-            Err("unknown catalog: named".to_string())
-        );
-        assert!(
-            service
-                .registry()
-                .read()
-                .expect("registry read lock")
-                .require_catalog("named")
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn unregister_catalog_removes_the_live_service_entry() {
-        let service = service();
-        service.unregister_catalog("named");
-        assert_eq!(
-            service
-                .registry()
-                .read()
-                .expect("registry read lock")
-                .require_catalog("named")
-                .map(|_| ()),
-            Err("unknown catalog: named".to_string())
         );
     }
 }

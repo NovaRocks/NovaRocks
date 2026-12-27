@@ -52,13 +52,15 @@ use novarocks_mv::{
     },
     service::MvCreateTransition,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
+use novarocks_query_results::ResultWindowAlias;
 use novarocks_sql::planning::mv::SqlMvTarget;
-use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
 use std::{
     future::Future,
     pin::Pin,
@@ -78,7 +80,7 @@ struct Preparation {
 pub(super) struct MvCreateStepOriginal {
     input: Arc<CommandInput>,
     io: Arc<MetadataIoAdmission>,
-    root: WorkScope,
+    root: StatementContext,
     window: ResultWindowAlias,
     target: SqlMvTarget,
     statement: MvCreateStatement,
@@ -95,7 +97,7 @@ pub(super) struct MvCreateStepOriginal {
     transition: Option<MvCreateTransition>,
     primary: Option<MvPhaseFailure>,
     selected: Option<Result<(), MvPhaseFailure>>,
-    progress_refusal: Option<WorkError>,
+    progress_refusal: Option<StatementError>,
     health: Option<StatementBackendHealthFailure>,
     in_foreign: bool,
     closed: bool,
@@ -1237,9 +1239,10 @@ mod create_contract_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn settled_create_aggregate_keeps_the_same_primary_cause_and_public_projection() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "private original CREATE compiler source",
-        ));
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "private original CREATE compiler source",
+            ));
         let service = novarocks_mv::service::MvKeyedProductService::default();
         let operations = service.original_operations();
         for (finalize, abort_fails) in [(false, true), (true, false)] {
@@ -1322,9 +1325,10 @@ mod create_contract_tests {
     fn settled_product_domain_does_not_replace_the_raw_execution_input() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original CPU capacity fact",
-        ));
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "original CPU capacity fact",
+            ));
         let input = ExecutionFailureInput::new(
             cause.failure_fact(),
             novarocks_execution_types::SafeDetail::truncating("selected original CPU detail"),

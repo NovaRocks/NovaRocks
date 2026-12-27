@@ -202,7 +202,7 @@ pub fn observe_original_worker_preparation(
         facts.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
         Arc::clone(&runtime),
-        crate::ScanStreamHost::new(
+        crate::ScanStreamHost::for_test(
             crate::ScanPreparationConfig::default(),
             crate::execution_test_support::test_scan_stream_runtime(),
             memory.create_service_observation(),

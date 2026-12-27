@@ -341,9 +341,13 @@ impl WorkerRuntimeFilterParticipant {
         }
     }
 
-    pub fn set_coordinator_feedback_sink(&self, sink: Weak<dyn WorkerCoordinatorFeedbackSink>) {
-        for session in self.producer_sessions.values() {
-            session.set_coordinator_feedback_sink(sink.clone());
+    pub fn set_coordinator_feedback_sink(
+        &self,
+        bindings: &[RuntimeFilterBindingId],
+        sink: Weak<dyn WorkerCoordinatorFeedbackSink>,
+    ) {
+        for id in bindings {
+            self.producer_sessions[id].set_coordinator_feedback_sink(sink.clone());
         }
     }
 

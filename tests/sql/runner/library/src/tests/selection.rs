@@ -230,7 +230,7 @@ fn lifecycle_audits_get_fresh_roles_alongside_writes_and_clean_datasets() {
     assert_eq!(batches[1].cases["query-lifecycle"].len(), 3);
     assert!(batches[2].cases.contains_key("tpc-h"));
     assert_eq!(batches[2].variant.profile, Performance);
-    let plan = batches[2].record(2, crate::config::FixtureStorageKind::Minio);
+    let plan = batches[2].record(2);
     assert_eq!(plan["members"], serde_json::json!(["sql-case:tpc-h/q2"]));
     assert_eq!(plan["fixture"], "dataset/tpc-h/1");
     assert_eq!(plan["storage"], "minio");

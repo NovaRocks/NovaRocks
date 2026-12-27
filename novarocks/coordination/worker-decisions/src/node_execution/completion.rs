@@ -171,6 +171,9 @@ impl NodeExecutionCore {
             record.output = output;
         }
         record.outcome_received = true;
+        if let Some(counters) = outcome.counters {
+            record.counters = Some(counters);
+        }
         if let Some(memory) = outcome.final_memory {
             record.resources = record.resources.with_memory_report(memory);
         }
@@ -295,6 +298,7 @@ impl NodeExecutionCore {
         self.decided.insert(
             task,
             DecidedTask {
+                filter: record.filter,
                 applied_watermarks: Some(record.domains.into_watermarks()),
                 status: record.published,
                 diagnostics: record.diagnostics,

@@ -139,6 +139,18 @@ pub(crate) struct Telemetry {
     version: u64,
     #[cfg(novarocks_dev_controls)]
     evidence: Option<Evidence>,
+    #[cfg(novarocks_dev_controls)]
+    probes: Option<ProbeObservations>,
+}
+
+// Limit requests return an end observation even though the policy does not
+// wait for them. A controlled drain must account for these original requests
+// as well as the policy's outstanding pressure target. No Work is retained.
+#[cfg(novarocks_dev_controls)]
+#[derive(Default)]
+struct ProbeObservations {
+    candidates: Vec<MemoryCandidate>,
+    ends: Vec<MemoryEndObservation>,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -276,6 +288,8 @@ impl Telemetry {
             version: 0,
             #[cfg(novarocks_dev_controls)]
             evidence: None,
+            #[cfg(novarocks_dev_controls)]
+            probes: None,
         }
     }
 }
@@ -323,9 +337,13 @@ impl RoundObserver for Telemetry {
             self.round += 1;
             let published = view.version != self.version;
             self.version = view.version;
+            if let Some(probes) = &mut self.probes {
+                probes.candidates.clear();
+                probes.ends.retain(|end| end.get().is_none());
+            }
             let Some(owner) = &self.observer else { return };
             let queries = owner.observed_memory_queries();
-            if queries.is_empty() {
+            if queries.is_empty() && self.probes.is_none() {
                 return;
             }
             let time = |t: Instant| t.saturating_duration_since(self.origin).as_micros() as u64;
@@ -352,6 +370,9 @@ impl RoundObserver for Telemetry {
 
     #[cfg(novarocks_dev_controls)]
     fn candidates(&mut self, stage: Stage, scores: &Scores, candidates: &[MemoryCandidate]) {
+        if let Some(probes) = &mut self.probes {
+            probes.candidates.extend_from_slice(candidates);
+        }
         if let Some(e) = &mut self.evidence {
             e.traversal(stage, scores, candidates);
         }
@@ -377,6 +398,12 @@ impl RoundObserver for Telemetry {
             .inc();
         if matches!(outcome, MemoryRequest::Requested(_)) {
             tracing::info!(query=%candidate.query, ?reason, total=%balance.total, blocked=%balance.blocked,"Cluster memory cancellation accepted");
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(probes) = &mut self.probes
+            && let MemoryRequest::Requested(end) = outcome
+        {
+            probes.ends.push(end.clone());
         }
         #[cfg(novarocks_dev_controls)]
         if let Some(e) = &mut self.evidence
@@ -419,12 +446,79 @@ impl RoundObserver for Telemetry {
             waiting || matches!(decision, Decision::Pressure(..)),
         ));
         #[cfg(novarocks_dev_controls)]
-        if let Some(mut e) = self.evidence.take()
+        if let Some(e) = &mut self.evidence {
+            e.decision(decision);
+            if self.probes.is_none() {
+                self.emit();
+            }
+        }
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn observing(&self) -> bool {
+        self.observer
+            .as_ref()
+            .is_some_and(|owner| owner.is_active())
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn observe_probes(&mut self) {
+        self.probes = Some(ProbeObservations::default());
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn end_probes(&mut self) {
+        self.probes = None;
+        self.evidence = None;
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn probe_participants(&self, tokens: &[String]) -> bool {
+        let (Some(owner), Some(probes)) = (&self.observer, &self.probes) else {
+            return false;
+        };
+        owner
+            .memory_probe_statements(tokens)
+            .is_some_and(|statements| {
+                self.metrics.registry.memory_candidates_belong_to(
+                    &probes.candidates,
+                    &statements
+                        .iter()
+                        .map(|token| (token.session().key().get(), token.generation()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn unresolved(&mut self) -> bool {
+        self.probes.as_mut().is_some_and(|probes| {
+            probes.ends.retain(|end| end.get().is_none());
+            !probes.ends.is_empty()
+        })
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn time_us(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.origin).as_micros() as u64
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn finish_probes(&mut self, facts: Value) {
+        if let Some(e) = &mut self.evidence {
+            e.body["probe"] = facts;
+            self.emit();
+        }
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+impl Telemetry {
+    fn emit(&mut self) {
+        if let Some(e) = self.evidence.take()
             && self.observer.as_ref().is_some_and(|owner| {
                 owner.is_active() && e.queries.is_subset(&owner.observed_memory_queries())
             })
         {
-            e.decision(decision);
             tracing::info!(evidence_hex=%hex::encode(e.body.to_string()),"{}",novarocks_observation_markers::CLUSTER_MEMORY_ROUND);
         }
     }

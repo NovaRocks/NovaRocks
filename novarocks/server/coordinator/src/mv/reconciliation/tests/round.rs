@@ -52,7 +52,7 @@ async fn replacement_with_identical_handle_consumes_one_more_batch_after_discard
     let (name, old) = f.install(&server, "ice").await;
     assert_eq!(f.next().await, Outcome::Complete);
     f.put(&name, old, "sales", "x");
-    f.controls.retire_current(&name).unwrap();
+    novarocks_catalog::test_support::retire_current(&f.controls, &name).unwrap();
     let (_, next) = f.install(&server, "ice").await;
     assert_ne!(old, next);
     f.sources.wake.request(name.clone());

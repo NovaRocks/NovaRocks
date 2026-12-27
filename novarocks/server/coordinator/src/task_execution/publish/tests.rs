@@ -20,8 +20,8 @@
 use super::*;
 use crate::task_execution::{
     send::tests::action,
-    statement::tests::fixtures::with_statement,
-    tests::{start, unstarted_chain_graph},
+    statement::tests::fixtures::{with_retained_attempt, with_statement, with_statement_owner},
+    tests::{start, unstarted_chain_graph, unstarted_multicast_graph},
 };
 use novarocks_attempt::publication::{ProtocolPublication, ProtocolTaskChange};
 use novarocks_coordination::PlanSeal;
@@ -38,12 +38,22 @@ fn fixture() -> (
     TaskIdentity,
     PlanSeal,
 ) {
-    let graph = unstarted_chain_graph();
+    fixture_for(&unstarted_chain_graph())
+}
+
+fn fixture_for(
+    graph: &novarocks_coordination::graph::TaskGraph,
+) -> (
+    Publications,
+    AttemptProtocolFactsReceiver,
+    TaskIdentity,
+    PlanSeal,
+) {
     let root = graph.root_identity();
     let plan = PlanSeal::Version(PlanVersionId::try_new([192; 16]).unwrap());
     let (protocol, receiver) = AttemptProtocolFactsPublisher::for_graph(
         plan,
-        &graph,
+        graph,
         &Default::default(),
         &Default::default(),
     )
@@ -53,6 +63,8 @@ fn fixture() -> (
     let publications = Publications::new(
         OriginalAttemptObservation::new(activation),
         ManifestPublications {
+            #[cfg(novarocks_dev_controls)]
+            usage_observation: None,
             protocol,
             protocol_facts: None,
             unobserved_statement: None,
@@ -281,3 +293,250 @@ fn unobserved_attempt_is_recorded_only_when_started() {
 }
 
 use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;
+fn counters(cpu: u64, input: u64) -> TaskExecutionCounters {
+    TaskExecutionCounters {
+        cpu_time_nanos: Some(cpu),
+        physical_input_bytes: Some(input),
+        ..Default::default()
+    }
+}
+
+fn sample(task: TaskIdentity, version: u64, counters: TaskExecutionCounters) -> ProtocolTaskChange {
+    let status = TaskStatus::try_new(
+        task,
+        TaskStatusVersion::new(version).unwrap(),
+        TaskState::Running,
+        None,
+        TaskOutputFacts::default(),
+    )
+    .unwrap()
+    .with_execution_counters(counters);
+    ProtocolTaskChange {
+        identity: task,
+        create_ownership_proven: true,
+        create_rejected: false,
+        status: Some(status),
+        counters: None,
+        first_writer_witness: None,
+    }
+}
+
+fn stop(task: TaskIdentity, counters: TaskExecutionCounters) -> Publication {
+    Publication::Counter(CounterObservation::Stopped(
+        TaskFinalCounters::actual_stopped(task, TaskStopVersion::FIRST, counters),
+    ))
+}
+
+#[test]
+fn usage_without_details_keeps_missing_values_until_the_original_stop() {
+    let graph = unstarted_chain_graph();
+    let (mut record, _, root, _) = fixture_for(&graph);
+    let mut other = graph
+        .tasks()
+        .map(|node| node.identity())
+        .filter(|&task| task != root);
+    let unknown = other.next().unwrap();
+    let rejected = other.next().unwrap();
+    with_statement_owner(|owner, _| {
+        let reader = owner.decision().usage_reader();
+        record
+            .protocol
+            .bind_statement_usage(owner.decision().usage_writer());
+        let check = |cpu, input| {
+            let usage = reader.read();
+            assert_eq!(
+                (usage.cpu_time_millis, usage.physical_input_bytes),
+                (cpu, input)
+            );
+        };
+        let replacement = TaskIdentity::new(
+            root.query_execution_id(),
+            root.stage_id(),
+            root.task_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        for foreign in [
+            batch(0, vec![sample(replacement, 1, counters(1_000_000, 1))]),
+            stop(replacement, counters(1_000_000, 1)),
+        ] {
+            assert!(matches!(
+                record.apply(&foreign),
+                Err(PublicationError::Protocol(_))
+            ));
+        }
+        for observation in [
+            CounterObservation::Expected([root, unknown, rejected].into()),
+            CounterObservation::NotTaken(rejected),
+        ] {
+            record.apply(&Publication::Counter(observation)).unwrap();
+        }
+        record
+            .apply(&stop(unknown, TaskExecutionCounters::default()))
+            .unwrap();
+        check(0, 0);
+        let first = batch(
+            0,
+            vec![
+                sample(root, 1, counters(1_000_000, 10)),
+                sample(unknown, 1, counters(1_000_000, 20)),
+            ],
+        );
+        record.apply(&first).unwrap();
+        assert_eq!(
+            record.apply(&first).unwrap(),
+            PublicationApplied::ProtocolBatch { published: false }
+        );
+        check(1, 10);
+        let mut partial = counters(2_000_000, 0);
+        partial.physical_input_bytes = None;
+        record
+            .apply(&batch(1, vec![sample(root, 2, partial)]))
+            .unwrap();
+        check(2, 10);
+        record
+            .apply(&Publication::Counter(CounterObservation::Unavailable(root)))
+            .unwrap();
+        partial = counters(0, 14);
+        partial.cpu_time_nanos = None;
+        record
+            .apply(&batch(2, vec![sample(root, 3, partial)]))
+            .unwrap();
+        check(2, 14);
+        let mut change = sample(root, 4, counters(3_000_000, 15));
+        let receipt = TaskFinalCounters::actual_stopped(
+            root,
+            TaskStopVersion::FIRST,
+            TaskExecutionCounters {
+                cpu_time_nanos: Some(4_000_000),
+                ..Default::default()
+            },
+        );
+        change.counters = Some(receipt);
+        record.apply(&batch(3, vec![change])).unwrap();
+        check(3, 15);
+        record
+            .apply(&Publication::Counter(CounterObservation::Stopped(receipt)))
+            .unwrap();
+        record
+            .apply(&batch(4, vec![sample(root, 5, counters(5_000_000, 17))]))
+            .unwrap();
+        check(4, 15);
+    });
+}
+
+#[test]
+fn saturation_keeps_the_shared_stage_slots_monotonic_and_the_batch_atomic() {
+    let graph = unstarted_multicast_graph();
+    let (mut record, mut receiver, root, plan) = fixture_for(&graph);
+    let stages = crate::task_execution::statement_plan::statement_stages(&graph);
+    let [a, b] = *stages.iter().find(|stage| stage.table_scan).unwrap().tasks else {
+        panic!("two Tasks in the shared leaf stage");
+    };
+    with_retained_attempt(root, stages, |owner, writer| {
+        let reader = owner.decision().usage_reader();
+        record
+            .protocol
+            .bind_statement_usage(owner.decision().usage_writer());
+        record.protocol.bind_statement_execution(writer.clone());
+        let first = batch(
+            0,
+            vec![
+                sample(a, 1, counters(u64::MAX - 2, 10)),
+                sample(b, 1, counters(3, 7)),
+            ],
+        );
+        assert!(record.publish(action(1), &first).cause.is_none());
+        let check = |input| {
+            let usage = reader.read();
+            assert_eq!(
+                (usage.cpu_time_millis, usage.physical_input_bytes),
+                (18_446_744_073_710, input)
+            );
+        };
+        check(17);
+        assert!(
+            receiver
+                .take_changes(record.activation, root, plan)
+                .unwrap()
+                .is_some()
+        );
+        // A valid increase precedes a failing member. Neither a real
+        // regression nor a conflicting detail version may leak that increase.
+        for invalid in [
+            sample(b, 2, counters(2, 8)),
+            sample(b, 2, counters(4, 6)),
+            sample(b, 1, counters(4, 8)),
+        ] {
+            let rejected = batch(1, vec![sample(a, 2, counters(u64::MAX, 11)), invalid]);
+            assert!(matches!(
+                record.apply(&rejected),
+                Err(PublicationError::Protocol(_))
+            ));
+            check(17);
+            assert!(
+                receiver
+                    .take_changes(record.activation, root, plan)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        record
+            .apply(&batch(1, vec![sample(b, 2, counters(5, 9))]))
+            .unwrap();
+        check(19);
+        assert!(matches!(
+            record.apply(&stop(b, counters(4, 10))),
+            Err(PublicationError::Protocol(_))
+        ));
+        record.apply(&stop(b, counters(6, 10))).unwrap();
+        check(20);
+    });
+}
+
+#[test]
+fn saturating_stops_reach_details_and_close_the_original_slots() {
+    let graph = unstarted_multicast_graph();
+    let (mut record, _, root, _) = fixture_for(&graph);
+    let stages = crate::task_execution::statement_plan::statement_stages(&graph);
+    let [a, b] = *stages.iter().find(|stage| stage.table_scan).unwrap().tasks else {
+        panic!("two Tasks in the shared leaf stage");
+    };
+    with_retained_attempt(root, stages, |owner, writer| {
+        let reader = owner.decision().usage_reader();
+        record
+            .protocol
+            .bind_statement_usage(owner.decision().usage_writer());
+        record.protocol.bind_statement_execution(writer.clone());
+        for (id, receipt) in [
+            (1, stop(a, counters(u64::MAX - 2, 10))),
+            (2, stop(b, counters(3, 7))),
+        ] {
+            // The writer forwards the original counter to the collector only
+            // on successful publication.
+            let result = record.publish(action(id), &receipt);
+            assert!(result.cause.is_none());
+            assert!(matches!(
+                result.fact,
+                ExecutorFact::PublicationApplied {
+                    result: Ok(PublicationApplied::Counter),
+                    ..
+                }
+            ));
+        }
+        let expected = novarocks_query::statement_usage::StatementUsage {
+            cpu_time_millis: 18_446_744_073_710,
+            physical_input_bytes: 17,
+        };
+        assert_eq!(reader.read(), expected);
+        assert!(matches!(record.apply(&stop(b, counters(4, 8))),
+            Err(PublicationError::Statement(StatementExecutionError::ConflictingFinalCounters(task))) if task == b));
+        record.apply(&stop(b, counters(3, 7))).unwrap();
+        record
+            .apply(&batch(
+                0,
+                vec![sample(a, 1, counters(1, 1)), sample(b, 1, counters(4, 12))],
+            ))
+            .unwrap();
+        assert_eq!(reader.read(), expected);
+    });
+}

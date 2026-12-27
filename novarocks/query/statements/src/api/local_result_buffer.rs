@@ -21,8 +21,9 @@
 use super::LocalResultProducer;
 use super::local_owned::local_work_error;
 use crate::session_error::QueryServiceError;
+use crate::statement_error::StatementError;
 use arrow::buffer::Buffer;
-use novarocks_workload_control::{ResultPayloadBytes, WorkError};
+use novarocks_query_results::ResultPayloadBytes;
 use std::{alloc::Layout, ptr::NonNull, sync::Arc};
 
 /// A typed collector whose backing is funded before allocation, including
@@ -58,7 +59,7 @@ impl<T: arrow::datatypes::ArrowNativeType> LocalResultBuffer<T> {
             .values
             .len()
             .checked_add(additional)
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         self.replace_capacity(producer, required)
     }
 
@@ -80,12 +81,12 @@ impl<T: arrow::datatypes::ArrowNativeType> LocalResultBuffer<T> {
             return Ok(());
         }
         let extent = Layout::array::<T>(capacity)
-            .map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
+            .map_err(|_| local_work_error(StatementError::ArithmeticOverflow))?;
         let backing = producer.reserve(extent.size())?;
         let mut replacement = Vec::new();
-        replacement
-            .try_reserve_exact(capacity)
-            .map_err(|_| local_work_error(WorkError::Capacity("Local result buffer allocation")))?;
+        replacement.try_reserve_exact(capacity).map_err(|_| {
+            local_work_error(StatementError::Capacity("Local result buffer allocation"))
+        })?;
         replacement.extend_from_slice(&self.values);
         self.values = replacement;
         self.backing = Some(backing);
@@ -121,7 +122,7 @@ impl<T: arrow::datatypes::ArrowNativeType> LocalResultBuffer<T> {
             .values
             .len()
             .checked_add(additional)
-            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+            .ok_or_else(|| local_work_error(StatementError::ArithmeticOverflow))?;
         if required > self.values.capacity() {
             let target = self
                 .values
@@ -134,8 +135,8 @@ impl<T: arrow::datatypes::ArrowNativeType> LocalResultBuffer<T> {
                     || !matches!(
                         error
                             .failure_cause()
-                            .and_then(|cause| cause.downcast_ref::<WorkError>()),
-                        Some(WorkError::Capacity(_))
+                            .and_then(|cause| cause.downcast_ref::<StatementError>()),
+                        Some(StatementError::Capacity(_))
                     )
                 {
                     return Err(error);
@@ -187,7 +188,7 @@ impl<T: arrow::datatypes::ArrowNativeType> LocalResultBuffer<T> {
                 novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
                     ArrowBacking<T>,
                 >())
-                .map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
+                .map_err(|_| local_work_error(StatementError::ArithmeticOverflow))?;
             Some(producer.reserve(layout.size())?)
         };
         Ok(PreparedLocalArrow {
@@ -265,34 +266,21 @@ struct ArrowBacking<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
     use novarocks_result_types::ClientPresentationFamily;
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
 
     #[test]
     fn funded_growth_requires_both_backings_and_arrow_aliases_share_the_receipt() {
-        let host = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
+        let host =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        host.mark_ready().unwrap();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        host.admission.open();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let window = window.retain_alias();
         let producer = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.clone(),
             ClientPresentationFamily::TrinoJson(Default::default()),
         )
@@ -305,7 +293,7 @@ mod tests {
         buffer.reserve_exact(&producer, 18).unwrap();
         assert_eq!(window.retained_payload_bytes(), 4096 - 39 + 24);
         assert_eq!(buffer.values.as_slice(), b"abcdef");
-        assert!(host.result_handles().snapshot().peak_retained_bytes > 4096);
+        assert!(host.results.clone().snapshot().peak_retained_bytes > 4096);
         drop(extra);
         assert_eq!(window.retained_payload_bytes(), 24);
         let first = buffer.into_arrow(&producer).unwrap();
@@ -319,7 +307,6 @@ mod tests {
         assert_eq!(window.retained_payload_bytes(), held);
         drop(first);
         assert_eq!(window.retained_payload_bytes(), 0);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 }

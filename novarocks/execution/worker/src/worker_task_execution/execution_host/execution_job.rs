@@ -447,8 +447,8 @@ impl PreparedTask for Prepared {
                 measurements.attach_profile_diagnostics(rows);
             }
             let (statistics, truncated) = measurements.operator_snapshot();
-            let (final_statistics, final_memory, final_split_progress) =
-                finalizer.seal_execution(novarocks_worker::TaskTerminalStatistics {
+            let (final_statistics, final_memory, final_split_progress, counters) = finalizer
+                .seal_execution(novarocks_worker::TaskTerminalStatistics {
                     statistics,
                     truncated,
                 });
@@ -456,6 +456,7 @@ impl PreparedTask for Prepared {
             let intent = self.production(&runtime, &fact);
             ExecutionOutcome {
                 intent,
+                counters: Some(counters),
                 final_memory,
                 final_split_progress,
                 final_statistics,
