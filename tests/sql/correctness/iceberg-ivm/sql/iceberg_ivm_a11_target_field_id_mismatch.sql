@@ -152,7 +152,9 @@ for intermediate in (reset, delete):
 prefix, binding, content = head["summary"][record].split(".")
 assert (prefix, binding) == ("2", after["properties"][root])
 payload = base64.urlsafe_b64decode(content + "=" * (-len(content) % 4))
-assert len(payload) == 25 and payload[0] == 3 and int.from_bytes(payload[17:], "big") == 4
+assert len(payload) == 27 and payload[0] == 5
+assert int.from_bytes(payload[17:25], "big") == 4
+assert payload[25:] == b"\x10\x01"
 standard = json.loads(head["summary"]["refresh-state"])
 assert standard["view-version-id"] == after_v["metadata"]["current-version-id"]
 assert standard["source-states"] == [{
