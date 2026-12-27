@@ -18,6 +18,14 @@
 //! Loans from the driver last for a single advance. A partition cursor owns
 //! only its progress and retained values, never a reference to an input page.
 
+use crate::{
+    EvaluatedArgument, FullPartitionWindowInput, KernelEvaluationControl, KernelFailure,
+    WindowEvaluationFailure, WindowFrameRows, WindowRowRange, kernel_control::internal,
+};
+use arrow_array::ArrayRef;
+use novarocks_scalar_types::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits};
+
+
 /// Successful suspension is distinct from cancellation and evaluation errors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
@@ -47,6 +55,19 @@ impl<'a> WindowWork<'a> {
         self.contribution
     }
 
+    /// Scope the contribution address to one update, including callbacks
+    /// and inverse updates. Do not attach an earlier row to a later failure.
+    pub fn with_contribution<T, E>(
+        &mut self,
+        position: usize,
+        update: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.contribution = Some(position);
+        let result = update()?;
+        self.contribution = None;
+        Ok(result)
+    }
+
     pub fn take(&mut self, requested: usize) -> usize {
         (self.take)(requested)
     }
@@ -55,8 +76,6 @@ impl<'a> WindowWork<'a> {
         self.take(1) != 0
     }
 }
-
-use novarocks_scalar_types::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits};
 
 /// Apply defaults only to the operator's frame. Absence remains observable
 /// to the selected specialization, including calls that reject an explicit frame.
@@ -148,12 +167,6 @@ pub enum WindowFinalization {
     Reusable,
     PerRow,
 }
-
-use crate::{
-    EvaluatedArgument, FullPartitionWindowInput, KernelEvaluationControl, KernelFailure,
-    WindowEvaluationFailure, WindowFrameRows, WindowRowRange, kernel_control::internal,
-};
-use arrow_array::ArrayRef;
 
 /// Function ORDER BY arguments are independent of the OVER keys used to
 /// construct peer groups. The index is local to this call and channel kind.
@@ -428,9 +441,7 @@ impl WindowFoldCursor {
                     return Ok(WindowProgress::Pending);
                 }
                 cursor.first = false;
-                visits.contribution = Some(cursor.next);
-                state.add(input, cursor.next, control)?;
-                visits.contribution = None;
+                visits.with_contribution(cursor.next, || state.add(input, cursor.next, control))?;
                 cursor.next += 1;
             }
             cursor.range += 1;

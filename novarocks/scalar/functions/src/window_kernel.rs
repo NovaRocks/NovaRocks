@@ -148,6 +148,7 @@ pub trait PreparedWindowKernel: Send + Sync + fmt::Debug + 'static {
     fn start_stream(
         self: Arc<Self>,
         _context: crate::WindowInvocationContext,
+        _class: crate::WindowClass,
         _allocator: Arc<dyn crate::AggregateStateAllocator>,
         _control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn crate::WindowRowCursor>, crate::WindowEvaluationFailure> {

@@ -963,3 +963,17 @@ fn repeated_frame_retains_mutating_finalization_even_for_sparse_output() {
         assert_eq!((state.updates, state.finishes), (4, count));
     }
 }
+
+#[test]
+fn only_a_failed_update_retains_its_window_contribution_position() {
+    let mut unlimited = |n| n;
+    let mut work = crate::WindowWork::new(&mut unlimited);
+    assert_eq!(
+        work.with_contribution(17, || Ok::<_, KernelFailure>(12)),
+        Ok(12)
+    );
+    assert_eq!(work.contribution(), None);
+    let failure = work.with_contribution::<(), _>(29, || Err(KernelFailure::Cancelled));
+    assert_eq!(failure, Err(KernelFailure::Cancelled));
+    assert_eq!(work.contribution(), Some(29));
+}
