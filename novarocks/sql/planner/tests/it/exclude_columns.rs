@@ -53,6 +53,16 @@ fn exclude_columns_reports_argument_and_layout_errors() {
     use AnalyzeErrorKind::*;
     for (args, kind, message) in [
         ("", MissingArgument, "INPUT"),
+        (
+            "columns => DESCRIPTOR(x nosuchtype)",
+            TypeMismatch,
+            "nosuchtype",
+        ),
+        (
+            "TABLE(SELECT 1 a) ORDER BY a, 2",
+            InvalidFunctionArgument,
+            "Ordering",
+        ),
         ("TABLE(SELECT 1 a)", MissingArgument, "COLUMNS"),
         ("columns => DESCRIPTOR(a)", MissingArgument, "INPUT"),
         (
@@ -148,5 +158,47 @@ fn exclude_columns_reports_argument_and_layout_errors() {
             error.to_string().contains(message) && error.span().is_some(),
             "{text}: {error}"
         );
+    }
+}
+
+#[test]
+fn exclude_columns_statement_functions_have_one_executable_signature() {
+    let catalog = without_builtins();
+    let functions = novarocks_sql::StatementFunctions::try_new(&catalog).unwrap();
+    assert_eq!(
+        functions.overloads().count(),
+        catalog.public_function_overloads().count() + 1
+    );
+    let entries = functions
+        .overloads()
+        .filter(|f| f.name == "exclude_columns")
+        .collect::<Vec<_>>();
+    let [entry] = entries.as_slice() else {
+        panic!("one SQL expansion")
+    };
+    assert_eq!(entry.kind, novarocks_scalar_types::FunctionKind::Table);
+    assert_eq!(entry.return_type, "unknown");
+    assert_eq!(entry.argument_types, "unknown, unknown");
+    assert!(!entry.deterministic);
+}
+
+#[test]
+fn exclude_columns_retained_names_are_scoped_by_occurrence() {
+    let source =
+        "TABLE(exclude_columns(TABLE(SELECT x,x,y FROM (VALUES (1,2)) t(x,y)), DESCRIPTOR(y)))";
+    for sql in [
+        format!("SELECT * FROM {source}"),
+        format!("SELECT a,b FROM {source} s(a,b)"),
+    ] {
+        compile(&sql).unwrap().into_complete().unwrap();
+    }
+    for (sql,kind) in [
+        (format!("SELECT x FROM {source}"),AnalyzeErrorKind::AmbiguousName),
+        (format!("SELECT * FROM {source} s"),AnalyzeErrorKind::DuplicateColumnName),
+        (format!("SELECT * FROM {source} s(a,A)"),AnalyzeErrorKind::DuplicateColumnName),
+        ("SELECT * FROM TABLE(system.runtime.exclude_columns(TABLE(SELECT 1 a, 2 b), DESCRIPTOR(a)))".into(),AnalyzeErrorKind::UnknownFunction)
+    ] {
+        let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)))=compile(&sql) else {panic!("unexpected success or wrong error for {sql}")};
+        assert_eq!(error.kind(),kind,"{sql}: {error}");
     }
 }

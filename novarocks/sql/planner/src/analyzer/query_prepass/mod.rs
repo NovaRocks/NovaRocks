@@ -208,7 +208,7 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                 ast::Relation::TableFunction(node) => {
                     match crate::analyzer::table_expansion::Expansion::lookup(&node.name) {
                         Err(error) => self.0 = Some(error),
-                        Ok(Some(entry)) => match entry.bind(node) {
+                        Ok(Some(entry)) => match entry.validate_header(node) {
                             Ok(_) => ast::walk_relation(self, relation),
                             Err(error) => self.0 = Some(error),
                         },

@@ -971,8 +971,10 @@ impl<'a> CatalogNeedCollector<'a> {
                 if let Some(entry) =
                     crate::analyzer::table_expansion::Expansion::lookup(&invocation.name)?
                 {
-                    let args = entry.bind(invocation)?;
-                    return self.collect_relation(&args.input.table, scope);
+                    if let Some(input) = entry.input_relation(invocation) {
+                        self.collect_relation(input, scope)?;
+                    }
+                    return Ok(());
                 }
                 self.collect_typed_internal_table_function_need(invocation)?;
                 for argument in &invocation.arguments {
