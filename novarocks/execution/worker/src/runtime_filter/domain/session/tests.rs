@@ -666,7 +666,18 @@ fn complete_once_never_submits_partial_snapshots_and_seals_once() {
 #[derive(Default)]
 struct CollectingMaterializedDeliveries(Mutex<Vec<BackendMaterializedDelivery>>);
 
-impl BackendMaterializedDeliverySink for CollectingMaterializedDeliveries {
+impl BackendFilterDeliverySink for CollectingMaterializedDeliveries {
+    fn send_membership(
+        &self,
+        _: novarocks_execution::runtime_filter::RuntimeFilterChannelId,
+        _: RuntimeFilterBindingId,
+        _: UniqueId,
+        _: [u8; 32],
+        _: Arc<[u8]>,
+    ) -> Result<(), RuntimeFilterContractViolation> {
+        panic!("test fixture has no remote aggregator")
+    }
+
     fn send(
         &self,
         delivery: BackendMaterializedDelivery,
@@ -747,7 +758,7 @@ fn owned_complete_once_session(
         .unwrap(),
     );
     let deliveries = Arc::new(CollectingMaterializedDeliveries::default());
-    session.set_materialized_delivery_sink(deliveries.clone());
+    session.set_filter_delivery_sink(deliveries.clone());
     (session, fixture, deliveries)
 }
 

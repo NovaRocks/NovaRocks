@@ -579,63 +579,70 @@ pub fn run_scan_membership_for_test(
     })
 }
 
-/// The join's producer: the decoded membership it submitted, and whether
+/// The join's producer: the complete membership it submitted, and whether
 /// its one partition closed.
 #[derive(Default)]
 pub(super) struct Producer {
     pub(super) values: Mutex<BTreeSet<i64>>,
-    pub(super) submits: Mutex<u64>,
-    pub(super) closed: Mutex<Option<(u32, u64)>>,
+    pub(super) closed: Mutex<Option<u32>>,
     pub(super) failed: Mutex<Vec<execution::RuntimeFilterProducerFailure>>,
 }
 
 impl execution::RuntimeFilterProducer for Producer {
     fn max_contribution_bytes(&self) -> usize {
-        1 << 20
+        64 * 1024
     }
 
+    fn membership_limits(&self) -> Option<execution::membership::MembershipLimits> {
+        Some(execution::membership::MembershipLimits::new(
+            0,
+            execution::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
+            0,
+            |_, _, _, _| None,
+        ))
+    }
+
+    fn finish_membership(
+        &self,
+        partition: execution::PartitionId,
+        members: execution::membership::MembershipCollector,
+    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
+    {
+        let execution::feedback_domain::RuntimeFilterFeedbackDomain::Exact(domain) =
+            members.into_domain()
+        else {
+            panic!("expected exact membership")
+        };
+        let execution::contribution::MembershipValues::Int64(values) = domain.values() else {
+            panic!("expected Int64 membership")
+        };
+        self.values.lock().unwrap().extend(values);
+        assert!(
+            self.closed
+                .lock()
+                .unwrap()
+                .replace(partition.get())
+                .is_none()
+        );
+        Ok(execution::RuntimeFilterSubmitOutcome::Completed)
+    }
     fn submit(
         &self,
         _: execution::PartitionId,
         _: execution::ProducerSequence,
-        contribution: execution::RuntimeFilterContribution,
+        _: execution::RuntimeFilterContribution,
     ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
     {
-        let digest = contribution.contract_digest();
-        let decoded = execution::contribution::decode_contribution(
-            contribution.canonical_bytes(),
-            &digest,
-            execution::contribution::ContributionCodecExpectation::membership(
-                &DataType::Int64,
-                digest,
-            ),
-            usize::MAX,
-        )
-        .expect("a canonical membership contribution");
-        let execution::contribution::RuntimeFilterContribution::Membership(domain) = decoded else {
-            panic!("a membership producer submits membership: {decoded:?}");
-        };
-        let execution::contribution::MembershipValues::Int64(submitted) = domain.values() else {
-            panic!("an Int64 build key submits Int64 values");
-        };
-        self.values
-            .lock()
-            .expect("values")
-            .extend(submitted.iter().copied());
-        *self.submits.lock().expect("submits") += 1;
-        Ok(execution::RuntimeFilterSubmitOutcome::Applied)
+        panic!("expected a complete partition")
     }
-
     fn close_partition(
         &self,
-        partition: execution::PartitionId,
-        sequence: execution::ProducerSequence,
+        _: execution::PartitionId,
+        _: execution::ProducerSequence,
     ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
     {
-        *self.closed.lock().expect("closed") = Some((partition.get(), sequence.get()));
-        Ok(execution::RuntimeFilterSubmitOutcome::Completed)
+        panic!("expected a complete partition")
     }
-
     fn fail(
         &self,
         reason: execution::RuntimeFilterProducerFailure,
@@ -674,7 +681,7 @@ impl crate::runtime::task::io::TaskEventSink for RowEffects {
 }
 
 /// Connect three independently compiled fragments through the real exchange.
-/// The loopback passes only the membership decoded from the build driver.
+/// The loopback passes only the membership collected by the build driver.
 #[cfg(novarocks_dev_controls)]
 pub fn run_partitioned_membership_for_test(
     build: Arc<LocalProgram>,

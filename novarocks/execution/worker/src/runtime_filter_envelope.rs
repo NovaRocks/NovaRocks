@@ -82,11 +82,11 @@ pub trait WorkerRuntimeFilterEnvelopeIngress: Send + Sync {
     /// production protocol has no such hold: it exists only so the system
     /// scenario can prove the exact retry reaches a still-live receiver.
     #[cfg(novarocks_dev_controls)]
-    fn arm_accepted_contribution_retry_rendezvous(
+    fn arm_accepted_membership_retry_rendezvous(
         &self,
         _participant: BackendParticipantIdentity,
         _channel_id: RuntimeFilterChannelId,
-        _route: WorkerRpcContributionRouteIdentity,
+        _route: BackendRpcProducerInstanceRouteIdentity,
         _claim: crate::test_controls::RpcFaultClaim,
     ) -> Result<(), String> {
         Err("Runtime filter ingress does not support a contribution rendezvous".into())
@@ -501,6 +501,9 @@ fn decode_kind(
         proto::filter::RuntimeFilterEnvelopeKind::ProducerClosed => {
             Ok(BackendEnvelopeKind::ProducerClosed)
         }
+        proto::filter::RuntimeFilterEnvelopeKind::TaskMembership => {
+            Ok(BackendEnvelopeKind::TaskMembership)
+        }
         proto::filter::RuntimeFilterEnvelopeKind::ProducerUnavailable => {
             Ok(BackendEnvelopeKind::ProducerUnavailable)
         }
@@ -528,6 +531,9 @@ fn encode_kind(kind: BackendEnvelopeKind) -> proto::filter::RuntimeFilterEnvelop
         BackendEnvelopeKind::Artifact => proto::filter::RuntimeFilterEnvelopeKind::Artifact,
         BackendEnvelopeKind::ProducerClosed => {
             proto::filter::RuntimeFilterEnvelopeKind::ProducerClosed
+        }
+        BackendEnvelopeKind::TaskMembership => {
+            proto::filter::RuntimeFilterEnvelopeKind::TaskMembership
         }
         BackendEnvelopeKind::ProducerUnavailable => {
             proto::filter::RuntimeFilterEnvelopeKind::ProducerUnavailable

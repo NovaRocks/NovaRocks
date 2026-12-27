@@ -26,8 +26,8 @@ use arrow::datatypes::DataType;
 use sha2::{Digest, Sha256};
 
 use super::contribution::{
-    ContributionCodecError, MembershipValues, ValueDomainDelta, decode_value_domain,
-    encode_value_domain, value_domain_encoded_len,
+    ContributionCodecError, ContributionSizeError, MembershipValues, ValueDomainDelta,
+    decode_value_domain, encode_value_domain, value_domain_encoded_len,
 };
 
 pub const MAX_FEEDBACK_DOMAIN_BYTES: usize = 64 * 1024;
@@ -85,8 +85,13 @@ impl RuntimeFilterFeedbackDomain {
     ) -> Result<Self, RuntimeFilterFeedbackDomainError> {
         let max_encoded_bytes = capped_limit(max_encoded_bytes)?;
         let exact = Self::Exact(membership.clone());
-        if exact.encode(max_encoded_bytes).is_ok() {
-            return Ok(exact);
+        match exact.encode(max_encoded_bytes) {
+            Ok(_) => return Ok(exact),
+            Err(RuntimeFilterFeedbackDomainError::ResourceLimit)
+            | Err(RuntimeFilterFeedbackDomainError::Contribution(
+                ContributionCodecError::EncodedSizeExceeded,
+            )) => {}
+            Err(error) => return Err(error),
         }
         Self::project_bounds(
             enclosing_bounds(membership),
@@ -101,12 +106,31 @@ impl RuntimeFilterFeedbackDomain {
         membership_values_bytes: usize,
         limit: usize,
     ) -> Result<bool, RuntimeFilterFeedbackDomainError> {
-        let limit = capped_limit(limit)?;
+        Self::task_exact_fits(membership_values_bytes, capped_limit(limit)?)
+    }
+
+    pub(super) fn task_exact_fits(
+        membership_values_bytes: usize,
+        limit: usize,
+    ) -> Result<bool, RuntimeFilterFeedbackDomainError> {
         let payload = value_domain_encoded_len(membership_values_bytes)
             .map_err(ContributionCodecError::from)?;
         Ok(payload
             .checked_add(HEADER_LEN)
             .is_some_and(|size| size <= limit))
+    }
+
+    pub(super) fn range_encoded_len(
+        lower_values: usize,
+        upper_values: usize,
+    ) -> Result<usize, ContributionSizeError> {
+        let lower = value_domain_encoded_len(lower_values)?;
+        let upper = value_domain_encoded_len(upper_values)?;
+        // Two length-prefixed domains and the range NULL bit.
+        (HEADER_LEN + 2 * size_of::<u32>() + 1)
+            .checked_add(lower)
+            .and_then(|size| size.checked_add(upper))
+            .ok_or(ContributionSizeError::SizeOverflow)
     }
 
     /// Projects the complete bounds of a membership domain when exact
@@ -142,7 +166,15 @@ impl RuntimeFilterFeedbackDomain {
         &self,
         max_encoded_bytes: usize,
     ) -> Result<Vec<u8>, RuntimeFilterFeedbackDomainError> {
-        let max_encoded_bytes = capped_limit(max_encoded_bytes)?;
+        self.encode_task_result(capped_limit(max_encoded_bytes)?)
+    }
+
+    /// A Worker result has its own installed budget. Its value grammar is
+    /// shared with feedback, but its exact set may be useful only to a BE.
+    pub fn encode_task_result(
+        &self,
+        max_encoded_bytes: usize,
+    ) -> Result<Vec<u8>, RuntimeFilterFeedbackDomainError> {
         let mut out = Vec::with_capacity(HEADER_LEN);
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
@@ -177,7 +209,14 @@ impl RuntimeFilterFeedbackDomain {
         expected_type: &DataType,
         max_encoded_bytes: usize,
     ) -> Result<Self, RuntimeFilterFeedbackDomainError> {
-        let max_encoded_bytes = capped_limit(max_encoded_bytes)?;
+        Self::decode_task_result(encoded, expected_type, capped_limit(max_encoded_bytes)?)
+    }
+
+    pub fn decode_task_result(
+        encoded: &[u8],
+        expected_type: &DataType,
+        max_encoded_bytes: usize,
+    ) -> Result<Self, RuntimeFilterFeedbackDomainError> {
         if encoded.len() > max_encoded_bytes {
             return Err(RuntimeFilterFeedbackDomainError::ResourceLimit);
         }
@@ -221,7 +260,7 @@ impl RuntimeFilterFeedbackDomain {
             }
             _ => return Err(RuntimeFilterFeedbackDomainError::InvalidEncoding),
         };
-        if domain.encode(max_encoded_bytes)? != encoded {
+        if domain.encode_task_result(max_encoded_bytes)? != encoded {
             return Err(RuntimeFilterFeedbackDomainError::NonCanonical);
         }
         Ok(domain)
@@ -264,7 +303,7 @@ fn take_len_prefixed(input: &[u8]) -> Result<(&[u8], &[u8]), RuntimeFilterFeedba
     Ok((value, &input[4 + len..]))
 }
 
-fn validate_range(
+pub(super) fn validate_range(
     lower: &ValueDomainDelta,
     upper: &ValueDomainDelta,
 ) -> Result<(), RuntimeFilterFeedbackDomainError> {
@@ -274,6 +313,8 @@ fn validate_range(
         || !is_singleton(lower.values())
         || !is_singleton(upper.values())
         || !range_supported(lower.values())
+        || super::membership::incoming_bounds(lower.values())
+            > super::membership::incoming_bounds(upper.values())
     {
         return Err(RuntimeFilterFeedbackDomainError::InvalidRange);
     }
@@ -310,7 +351,7 @@ pub fn supports_enclosing_bounds(values: &MembershipValues) -> bool {
     range_supported(values) && !matches!(values, MembershipValues::Temporal { .. })
 }
 
-fn enclosing_bounds(domain: &ValueDomainDelta) -> Option<(ValueDomainDelta, ValueDomainDelta)> {
+pub fn enclosing_bounds(domain: &ValueDomainDelta) -> Option<(ValueDomainDelta, ValueDomainDelta)> {
     let values = domain.values();
     if values.is_empty() || !supports_enclosing_bounds(values) {
         return None;

@@ -11,10 +11,13 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::preparation::runtime_filter_view::{
     RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation,
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
-    RuntimeFilterLateApplyGranularity,
+    RuntimeFilterLateApplyGranularity, RuntimeFilterLogicalDomainFacts, RuntimeFilterNullSemantics,
+    RuntimeFilterPolicyFacts,
 };
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_execution::runtime_filter::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
 use novarocks_proto::{common, filter, plan};
+use novarocks_rpc_codec::domain::MAX_DYNAMIC_FILTER_ENCODED_BYTES;
 use sha2::{Digest, Sha256};
 
 use super::install_encoder::{
@@ -26,7 +29,7 @@ use super::install_encoder::{
 use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 use super::semantic_encoder;
 use crate::query_execution::attempt_runtime_filter_facts::{
-    RuntimeFilterProducerWait, feedback_value_type_supported,
+    RuntimeFilterProducerWait, feedback_connector_type, feedback_supports_bounds,
 };
 use novarocks_coordination::split::ScanNodeKey;
 
@@ -68,7 +71,9 @@ struct ChannelSpec {
     membership_schema_digest: Option<[u8; 32]>,
     producer_wait: RuntimeFilterProducerWait,
     required_capabilities: BTreeSet<Capability>,
-    policy: filter::RuntimeFilterPolicyRequirement,
+    policy: RuntimeFilterPolicyFacts,
+    join_membership: bool,
+    null_safe: bool,
 }
 
 #[derive(Clone)]
@@ -121,7 +126,7 @@ enum RouteRole {
 #[derive(Clone, Copy)]
 enum RouteKind {
     Direct,
-    ToAggregator,
+    ToAggregator { membership: bool },
     FromAggregator,
 }
 
@@ -138,6 +143,7 @@ struct Route {
 #[derive(Default)]
 struct RoleChannel {
     producer_binding: u32,
+    feedback_bounds: bool,
     /// Participants that host a producer task.
     producers: BTreeSet<u32>,
     consumers: BTreeMap<u32, BTreeSet<u32>>,
@@ -354,7 +360,15 @@ fn materialize_channels(
     let mut channels = BTreeMap::new();
     for fact in facts.channels() {
         let channel_id = require_nonzero(fact.channel_id(), "channel id")?;
-        let encoded_domain = semantic_encoder::encode_logical_domain(fact.logical_domain())?;
+        let domain = fact.logical_domain();
+        let null_safe = matches!(
+            &domain,
+            RuntimeFilterLogicalDomainFacts::Membership {
+                null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
+                ..
+            }
+        );
+        let encoded_domain = semantic_encoder::encode_logical_domain(domain)?;
         let logical_domain = filter::RuntimeFilterLogicalDomain {
             value_type: Some(encoded_domain.value_type()),
             contract: Some(encoded_domain.contract()),
@@ -374,10 +388,9 @@ fn materialize_channels(
             membership_schema_digest: encoded_domain.membership_schema_digest(),
             producer_wait: fact.producer_wait(),
             required_capabilities,
-            policy: filter::RuntimeFilterPolicyRequirement {
-                max_contribution_bytes: policy.max_contribution_bytes,
-                max_artifact_bytes: policy.max_artifact_bytes,
-            },
+            policy,
+            join_membership: fact.join_membership(),
+            null_safe,
         };
         if channels.insert(channel_id, spec).is_some() {
             return Err(compilation_error(format!(
@@ -509,9 +522,17 @@ fn build_roles(
     let mut all = BTreeMap::new();
     let mut next_edge = 1u32;
     for (&channel_id, channel) in channels {
-        let mut role = RoleChannel::default();
-
         let bindings = &bindings[&channel_id];
+        let mut role = RoleChannel {
+            feedback_bounds: bindings.iter().all(|binding| match &binding.role {
+                BindingRole::Consumer {
+                    feedback_scan_type: Some(ty),
+                    ..
+                } => feedback_connector_type(ty).is_some_and(feedback_supports_bounds),
+                _ => true,
+            }),
+            ..RoleChannel::default()
+        };
         let requires_scope = bindings.iter().any(|binding| binding.required_scope);
         // Binding order followed by participant order is also the edge allocation order.
         let mut consumers = Vec::new();
@@ -568,7 +589,9 @@ fn build_roles(
             for participant in producers {
                 role.add_route(Route {
                     edge_id: allocate_edge(&mut next_edge)?,
-                    kind: RouteKind::ToAggregator,
+                    kind: RouteKind::ToAggregator {
+                        membership: channel.join_membership,
+                    },
                     from_participant: participant,
                     from_binding: producer,
                     to_participant: aggregator,
@@ -591,6 +614,22 @@ fn build_roles(
     Ok(all)
 }
 
+/// All pending domains of a task must fit a single fetch. Count every possible
+/// membership channel in the deployment, even when tasks or publishers differ.
+/// At the current domain format limit the largest item adds 100 bytes: version
+/// (11), outer and inner message headers (4 each), kind (2), query (24),
+/// channel (6), epoch (11), digest (34), and payload header (4).
+fn feedback_budget(membership_channels: usize) -> Result<u64, DistributedQueryError> {
+    const ITEM_OVERHEAD: usize = 100;
+    let bytes = MAX_DYNAMIC_FILTER_ENCODED_BYTES
+        .checked_div(membership_channels)
+        .and_then(|share| share.checked_sub(ITEM_OVERHEAD))
+        .ok_or_else(|| {
+            compilation_error("runtime filter feedback list cannot fit the deployment")
+        })?;
+    Ok(bytes.min(MAX_FEEDBACK_DOMAIN_BYTES) as u64)
+}
+
 /// Project the sealed deployment into one immutable FE declaration and the
 /// matching participant-local publication fields.  This is intentionally one
 /// compilation step so later admission cannot authorize a publisher the BE
@@ -604,7 +643,11 @@ fn compile_feedback_declaration(
 ) -> Result<FeedbackCompilation, DistributedQueryError> {
     let mut declarations = Vec::new();
     let mut publications = BTreeMap::new();
-    for (&channel_id, channel) in channels {
+    let membership_channels = channels
+        .values()
+        .filter(|channel| channel.membership_schema_digest.is_some())
+        .count();
+    'channel: for (&channel_id, channel) in channels {
         let bindings = &bindings[&channel_id];
         let required_scope_scans = bindings
             .iter()
@@ -660,7 +703,12 @@ fn compile_feedback_declaration(
             } = &binding.role
                 && value_type.value_type().temporal().is_none()
             {
+                let Some(connector_type) = feedback_connector_type(value_type) else {
+                    continue 'channel;
+                };
                 scan_bindings.push(CoordinatorRuntimeFilterFeedbackScanBinding {
+                    connector_type,
+                    null_safe: channel.null_safe,
                     fragment_id: binding.fragment_id,
                     plan_node_id: binding.node_id,
                     binding_id: binding.binding_id,
@@ -671,16 +719,18 @@ fn compile_feedback_declaration(
             }
             wait_bindings.push(binding);
         }
-        if !required_scope
-            && (scan_bindings.is_empty()
-                || scan_bindings
-                    .iter()
-                    .any(|binding| !feedback_value_type_supported(&binding.data_type)))
-        {
+        if !required_scope && scan_bindings.is_empty() {
             continue;
         }
 
-        let max_encoded_domain_bytes = channel.policy.max_contribution_bytes.min(64 * 1024);
+        let max_encoded_domain_bytes = if channel.join_membership {
+            feedback_budget(membership_channels)?
+        } else {
+            channel
+                .policy
+                .max_contribution_bytes
+                .min(MAX_FEEDBACK_DOMAIN_BYTES as u64)
+        };
         if max_encoded_domain_bytes == 0 {
             return Err(compilation_error(format!(
                 "runtime filter channel {channel_id} feedback domain budget is zero"
@@ -803,7 +853,7 @@ fn feedback_publisher(
     let participant = role
         .routes
         .iter()
-        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator))
+        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator { .. }))
         .map(|route| route.from_participant)
         .min()?;
     let owner = if role.aggregator.is_some() {
@@ -833,7 +883,7 @@ fn participant_install(
             bindings,
             instances,
             role,
-            publications.get(&(participant, channel_id)),
+            publications,
         )?);
         routing_channels.push(routing_channel(participant, channel_id, role, topology)?);
     }
@@ -849,7 +899,7 @@ fn core_channel(
     bindings: &BTreeMap<u32, BindingSpec>,
     instances: &Instances,
     role: &RoleChannel,
-    coordinator_feedback_publication: Option<&filter::RuntimeFilterCoordinatorFeedbackPublication>,
+    publications: &BTreeMap<(u32, u32), filter::RuntimeFilterCoordinatorFeedbackPublication>,
 ) -> Result<filter::RuntimeFilterChannelDeployment, DistributedQueryError> {
     // The aggregator waits for every producer task, a direct source for its own.
     let binding_id = role.producer_binding;
@@ -948,10 +998,35 @@ fn core_channel(
         }
         entry.2.insert(route.edge_id);
     }
+    // Only the actual publisher receives authority. A partition sender must
+    // still retain a range usable at its aggregator, even without local scans.
+    let publisher = role.aggregator.unwrap_or(participant);
+    let max_feedback_bytes = if channel.join_membership && producer.is_some() {
+        publications
+            .get(&(publisher, channel.channel_id))
+            .map_or(0, |publication| publication.max_encoded_domain_bytes)
+    } else {
+        0
+    };
+    let collection = if !channel.join_membership {
+        filter::RuntimeFilterCollection::Contributions
+    } else if channel.producer_wait == RuntimeFilterProducerWait::AnyReplica {
+        filter::RuntimeFilterCollection::BroadcastMembership
+    } else if producer.is_some() && publisher != participant {
+        filter::RuntimeFilterCollection::RemoteMembership
+    } else {
+        filter::RuntimeFilterCollection::LocalMembership
+    };
     Ok(filter::RuntimeFilterChannelDeployment {
         channel_id: channel.channel_id,
         logical_domain: Some(channel.logical_domain.clone()),
-        policy: Some(channel.policy),
+        policy: Some(filter::RuntimeFilterPolicyRequirement {
+            max_contribution_bytes: channel.policy.max_contribution_bytes,
+            max_artifact_bytes: channel.policy.max_artifact_bytes,
+            collection: collection as i32,
+            max_feedback_bytes,
+            feedback_bounds: max_feedback_bytes > 0 && role.feedback_bounds,
+        }),
         producer,
         consumers,
         outbound_materialization_groups: groups
@@ -964,7 +1039,9 @@ fn core_channel(
                 }
             })
             .collect(),
-        coordinator_feedback_publication: coordinator_feedback_publication.cloned(),
+        coordinator_feedback_publication: publications
+            .get(&(participant, channel.channel_id))
+            .cloned(),
     })
 }
 
@@ -1038,10 +1115,17 @@ fn routing_edge(
             RouteRole::Consumer(route.to_binding),
             delivery_kinds(),
         ),
-        RouteKind::ToAggregator => (
+        RouteKind::ToAggregator { membership } => (
             RouteRole::Producer(route.from_binding),
             RouteRole::Aggregator,
-            contribution_kinds(),
+            if membership {
+                vec![
+                    filter::RuntimeFilterEnvelopeKind::TaskMembership as i32,
+                    filter::RuntimeFilterEnvelopeKind::ProducerUnavailable as i32,
+                ]
+            } else {
+                contribution_kinds()
+            },
         ),
         RouteKind::FromAggregator => (
             RouteRole::Aggregator,
@@ -1299,14 +1383,18 @@ mod tests {
             membership_schema_digest,
             producer_wait: RuntimeFilterProducerWait::AllTasks,
             required_capabilities: BTreeSet::new(),
-            policy: filter::RuntimeFilterPolicyRequirement::default(),
+            policy: RuntimeFilterPolicyFacts {
+                max_contribution_bytes: 64 * 1024,
+                max_artifact_bytes: 4096,
+            },
+            join_membership: true,
+            null_safe: false,
         }
     }
 
     fn broadcast_channel(id: u32) -> ChannelSpec {
         let mut channel = membership_channel(Some([9; 32]));
         channel.channel_id = id;
-        channel.policy.max_contribution_bytes = 4096;
         channel.producer_wait = RuntimeFilterProducerWait::AnyReplica;
         channel
     }
@@ -1655,14 +1743,96 @@ mod tests {
     }
 
     #[test]
+    fn feedback_budget_accounts_for_the_entire_repeated_field() {
+        use novarocks_proto::novarocks::TaskDynamicFilterDomain;
+        use novarocks_rpc_codec::domain::check_dynamic_filter_list;
+
+        // Use maximum-width identities and versions. A payload is opaque to
+        // the repeated-field size check.
+        let channels = MAX_DYNAMIC_FILTER_ENCODED_BYTES / MAX_FEEDBACK_DOMAIN_BYTES;
+        let bytes = feedback_budget(channels).unwrap() as usize;
+        let mut domains = (0..channels)
+            .map(|id| TaskDynamicFilterDomain {
+                version: u64::MAX - id as u64,
+                envelope: Some(filter::RuntimeFilterEnvelope {
+                    channel_id: u32::MAX - id as u32,
+                    query_id: Some(common::UniqueId { hi: -1, lo: -1 }),
+                    deployment_epoch: u64::MAX,
+                    kind: filter::RuntimeFilterEnvelopeKind::DegradedLogical as i32,
+                    schema_digest: vec![1; 32],
+                    payload: vec![1; bytes],
+                    ..Default::default()
+                }),
+            })
+            .collect::<Vec<_>>();
+        check_dynamic_filter_list(&domains).unwrap();
+        domains[0].envelope.as_mut().unwrap().payload.push(0);
+        assert!(check_dynamic_filter_list(&domains).is_err());
+        assert_eq!(
+            feedback_budget(1).unwrap(),
+            MAX_FEEDBACK_DOMAIN_BYTES as u64
+        );
+    }
+
+    #[test]
+    fn scan_binding_preserves_null_safe_equality_without_promising_float_bounds() {
+        let mut channel = broadcast_channel(7);
+        channel.null_safe = true;
+        let mut scan = binding(7, CONSUMER, false);
+        let BindingRole::Consumer {
+            feedback_scan_type, ..
+        } = &mut scan.role
+        else {
+            unreachable!();
+        };
+        *feedback_scan_type = Some(novarocks_physical_plan::ValueType::new(
+            arrow::datatypes::DataType::Float64,
+            true,
+        ));
+        let bindings = BTreeMap::from([(PRODUCER, binding(7, PRODUCER, true)), (CONSUMER, scan)]);
+        let channels = BTreeMap::from([(7, channel)]);
+        let instances = Instances::from([
+            ((7, PRODUCER, 1), BTreeSet::from([UniqueId::new(5, 7)])),
+            ((7, CONSUMER, 1), BTreeSet::from([UniqueId::new(5, 10)])),
+        ]);
+        let grouped = bindings_by_channel(&bindings);
+        let roles = build_roles(&channels, &grouped, &instances).unwrap();
+        let feedback =
+            compile_feedback_declaration(&channels, &grouped, &roles, &topology(1)).unwrap();
+        let declared = feedback.declaration.channels().next().unwrap();
+        let binding = &declared.scan_bindings[0];
+        assert_eq!(
+            binding.connector_type,
+            novarocks_connector_types::ConnectorValueType::Double
+        );
+        assert!(binding.null_safe);
+        let install = participant_install(
+            1,
+            &channels,
+            &bindings,
+            &instances,
+            &[(7, &roles[&7])],
+            &topology(1),
+            &feedback.publications,
+        )
+        .unwrap();
+        let policy = install.core_channels[0].policy.unwrap();
+        assert_eq!(
+            policy.max_feedback_bytes,
+            declared.max_encoded_domain_bytes()
+        );
+        assert!(!policy.feedback_bounds);
+    }
+
+    #[test]
     fn each_channel_deploys_its_own_byte_budgets() {
-        let budgets = [(7, (64, 128)), (13, (32, 256))];
+        let budgets = [(7, (8192, 128)), (13, (512, 4096))];
         let mut channels = BTreeMap::new();
         let mut bindings = BTreeMap::new();
         let mut instances = Instances::new();
         for (id, (max_contribution_bytes, max_artifact_bytes)) in budgets {
             let mut channel = broadcast_channel(id);
-            channel.policy = filter::RuntimeFilterPolicyRequirement {
+            channel.policy = RuntimeFilterPolicyFacts {
                 max_contribution_bytes,
                 max_artifact_bytes,
             };
@@ -1723,6 +1893,13 @@ mod tests {
         let mut channel = broadcast_channel(7);
         if !matches!(source, Source::BroadcastJoin) {
             channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
+        }
+        channel.join_membership = !matches!(
+            source,
+            Source::ContentDemand | Source::RequiredScope | Source::AggregateTopN
+        );
+        if !channel.join_membership {
+            channel.policy.max_contribution_bytes = 1024;
         }
         let producer = binding(7, PRODUCER, true);
         let mut consumer = binding(7, CONSUMER, false);
@@ -1979,7 +2156,41 @@ mod tests {
                         &feedback.publications,
                     )
                     .unwrap();
-                    (participant, expected_tasks(&install.core_channels[0]))
+                    use filter::RuntimeFilterCollection::*;
+                    let core = &install.core_channels[0];
+                    let policy = core.policy.unwrap();
+                    let protocol = match source {
+                        Source::ContentDemand | Source::RequiredScope | Source::AggregateTopN => {
+                            Contributions
+                        }
+                        Source::BroadcastJoin => BroadcastMembership,
+                        _ if aggregator.is_some_and(|id| id != participant) => RemoteMembership,
+                        _ => LocalMembership,
+                    };
+                    assert_eq!(policy.collection, protocol as i32, "{label}");
+                    let reports = published.is_some_and(|(_, owner)| owner == participant);
+                    assert_eq!(
+                        core.coordinator_feedback_publication.is_some(),
+                        reports,
+                        "{label}"
+                    );
+                    let collects = protocol != Contributions
+                        && published.is_some()
+                        && (reports || protocol == RemoteMembership);
+                    assert_eq!(policy.max_feedback_bytes > 0, collects, "{label}");
+                    assert_eq!(policy.feedback_bounds, collects, "{label}");
+                    if collects {
+                        assert_eq!(
+                            policy.max_feedback_bytes,
+                            feedback
+                                .declaration
+                                .channels()
+                                .next()
+                                .unwrap()
+                                .max_encoded_domain_bytes
+                        );
+                    }
+                    (participant, expected_tasks(core))
                 })
                 .collect::<Vec<_>>();
             let tasks = tasks
@@ -2092,11 +2303,8 @@ mod tests {
         let topology = topology(3);
         let channels = materialize_channels(view).unwrap();
         assert!(channels.values().all(|channel| {
-            channel.policy
-                == filter::RuntimeFilterPolicyRequirement {
-                    max_contribution_bytes: 1024,
-                    max_artifact_bytes: 1024,
-                }
+            channel.join_membership
+                && channel.policy.max_contribution_bytes > channel.policy.max_artifact_bytes
         }));
         let (bindings, instances) = materialize_bindings(view, &channels, &topology).unwrap();
         let grouped = bindings_by_channel(&bindings);
@@ -2160,8 +2368,8 @@ mod tests {
             aggregator: Some(1),
             ..Default::default()
         };
-        gathered.add_route(route(1, RouteKind::ToAggregator, 1, 1));
-        gathered.add_route(route(2, RouteKind::ToAggregator, 2, 1));
+        gathered.add_route(route(1, RouteKind::ToAggregator { membership: true }, 1, 1));
+        gathered.add_route(route(2, RouteKind::ToAggregator { membership: true }, 2, 1));
         assert_eq!(feedback_publisher(&gathered), None);
         gathered.add_route(route(3, RouteKind::FromAggregator, 1, 3));
         assert_eq!(

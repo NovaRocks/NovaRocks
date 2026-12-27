@@ -70,15 +70,15 @@ fn armed() -> (
     WorkerRuntimeFilterEnvelope,
 ) {
     let control = controlled(KIND.as_str());
-    let (participant, envelope) = inbound_contribution_participant(None);
+    let (participant, envelope) = inbound_participant(None, true);
     assert_eq!(
         participant.dispatch_envelope(envelope.clone()).status(),
         BackendAcceptStatus::Accepted
     );
     participant
-        .arm_accepted_contribution_retry_rendezvous(
+        .arm_accepted_membership_retry_rendezvous(
             envelope.channel_id(),
-            envelope.route_identity().as_contribution().unwrap(),
+            envelope.route_identity().as_producer_instance().unwrap(),
             accepted_claim(&control, participant.execution_id),
         )
         .unwrap();
@@ -86,25 +86,24 @@ fn armed() -> (
 }
 
 #[test]
-fn only_the_original_contribution_duplicate_matches_and_close_keeps_the_exit() {
+fn only_the_original_membership_duplicate_matches_and_close_keeps_the_exit() {
     let (control, participant, envelope) = armed();
     let channel = envelope.channel_id();
     let route = *envelope.route_identity();
-    let original = route.as_contribution().unwrap();
-    let other = WorkerRpcRouteIdentity::contribution(WorkerRpcContributionRouteIdentity::new(
-        original.producer_binding_id(),
-        UniqueId::new(7, 8),
-        original.partition_id(),
-        original.sequence(),
-    ));
+    let original = route.as_producer_instance().unwrap();
+    let other =
+        WorkerRpcRouteIdentity::producer_instance(BackendRpcProducerInstanceRouteIdentity::new(
+            original.producer_binding_id(),
+            UniqueId::new(7, 8),
+        ));
     for (kind, channel, route) in [
         (BackendEnvelopeKind::ProducerClosed, channel, route),
         (
-            BackendEnvelopeKind::Contribution,
+            BackendEnvelopeKind::TaskMembership,
             RuntimeFilterChannelId::new(channel.get() + 1),
             route,
         ),
-        (BackendEnvelopeKind::Contribution, channel, other),
+        (BackendEnvelopeKind::TaskMembership, channel, other),
     ] {
         assert!(
             participant
@@ -124,9 +123,8 @@ fn only_the_original_contribution_duplicate_matches_and_close_keeps_the_exit() {
         BackendAcceptStatus::Duplicate
     );
     let snapshot = participant.capture_runtime_filter_observation();
-    let streams = snapshot.producer_streams();
-    assert_eq!(streams.len(), 1);
-    assert_eq!((streams[0].accepted(), streams[0].duplicate()), (1, 2));
+    // Task results carry no partition or batch sequence.
+    assert!(snapshot.producer_streams().is_empty());
     participant
         .close(QueryTerminationReason::QueryTerminationLocalFailure)
         .unwrap();
@@ -134,7 +132,7 @@ fn only_the_original_contribution_duplicate_matches_and_close_keeps_the_exit() {
 }
 
 #[test]
-fn accepted_contribution_hold_releases_on_session_end_and_waiter_really_exits() {
+fn accepted_membership_hold_releases_on_session_end_and_waiter_really_exits() {
     let (mut control, participant, envelope) = armed();
     std::thread::scope(|scope| {
         let waiter = scope.spawn(|| participant.begin_runtime_filter_seal());
@@ -185,9 +183,9 @@ fn participant_close_wakes_the_seal_and_rejects_late_replay_and_installation() {
     let late = controlled(KIND.as_str());
     assert!(
         participant
-            .arm_accepted_contribution_retry_rendezvous(
+            .arm_accepted_membership_retry_rendezvous(
                 envelope.channel_id(),
-                envelope.route_identity().as_contribution().unwrap(),
+                envelope.route_identity().as_producer_instance().unwrap(),
                 accepted_claim(&late, participant.execution_id),
             )
             .is_err()

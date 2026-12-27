@@ -194,6 +194,33 @@ struct WorkerRuntimeFilterProducer {
 }
 
 impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
+    fn membership_limits(
+        &self,
+    ) -> Option<novarocks_execution::runtime_filter::membership::MembershipLimits> {
+        self.local.membership_limits()
+    }
+
+    fn finish_membership(
+        &self,
+        partition: PartitionId,
+        members: novarocks_execution::runtime_filter::membership::MembershipCollector,
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        let outcome = self.local.finish_membership(partition, members)?;
+        if !matches!(
+            outcome,
+            RuntimeFilterSubmitOutcome::Duplicate | RuntimeFilterSubmitOutcome::TerminalNoop
+        ) {
+            let stream = BackendProducerStreamIdentity::new(
+                BackendChannelIdentity::new(self.participant, self.binding_id, self.channel_id),
+                self.task_key,
+                partition,
+            );
+            self.observation
+                .record(WorkerRuntimeFilterEvent::PartitionAccepted { stream });
+        }
+        Ok(outcome)
+    }
+
     fn max_contribution_bytes(&self) -> usize {
         self.local.max_contribution_bytes()
     }
@@ -280,6 +307,12 @@ impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
         reason: RuntimeFilterProducerFailure,
     ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
         let outcome = self.local.fail(reason)?;
+        if matches!(
+            outcome,
+            RuntimeFilterSubmitOutcome::TerminalNoop | RuntimeFilterSubmitOutcome::Duplicate
+        ) {
+            return Ok(outcome);
+        }
         self.outbound.forward_producer_failure(
             self.channel_id,
             self.binding_id,

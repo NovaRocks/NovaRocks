@@ -151,6 +151,7 @@ impl FilterOwner for Feedback {
                     execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), execution.attempt_id().get()),
                     worker = %task.worker_process_id(),stage=task.stage_id().get(),task=task.task_id().get(),
                     channel=value.channel_id(), version=read.version().expect("nonempty feedback").get(),
+                    predicate=%self.feedback.observed_predicate(value.channel_id()),
                     "{}",novarocks_observation_markers::RF_FEEDBACK_ADMITTED,
                 );
             }

@@ -71,6 +71,9 @@ pub enum WorkerRuntimeFilterEvent {
     ChannelPlanned {
         channel: BackendChannelIdentity,
     },
+    PartitionAccepted {
+        stream: BackendProducerStreamIdentity,
+    },
     ContributionAccepted {
         stream: BackendProducerStreamIdentity,
         sequence: u64,

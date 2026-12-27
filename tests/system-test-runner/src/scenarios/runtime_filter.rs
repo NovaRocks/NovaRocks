@@ -56,6 +56,7 @@ const FOREIGN_ATTEMPT: &str = "runtime-filter-feedback-foreign-attempt";
 
 mod feedback_channels;
 mod final_node_execution;
+mod membership_delivery;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -110,13 +111,15 @@ impl Scenario for AcceptedAfterAckDrop {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
                 "runtime filter acknowledgements scoped to the selected SQL",
-            ))
+            ));
+        membership_delivery::declare(&mut declaration);
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -130,16 +133,28 @@ impl Scenario for AcceptedAfterAckDrop {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![retry_spec(), candidate_spec()],
+        // Partition zero holds 500 on the first launched Worker. Give the last
+        // Worker the lowest Data endpoint so aggregation uses a remote hop.
+        let plan = self.intent.freeze(
+            vec![
+                retry_spec(),
+                candidate_spec(),
+                membership_delivery::retry_spec(),
+            ],
             &[],
             cluster_size,
             deadline,
-        )?))
+        )?;
+        Ok(Some(plan.with_descending_data_ports()))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_accepted_after_ack_drop(context, &self.intent.take(0)?, &self.intent.take(1)?)
+        run_accepted_after_ack_drop(
+            context,
+            &self.intent.take(0)?,
+            &self.intent.take(1)?,
+            Some(&self.intent.take(2)?),
+        )
     }
 }
 
@@ -206,6 +221,7 @@ impl Scenario for PartitionedFeedbackPruning {
                 "observe original broadcast feedback and hold the first selected Task read",
             ));
         feedback_channels::declare(&mut declaration);
+        membership_delivery::declare(&mut declaration);
         declaration
     }
 
@@ -216,22 +232,27 @@ impl Scenario for PartitionedFeedbackPruning {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze_statement_work(
-            vec![
-                feedback_channels::spec(),
-                feedback_channels::spec(),
-                StatementSpec {
-                    sql: runtime_filter_blocking_query(&pruning_tables()),
-                    ..feedback_channels::spec()
-                },
-            ],
+        let mut specs = vec![
+            feedback_channels::spec(),
+            feedback_channels::spec(),
+            StatementSpec {
+                sql: runtime_filter_blocking_query(&pruning_tables()),
+                ..feedback_channels::spec()
+            },
+        ];
+        specs.extend(membership_delivery::specs());
+        // Partition zero holds 500 on the first launched Worker. Give the last
+        // Worker the lowest Data endpoint so aggregation uses a remote hop.
+        let plan = self.intent.freeze_statement_work(
+            specs,
             &[
                 (1, novarocks_dev_controls::HOLD_FEEDBACK_READ),
                 (2, novarocks_dev_controls::HOLD_FEEDBACK_READ),
             ],
             cluster_size,
             deadline,
-        )?))
+        )?;
+        Ok(Some(plan.with_descending_data_ports()))
     }
 
     fn name(&self) -> &'static str {
@@ -433,7 +454,7 @@ impl Scenario for RpcTrustDirectional {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_accepted_after_ack_drop(context, &self.intent.take(0)?, &self.intent.take(2)?)?;
+        run_accepted_after_ack_drop(context, &self.intent.take(0)?, &self.intent.take(2)?, None)?;
         run_cancel_with_terminal_ack_replay(context, &self.intent.take(1)?)?;
         context.action("proved FE-to-BE task admission and control, and BE-to-BE Runtime Filter transport, using the same 1FE+3BE RPC trust profile");
         Ok(())
@@ -505,6 +526,7 @@ fn run_accepted_after_ack_drop(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     candidate: &SelectedStatement,
+    tail: Option<&SelectedStatement>,
 ) -> Result<()> {
     require_three_backends(context)?;
     context.handle().require_successful_worker_exits()?;
@@ -573,7 +595,7 @@ fn run_accepted_after_ack_drop(
                     &target.done,
                 )?;
                 context.action(
-                    "observed the accepted contribution ACK drop while the query was active",
+                    "observed the accepted Task membership ACK drop while the query was active",
                 );
 
                 let rows = target
@@ -602,10 +624,8 @@ fn run_accepted_after_ack_drop(
                     true,
                     selected.deadline,
                 )?;
-            assert_retry_duplicate_conformance(&snapshot)?;
-            context.action(
-                "typed terminal oracle proved a retried sender route and receiver-side duplicate",
-            );
+            assert_retry_sender_conformance(&snapshot)?;
+            context.action("verified a retried and acknowledged sender route");
             Ok(())
         })();
         let result = finish_selected(
@@ -621,7 +641,11 @@ fn run_accepted_after_ack_drop(
             context
                 .handle()
                 .await_query_execution_resource_convergence(&baseline, deadline),
-        )
+        )?;
+        if let Some(selected) = tail {
+            membership_delivery::verify_retry(context, control, selected)?;
+        }
+        Ok(())
     })()
 }
 
@@ -765,7 +789,8 @@ fn run_partitioned_feedback_pruning(
         context.action(
             "EXPLAIN ANALYZE proved broadcast FE feedback reached Iceberg whole-file dynamic pruning",
         );
-        feedback_channels::verify(context, control, intent)
+        feedback_channels::verify(context, control, intent)?;
+        membership_delivery::verify(context, control, intent)
     })()
 }
 
@@ -1784,17 +1809,12 @@ fn assert_cancelled_query(
     }
 }
 
-fn assert_retry_duplicate_conformance(snapshot: &QueryLifecycleStructuredSnapshot) -> Result<()> {
+fn assert_retry_sender_conformance(snapshot: &QueryLifecycleStructuredSnapshot) -> Result<()> {
     let (participants, _) = available_rollup(snapshot)?;
     assert_complete_nonduplicated_rollup(participants)?;
-    ensure!(
-        participants
-            .iter()
-            .flat_map(available_details)
-            .flat_map(|details| &details.producer_streams)
-            .any(|stream| stream.duplicate_count > 0),
-        "ACK-drop retry had no receiver duplicate: {snapshot:?}"
-    );
+    // The receiver proves a duplicate of the original Task result in
+    // finish_selected via Requirement::MatchedReplay. A Task result has
+    // no producer partition or sequence to include in producer_streams.
     let retried_and_acked = participants
         .iter()
         .flat_map(available_details)
@@ -1814,7 +1834,7 @@ fn assert_remote_contribution_candidate(snapshot: &QueryLifecycleStructuredSnaps
         .iter()
         .filter(|participant| {
             available_details(participant)
-                .is_some_and(|details| !details.producer_streams.is_empty())
+                .is_some_and(|details| details.transport_routes.iter().any(|r| r.sent_count > 0))
         })
         .count();
     ensure!(

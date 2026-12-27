@@ -793,8 +793,22 @@ fn materialize_runtime_filter(
     let id = runtime_filter_id(legacy_id)?;
     let placement = runtime_filter_placement(legacy_id, build, probes)?;
     let policy = RuntimeFilterPolicy {
-        max_contribution_bytes: 1024,
-        max_artifact_bytes: crate::planner::distributed::RUNTIME_FILTER_ARTIFACT_BYTES,
+        max_contribution_bytes: match build {
+            PendingRuntimeFilterBuild::Join { .. } => {
+                crate::planner::distributed::RUNTIME_FILTER_TASK_RESULT_BYTES
+            }
+            PendingRuntimeFilterBuild::ContentDemand { .. }
+            | PendingRuntimeFilterBuild::AggregateTopN { .. } => 1024,
+        },
+        max_artifact_bytes: match build {
+            PendingRuntimeFilterBuild::Join { .. } => {
+                crate::planner::distributed::JOIN_MEMBERSHIP_ARTIFACT_BYTES
+            }
+            PendingRuntimeFilterBuild::ContentDemand { .. }
+            | PendingRuntimeFilterBuild::AggregateTopN { .. } => {
+                crate::planner::distributed::RUNTIME_FILTER_ARTIFACT_BYTES
+            }
+        },
     };
     let invalid = |detail: String| ContractLoweringError::InvalidRuntimeFilter {
         id: legacy_id,

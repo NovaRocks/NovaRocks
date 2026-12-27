@@ -24,6 +24,8 @@ mod reducer;
 mod reduction_state;
 mod routing;
 mod session;
+#[cfg(novarocks_dev_controls)]
+pub use session::MembershipHandoff;
 mod snapshot;
 mod subscription;
 mod transport;
@@ -48,8 +50,8 @@ pub use identity::{
 pub use install::{BackendInstallPolicy, BackendInstallPolicyError};
 pub use participant_install::{
     BackendChannelInstall, BackendConsumerInstall, BackendMaterializationOwner,
-    BackendOutboundMaterializationGroup, BackendParticipantInstall, BackendProducerInstall,
-    WorkerCoordinatorFeedbackPublication,
+    BackendMembershipCollection, BackendOutboundMaterializationGroup, BackendParticipantInstall,
+    BackendProducerInstall, WorkerCoordinatorFeedbackPublication,
 };
 pub use reducer::ReducerError;
 pub use reduction_state::{
@@ -61,7 +63,7 @@ pub use routing::{
     BackendRoutingShard,
 };
 pub use session::{
-    BackendMaterializedDelivery, BackendMaterializedDeliverySink, WorkerCoordinatorFeedbackOutcome,
+    BackendFilterDeliverySink, BackendMaterializedDelivery, WorkerCoordinatorFeedbackOutcome,
     WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterSession,
 };
 #[cfg(test)]

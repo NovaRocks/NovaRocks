@@ -7,3 +7,63 @@ row_count	id_sum
 -- types	bigint	bigint
 row_count	id_sum
 3	10
+
+-- query 15
+-- types	bigint
+probe_id
+
+-- query 16
+-- types	bigint
+probe_id
+
+-- query 18
+-- types	bigint
+probe_id
+
+-- query 19
+-- types	bigint
+probe_id
+
+-- query 22
+-- types	bigint
+probe_id
+
+-- query 23
+-- types	bigint
+probe_id
+1
+2
+
+-- query 25
+-- types	bigint
+probe_id
+
+-- query 26
+-- types	bigint
+probe_id
+1
+2
+
+-- query 29
+-- types	bigint
+probe_id
+3
+
+-- query 30
+-- types	bigint
+probe_id
+1
+2
+3
+
+-- query 32
+-- types	bigint
+probe_id
+3
+
+-- query 33
+-- types	bigint
+probe_id
+1
+2
+3
