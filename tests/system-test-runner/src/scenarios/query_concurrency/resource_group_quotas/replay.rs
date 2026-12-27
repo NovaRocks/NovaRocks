@@ -29,21 +29,21 @@ struct Limits {
 impl Quota {
     fn limits(self) -> Limits {
         match self {
-            // 5 ms per 500 ms period. The omitted soft limit equals the hard limit.
+            // 5 ms per 250 ms period. The omitted soft limit equals the hard limit.
             Self::Cpu => Limits {
                 soft_cpu_ms: Some(5),
                 hard_cpu_ms: Some(5),
                 hard_bytes: None,
-                cpu_rate: Some(10),
+                cpu_rate: Some(20),
                 scan_rate: None,
             },
-            // 64 kB per two seconds, in binary units.
+            // 256 kB per second, in binary units.
             Self::Scan => Limits {
                 soft_cpu_ms: None,
                 hard_cpu_ms: None,
-                hard_bytes: Some(65_536),
+                hard_bytes: Some(262_144),
                 cpu_rate: None,
-                scan_rate: Some(32_768),
+                scan_rate: Some(262_144),
             },
         }
     }

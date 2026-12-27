@@ -180,11 +180,11 @@ impl Scenario for ResourceGroupQuotas {
             }
             Ok(())
         })();
-        for sql in CASES
-            .map(|quota| format!("DROP TABLE IF EXISTS {}", quota.table()))
-            .into_iter()
-            .chain([format!("DROP SCHEMA IF EXISTS {SCHEMA}")])
-        {
+        // Drop both tables through SQL. The private REST fixture owns the
+        // in-memory namespace and cannot list views for DROP SCHEMA.
+        // Fixture::close tears down the catalog and checks warehouse removal.
+        for quota in CASES {
+            let sql = format!("DROP TABLE IF EXISTS {}", quota.table());
             let cleanup = control.execute(&sql).map(drop).map_err(anyhow::Error::from);
             context.action(format!("{sql}: {cleanup:?}"));
             result = failures::combine(result, cleanup, Source::Cleanup.at(&sql));

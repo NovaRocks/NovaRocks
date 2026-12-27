@@ -16,12 +16,15 @@ pub(super) const SOURCE: &str = file!();
 
 // The metered sources are distinct roots, with two places and only one
 // initial user. Provisioning and cleanup never touch those balances.
+// The distributed probe measured about 200 ms and 3,009,423 bytes.
+// At 20 ms/s and 256 KiB/s that leaves several whole recovery rounds
+// after returning the holder. Never tune these inputs during a run.
 const GROUPS: &str = r#"{
-  "cpuQuotaPeriod":"500ms",
-  "physicalDataScanQuotaPeriod":"2s",
+  "cpuQuotaPeriod":"250ms",
+  "physicalDataScanQuotaPeriod":"1s",
   "rootGroups":[
     {"name":"meter_cpu","hardConcurrencyLimit":2,"maxQueued":1,"hardCpuLimit":"5ms"},
-    {"name":"meter_scan","hardConcurrencyLimit":2,"maxQueued":1,"hardPhysicalDataScanLimit":"64kB"},
+    {"name":"meter_scan","hardConcurrencyLimit":2,"maxQueued":1,"hardPhysicalDataScanLimit":"256kB"},
     {"name":"private_${part}","hardConcurrencyLimit":2,"hardCpuLimit":"1e20ms"},
     {"name":"control","hardConcurrencyLimit":2,"maxQueued":1}
   ],
