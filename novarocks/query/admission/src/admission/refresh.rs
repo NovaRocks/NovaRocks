@@ -47,6 +47,7 @@ pub struct QuotaRefresh {
     sources: Vec<(RequestId, Arc<dyn UsageSource>)>,
 }
 
+// Design: ADR-0426 (docs/adr/ADR-0426-apply-cpu-and-physical-scan-quotas-at-admission.md)
 impl QueryAdmission {
     /// No queue or statement guard crosses the sampling boundary.
     pub fn begin_quota_refresh(&self) -> QuotaRefresh {

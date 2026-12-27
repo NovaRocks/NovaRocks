@@ -197,6 +197,7 @@ fn selected_group(binding: FileSelection, file: Option<Arc<Path>>) -> Box<dyn Se
     Box::new(SelectedFileGroup { binding, file })
 }
 
+// Design: ADR-0426 (docs/adr/ADR-0426-apply-cpu-and-physical-scan-quotas-at-admission.md)
 impl SelectedGroup for SelectedFileGroup {
     fn path(&self) -> ResourceGroupPath {
         self.binding.shared_path()

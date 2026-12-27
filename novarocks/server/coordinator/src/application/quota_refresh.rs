@@ -22,6 +22,7 @@ use novarocks_query_admission::QueryAdmission;
 use novarocks_resource_api::stop::StopToken;
 use std::time::Duration;
 
+// Design: ADR-0426 (docs/adr/ADR-0426-apply-cpu-and-physical-scan-quotas-at-admission.md)
 pub(super) async fn run(
     admission: QueryAdmission,
     stopped: StopToken,
