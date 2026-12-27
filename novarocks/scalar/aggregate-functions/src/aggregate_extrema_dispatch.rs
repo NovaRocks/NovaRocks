@@ -19,6 +19,7 @@
 //! The enum is an implementation detail, not a second signature or state arena.
 
 use super::aggregate_extrema::{ExtremaKernel, ExtremaValue};
+use super::aggregate_extrema_owner::row::RowSelection;
 use super::aggregate_extrema_utf8::{BytesExtremaKernel, BytesExtremaState};
 use arrow_array::ArrayRef;
 use novarocks_functions::kernel_control::{internal, invalid};
@@ -34,11 +35,16 @@ use std::{alloc::Layout, sync::Arc};
 pub(super) enum PreparedExtrema {
     Fixed(ExtremaKernel),
     Bytes(BytesExtremaKernel),
+    Row(Arc<RowSelection>),
 }
 
 pub(super) enum ExtremaState {
     Fixed(Option<ExtremaValue>),
     Bytes(BytesExtremaState),
+}
+
+fn row_only() -> KernelFailure {
+    invalid("ROW MIN/MAX is only defined for a single window invocation")
 }
 
 fn wrong_state(control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
@@ -99,7 +105,7 @@ where
 
 impl PreparedAggregateKernel for PreparedExtrema {
     fn supports_local_stages(&self) -> bool {
-        true
+        !matches!(self, Self::Row(_))
     }
     fn clone_for_local_phase(
         &self,
@@ -113,6 +119,7 @@ impl PreparedAggregateKernel for PreparedExtrema {
             )
             .map_err(novarocks_functions::kernel_control::compile_failure)?;
         Ok(Arc::new(match self {
+            Self::Row(_) => return Err(row_only()),
             Self::Fixed(kernel) => Self::Fixed(ExtremaKernel {
                 contract,
                 operation: kernel.operation,
@@ -130,12 +137,14 @@ impl PreparedAggregateKernel for PreparedExtrema {
         match self {
             Self::Fixed(k) => k.contract(),
             Self::Bytes(k) => k.contract(),
+            Self::Row(row) => &row.contract,
         }
     }
     fn memory_policy(&self) -> AggregateStateMemoryPolicy {
         match self {
             Self::Fixed(k) => k.memory_policy(),
             Self::Bytes(k) => k.memory_policy(),
+            Self::Row(_) => AggregateStateMemoryPolicy::AllocationTracked,
         }
     }
     fn create_state(
@@ -145,6 +154,7 @@ impl PreparedAggregateKernel for PreparedExtrema {
         match self {
             Self::Fixed(k) => k.create_state(control).map(ExtremaState::Fixed),
             Self::Bytes(k) => k.create_state(control).map(ExtremaState::Bytes),
+            Self::Row(_) => Err(row_only()),
         }
     }
     fn prepare_update<'a>(
@@ -155,6 +165,7 @@ impl PreparedAggregateKernel for PreparedExtrema {
         match self {
             Self::Fixed(k) => k.prepare_update(input, control),
             Self::Bytes(k) => k.prepare_update(input, control),
+            Self::Row(_) => Err(row_only()),
         }
     }
     fn prepare_merge<'a>(
@@ -165,6 +176,7 @@ impl PreparedAggregateKernel for PreparedExtrema {
         match self {
             Self::Fixed(k) => k.prepare_merge(input, control),
             Self::Bytes(k) => k.prepare_merge(input, control),
+            Self::Row(_) => Err(row_only()),
         }
     }
     fn update_row<'a>(
@@ -211,6 +223,7 @@ impl PreparedAggregateKernel for PreparedExtrema {
         I: ExactSizeIterator<Item = &'a Self::State>,
     {
         match self {
+            Self::Row(_) => Err(row_only()),
             Self::Fixed(k) => {
                 let states = borrowed_states(states, control, |s| match s {
                     ExtremaState::Fixed(s) => Some(s),
@@ -237,6 +250,7 @@ impl PreparedAggregateKernel for PreparedExtrema {
         I: ExactSizeIterator<Item = &'a Self::State>,
     {
         match self {
+            Self::Row(_) => Err(row_only()),
             Self::Fixed(k) => {
                 let states = borrowed_states(states, control, |s| match s {
                     ExtremaState::Fixed(s) => Some(s),

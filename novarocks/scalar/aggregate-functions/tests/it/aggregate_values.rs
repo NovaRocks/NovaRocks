@@ -744,3 +744,5 @@ fn t_side_excess_retraction_precedes_group_retirement() {
         assert_eq!(owner.finish_numeric(old, 1).unwrap(), visible);
     }
 }
+
+mod row_extrema;
