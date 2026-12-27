@@ -9,9 +9,9 @@ partially-superseded-by:
   - id: ADR-0406
     scope: "Rule 4 only. Exact retraction is also available on contiguous frames."
     link: "ADR-0406-share-typed-ordering-and-preserve-window-frames.md"
-  - id: ADR-0422
+  - id: ADR-0426
     scope: "Rule 4 only. Allow exact sums to update across actual frame exclusions."
-    link: "ADR-0422-advance-windows-by-row-and-frame-readiness.md"
+    link: "ADR-0426-advance-windows-by-row-and-frame-readiness.md"
 related:
   - "ADR-0400-resolve-window-definitions-before-normalizing-calls.md"
   - "ADR-0274-window-setup-precedes-tracked-batch-output.md"
