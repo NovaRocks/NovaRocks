@@ -223,3 +223,51 @@ fn by_window_actual_compiler_required_nonnull_int_expression_key() {
         Key::Computed,
     );
 }
+
+#[test]
+fn row_extrema_admit_the_window_carrier_only_with_over() {
+    use novarocks_local_program::ProgramNodeKind;
+    use novarocks_sql::analyze_error::AnalyzeErrorKind;
+    use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
+    use novarocks_sql_testkit::{
+        sql_source_with_folding_in, try_sql_source_with_declared_fields_in,
+    };
+
+    let input = "FROM (SELECT k, CAST(ROW(k, k + 1) AS ROW(a BIGINT, b BIGINT)) AS r FROM fixture.source) t";
+    let source = sql_source_with_folding_in(
+        crate::fixtures::product_functions(),
+        &format!(
+            "SELECT min(r) OVER w, max(r) OVER w {input} WINDOW w AS (ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"
+        ),
+        DataType::Int64,
+    );
+    let catalog = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let programs = crate::programs::programs_with_checked_catalogue(&source, &catalog);
+    let mut calls = 0;
+    for program in programs.values() {
+        for node in program.graph().nodes() {
+            if let ProgramNodeKind::Analytic { functions, .. } = node.kind() {
+                calls += functions.len();
+            }
+        }
+    }
+    assert_eq!(calls, 2);
+
+    for name in ["min", "max"] {
+        let failure = try_sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            &format!("SELECT {name}(r) {input}"),
+            &[Field::new("k", DataType::Int64, false)],
+        )
+        .unwrap_err();
+        let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
+            panic!("expected ordinary aggregate carrier refusal: {failure:?}")
+        };
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
+        assert!(
+            error
+                .message()
+                .contains(&format!("builtin.aggregate/{name}/"))
+        );
+    }
+}

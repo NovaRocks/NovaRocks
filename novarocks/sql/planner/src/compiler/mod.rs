@@ -838,6 +838,25 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
     }
 
+    /// Select the logical inputs to an aggregate used with OVER. The final
+    /// invocation admits the selected overload with its window modifiers.
+    fn select_window_aggregate(
+        &self,
+        name: &str,
+        request: novarocks_functions::FunctionBindingRequest<'_>,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
+    ) -> Result<
+        novarocks_functions::ResolvedFunctionBinding,
+        novarocks_functions::FunctionBindingError,
+    > {
+        self.resolve_aggregate_binding(
+            name,
+            request.logical_argument_count,
+            request.arguments,
+            control,
+        )
+    }
+
     fn resolve_aggregate_binding_trusted(
         &self,
         name: &str,

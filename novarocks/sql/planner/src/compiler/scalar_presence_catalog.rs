@@ -624,6 +624,29 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         )?;
         self.admit(binding, _arguments, control)
     }
+    fn select_window_aggregate(
+        &self,
+        name: &str,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+        let mut binding = self
+            .original
+            .select_window_aggregate(name, request, control)?;
+        // Freeze the installed identity now. Only finish_sql_aggregate knows
+        // the update channels and can admit the carrier for this invocation.
+        let declaration = self
+            .pure_overload_declaration_observed(
+                &binding.function_id,
+                binding.kind,
+                &binding.selected.overload,
+                control,
+            )
+            .map_err(admission_error)?;
+        binding.admitted_execution_abi = Some(declaration.implementation().abi);
+        Ok(binding)
+    }
+
     fn resolve_aggregate_binding_trusted(
         &self,
         name: &str,

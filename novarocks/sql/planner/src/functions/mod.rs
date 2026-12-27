@@ -670,7 +670,9 @@ pub(crate) fn select_sql_aggregate(
     request: FunctionBindingRequest<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-    if distinct && !window {
+    if window {
+        catalog.select_window_aggregate(name, request, control)
+    } else if distinct {
         catalog.resolve_distinct_aggregate(name, request, control)
     } else {
         catalog.resolve_aggregate_binding(
