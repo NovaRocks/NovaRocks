@@ -35,7 +35,7 @@ use novarocks_failure_types::{SharedFailureCause, connector_reason::CatalogDdlFa
 use novarocks_query::api::{CommandError, CommandErrorKind};
 use std::sync::{Arc, Mutex};
 
-pub(super) fn original_request(
+pub fn original_request(
     lease: &ConnectorCatalogMutationSession,
     namespace: ConnectorNamespaceIdentity,
     if_exists: bool,
@@ -55,7 +55,7 @@ pub(super) fn original_request(
     )
 }
 
-pub(super) async fn run(
+pub async fn run(
     pin: ConnectorControlPlanningPin,
     lease: ConnectorCatalogMutationSession,
     original: ConnectorCatalogMutationRequest,

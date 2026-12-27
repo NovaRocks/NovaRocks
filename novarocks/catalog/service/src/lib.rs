@@ -21,11 +21,20 @@
 //! Statement-local qualification and relation observations retain the selected
 //! generation. The query owns the scope, its lifetime and the binding identities.
 
+pub mod catalog_properties;
+pub mod command;
 pub mod connector;
+pub mod drop_publication;
+pub mod iceberg_ref_command;
+pub mod protection;
 pub mod query_bindings;
 pub mod query_catalog;
 pub mod query_materializer;
 mod quoted_metadata_qualification;
+pub mod ref_flow;
+pub mod statement;
+pub mod statement_action;
+pub mod table_procedure;
 
 pub mod create_table_ddl;
 mod projection;

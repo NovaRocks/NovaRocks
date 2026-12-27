@@ -16,25 +16,7 @@
 // under the License.
 
 use novarocks_catalog::connector::*;
-use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_query::preparation::request::ungoverned_connector_deadline;
-use novarocks_resource_api::stop::StopSource;
-pub fn connector_request_context(
-    stop: novarocks_resource_api::stop::StopToken,
-) -> Result<ConnectorRequestContext, String> {
-    ConnectorRequestContext::try_new(
-        ungoverned_connector_deadline(),
-        stop,
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    )
-    .map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-pub fn test_request_context() -> ConnectorRequestContext {
-    connector_request_context(StopSource::new().view()).expect("test connector request context")
-}
-
+pub use novarocks_catalog::test_support::{connector_request_context, test_request_context};
 #[cfg(test)]
 mod source_value_type_tests {
     use super::{sql_column_from_connector_binding, sql_columns_from_connector_metadata};

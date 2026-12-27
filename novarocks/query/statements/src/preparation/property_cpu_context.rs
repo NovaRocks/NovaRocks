@@ -17,11 +17,9 @@
 
 //! The original constant evaluator environment shared by Catalog and Table DDL.
 
+use crate::cancellation::deadlines::StatementContext;
+use crate::sql::property_evaluation::{DdlPropertyConstantError, DdlPropertyConstantPort};
 use novarocks_functions::ConstantValue;
-use novarocks_query::cancellation::deadlines::StatementContext;
-use novarocks_query::sql::property_evaluation::{
-    DdlPropertyConstantError, DdlPropertyConstantPort,
-};
 use novarocks_query_results::ResultWindowAlias;
 use novarocks_sql::{
     compiler::{
@@ -33,24 +31,23 @@ use novarocks_sql::{
 use novarocks_sql_parser::ast::Expr;
 use std::sync::{Arc, RwLock};
 
-pub(crate) struct PropertyCpuContext {
-    pub(super) current_database: String,
-    pub(super) sql_semantics: SqlSemanticSettings,
-    pub(super) interpreter:
-        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
-    pub(super) control: SqlCompileControl,
-    pub(super) scope: StatementContext,
-    pub(super) window: ResultWindowAlias,
-    pub(super) catalog: Arc<RwLock<novarocks_sql::planning::catalog::PlannerMemoryCatalog>>,
-    pub(super) functions: Arc<dyn SqlFunctionCatalog>,
-    pub(super) policy: novarocks_functions::ConstantValidation,
+pub struct PropertyCpuContext {
+    pub current_database: String,
+    pub sql_semantics: SqlSemanticSettings,
+    pub interpreter: Arc<crate::preparation::required_constant_eval::RequiredConstantInterpreter>,
+    pub control: SqlCompileControl,
+    pub scope: StatementContext,
+    pub window: ResultWindowAlias,
+    pub catalog: Arc<RwLock<novarocks_sql::planning::catalog::PlannerMemoryCatalog>>,
+    pub functions: Arc<dyn SqlFunctionCatalog>,
+    pub policy: novarocks_functions::ConstantValidation,
 }
 impl PropertyCpuContext {
-    pub(super) fn constant_port(&self) -> PropertyConstantPort<'_> {
+    pub fn constant_port(&self) -> PropertyConstantPort<'_> {
         self.constant_port_with_parameters(None)
     }
 
-    pub(super) fn constant_port_with_parameters<'a>(
+    pub fn constant_port_with_parameters<'a>(
         &'a self,
         parameters: Option<&'a SqlPreparedParameters>,
     ) -> PropertyConstantPort<'a> {
@@ -60,7 +57,7 @@ impl PropertyCpuContext {
         }
     }
 }
-pub(super) struct PropertyConstantPort<'a> {
+pub struct PropertyConstantPort<'a> {
     context: &'a PropertyCpuContext,
     parameters: Option<&'a SqlPreparedParameters>,
 }
@@ -72,19 +69,18 @@ impl DdlPropertyConstantPort for PropertyConstantPort<'_> {
     ) -> Result<ConstantValue, DdlPropertyConstantError> {
         let input = self.context;
         let prepared = {
-            let catalog = input.catalog.read().map_err(super::poisoned_state)?;
-            let evaluator =
-                novarocks_query::preparation::ddl_properties::DdlPropertyConstantEvaluator {
-                    catalog: &SqlPlannerTableSnapshot::new(&*catalog),
-                    current_database: &input.current_database,
-                    functions: input.functions.clone(),
-                    sql_semantics: &input.sql_semantics,
-                    constant_policy: input.policy,
-                    control: &input.control,
-                    interpreter: &input.interpreter,
-                    scope: &input.scope,
-                    window: &input.window,
-                };
+            let catalog = input.catalog.read().map_err(poisoned_state)?;
+            let evaluator = crate::preparation::ddl_properties::DdlPropertyConstantEvaluator {
+                catalog: &SqlPlannerTableSnapshot::new(&*catalog),
+                current_database: &input.current_database,
+                functions: input.functions.clone(),
+                sql_semantics: &input.sql_semantics,
+                constant_policy: input.policy,
+                control: &input.control,
+                interpreter: &input.interpreter,
+                scope: &input.scope,
+                window: &input.window,
+            };
             match self.parameters {
                 Some(parameters) => evaluator.prepare_input(
                     RequiredConstantInput::PreparedExpression {
@@ -100,6 +96,14 @@ impl DdlPropertyConstantPort for PropertyConstantPort<'_> {
         input
             .interpreter
             .evaluate(prepared, &input.scope, &input.window)
-            .map_err(novarocks_query::preparation::ddl_properties::evaluation_error)
+            .map_err(crate::preparation::ddl_properties::evaluation_error)
     }
+}
+
+use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+pub fn poisoned_state<T>(_error: std::sync::PoisonError<T>) -> QueryServiceError {
+    QueryServiceError::new(
+        QueryServiceErrorKind::Internal,
+        "coordinator query session state lock poisoned",
+    )
 }

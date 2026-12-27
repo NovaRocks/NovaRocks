@@ -21,27 +21,26 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::ConnectorControlRegistry;
 
-use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 
 #[derive(Clone)]
 pub struct IcebergRefCommandExecutor {
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    storage_observation: Arc<dyn MvStorageObservationPort>,
+    protection: Arc<dyn crate::protection::TableProtection>,
 }
 
 impl IcebergRefCommandExecutor {
     pub fn new(
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        storage_observation: Arc<dyn MvStorageObservationPort>,
+        protection: Arc<dyn crate::protection::TableProtection>,
     ) -> Self {
         Self {
             connector_control,
-            storage_observation,
+            protection,
         }
     }
 
-    pub(crate) fn prepare_trino_branch(
+    pub fn prepare_trino_branch(
         &self,
         source: &str,
         node: &novarocks_sql_parser::ast::TrinoCreateBranch,
@@ -50,7 +49,7 @@ impl IcebergRefCommandExecutor {
         constants: &mut dyn novarocks_query::sql::property_evaluation::DdlPropertyConstantPort,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
-        crate::mv::domain::ref_flow::PreparedRefMutation,
+        crate::ref_flow::PreparedRefMutation,
         novarocks_query::session_error::QueryServiceError,
     > {
         use novarocks_query::session_error::QueryServiceError;
@@ -61,7 +60,7 @@ impl IcebergRefCommandExecutor {
         use novarocks_sql::semantic::{
             CatalogSqlCommand, ObjectName, command::IcebergTableSqlAction,
         };
-        let project = crate::query::product_command_service_error;
+        let project = novarocks_query::command_result::product_command_service_error;
         validate_trino_create_branch(source, node)?;
         let target = novarocks_catalog_types::naming::resolve_catalog_table_name(
             &lower_object_name(&node.table_name).parts,
@@ -72,9 +71,9 @@ impl IcebergRefCommandExecutor {
         let identity = ObjectName {
             parts: vec![target.catalog, target.namespace, target.table],
         };
-        let binding = crate::mv::domain::ref_flow::prepare_target(
+        let binding = crate::ref_flow::prepare_target(
             self.connector_control.as_ref(),
-            self.storage_observation.as_ref(),
+            self.protection.as_ref(),
             &identity,
             connector,
         )
@@ -95,7 +94,7 @@ impl IcebergRefCommandExecutor {
         let IcebergTableSqlAction::Reference(action) = command.action else {
             unreachable!("CREATE BRANCH produces its existing reference action");
         };
-        crate::mv::domain::ref_flow::prepare_action(binding, &action).map_err(project)
+        crate::ref_flow::prepare_action(binding, &action).map_err(project)
     }
 
     pub fn execute_command(
@@ -104,9 +103,9 @@ impl IcebergRefCommandExecutor {
         current_database: &str,
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<StatementResult, novarocks_query::api::CommandError> {
-        crate::mv::domain::ref_flow::execute_with_ports(
+        crate::ref_flow::execute_with_ports(
             self.connector_control.as_ref(),
-            self.storage_observation.as_ref(),
+            self.protection.as_ref(),
             current_database,
             statement,
             connector_context,

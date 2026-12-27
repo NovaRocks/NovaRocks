@@ -138,7 +138,7 @@ pub fn execute_catalog_mutation_with_lease(
     ))
 }
 
-fn present_catalog_mutation_result(
+pub(crate) fn present_catalog_mutation_result(
     result: ResolvedCatalogMutation,
 ) -> Result<CompletedCatalogMutation, String> {
     match result {

@@ -26,6 +26,7 @@ pub mod attempt_runtime_filter_facts;
 pub mod bindings;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod completion_fixture;
+pub mod property_cpu_context;
 #[cfg(any(test, feature = "test-support"))]
 pub use completion_fixture::test_constant_policy;
 pub mod connector_io;

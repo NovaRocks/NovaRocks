@@ -114,6 +114,11 @@ impl ConnectorExecutionDistribution for TestControl {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+mod control;
+#[cfg(any(test, feature = "test-support"))]
+pub use control::{TestConnectorControlRegistry, connector_request_context, test_request_context};
+
 /// Builds a minimal control binding for a test-only connector factory.
 pub fn test_control_binding(incarnation: u8) -> ConnectorControlBinding {
     test_control_binding_for(

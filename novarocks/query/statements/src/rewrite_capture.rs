@@ -17,7 +17,8 @@
 
 //! Rewrite borrows the SAME positive metadata Root payload for formation.
 use super::io_admission::MetadataIoAdmission;
-use crate::query_execution::internal_result_cpu::InternalResultRetention;
+use crate::admitted_query_context::QueryResultCapacityBinding;
+use crate::result_retention::InternalResultRetention;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope,
     ConnectorOriginalResultScopeCheck, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
@@ -25,7 +26,6 @@ use novarocks_connector_api::connector::{
     OriginalResultCheckError as Failure,
 };
 use novarocks_connector_types::ConnectorError;
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use std::{sync::Arc, time::Instant};
 
 struct OriginalRewriteCapture {
@@ -62,7 +62,7 @@ impl ConnectorPayloadByteBudget for OriginalRewriteCapture {
     }
 }
 
-pub(super) fn borrow_positive_capture(
+pub fn borrow_positive_capture(
     io: &MetadataIoAdmission,
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorOriginalResultScope, Failure> {
@@ -72,7 +72,7 @@ pub(super) fn borrow_positive_capture(
     scope_from_positive_capacity(binding, context)
 }
 
-pub(super) fn scope_from_positive_capacity(
+pub fn scope_from_positive_capacity(
     binding: QueryResultCapacityBinding,
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorOriginalResultScope, Failure> {

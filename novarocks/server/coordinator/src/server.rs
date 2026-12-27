@@ -541,7 +541,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&connector_control),
             products.mv_product_service.activity_gate(),
             mv_rewrite.index.clone(),
-            Arc::clone(&mv_storage_observation),
         ));
     let statistics_command_executor =
         core_capabilities::statistics_command_executor(statistics_application);
@@ -553,12 +552,8 @@ fn build_coordinator_query_session_factory_from_role_products(
             host.constant_policy(),
             host.required_constant_interpreter().sealed_functions(),
         ));
-    let iceberg_ref_command_executor = core_capabilities::iceberg_ref_command_executor(
-        core_capabilities::IcebergRefCommandPorts::new(
-            Arc::clone(&connector_control),
-            Arc::clone(&mv_storage_observation),
-        ),
-    );
+    let iceberg_ref_command_executor =
+        core_capabilities::iceberg_ref_command_executor(Arc::clone(&connector_control));
     let mv_command_executor =
         core_capabilities::mv_command_executor(core_capabilities::MvCommandPorts::new(
             Arc::clone(&function_catalog),

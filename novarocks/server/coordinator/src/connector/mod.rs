@@ -37,9 +37,9 @@ pub mod scan_model;
 pub use novarocks_catalog::connector::{acquire_metadata_planning_pin, connector_write_default_at};
 pub(crate) use novarocks_catalog::connector::{
     connector_write_column, connector_write_input, metadata_binding_typed,
-    metadata_load_connector_table_with_planning_pin_typed, metadata_namespace_exists_async,
-    metadata_read_reference_facts_with_planning_pin_async, require_current_write_authority,
-    sql_column_from_connector_binding, sql_columns_from_connector_metadata,
+    metadata_namespace_exists_async, metadata_read_reference_facts_with_planning_pin_async,
+    require_current_write_authority, sql_column_from_connector_binding,
+    sql_columns_from_connector_metadata,
 };
 
 #[cfg(test)]

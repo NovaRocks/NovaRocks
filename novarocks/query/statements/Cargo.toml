@@ -60,6 +60,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+url.workspace = true
 novarocks-string-functions.workspace = true
 novarocks-conversion-functions.workspace = true
 novarocks-rpc-trust.workspace = true

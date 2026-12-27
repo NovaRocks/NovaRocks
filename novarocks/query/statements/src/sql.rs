@@ -51,6 +51,7 @@ pub mod property_admit;
 mod maintenance_call;
 /// Declared DDL-property evaluation through the original required-constant port.
 pub mod property_evaluation;
+pub mod table_operation;
 pub mod table_procedure;
 
 /// Typed table and statistics command lowering after Trino parsing.

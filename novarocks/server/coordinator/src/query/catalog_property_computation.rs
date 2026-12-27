@@ -15,39 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! CREATE CATALOG property computation on the original supervised planning CPU.
-
-use super::property_cpu_context::PropertyCpuContext;
-use novarocks_query::{
-    session_error::QueryServiceError, sql::property_evaluation::prepare_trino_create_catalog,
-};
-use novarocks_sql::semantic::command::CatalogCreateCommand;
-use novarocks_sql_parser::ast::TrinoCreateCatalog;
-use std::sync::Arc;
-
-pub(crate) struct CatalogPropertyCpuInput {
-    pub(crate) source: Arc<str>,
-    pub(crate) statement: TrinoCreateCatalog,
-    pub(crate) context: PropertyCpuContext,
-}
-impl CatalogPropertyCpuInput {
-    pub(crate) fn run(self) -> Result<CatalogCreateCommand, QueryServiceError> {
-        let mut port = self.context.constant_port();
-        prepare_trino_create_catalog(
-            &self.source,
-            &self.statement,
-            &mut port,
-            &self.context.control,
-        )
-    }
-}
-
-#[cfg(test)]
-pub(crate) use tests::prepare_catalog_for_test;
-
+pub(crate) use novarocks_catalog::catalog_properties::CatalogPropertyCpuInput;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_query::preparation::property_cpu_context::PropertyCpuContext;
+    use novarocks_sql::semantic::command::CatalogCreateCommand;
+    use novarocks_sql_parser::ast::TrinoCreateCatalog;
+    use std::sync::Arc;
+
     use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::sql::session::SessionSqlState;
     use novarocks_query::test_support::AdmittedQuery;
@@ -157,5 +133,24 @@ mod tests {
         assert!(error.user_error().unwrap().location().is_some());
         drop(error);
         fixture.close();
+    }
+    #[test]
+    fn typed_create_catalog_lowers_without_the_legacy_sql_facade() {
+        use novarocks_catalog::command::lower_semantic_create_catalog;
+        let statement =
+            prepare_catalog_for_test("CREATE CATALOG IF NOT EXISTS Warehouse USING iceberg");
+
+        let command = lower_semantic_create_catalog(&statement).expect("lower catalog command");
+        assert_eq!(command.catalog_name.as_str(), "warehouse");
+        assert_eq!(command.display_name, "Warehouse");
+        assert_eq!(command.connector_name, "iceberg");
+        assert!(command.properties.is_empty());
+        assert!(command.if_not_exists);
+
+        let quoted =
+            prepare_catalog_for_test(r#"CREATE CATALOG " Café.Warehouse-1 " USING iceberg"#);
+        let lowered = lower_semantic_create_catalog(&quoted).expect("lower quoted catalog command");
+        assert_eq!(lowered.catalog_name.as_str(), " café.warehouse-1 ");
+        assert_eq!(lowered.display_name, " Café.Warehouse-1 ");
     }
 }

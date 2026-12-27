@@ -18,19 +18,19 @@
 //! Catalog commands and cross-product wiring.
 
 pub use novarocks_catalog::{CatalogAdmissionObserver, CatalogRuntimeProjection};
-pub mod command;
+pub use novarocks_catalog::{command, iceberg_ref_command, statement, statement_action};
+#[cfg(test)]
+pub(crate) mod listing;
 pub use novarocks_catalog::create_table_ddl;
 #[cfg(test)]
 mod create_table_tests;
 pub(crate) mod drop_action;
-pub mod iceberg_ref_command;
+
 pub mod query_bindings;
 pub mod query_catalog;
 pub mod query_materializer;
 
 pub use novarocks_catalog::resolver;
-pub mod statement;
-pub(crate) mod statement_action;
 
 #[cfg(all(test, novarocks_dev_controls))]
 #[path = "catalog_drop_reference_tests.rs"]

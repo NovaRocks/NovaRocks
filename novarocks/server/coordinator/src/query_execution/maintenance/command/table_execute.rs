@@ -21,26 +21,27 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::catalog_application::command::{IcebergTableMutation, PreparedIcebergTableMutation};
-use crate::catalog_application::statement::{ColumnPath, connector_schema_path};
 use crate::connector::metadata_maintenance::MetadataMaintenanceIntent;
-use crate::mv::domain::ref_flow::{self, PreparedRefMutation, TrinoTagAction};
 use crate::table_maintenance::{
     ParsedMaintenanceAction, ParsedMaintenanceStatement, result::MaintenanceReportShape,
 };
+use novarocks_catalog::ref_flow::{self, TrinoTagAction};
+pub(crate) use novarocks_catalog::table_procedure::PreparedTableProcedureMutation;
+use novarocks_catalog::table_procedure::{project_property_unsets, project_schema_change};
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorExpireSnapshotsExecute, ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorPropertyChange;
 use novarocks_connector_types::{
     CatalogName, ConnectorError, ConnectorErrorKind, ConnectorMaintenanceDuration,
     ConnectorMaintenanceRetention, DdlPropertyValue, LocalConnectorBindingKey,
 };
-use novarocks_connector_types::{
-    ConnectorColumnPosition, ConnectorPropertyChange, ConnectorSchemaChange,
+use novarocks_query::sql::table_operation::{
+    TableOperation, declaration_mismatch as invariant, route,
 };
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::CommandErrorKind,
-    protocol_delivery::QuerySessionOutput as StatementResult,
     session_control::GovernedStatementAction,
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::{
@@ -71,23 +72,6 @@ pub(crate) enum PreparedTableExecute {
     EqualityDelete(crate::query_execution::dml::delete::OwnedDeleteStatement),
 }
 
-pub(crate) enum PreparedTableProcedureMutation {
-    Table(PreparedIcebergTableMutation),
-    Reference(PreparedRefMutation),
-}
-
-impl PreparedTableProcedureMutation {
-    pub(crate) fn execute(
-        self,
-        connector: &ConnectorRequestContext,
-    ) -> Result<StatementResult, CommandError> {
-        match self {
-            Self::Table(mutation) => mutation.execute(connector),
-            Self::Reference(mutation) => mutation.execute(connector),
-        }
-    }
-}
-
 pub(super) struct MetadataPreparation {
     pub(super) target: MaintenanceTarget,
     pub(super) planning: ConnectorControlPlanningPin,
@@ -96,64 +80,6 @@ pub(super) struct MetadataPreparation {
 }
 
 impl MaintenanceCommandExecutor {
-    pub(crate) async fn check_table_procedure(
-        access: &novarocks_access_control::StatementAccess,
-        catalog: &str,
-        table: novarocks_access_control::TableName,
-        statement: &TrinoTableExecute,
-        kind: TableProcedureKind,
-    ) -> novarocks_access_control::AccessResult {
-        let branch = statement.table.branch.as_ref().map(|id| id.value.clone());
-        Self::check_procedure_access(
-            access,
-            catalog,
-            table.clone(),
-            branch.clone(),
-            &statement.procedure_name.value,
-        )
-        .await?;
-        if kind == TableProcedureKind::AddFiles {
-            use novarocks_access_control::CatalogAction;
-            access
-                .check_catalog(catalog, CatalogAction::InsertIntoTable { table, branch })
-                .await?;
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn check_mv_procedure(
-        access: &novarocks_access_control::StatementAccess,
-        catalog: &str,
-        view: novarocks_access_control::TableName,
-        statement: &TrinoMaterializedViewExecute,
-    ) -> novarocks_access_control::AccessResult {
-        Self::check_procedure_access(access, catalog, view, None, &statement.procedure_name.value)
-            .await
-    }
-
-    async fn check_procedure_access(
-        access: &novarocks_access_control::StatementAccess,
-        catalog: &str,
-        target: novarocks_access_control::TableName,
-        branch: Option<String>,
-        procedure: &str,
-    ) -> novarocks_access_control::AccessResult {
-        use novarocks_access_control::CatalogAction;
-        access
-            .check_catalog(
-                catalog,
-                CatalogAction::ExecuteTableProcedure {
-                    table: target.clone(),
-                    procedure: procedure.to_lowercase(),
-                },
-            )
-            .await?;
-        // WHERE is rejected by the original binder for every supported procedure.
-        access
-            .check_select_from_columns(catalog, target, branch, Default::default())
-            .await
-    }
-
     /// The retained catalog supplies all statement-level inputs. No private
     /// table lookup or per-table default belongs to this projection.
     pub(crate) fn bind_mv_procedure(
@@ -240,8 +166,9 @@ impl MaintenanceCommandExecutor {
             &control,
         )
         .map_err(crate::query::procedure_command_error)?;
+        let operation = route(bound);
         #[cfg(novarocks_dev_controls)]
-        if bound.declaration().kind() == TableProcedureKind::AddEqualityDelete {
+        if let TableOperation::EqualityDelete(bound) = operation {
             use crate::query_execution::dml::delete::{
                 OwnedDeleteStatement, ResolvedEqualityDeleteTarget,
                 equality::PreparedEqualityDelete,
@@ -258,7 +185,7 @@ impl MaintenanceCommandExecutor {
         let procedure = project_bound(
             source,
             statement.span,
-            bound,
+            operation,
             statement_started_at,
             &control,
             |property| session_minimum(execution, &planning, property),
@@ -296,14 +223,16 @@ impl MaintenanceCommandExecutor {
                         catalog_name: selected_catalog_name,
                         planning,
                         mutation,
-                        storage_observation: self.kernel.mv_storage_observation().clone(),
+                        protection: std::sync::Arc::new(
+                            crate::mv::domain::iceberg_guard::PrivateTableProtection,
+                        ),
                     }),
                 ));
             }
 
             Procedure::Tag(action) => {
                 let prepared = ref_flow::prepare_resolved_tag(
-                    self.kernel.mv_storage_observation().as_ref(),
+                    &crate::mv::domain::iceberg_guard::PrivateTableProtection,
                     &target,
                     planning,
                     action,
@@ -510,164 +439,21 @@ impl BoundMaintenanceProcedure {
     }
 }
 
-fn project_schema_change(
-    source: &str,
-    span: Span,
-    bound: BoundTableProcedure<'_>,
-) -> Result<ConnectorSchemaChange, QueryServiceError> {
-    let kind = bound.declaration().kind();
-    let mut arguments = bound.into_arguments();
-    let mut next_text = || match arguments.next().map(|(_, argument)| argument) {
-        Some(BoundProcedureArgument::Present {
-            value: BoundProcedureValue::Value(DdlPropertyValue::Varchar(text)),
-            span: argument_span,
-        }) => Ok(Some((text, argument_span.unwrap_or(span)))),
-        Some(BoundProcedureArgument::Omitted | BoundProcedureArgument::ExplicitDefault(_)) => {
-            Ok(None)
-        }
-        _ => Err(invariant()),
-    };
-    let invalid = |location, message: &str| invalid_procedure_argument(source, location, message);
-    let (column, column_span) = next_text()?.ok_or_else(|| invalid(span, "Column is required"))?;
-    let path = ColumnPath::parse(&column).map_err(|error| invalid(column_span, &error))?;
-    let path = connector_schema_path(path);
-    if kind == TableProcedureKind::SetColumnNotNull {
-        return Ok(ConnectorSchemaChange::SetColumnNullability {
-            path,
-            nullable: false,
-        });
-    }
-
-    let (position, position_span) =
-        next_text()?.ok_or_else(|| invalid(span, "Position is required"))?;
-    let reference = next_text()?;
-    let position = match (position.to_ascii_uppercase().as_str(), reference) {
-        ("FIRST", None) => ConnectorColumnPosition::First,
-        ("FIRST", Some((_, reference_span))) => {
-            return Err(invalid(
-                reference_span,
-                "FIRST does not take a reference column",
-            ));
-        }
-        (order @ ("AFTER" | "BEFORE"), Some((reference, reference_span))) => {
-            let reference =
-                ColumnPath::parse(&reference).map_err(|error| invalid(reference_span, &error))?;
-            // The existing schema mutation selects the reference leaf in the
-            // moved column's parent. The authored path is validated first.
-            let column = Arc::from(reference.last().ok_or_else(invariant)?);
-            if order == "AFTER" {
-                ConnectorColumnPosition::After { column }
-            } else {
-                ConnectorColumnPosition::Before { column }
-            }
-        }
-        ("AFTER" | "BEFORE", None) => {
-            return Err(invalid(span, "AFTER and BEFORE require a reference column"));
-        }
-        _ => {
-            return Err(invalid(
-                position_span,
-                "Position must be FIRST, AFTER, or BEFORE",
-            ));
-        }
-    };
-    Ok(ConnectorSchemaChange::ReorderColumn { path, position })
-}
-
-fn project_property_unsets(
-    source: &str,
-    span: Span,
-    bound: BoundTableProcedure<'_>,
-    control: &dyn PureCompileControl,
-    prepare: impl FnOnce(&[String], bool) -> Result<Vec<ConnectorPropertyChange>, ConnectorError>,
-) -> Result<Vec<ConnectorPropertyChange>, QueryServiceError> {
-    let mut arguments = bound.into_arguments();
-    let Some((
-        _,
-        BoundProcedureArgument::Present {
-            value: BoundProcedureValue::Value(DdlPropertyValue::ArrayVarchar(keys)),
-            span: key_span,
-        },
-    )) = arguments.next()
-    else {
-        return Err(invalid_procedure_argument(
-            source,
-            span,
-            "A keys array is required",
-        ));
-    };
-    let key_span = key_span.unwrap_or(span);
-    if keys.is_empty() {
-        return Err(invalid_procedure_argument(
-            source,
-            key_span,
-            "Keys must not be empty",
-        ));
-    }
-    let mut non_null_keys = Vec::with_capacity(keys.len());
-    for key in keys {
-        control
-            .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
-            .map_err(QueryServiceError::from_compile_control)?;
-        non_null_keys.push(key.ok_or_else(|| {
-            invalid_procedure_argument(source, key_span, "Keys must not contain NULL")
-        })?);
-    }
-    let Some((slot, argument)) = arguments.next() else {
-        return Err(invariant());
-    };
-    let if_exists = match argument {
-        BoundProcedureArgument::Present {
-            value: BoundProcedureValue::Value(DdlPropertyValue::Boolean(value)),
-            ..
-        } => value,
-        BoundProcedureArgument::Omitted | BoundProcedureArgument::ExplicitDefault(_) => {
-            let Some(ProcedureArgumentDefault::Boolean(value)) = slot.default else {
-                return Err(invariant());
-            };
-            value
-        }
-        BoundProcedureArgument::Present {
-            span: argument_span,
-            ..
-        } => {
-            return Err(invalid_procedure_argument(
-                source,
-                argument_span.unwrap_or(span),
-                "If_exists requires a non-null BOOLEAN",
-            ));
-        }
-    };
-    prepare(&non_null_keys, if_exists).map_err(|error| {
-        if error.kind() == ConnectorErrorKind::InvalidRequest {
-            invalid_procedure_argument(source, key_span, error.to_string())
-        } else {
-            QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                error,
-            ))
-        }
-    })
-}
-
 fn project_bound(
     source: &str,
     span: Span,
-    bound: BoundTableProcedure<'_>,
+    operation: TableOperation<'_>,
     statement_started_at: SystemTime,
     control: &dyn PureCompileControl,
     minimum: impl FnOnce(&str) -> Result<Option<ConnectorMaintenanceDuration>, QueryServiceError>,
     prepare_unsets: impl FnOnce(&[String], bool) -> Result<Vec<ConnectorPropertyChange>, ConnectorError>,
 ) -> Result<Procedure, QueryServiceError> {
-    let kind = bound.declaration().kind();
-    match kind {
-        TableProcedureKind::Optimize
-        | TableProcedureKind::OptimizeManifests
-        | TableProcedureKind::ExpireSnapshots
-        | TableProcedureKind::RemoveOrphanFiles => {
+    match operation {
+        TableOperation::Maintenance(bound) => {
             project_maintenance(source, span, bound, statement_started_at, control, minimum)
                 .map(Procedure::Maintenance)
         }
-        TableProcedureKind::AddFiles => {
+        TableOperation::AddFiles(bound) => {
             use crate::query_execution::dml::add_files::AddFilesArguments;
 
             let mut arguments = AddFilesArguments::default();
@@ -704,21 +490,19 @@ fn project_bound(
             }
             Ok(Procedure::AddFiles(arguments))
         }
-        TableProcedureKind::MoveColumn | TableProcedureKind::SetColumnNotNull => {
-            project_schema_change(source, span, bound)
-                .map(IcebergTableMutation::Schema)
-                .map(Procedure::CatalogMutation)
-        }
-        TableProcedureKind::UnsetExtraProperties => {
+        TableOperation::Schema(bound) => project_schema_change(source, span, bound)
+            .map(IcebergTableMutation::Schema)
+            .map(Procedure::CatalogMutation),
+        TableOperation::UnsetProperties(bound) => {
             project_property_unsets(source, span, bound, control, prepare_unsets)
                 .map(IcebergTableMutation::UnsetProperties)
                 .map(Procedure::CatalogMutation)
         }
-        TableProcedureKind::CreateTag | TableProcedureKind::DropTag => {
+        TableOperation::Tag(bound) => {
             ref_flow::project_trino_tag(source, span, bound).map(Procedure::Tag)
         }
         #[cfg(novarocks_dev_controls)]
-        TableProcedureKind::AddEqualityDelete => Err(invariant()),
+        TableOperation::EqualityDelete(_) => Err(invariant()),
     }
 }
 
@@ -893,13 +677,6 @@ fn relative_cutoff(
             "Table procedure retention_threshold produces a cutoff outside the supported timestamp range",
         )
     })
-}
-
-fn invariant() -> QueryServiceError {
-    QueryServiceError::new(
-        QueryServiceErrorKind::Internal,
-        "Table procedure value differs from its declaration",
-    )
 }
 
 #[cfg(test)]

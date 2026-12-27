@@ -101,9 +101,13 @@ pub mod observation;
 /// Move-only settlement of governed protocol output and streaming rows.
 pub mod protocol_delivery;
 
+pub mod io_admission;
 pub mod persisted_query_definition;
 /// Pure, topology-free preparation and its immutable execution handoff.
 pub mod preparation;
+pub mod result_retention;
+pub mod rewrite_capture;
+pub mod wake;
 
 // These policies are query-coordination decisions, not worker protocol. The
 // hidden visibility supports role-adapter integration while keeping them out

@@ -18,9 +18,9 @@
 //! Original request receiving while the same Source progress Body is borrowed.
 use super::fixtures::original_governor;
 use super::*;
+use crate::cancellation::deadlines::StatementService;
+use crate::test_support::AdmittedQuery;
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_query::cancellation::deadlines::StatementService;
-use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query_admission::CancellationReason;
 use novarocks_resource_api::stop::StopSource;
 use std::sync::atomic::{AtomicUsize, Ordering};

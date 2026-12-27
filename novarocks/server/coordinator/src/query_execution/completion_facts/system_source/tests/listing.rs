@@ -21,9 +21,7 @@
 //! are production implementations. Statement verdict selection is tested by
 //! the completion owner, independently of these raw Source outcomes.
 use super::*;
-use crate::catalog_application::statement::external_listing_tests::{
-    FailurePoint, ListingFixture, ListingMetadataGate,
-};
+use crate::catalog_application::listing::{FailurePoint, ListingFixture, ListingMetadataGate};
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::cancellation::deadlines::StatementService;
@@ -487,7 +485,7 @@ async fn stabilized_listing_errors_keep_their_original_cause_after_a_late_root_s
 async fn original_listing_port_keeps_each_connector_error_fact_and_detail() {
     // Unsupported remains the raw port outcome; the information-schema
     // connector separately interprets view-listing Unsupported as no view rows.
-    for kind in crate::catalog_application::statement::external_listing_tests::error_kinds() {
+    for kind in crate::catalog_application::listing::error_kinds() {
         let connector = ListingFixture::new(FailurePoint::Views, kind);
         let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
         let source = fixture.source();

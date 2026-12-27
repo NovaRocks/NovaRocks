@@ -295,7 +295,7 @@ impl<'a> CommandAccess<'a> {
                 {
                     let (_, target) =
                         resolve_trino_target(&node.table.name, self.catalog, self.database)?;
-                    super::MaintenanceCommandExecutor::check_mv_procedure(
+                    novarocks_query::sql::table_operation::check_mv_procedure(
                         self.access,
                         &target.catalog,
                         TableName::new(target.namespace, target.table),
@@ -310,7 +310,7 @@ impl<'a> CommandAccess<'a> {
                     return Ok(());
                 };
                 let (catalog, table) = self.target(&lower_object_name(&node.table.name).parts)?;
-                super::MaintenanceCommandExecutor::check_table_procedure(
+                novarocks_query::sql::table_operation::check_table_procedure(
                     self.access,
                     &catalog,
                     table,

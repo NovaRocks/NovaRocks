@@ -31,6 +31,10 @@ doctest = false
 test-support = []
 
 [dependencies]
+serde_json.workspace = true
+chrono.workspace = true
+novarocks-query-results.workspace = true
+bytes.workspace = true
 novarocks-functions.workspace = true
 novarocks-user-error.workspace = true
 novarocks-execution-types.workspace = true
@@ -64,10 +68,8 @@ novarocks-collection-functions.workspace = true
 novarocks-value-functions.workspace = true
 novarocks-query = { workspace = true, features = ["test-support"] }
 novarocks-access-control-testkit.workspace = true
-serde_json.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true
-bytes.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+pub(crate) mod drops;
 pub(crate) mod inventory;
 
 use novarocks_connector_api::connector::{
@@ -22,8 +23,7 @@ use novarocks_connector_api::connector::{
     ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::{
-    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
-    ConnectorTableObjectId, ConnectorTableObjectSelector,
+    CatalogName, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector,
 };
 use std::sync::Arc;
 
@@ -119,31 +119,45 @@ pub fn reject_if_iceberg_mv_table_with_planning_pin_and_context(
         .map_err(|error| error.to_string())
 }
 
-pub(crate) enum IcebergMvMutationGuardError {
-    TableBinding(ConnectorError),
-    Other(String),
-}
+pub(crate) use novarocks_catalog::protection::StorageGuardError as IcebergMvMutationGuardError;
 
-impl IcebergMvMutationGuardError {
-    pub(crate) fn target_missing(&self) -> bool {
-        matches!(self, Self::TableBinding(error) if error.kind() == ConnectorErrorKind::NotFound)
+pub(crate) struct PrivateTableProtection;
+
+#[async_trait::async_trait]
+impl novarocks_catalog::protection::TableProtection for PrivateTableProtection {
+    fn check_alter(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        context: ConnectorRequestContext,
+    ) -> Result<(), String> {
+        check_iceberg_mv_table_mutation(pin, target, IcebergMvUserMutation::AlterTable, context)
+            .map_err(|e| e.to_string())
     }
-}
-
-impl From<String> for IcebergMvMutationGuardError {
-    fn from(message: String) -> Self {
-        Self::Other(message)
+    fn check_drop(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        context: ConnectorRequestContext,
+    ) -> Result<(), IcebergMvMutationGuardError> {
+        check_iceberg_mv_table_mutation(pin, target, IcebergMvUserMutation::DropTable, context)
     }
-}
-
-impl std::fmt::Display for IcebergMvMutationGuardError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TableBinding(error) => {
-                write!(formatter, "bind MV mutation guard target: {error}")
-            }
-            Self::Other(message) => formatter.write_str(message),
-        }
+    async fn check_governed_alter(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        target: &ResolvedTableTarget,
+        context: ConnectorRequestContext,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+    ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+        guarded_iceberg_table_object_with_cpu(
+            pin,
+            target,
+            IcebergMvUserMutation::AlterTable,
+            context,
+            cpu,
+        )
+        .await
+        .map(drop)
     }
 }
 

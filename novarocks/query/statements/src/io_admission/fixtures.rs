@@ -23,13 +23,13 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+use crate::cancellation::deadlines::StatementService;
+use crate::session_control::GovernedStatementResidual;
+use crate::statement_error::StatementError;
+use crate::test_support::AdmittedQuery;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile,
 };
-use novarocks_query::cancellation::deadlines::StatementService;
-use novarocks_query::session_control::GovernedStatementResidual;
-use novarocks_query::statement_error::StatementError;
-use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 use novarocks_resource_api::SharedDependency;
 
@@ -37,7 +37,7 @@ use super::MetadataIoAdmission;
 
 // This creates the real original substrate and actual result configuration;
 // neither the dependency count nor profile geometry is a quota.
-pub(crate) fn original_governor() -> (StatementService, AdmittedQuery) {
+pub fn original_governor() -> (StatementService, AdmittedQuery) {
     let count = 8;
     let control = StatementService::new(
         AdmissionConfig {
@@ -54,14 +54,14 @@ pub(crate) fn original_governor() -> (StatementService, AdmittedQuery) {
 }
 
 /// Quote the real production source body through its owning module.
-pub(crate) fn body_metadata_bytes() -> u64 {
+pub fn body_metadata_bytes() -> u64 {
     super::MetadataIoAdmission::body_metadata_bytes().unwrap()
 }
 
 /// Check that a statement residual retires after its I/O source met an ordinary
 /// refusal: with a request that was stopped and has exited, and with a source
 /// that the statement was cancelled too early to start.
-pub(crate) fn refused_statement_io(
+pub fn refused_statement_io(
     residual: impl Fn(Arc<MetadataIoAdmission>) -> Box<dyn GovernedStatementResidual>,
 ) {
     for started in [true, false] {
@@ -103,9 +103,7 @@ fn refused_statement_io_case(
     let mut residual = residual(io);
     assert!(matches!(
         residual.poll_retirement(&mut cx),
-        Poll::Ready(Ok(
-            novarocks_query::session_control::ResidualDisposition::Retired
-        ))
+        Poll::Ready(Ok(crate::session_control::ResidualDisposition::Retired))
     ));
     drop(residual);
 

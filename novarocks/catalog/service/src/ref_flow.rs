@@ -26,7 +26,6 @@ use std::sync::Arc;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession,
     ConnectorControlPlanningPin, ConnectorRefAction, ConnectorRequestContext,
-    MvStorageObservationPort,
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorName, ConnectorTableIdentity, DdlPropertyValue,
@@ -48,29 +47,29 @@ use novarocks_sql::semantic::command::{
 };
 use novarocks_sql_parser::Span;
 
-use crate::catalog_application::resolver::{ResolvedTableTarget, require_external_target};
+use crate::resolver::{ResolvedTableTarget, require_external_target};
 
-pub(crate) struct RefMutationBinding {
+pub struct RefMutationBinding {
     _planning: ConnectorControlPlanningPin,
     mutation: ConnectorCatalogMutationSession,
     table: ConnectorTableIdentity,
 }
 
 impl RefMutationBinding {
-    pub(crate) fn mutation(&self) -> &ConnectorCatalogMutationSession {
+    pub fn mutation(&self) -> &ConnectorCatalogMutationSession {
         &self.mutation
     }
 }
 
-pub(crate) struct PreparedRefMutation {
+pub struct PreparedRefMutation {
     binding: RefMutationBinding,
     action: ConnectorRefAction,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct TrinoTagAction(ConnectorRefAction);
+pub struct TrinoTagAction(ConnectorRefAction);
 
-pub(crate) fn project_trino_tag(
+pub fn project_trino_tag(
     source: &str,
     span: Span,
     bound: BoundTableProcedure<'_>,
@@ -79,8 +78,8 @@ pub(crate) fn project_trino_tag(
 }
 
 /// The procedure binder and the ref mutation retain the same planning pin.
-pub(crate) fn prepare_resolved_tag(
-    storage_observation: &dyn MvStorageObservationPort,
+pub fn prepare_resolved_tag(
+    protection: &dyn crate::protection::TableProtection,
     target: &ResolvedTableTarget,
     planning: ConnectorControlPlanningPin,
     action: TrinoTagAction,
@@ -96,7 +95,7 @@ pub(crate) fn prepare_resolved_tag(
             "Tag procedure target does not match its retained Iceberg generation",
         ));
     }
-    let binding = bind_resolved_target(storage_observation, target, planning, connector_context)?;
+    let binding = bind_resolved_target(protection, target, planning, connector_context)?;
     Ok(PreparedRefMutation {
         binding,
         action: action.0,
@@ -105,9 +104,9 @@ pub(crate) fn prepare_resolved_tag(
 
 /// Execute an Iceberg ref mutation using only the explicit connector-control
 /// and MV storage-observation ports required for MV-target admission.
-pub(crate) fn execute_with_ports(
+pub fn execute_with_ports(
     connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
-    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
+    protection: &dyn crate::protection::TableProtection,
     _current_database: &str,
     stmt: &AlterIcebergTableSqlCommand,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -119,16 +118,16 @@ pub(crate) fn execute_with_ports(
     };
     let binding = prepare_target(
         connector_control,
-        storage_observation,
+        protection,
         &stmt.table,
         connector_context,
     )?;
     prepare_action(binding, action)?.execute(connector_context)
 }
 
-pub(crate) fn prepare_target(
+pub fn prepare_target(
     connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
-    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
+    protection: &dyn crate::protection::TableProtection,
     table: &ObjectName,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefMutationBinding, CommandError> {
@@ -143,25 +142,20 @@ pub(crate) fn prepare_target(
         namespace,
         table: table_name,
     };
-    bind_resolved_target(storage_observation, &target, exact_lease, connector_context)
+    bind_resolved_target(protection, &target, exact_lease, connector_context)
 }
 
 fn bind_resolved_target(
-    storage_observation: &dyn MvStorageObservationPort,
+    protection: &dyn crate::protection::TableProtection,
     target: &ResolvedTableTarget,
     planning: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
 ) -> Result<RefMutationBinding, CommandError> {
     // Retain one exact generation across MV admission and the ref mutation.
     // The application never decodes the connector-owned table handle.
-    crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context(
-        storage_observation,
-        &planning,
-        target,
-        crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
-        connector_context.clone(),
-    )
-    .map_err(|error| format!("guard ALTER TABLE reference: {error}"))?;
+    protection
+        .check_alter(&planning, target, connector_context.clone())
+        .map_err(|error| format!("guard ALTER TABLE reference: {error}"))?;
     let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| error.to_string())?;
     if planning.binding().descriptor().catalog_name != catalog_name {
         return Err(
@@ -182,7 +176,7 @@ fn bind_resolved_target(
     })
 }
 
-pub(crate) fn prepare_action(
+pub fn prepare_action(
     binding: RefMutationBinding,
     action: &IcebergReferenceSqlAction,
 ) -> Result<PreparedRefMutation, CommandError> {
@@ -191,7 +185,7 @@ pub(crate) fn prepare_action(
 }
 
 impl PreparedRefMutation {
-    pub(crate) fn execute(
+    pub fn execute(
         self,
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<StatementResult, CommandError> {
@@ -446,7 +440,7 @@ mod tests {
         response: impl FnOnce(&ConnectorCatalogMutationRequest) -> MutationOutcome + Send + 'static,
     ) -> Result<StatementResult, CommandError> {
         let selected_catalog_name = CatalogName::parse("ice").unwrap();
-        let binding = Arc::new(novarocks_catalog::test_support::test_control_binding_for(
+        let binding = Arc::new(crate::test_support::test_control_binding_for(
             selected_catalog_name.clone(),
             8,
         ));
@@ -714,7 +708,7 @@ mod tests {
                 )),
                 novarocks_scalar_types::FunctionValueType::new(data_type, false),
                 data,
-                crate::application::test_constant_policy(),
+                novarocks_query::preparation::test_constant_policy(),
                 novarocks_scalar_types::CompilePhase::Validate,
                 &novarocks_sql::compiler::SqlCompileControl::unbounded(),
             )

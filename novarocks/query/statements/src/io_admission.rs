@@ -19,6 +19,9 @@
 //! Connector I/O never owns the StatementContext. Every foreign poll/Drop/wake occurs
 //! after the metadata mutex is released, with original custody restored on unwind.
 
+use crate::admitted_query_context::QueryResultCapacityBinding;
+use crate::cancellation::deadlines::StatementContext;
+use crate::statement_error::StatementError;
 use futures::task::AtomicWaker;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoProgressSource,
@@ -28,9 +31,6 @@ use novarocks_connector_api::connector::{
     OriginalResultCheckClass, OriginalResultCheckError,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_query::cancellation::deadlines::StatementContext;
-use novarocks_query::statement_error::StatementError;
 use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_resource_api::SharedDependency;
 use std::{
@@ -71,7 +71,7 @@ impl std::task::Wake for MetadataWake {
     }
 }
 
-pub(crate) struct MetadataIoAdmission {
+pub struct MetadataIoAdmission {
     wake: Arc<MetadataWake>,
     original: Mutex<Option<Body>>,
     body_returned: BodyReturn,
@@ -271,7 +271,7 @@ fn error(error: &StatementError) -> ConnectorError {
         "original metadata I/O admission refused",
     )
 }
-pub(crate) fn metadata_source_error(error: StatementError) -> ConnectorError {
+pub fn metadata_source_error(error: StatementError) -> ConnectorError {
     let kind = match &error {
         StatementError::Cancelled(_) | StatementError::Closed | StatementError::Released => {
             ConnectorErrorKind::Cancelled
@@ -584,18 +584,18 @@ impl ConnectorIoRequestSource for RequestCell {
 /// exit. An ordinary admission refusal remains a product fact, not evidence
 /// that a physical source is still running. Only this owner constructs it.
 #[derive(Debug)]
-pub(crate) struct MetadataIoQuiescence {
+pub struct MetadataIoQuiescence {
     ordinary_failure: Option<StatementError>,
 }
 impl MetadataIoQuiescence {
-    pub(crate) fn into_ordinary_failure(self) -> Option<StatementError> {
+    pub fn into_ordinary_failure(self) -> Option<StatementError> {
         self.ordinary_failure
     }
 }
 
 // Keep the selected Connector routes in the same initial
 // Root capture. No origin is inferred from a scope, vocabulary or connector name.
-pub(super) fn extend_original_dependencies(
+pub fn extend_original_dependencies(
     dependencies: &mut Vec<SharedDependency>,
     actual: &[SharedDependency],
 ) {
@@ -605,10 +605,10 @@ pub(super) fn extend_original_dependencies(
 }
 
 impl MetadataIoAdmission {
-    pub(crate) const fn request_metadata_bytes() -> u64 {
+    pub const fn request_metadata_bytes() -> u64 {
         std::mem::size_of::<CellBody>() as u64
     }
-    pub(crate) fn new(
+    pub fn new(
         root: StatementContext,
         profile: ConnectorMetadataMaintenanceIoProfile,
         source_metadata_bytes: u64,
@@ -623,7 +623,7 @@ impl MetadataIoAdmission {
         )
     }
 
-    pub(crate) fn for_profiled_probe(
+    pub fn for_profiled_probe(
         owner: &StatementContext,
         profile: ConnectorMetadataMaintenanceIoProfile,
         mut read_dependencies: Vec<SharedDependency>,
@@ -641,7 +641,7 @@ impl MetadataIoAdmission {
     /// Borrow the original Root owner and the selected Connector's actual
     /// dependencies. SDK geometry and future commit concurrency are not an
     /// authority for this metadata Source's preparation or I/O.
-    pub(crate) fn for_original_source(
+    pub fn for_original_source(
         owner: &StatementContext,
         mut initial_dependencies: Vec<SharedDependency>,
     ) -> Result<Arc<Self>, StatementError> {
@@ -724,23 +724,21 @@ impl MetadataIoAdmission {
         CleanupReceipt::accept_in(&self.cleanup, completion);
         true
     }
-    pub(crate) fn cleanup_failure(&self) -> Option<ConnectorError> {
+    pub fn cleanup_failure(&self) -> Option<ConnectorError> {
         self.cleanup
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .first
             .clone()
     }
-    pub(crate) fn failure(&self) -> Option<StatementError> {
+    pub fn failure(&self) -> Option<StatementError> {
         self.original
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .and_then(|b| b.failure.clone())
     }
-    pub(crate) fn health_failure(
-        self: &Arc<Self>,
-    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
+    pub fn health_failure(self: &Arc<Self>) -> Option<crate::api::StatementBackendHealthFailure> {
         if self
             .cleanup
             .lock()
@@ -749,7 +747,7 @@ impl MetadataIoAdmission {
             .is_some()
         {
             return Some(
-                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "metadata cleanup cause disposition panicked",
                     Arc::clone(self) as Arc<dyn std::error::Error + Send + Sync>,
                 ),
@@ -778,7 +776,7 @@ impl MetadataIoAdmission {
         };
         if let Some(cause) = direct {
             return Some(
-                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "metadata original stream exit unproven",
                     cause,
                 ),
@@ -787,7 +785,7 @@ impl MetadataIoAdmission {
         for source in progress {
             if let Some(cause) = source.health_cause() {
                 return Some(
-                    novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                         "metadata original acquisition exit unproven",
                         cause,
                     ),
@@ -796,7 +794,7 @@ impl MetadataIoAdmission {
         }
         None
     }
-    pub(crate) fn check_original_positive_owner(
+    pub fn check_original_positive_owner(
         &self,
         owner: &StatementContext,
     ) -> Result<(), StatementError> {
@@ -851,7 +849,7 @@ impl MetadataIoAdmission {
     }
 
     /// A false result asks the caller to poll again before proceeding.
-    pub(crate) fn poll_progress(
+    pub fn poll_progress(
         &self,
         owner: &StatementContext,
         cx: &mut Context<'_>,
@@ -861,13 +859,13 @@ impl MetadataIoAdmission {
     /// Only the same already-positive Root Source may continue after its owner
     /// moved into a stable statement/protocol receiver. Initial construction
     /// still requires that actual owner; aliases cannot enable this method.
-    pub(crate) fn poll_continuing(&self, cx: &mut Context<'_>) -> Result<bool, StatementError> {
+    pub fn poll_continuing(&self, cx: &mut Context<'_>) -> Result<bool, StatementError> {
         self.poll_readiness(None, cx, ProgressObservation::Business)
     }
     /// Advance the original requests while another actual-exit observer is
     /// pending. False leaves readiness unobserved while the initial request or
     /// the original Body is pending.
-    pub(crate) fn poll_actual_progress_continuing(
+    pub fn poll_actual_progress_continuing(
         &self,
         cx: &mut Context<'_>,
     ) -> Result<bool, StatementError> {
@@ -1014,7 +1012,7 @@ impl MetadataIoAdmission {
         Ok(body.first_ready)
     }
 
-    pub(crate) fn root_capacity(&self) -> Result<QueryResultCapacityBinding, StatementError> {
+    pub fn root_capacity(&self) -> Result<QueryResultCapacityBinding, StatementError> {
         let loan = self.loan_body().ok_or(StatementError::Conflict)?;
         self.capacity_from_body(loan.body.as_ref().ok_or(StatementError::NotReady)?)
     }
@@ -1032,7 +1030,7 @@ impl MetadataIoAdmission {
 
     /// Prepare a split using one positive Root observation. A progress turn
     /// may temporarily hold its body while the attempt is opening a source.
-    pub(crate) fn poll_split_preparation_scope(
+    pub fn poll_split_preparation_scope(
         &self,
         context: &ConnectorRequestContext,
         cx: &mut Context<'_>,
@@ -1071,7 +1069,7 @@ impl MetadataIoAdmission {
 
     /// Borrow the same positive metadata Root and original operation control.
     /// This does not create an owner, budget, or computation permission.
-    pub(crate) fn original_result_scope(
+    pub fn original_result_scope(
         &self,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
@@ -1081,8 +1079,8 @@ impl MetadataIoAdmission {
         super::rewrite_capture::borrow_positive_capture(self, context)
     }
 
-    #[cfg(test)]
-    pub(crate) fn check_existing_metadata_obligation(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn check_existing_metadata_obligation(
         &self,
         root: &StatementContext,
     ) -> Result<(), StatementError> {
@@ -1104,7 +1102,7 @@ impl MetadataIoAdmission {
         Ok(())
     }
 
-    pub(crate) fn stage_capacity(
+    pub fn stage_capacity(
         &self,
         stage: &StatementContext,
     ) -> Result<QueryResultCapacityBinding, StatementError> {
@@ -1115,7 +1113,7 @@ impl MetadataIoAdmission {
         QueryResultCapacityBinding::internal(stage)
     }
 
-    pub(crate) fn install_streaming_capacity_in(
+    pub fn install_streaming_capacity_in(
         &self,
         stage: &StatementContext,
         client: Option<&ResultWindowAlias>,
@@ -1132,7 +1130,7 @@ impl MetadataIoAdmission {
         Ok(())
     }
 
-    pub(crate) fn poll_quiescent(
+    pub fn poll_quiescent(
         &self,
         owner: &StatementContext,
         cx: &mut Context<'_>,
@@ -1143,9 +1141,7 @@ impl MetadataIoAdmission {
             .map(|result| result.and_then(|observed| observed.ordinary_failure.map_or(Ok(()), Err)))
     }
     /// Withdraw only a never-installed original bootstrap, preserving refusal facts.
-    pub(crate) fn withdraw_unstarted_in(
-        &self,
-    ) -> Result<Option<MetadataIoQuiescence>, StatementError> {
+    pub fn withdraw_unstarted_in(&self) -> Result<Option<MetadataIoQuiescence>, StatementError> {
         let retired = {
             let mut original = self.loan_body().ok_or(StatementError::Conflict)?;
             let body = original.body.as_mut().ok_or(StatementError::Released)?;
@@ -1235,16 +1231,15 @@ impl MetadataIoAdmission {
     /// A source that a cancelled statement never started is withdrawn. An
     /// ordinary business refusal is returned as a fact and does not make the
     /// exit unproven.
-    pub(crate) fn poll_actual_exit(
+    pub fn poll_actual_exit(
         self: &Arc<Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<MetadataIoQuiescence, novarocks_query::api::StatementBackendHealthFailure>>
-    {
+    ) -> Poll<Result<MetadataIoQuiescence, crate::api::StatementBackendHealthFailure>> {
         match self.withdraw_unstarted_in() {
             Ok(Some(observed)) => Poll::Ready(Ok(observed)),
             Ok(None) => self.poll_actual_quiescent_continuing(cx),
             Err(error) => Poll::Ready(Err(
-                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "metadata bootstrap withdrawal is unproven",
                     Arc::new(error),
                 ),
@@ -1255,11 +1250,10 @@ impl MetadataIoAdmission {
     /// A migrated residual consumes actual exit separately from the original
     /// business refusal. Raw health and structural custody failures still
     /// refuse retirement; absence of a health flag is never an exit receipt.
-    pub(crate) fn poll_actual_quiescent_continuing(
+    pub fn poll_actual_quiescent_continuing(
         self: &Arc<Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<MetadataIoQuiescence, novarocks_query::api::StatementBackendHealthFailure>>
-    {
+    ) -> Poll<Result<MetadataIoQuiescence, crate::api::StatementBackendHealthFailure>> {
         if let Some(failure) = self.health_failure() {
             return Poll::Ready(Err(failure));
         }
@@ -1271,7 +1265,7 @@ impl MetadataIoAdmission {
         }
         observed.map(|result| {
             result.map_err(|error| {
-                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "metadata original quiescence could not be established",
                     Arc::new(error),
                 )
@@ -1553,12 +1547,11 @@ impl std::fmt::Display for MetadataIoAdmission {
 }
 impl std::error::Error for MetadataIoAdmission {}
 
-#[cfg(test)]
-#[path = "io_admission/cleanup_tests.rs"]
-pub(super) mod cleanup_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod cleanup_tests;
 
-#[cfg(test)]
-pub(crate) mod fixtures;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
 
 #[cfg(test)]
 mod pending_tests;
@@ -1937,10 +1930,8 @@ mod original_governor_tests {
         assert!(dependencies.contains(&catalog));
         assert!(dependencies.contains(&other));
         let retained =
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding::preparation(
-                &root.statement,
-            )
-            .unwrap();
+            crate::admitted_query_context::QueryResultCapacityBinding::preparation(&root.statement)
+                .unwrap();
         let source =
             MetadataIoAdmission::for_original_source(&root.statement, dependencies).unwrap();
         let mut ready = false;
@@ -2062,10 +2053,8 @@ mod original_governor_tests {
                 .unwrap();
         assert_eq!(control.results.snapshot().held_positions, [0; 4]);
         let original =
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding::preparation(
-                &root.statement,
-            )
-            .unwrap();
+            crate::admitted_query_context::QueryResultCapacityBinding::preparation(&root.statement)
+                .unwrap();
         let mut ready = false;
         for _ in 0..256 {
             ready = source

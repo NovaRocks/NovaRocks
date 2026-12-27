@@ -562,23 +562,9 @@ pub(crate) async fn recheck_ordinary_cascade_table(
     }
 }
 
-pub(crate) enum IcebergCascadeChild {
-    MaterializedView(Box<novarocks_connector_types::ConnectorCurrentView>),
-    View {
-        identity: ConnectorViewIdentity,
-        version: novarocks_connector_types::ConnectorIcebergViewVersion,
-    },
-    Table {
-        table: ConnectorTableIdentity,
-        object_id: ConnectorTableObjectId,
-    },
-}
-
-pub(crate) struct PreparedNamespaceCascade {
-    pub(crate) operation_id: novarocks_connector_types::ConnectorMutationOperationId,
-    pub(crate) children: Vec<IcebergCascadeChild>,
-}
-
+pub(crate) use novarocks_catalog::drop_publication::{
+    IcebergCascadeChild, PreparedNamespaceCascade,
+};
 /// Enumerated children in MV, ordinary view and ordinary table order.
 /// Reserved storage names and current MV roots never authorize independent
 /// table removal. Closing the entire scope before applying any mutation

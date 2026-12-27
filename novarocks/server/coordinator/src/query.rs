@@ -112,7 +112,7 @@ mod mv_maintenance_action;
 pub(crate) mod mv_property_action;
 pub(crate) mod mv_read_action;
 mod property_action_tail;
-mod property_cpu_context;
+use novarocks_query::preparation::property_cpu_context;
 mod query_session_action;
 pub(crate) mod read_action;
 pub(super) mod schema_create_action;
@@ -1641,12 +1641,7 @@ async fn resolve_database_context(
     })
 }
 
-fn poisoned_state<T>(_error: std::sync::PoisonError<T>) -> QueryServiceError {
-    QueryServiceError::new(
-        QueryServiceErrorKind::Internal,
-        "coordinator query session state lock poisoned",
-    )
-}
+use novarocks_query::preparation::property_cpu_context::poisoned_state;
 
 /// Capture the effective session settings before physical submission.
 fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {

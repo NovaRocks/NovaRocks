@@ -27,11 +27,7 @@ use crate::{
     query_execution::maintenance::io_admission::MetadataIoAdmission,
     task_execution::blocking_io::ConnectorBlockingIoSupervisor, wake::StatusIntakeWake,
 };
-use novarocks_connector_api::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession,
-    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorRequestContext,
-    ExternalMutationEffect, ExternalMutationOutcome, is_private_mv_table_name,
-};
+use novarocks_connector_api::connector::{ConnectorMetadataCpuPort, is_private_mv_table_name};
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::session_control::ResidualDisposition;
@@ -39,10 +35,9 @@ use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
-        CommandContext, CommandError, CommandErrorKind, StatementBackendHealthFailure,
+        CommandContext, CommandError, StatementBackendHealthFailure,
         StatementExternalEffectDisposition as Effect,
     },
-    cancellation::QueryCancellationView,
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue, StatementCommandCompletion,
@@ -57,24 +52,7 @@ use std::{
     task::{Context, Poll},
 };
 
-mod publication;
-mod restrict;
-use publication::run;
-
-enum Target {
-    PrivateTable(ConnectorTableIdentity),
-    CascadeNamespace(ConnectorNamespaceIdentity),
-    RestrictNamespace(ConnectorNamespaceIdentity),
-}
-
-struct Input {
-    executor: CatalogCommandExecutor,
-    pin: ConnectorControlPlanningPin,
-    lease: ConnectorCatalogMutationSession,
-    target: Target,
-    cancellation: QueryCancellationView,
-    if_exists: bool,
-}
+use novarocks_catalog::drop_publication::{Effects, Input, Target, restrict, run};
 
 pub(crate) fn prepare(
     executor: &CatalogCommandExecutor,
@@ -176,67 +154,6 @@ pub(crate) fn prepare(
 }
 
 type Business = Pin<Box<dyn Future<Output = Result<(), CommandError>> + Send>>;
-
-#[derive(Default)]
-struct Effects {
-    completed: Option<Effect>,
-    current: Option<Arc<ConnectorCatalogMutationReceiving>>,
-    reconciliation: Option<Arc<ConnectorCatalogMutationReceiving>>,
-}
-
-impl Effects {
-    fn current_effect(&self) -> Option<Effect> {
-        let observed = self.current.as_ref()?.observation();
-        if observed.applied_receipt().is_some() {
-            return Some(Effect::KnownCommitted);
-        }
-        match observed.validated_outcome() {
-            Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                ..
-            })) => Some(Effect::KnownCommitted),
-            Some(Ok(ExternalMutationOutcome::KnownCommitted { .. })) => None,
-            Some(Ok(ExternalMutationOutcome::KnownUncommitted { .. })) => {
-                Some(Effect::KnownUncommitted)
-            }
-            Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => Some(Effect::CommitUnknown),
-            Some(Err(_)) | None
-                if observed.connector_call_started() && observed.connector_call_exited() =>
-            {
-                Some(Effect::CommitUnknown)
-            }
-            _ => None,
-        }
-    }
-
-    fn connector_exit_unproven(&self) -> bool {
-        self.current
-            .iter()
-            .chain(&self.reconciliation)
-            .any(|receiving| {
-                let observed = receiving.observation();
-                observed.connector_call_started() && !observed.connector_call_exited()
-            })
-    }
-
-    fn disposition(&self) -> Option<Effect> {
-        let reconciled = self.reconciliation.as_ref().is_some_and(|receiving| {
-            matches!(
-                receiving.observation().validated_outcome(),
-                Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                    effect: ExternalMutationEffect::Applied,
-                    ..
-                }))
-            )
-        });
-        let current = if reconciled {
-            Some(Effect::KnownCommitted)
-        } else {
-            self.current_effect()
-        };
-        Effect::combine(self.completed, current)
-    }
-}
 
 #[derive(Debug, Default)]
 struct MetadataCpuWake(futures::task::AtomicWaker);

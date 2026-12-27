@@ -152,9 +152,7 @@ impl novarocks_catalog::CatalogApplicationPort for AbsentCatalogAdmission {
 
 #[test]
 fn absent_external_system_catalog_answers_exact_need_without_listing() {
-    use crate::catalog_application::statement::external_listing_tests::{
-        FailurePoint, ListingFixture,
-    };
+    use crate::catalog_application::listing::{FailurePoint, ListingFixture};
     use novarocks_connector_types::ConnectorErrorKind;
     let fixture = ListingFixture::new(FailurePoint::Namespaces, ConnectorErrorKind::Unavailable);
     let application = AbsentCatalogAdmission {

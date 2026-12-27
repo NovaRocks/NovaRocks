@@ -18,7 +18,7 @@
 //! Development catalog mutation belongs to the original SQL action.
 
 use super::command::{CatalogCommandExecutor, lower_semantic_create_catalog};
-use novarocks_catalog::{CatalogApplicationError, CatalogApplicationErrorKind, CatalogDropCommand};
+use crate::{CatalogApplicationError, CatalogApplicationErrorKind, CatalogDropCommand};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
@@ -41,11 +41,11 @@ use std::{
 
 type Business = Pin<Box<dyn Future<Output = Result<(), CatalogApplicationError>> + Send>>;
 enum Mutation {
-    Create(novarocks_catalog::CatalogCreateCommand),
+    Create(crate::CatalogCreateCommand),
     Drop(CatalogDropCommand),
 }
 struct State {
-    application: Arc<dyn novarocks_catalog::CatalogApplicationPort>,
+    application: Arc<dyn crate::CatalogApplicationPort>,
     request: novarocks_connector_api::connector::ConnectorRequestContext,
     delivery: Option<ResultWindowAlias>,
     input: Option<Mutation>,
@@ -70,7 +70,7 @@ fn health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
         Arc::new(cause),
     )
 }
-pub(crate) fn prepare(
+pub fn prepare(
     executor: &CatalogCommandExecutor,
     command: CatalogSqlCommand,
     context: CommandContext,
@@ -149,7 +149,7 @@ impl State {
         if let Some(input) = self.input.take() {
             let application = self.application.clone();
             let cancellation = owner.cancellation().clone();
-            let mutation = novarocks_catalog::DevelopmentMutation {
+            let mutation = crate::DevelopmentMutation {
                 request: self.request.clone(),
                 deadline: cancellation.deadline().map(tokio::time::Instant::into_std),
                 cancelled: Box::pin(async move {

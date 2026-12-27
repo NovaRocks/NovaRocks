@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_connector_types::{ConnectorColumnPosition, ConnectorSchemaChange};
 use std::{sync::Arc, time::Duration};
 
 use arrow::{
@@ -113,7 +114,7 @@ fn project_at(
     project_bound(
         source,
         statement.span,
-        bound,
+        route(bound),
         statement_started_at,
         &control,
         |_| Ok(None),
@@ -495,7 +496,7 @@ async fn table_procedures_check_the_resolved_target_then_the_read_and_import_per
                 subject: AccessSubject::new("alice", vec![]).unwrap(),
                 policy: policy.clone(),
             };
-            let result = MaintenanceCommandExecutor::check_table_procedure(
+            let result = novarocks_query::sql::table_operation::check_table_procedure(
                 &access,
                 "lake",
                 name(),
@@ -648,9 +649,14 @@ async fn mv_procedures_check_only_the_public_view_as_the_caller() {
         policy: policy.clone(),
     };
     let view = TableName::new("ns", "v");
-    MaintenanceCommandExecutor::check_mv_procedure(&access, "lake", view.clone(), &statement)
-        .await
-        .unwrap();
+    novarocks_query::sql::table_operation::check_mv_procedure(
+        &access,
+        "lake",
+        view.clone(),
+        &statement,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         policy
             .calls()

@@ -34,16 +34,16 @@ use novarocks_connector_types::{
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
-use crate::catalog_application::create_table_ddl::build_iceberg_create_table_ddl;
-use crate::catalog_application::query_catalog::{CatalogServiceSource, QueryCatalogService};
-use crate::catalog_application::resolver::{CatalogAdmission, ResolvedTableTarget};
-use crate::catalog_application::statement::{
+use crate::create_table_ddl::build_iceberg_create_table_ddl;
+use crate::query_catalog::{CatalogServiceSource, QueryCatalogService};
+use crate::resolver::{CatalogAdmission, ResolvedTableTarget};
+use crate::statement::{
     CatalogDropContext, CatalogMutationContext, execute_create_database_statement,
     execute_drop_database_statement, execute_drop_table_statement,
     lower_semantic_iceberg_schema_change,
 };
-use novarocks_catalog::{CatalogApplicationPort, CatalogCreateCommand};
-use novarocks_connector_api::connector::MvStorageObservationPort;
+use crate::{CatalogApplicationPort, CatalogCreateCommand};
+
 use novarocks_query::api::{CommandError, LocalResultProducer};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_sql::semantic::command::CatalogCreateCommand as SemanticCatalogCreateCommand;
@@ -62,9 +62,8 @@ pub struct CatalogCommandExecutor {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    activity: novarocks_mv::activity::MvActivityGate,
-    mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-    mv_storage_observation: Arc<dyn MvStorageObservationPort>,
+    drops: Arc<dyn crate::drop_publication::DropProtection>,
+    protection: Arc<dyn crate::protection::TableProtection>,
 }
 
 impl CatalogAdmission for CatalogCommandExecutor {
@@ -80,6 +79,9 @@ impl CatalogServiceSource for CatalogCommandExecutor {
 }
 
 impl CatalogDropContext for CatalogCommandExecutor {
+    fn table_protection(&self) -> &dyn crate::protection::TableProtection {
+        self.protection.as_ref()
+    }
     fn connector_control(&self) -> &dyn ConnectorControlRegistry {
         self.connector_control.as_ref()
     }
@@ -92,14 +94,10 @@ impl CatalogMutationContext for CatalogCommandExecutor {
 }
 
 impl CatalogCommandExecutor {
-    pub(super) fn mv_activity(&self) -> &novarocks_mv::activity::MvActivityGate {
-        &self.activity
+    pub(crate) fn drops(&self) -> &dyn crate::drop_publication::DropProtection {
+        self.drops.as_ref()
     }
-    pub(super) fn mv_index(&self) -> &novarocks_mv::rewrite_index::RewriteIndex {
-        &self.mv_index
-    }
-
-    pub(super) fn original_catalog_application(&self) -> Option<Arc<dyn CatalogApplicationPort>> {
+    pub(crate) fn original_catalog_application(&self) -> Option<Arc<dyn CatalogApplicationPort>> {
         self.catalog_application.clone()
     }
 
@@ -107,28 +105,26 @@ impl CatalogCommandExecutor {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        activity: novarocks_mv::activity::MvActivityGate,
-        mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-        mv_storage_observation: Arc<dyn MvStorageObservationPort>,
+        drops: Arc<dyn crate::drop_publication::DropProtection>,
+        protection: Arc<dyn crate::protection::TableProtection>,
     ) -> Self {
         Self {
             catalog_service,
             catalog_application,
             connector_control,
-            activity,
-            mv_index,
-            mv_storage_observation,
+            drops,
+            protection,
         }
     }
 
     /// Resolve the existing source and retain one actual metadata generation.
     /// No table read or mutation capability is derived by this preparation.
-    pub(crate) fn acquire_table_read_binding(
+    pub fn acquire_table_read_binding(
         &self,
         name: &ObjectName,
         request_context: &novarocks_query::admitted_query_context::RequestContext,
     ) -> Result<novarocks_query::api::CatalogTableReadBinding, CommandError> {
-        let source = crate::catalog_application::resolver::resolve_existing_table_target(
+        let source = crate::resolver::resolve_existing_table_target(
             self,
             name,
             request_context.session().current_catalog(),
@@ -154,13 +150,13 @@ impl CatalogCommandExecutor {
         )
     }
 
-    pub(crate) fn acquire_namespace_property_binding(
+    pub fn acquire_namespace_property_binding(
         &self,
         name: &ObjectName,
         request_context: &novarocks_query::admitted_query_context::RequestContext,
     ) -> Result<novarocks_query::api::CatalogNamespacePropertyBinding, CommandError> {
         use novarocks_failure_types::SharedFailureCause;
-        let target = crate::catalog_application::resolver::resolve_namespace_target(
+        let target = crate::resolver::resolve_namespace_target(
             self,
             name,
             request_context.session().current_catalog(),
@@ -182,12 +178,12 @@ impl CatalogCommandExecutor {
 
     /// Resolve only the semantic target and retain its actual control
     /// generation. This performs no table read or mutation dispatch.
-    pub(crate) fn acquire_table_property_binding(
+    pub fn acquire_table_property_binding(
         &self,
         name: &ObjectName,
         request_context: &novarocks_query::admitted_query_context::RequestContext,
     ) -> Result<novarocks_query::api::CatalogTablePropertyBinding, CommandError> {
-        let target = crate::catalog_application::resolver::resolve_table_target(
+        let target = crate::resolver::resolve_table_target(
             self,
             name,
             request_context.session().current_catalog(),
@@ -285,7 +281,7 @@ impl CatalogCommandExecutor {
         match &command.action {
             IcebergTableSqlAction::Schema(change) => execute_alter_iceberg_schema(
                 self,
-                crate::catalog_application::statement::AlterIcebergSchemaStmt {
+                crate::statement::AlterIcebergSchemaStmt {
                     table: command.table.clone(),
                     change: lower_semantic_iceberg_schema_change(change)?,
                 },
@@ -309,7 +305,7 @@ impl CatalogCommandExecutor {
     }
 }
 
-pub(super) fn lower_semantic_create_catalog(
+pub fn lower_semantic_create_catalog(
     command: &SemanticCatalogCreateCommand,
 ) -> Result<CatalogCreateCommand, String> {
     let properties = command.properties.clone();
@@ -332,28 +328,53 @@ fn execute_iceberg_table_comment(
     current_database: &str,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatementResult, CommandError> {
-    let target = crate::catalog_application::resolver::resolve_existing_table_target(
+    let target = crate::resolver::resolve_existing_table_target(
         executor,
         table,
         current_catalog,
         current_database,
-    )?;
-    crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_ports(
-        executor.connector_control.as_ref(),
-        executor.mv_storage_observation.as_ref(),
-        &target,
-        crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
-        connector_context.clone(),
     )?;
     if target.connector_name.as_str() != "iceberg" {
         return Err(
             ("COMMENT ON TABLE only supports standalone Iceberg catalogs".to_string()).into(),
         );
     }
-    let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| error.to_string())?;
-    crate::connector::mutation::execute_catalog_mutation(
+    let catalog_name = CatalogName::parse(&target.catalog)
+        .map_err(|error| format!("parse Iceberg catalog identity for MV guard: {error}"))?;
+    execute_comment_on_generation(
         executor.connector_control.as_ref(),
         &catalog_name,
+        &target,
+        comment,
+        connector_context,
+        |pin| {
+            executor
+                .protection
+                .check_alter(pin, &target, connector_context.clone())
+        },
+    )
+}
+
+fn execute_comment_on_generation(
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
+    catalog_name: &CatalogName,
+    target: &ResolvedTableTarget,
+    comment: &str,
+    connector_context: &ConnectorRequestContext,
+    guard: impl FnOnce(&ConnectorControlPlanningPin) -> Result<(), String>,
+) -> Result<StatementResult, CommandError> {
+    let pin = controls
+        .acquire_current(catalog_name)
+        .map_err(|error| format!("acquire exact Iceberg generation for MV guard: {error}"))?;
+    guard(&pin)?;
+    let lease = pin
+        .derive_mutation_lease()
+        .map_err(|error| error.to_string())?;
+    let result = crate::connector::mutation::resolve_catalog_mutation_with_lease(
+        &lease,
+        novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+            uuid::Uuid::now_v7().into_bytes(),
+        ),
         novarocks_connector_api::connector::ConnectorCatalogMutationOperation::AlterProperties {
             table: novarocks_connector_types::ConnectorTableIdentity {
                 catalog_name: catalog_name.clone(),
@@ -368,18 +389,19 @@ fn execute_iceberg_table_comment(
             expected_committed_partitioning: None,
         },
         connector_context.clone(),
-    )?;
+    );
+    crate::connector::mutation::present_catalog_mutation_result(result)?;
     Ok(StatementResult::Ok)
 }
 
 fn execute_alter_iceberg_schema(
     executor: &CatalogCommandExecutor,
-    statement: crate::catalog_application::statement::AlterIcebergSchemaStmt,
+    statement: crate::statement::AlterIcebergSchemaStmt,
     current_catalog: Option<&str>,
     current_database: &str,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatementResult, CommandError> {
-    let target = crate::catalog_application::resolver::resolve_existing_table_target(
+    let target = crate::resolver::resolve_existing_table_target(
         executor,
         &statement.table,
         current_catalog,
@@ -387,7 +409,7 @@ fn execute_alter_iceberg_schema(
     )?;
     let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| error.to_string())?;
     let change = match statement.change {
-        crate::catalog_application::statement::IcebergSchemaChange::AddColumn {
+        crate::statement::IcebergSchemaChange::AddColumn {
             parent,
             name,
             data_type,
@@ -408,53 +430,45 @@ fn execute_alter_iceberg_schema(
                         .map(|segment| Arc::from(segment.as_str()))
                         .collect(),
                 },
-                column: crate::catalog_application::statement::connector_column(&column)?,
-                position: crate::catalog_application::statement::connector_schema_position(
-                    position,
-                ),
+                column: crate::statement::connector_column(&column)?,
+                position: crate::statement::connector_schema_position(position),
             }
         }
-        crate::catalog_application::statement::IcebergSchemaChange::DropColumn { path } => {
+        crate::statement::IcebergSchemaChange::DropColumn { path } => {
             novarocks_connector_types::ConnectorSchemaChange::DropColumn {
-                path: crate::catalog_application::statement::connector_schema_path(path),
+                path: crate::statement::connector_schema_path(path),
             }
         }
-        crate::catalog_application::statement::IcebergSchemaChange::RenameColumn {
-            path,
-            new_name,
-        } => novarocks_connector_types::ConnectorSchemaChange::RenameColumn {
-            path: crate::catalog_application::statement::connector_schema_path(path),
-            to: Arc::from(new_name),
-        },
-        crate::catalog_application::statement::IcebergSchemaChange::ModifyColumn {
-            path,
-            new_type,
-        } => novarocks_connector_types::ConnectorSchemaChange::ModifyColumn {
-            path: crate::catalog_application::statement::connector_schema_path(path),
-            data_type: crate::catalog_application::statement::connector_data_type(&new_type)?,
-        },
-        crate::catalog_application::statement::IcebergSchemaChange::SetNullable {
-            path,
-            nullable,
-        } => novarocks_connector_types::ConnectorSchemaChange::SetColumnNullability {
-            path: crate::catalog_application::statement::connector_schema_path(path),
-            nullable,
-        },
-        crate::catalog_application::statement::IcebergSchemaChange::Reorder { path, position } => {
+        crate::statement::IcebergSchemaChange::RenameColumn { path, new_name } => {
+            novarocks_connector_types::ConnectorSchemaChange::RenameColumn {
+                path: crate::statement::connector_schema_path(path),
+                to: Arc::from(new_name),
+            }
+        }
+        crate::statement::IcebergSchemaChange::ModifyColumn { path, new_type } => {
+            novarocks_connector_types::ConnectorSchemaChange::ModifyColumn {
+                path: crate::statement::connector_schema_path(path),
+                data_type: crate::statement::connector_data_type(&new_type)?,
+            }
+        }
+        crate::statement::IcebergSchemaChange::SetNullable { path, nullable } => {
+            novarocks_connector_types::ConnectorSchemaChange::SetColumnNullability {
+                path: crate::statement::connector_schema_path(path),
+                nullable,
+            }
+        }
+        crate::statement::IcebergSchemaChange::Reorder { path, position } => {
             novarocks_connector_types::ConnectorSchemaChange::ReorderColumn {
-                path: crate::catalog_application::statement::connector_schema_path(path),
-                position: crate::catalog_application::statement::connector_schema_position(
-                    position,
-                ),
+                path: crate::statement::connector_schema_path(path),
+                position: crate::statement::connector_schema_position(position),
             }
         }
-        crate::catalog_application::statement::IcebergSchemaChange::UpdateComment {
-            path,
-            comment,
-        } => novarocks_connector_types::ConnectorSchemaChange::SetColumnComment {
-            path: crate::catalog_application::statement::connector_schema_path(path),
-            comment: Arc::from(comment),
-        },
+        crate::statement::IcebergSchemaChange::UpdateComment { path, comment } => {
+            novarocks_connector_types::ConnectorSchemaChange::SetColumnComment {
+                path: crate::statement::connector_schema_path(path),
+                comment: Arc::from(comment),
+            }
+        }
     };
     let planning = executor
         .connector_control
@@ -465,28 +479,28 @@ fn execute_alter_iceberg_schema(
         catalog_name,
         planning,
         mutation: IcebergTableMutation::Schema(change),
-        storage_observation: executor.mv_storage_observation.clone(),
+        protection: executor.protection.clone(),
     }
     .execute(connector_context)
 }
 
 /// Owns the catalog generation selected by the statement's preparation.
-pub(crate) struct PreparedIcebergTableMutation {
-    pub(crate) target: ResolvedTableTarget,
-    pub(crate) catalog_name: CatalogName,
-    pub(crate) planning: ConnectorControlPlanningPin,
-    pub(crate) mutation: IcebergTableMutation,
-    pub(crate) storage_observation: Arc<dyn MvStorageObservationPort>,
+pub struct PreparedIcebergTableMutation {
+    pub target: ResolvedTableTarget,
+    pub catalog_name: CatalogName,
+    pub planning: ConnectorControlPlanningPin,
+    pub mutation: IcebergTableMutation,
+    pub protection: Arc<dyn crate::protection::TableProtection>,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum IcebergTableMutation {
+pub enum IcebergTableMutation {
     Schema(ConnectorSchemaChange),
     UnsetProperties(Vec<ConnectorPropertyChange>),
 }
 
 impl PreparedIcebergTableMutation {
-    pub(crate) fn execute(
+    pub fn execute(
         self,
         connector_context: &ConnectorRequestContext,
     ) -> Result<StatementResult, CommandError> {
@@ -495,7 +509,7 @@ impl PreparedIcebergTableMutation {
             catalog_name,
             planning,
             mutation,
-            storage_observation,
+            protection,
         } = self;
         let table = ConnectorTableIdentity {
             catalog_name,
@@ -520,13 +534,7 @@ impl PreparedIcebergTableMutation {
             }
         };
         let guard = |planning: &ConnectorControlPlanningPin| {
-            crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context(
-                storage_observation.as_ref(),
-                planning,
-                &target,
-                crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
-                connector_context.clone(),
-            )
+            protection.check_alter(planning, &target, connector_context.clone())
         };
         // Raw property mutations guard the target before connector admission.
         if is_unset {
@@ -592,7 +600,7 @@ fn execute_admitted_table_mutation_on_pin(
 
 /// Copy the source's complete declaration. A shared Arrow carrier alone
 /// cannot distinguish Variant from binary, including inside nested columns.
-pub(crate) fn create_like_column(
+pub fn create_like_column(
     column: &novarocks_catalog_types::schema::ColumnDef,
 ) -> Result<TableColumnDef, String> {
     let declared = column
@@ -607,13 +615,13 @@ pub(crate) fn create_like_column(
     })
 }
 
-pub(crate) struct TableDefinition {
-    pub(crate) catalog: String,
-    pub(crate) columns: novarocks_access_control::Columns,
-    pub(crate) output: StatementResult,
+pub struct TableDefinition {
+    pub catalog: String,
+    pub columns: novarocks_access_control::Columns,
+    pub output: StatementResult,
 }
 
-pub(crate) fn execute_show_create_table(
+pub fn execute_show_create_table(
     executor: &CatalogCommandExecutor,
     table_name: ObjectName,
     current_catalog: Option<&str>,
@@ -621,7 +629,7 @@ pub(crate) fn execute_show_create_table(
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     producer: LocalResultProducer,
 ) -> Result<TableDefinition, CommandError> {
-    let target = crate::catalog_application::resolver::resolve_existing_table_target(
+    let target = crate::resolver::resolve_existing_table_target(
         executor,
         &table_name,
         current_catalog,
@@ -684,7 +692,7 @@ pub(crate) fn execute_show_create_table(
     let output = producer
         .text_row(&[("Table", &target.table), ("Create Table", &ddl)])
         .map(|result| StatementResult::Local(result, None))
-        .map_err(crate::query::procedure_command_error)?;
+        .map_err(novarocks_query::command_result::procedure_command_error)?;
     let names = loaded
         .definition_facts
         .columns()
@@ -708,7 +716,7 @@ pub(crate) fn execute_show_create_table(
 #[cfg(test)]
 mod tests {
 
-    use super::{CatalogCommandExecutor, lower_semantic_create_catalog};
+    use super::CatalogCommandExecutor;
 
     use bytes::Bytes;
     use novarocks_connector_api::connector as spi;
@@ -987,7 +995,7 @@ mod tests {
                 },
             ],
         };
-        let context = crate::connector::connector_request_context(
+        let context = crate::test_support::connector_request_context(
             novarocks_resource_api::stop::StopSource::new().view(),
         )
         .unwrap();
@@ -1181,6 +1189,36 @@ mod tests {
     }
 
     #[test]
+    fn comment_publishes_on_the_guarded_generation_and_reconciles_the_same_operation() {
+        let (controls, capability, operation, context) = schema_alter_fixture(None, false);
+        let spi::ConnectorCatalogMutationOperation::AlterSchema { table, .. } = &operation else {
+            unreachable!()
+        };
+        let target = super::ResolvedTableTarget {
+            catalog: table.catalog_name.as_str().to_string(),
+            namespace: table.namespace.to_string(),
+            table: table.table.to_string(),
+            connector_name: capability.descriptor.connector_name.clone(),
+        };
+        super::execute_comment_on_generation(
+            &controls,
+            &table.catalog_name,
+            &target,
+            "new comment",
+            &context,
+            |pin| schema_alter_metadata_guard(pin, &operation, &context),
+        )
+        .unwrap();
+        assert_eq!(controls.acquired.load(Ordering::Acquire), 1);
+        assert_eq!(
+            *capability.calls.lock().unwrap(),
+            [(1, "metadata guard"), (1, "execute"), (1, "reconcile")]
+        );
+        let ids = capability.operation_ids.lock().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], ids[1]);
+    }
+    #[test]
     fn schema_alter_retains_one_generation_and_operation_through_guard_and_reconcile() {
         let (controls, capability, operation, context) = schema_alter_fixture(None, false);
         super::execute_admitted_alter_schema(
@@ -1316,26 +1354,5 @@ mod tests {
         let sql = "SELECT 'CREATE TABLE t AS SELECT 1'";
         novarocks_sql_parser::parser::parse_query(sql).expect("parse query");
         let _ = std::any::type_name::<CatalogCommandExecutor>();
-    }
-
-    #[test]
-    fn typed_create_catalog_lowers_without_the_legacy_sql_facade() {
-        let statement = crate::query::catalog_property_computation::prepare_catalog_for_test(
-            "CREATE CATALOG IF NOT EXISTS Warehouse USING iceberg",
-        );
-
-        let command = lower_semantic_create_catalog(&statement).expect("lower catalog command");
-        assert_eq!(command.catalog_name.as_str(), "warehouse");
-        assert_eq!(command.display_name, "Warehouse");
-        assert_eq!(command.connector_name, "iceberg");
-        assert!(command.properties.is_empty());
-        assert!(command.if_not_exists);
-
-        let quoted = crate::query::catalog_property_computation::prepare_catalog_for_test(
-            r#"CREATE CATALOG " Café.Warehouse-1 " USING iceberg"#,
-        );
-        let lowered = lower_semantic_create_catalog(&quoted).expect("lower quoted catalog command");
-        assert_eq!(lowered.catalog_name.as_str(), " café.warehouse-1 ");
-        assert_eq!(lowered.display_name, " Café.Warehouse-1 ");
     }
 }

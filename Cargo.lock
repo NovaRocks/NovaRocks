@@ -3302,6 +3302,7 @@ dependencies = [
  "arrow",
  "async-trait",
  "bytes",
+ "chrono",
  "futures",
  "hex",
  "novarocks-access-control",
@@ -3322,6 +3323,7 @@ dependencies = [
  "novarocks-iceberg",
  "novarocks-physical-plan",
  "novarocks-query",
+ "novarocks-query-results",
  "novarocks-resource-api",
  "novarocks-scalar-types",
  "novarocks-sql",
@@ -4445,6 +4447,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

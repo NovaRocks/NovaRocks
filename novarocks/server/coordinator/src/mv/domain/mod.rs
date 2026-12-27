@@ -32,7 +32,6 @@ pub mod model;
 pub(crate) mod partition;
 pub(crate) mod persistence;
 
-pub(crate) mod ref_flow;
 pub mod refresh;
 pub mod refresh_io;
 pub mod refresh_pin_adapter;

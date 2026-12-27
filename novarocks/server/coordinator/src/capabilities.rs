@@ -292,7 +292,6 @@ pub struct CatalogCommandPorts {
     connector_control: Arc<dyn ConnectorControlRegistry>,
     activity: novarocks_mv::activity::MvActivityGate,
     mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-    mv_storage_observation: Arc<dyn MvStorageObservationPort>,
 }
 
 impl CatalogCommandPorts {
@@ -302,7 +301,6 @@ impl CatalogCommandPorts {
         connector_control: Arc<dyn ConnectorControlRegistry>,
         activity: novarocks_mv::activity::MvActivityGate,
         mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-        mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     ) -> Self {
         Self {
             catalog_service,
@@ -310,7 +308,6 @@ impl CatalogCommandPorts {
             connector_control,
             activity,
             mv_index,
-            mv_storage_observation,
         }
     }
 }
@@ -320,11 +317,14 @@ pub fn catalog_command_executor(
 ) -> catalog_command::CatalogCommandExecutor {
     catalog_command::CatalogCommandExecutor::new(
         ports.catalog_service,
-        ports.catalog_application,
+        ports.catalog_application.clone(),
         ports.connector_control,
-        ports.activity,
-        ports.mv_index,
-        ports.mv_storage_observation,
+        Arc::new(crate::mv::domain::iceberg_guard::drops::ProtectedDrops {
+            application: ports.catalog_application,
+            activity: ports.activity,
+            index: ports.mv_index,
+        }),
+        Arc::new(crate::mv::domain::iceberg_guard::PrivateTableProtection),
     )
 }
 
@@ -337,34 +337,14 @@ pub(crate) fn statistics_command_executor(
     StatisticsCommandExecutor::new(application)
 }
 
-/// Leaf ports for `ALTER ICEBERG REF`.
-#[derive(Clone)]
-pub struct IcebergRefCommandPorts {
-    connector_control: Arc<dyn ConnectorControlRegistry>,
-    mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-}
-
-impl IcebergRefCommandPorts {
-    pub fn new(
-        connector_control: Arc<dyn ConnectorControlRegistry>,
-        mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    ) -> Self {
-        Self {
-            connector_control,
-            mv_storage_observation,
-        }
-    }
-}
-
 pub fn iceberg_ref_command_executor(
-    ports: IcebergRefCommandPorts,
+    connector_control: Arc<dyn ConnectorControlRegistry>,
 ) -> iceberg_ref_command::IcebergRefCommandExecutor {
     iceberg_ref_command::IcebergRefCommandExecutor::new(
-        ports.connector_control,
-        ports.mv_storage_observation,
+        connector_control,
+        Arc::new(crate::mv::domain::iceberg_guard::PrivateTableProtection),
     )
 }
-
 /// Leaf ports for foreground table-maintenance commands.
 #[derive(Clone)]
 pub struct MaintenanceCommandPorts {
