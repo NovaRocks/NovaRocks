@@ -280,7 +280,7 @@ impl QueryAdmission {
         result
     }
 
-    // Design: ADR-0421 (docs/adr/ADR-0421-admit-statements-through-hierarchical-resource-groups.md)
+    // Design: ADR-0422 (docs/adr/ADR-0422-admit-statements-through-hierarchical-resource-groups.md)
     fn advance(
         queue: &mut Queue,
         root: GroupId,

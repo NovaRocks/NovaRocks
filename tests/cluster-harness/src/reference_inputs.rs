@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "kebab-case")]
 pub enum ReferenceInput {
     TrinoImage,
+    GatewayImages,
     TrinoJdbcDriver,
     TrinoHelmDirectories,
     TrinoPythonClient,
@@ -78,6 +79,8 @@ pub struct PythonEnvironmentRef {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedReference {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gateway_images: Vec<TrinoImageRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_image: Option<TrinoImageRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,6 +94,11 @@ pub struct ResolvedReference {
 impl ResolvedReference {
     pub fn subset(&self, inputs: &BTreeSet<ReferenceInput>) -> Self {
         Self {
+            gateway_images: if inputs.contains(&ReferenceInput::GatewayImages) {
+                self.gateway_images.clone()
+            } else {
+                vec![]
+            },
             trino_image: inputs
                 .contains(&ReferenceInput::TrinoImage)
                 .then(|| self.trino_image.clone())
@@ -165,20 +173,12 @@ pub fn resolve_with_config(
     for input in inputs {
         match input {
             ReferenceInput::TrinoImage => {
-                let image = &lock["images"]["trino"];
-                let variant = &image["variants"][host_platform()?];
-                let value = |key: &str| {
-                    if variant.get(key).is_some() {
-                        required_string(variant, key)
-                    } else {
-                        required_string(image, key)
-                    }
-                };
-                resolved.trino_image = Some(TrinoImageRef {
-                    alias: value("alias")?.into(),
-                    image_id: None,
-                    version: value("version")?.into(),
-                });
+                resolved.trino_image = Some(image_recipe(&lock, "trino")?)
+            }
+            ReferenceInput::GatewayImages => {
+                for name in GATEWAY_IMAGES {
+                    resolved.gateway_images.push(image_recipe(&lock, name)?);
+                }
             }
             ReferenceInput::TrinoJdbcDriver => {
                 let name = required_string(&lock["images"]["trino"], "jdbc_artifact")?;
@@ -269,6 +269,11 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
     let lock = reference_lock(repo_root)?;
     for input in inputs {
         match input {
+            ReferenceInput::GatewayImages => {
+                for name in GATEWAY_IMAGES {
+                    check_image_recipe(&lock, name)?;
+                }
+            }
             ReferenceInput::TrinoImage => check_image_recipe(&lock, "trino")?,
             ReferenceInput::TrinoJdbcDriver => {
                 let name = required_string(&lock["images"]["trino"], "jdbc_artifact")?;
@@ -358,6 +363,28 @@ pub fn host_platform() -> Result<&'static str> {
         "x86_64" => "linux/amd64",
         "aarch64" => "linux/arm64",
         architecture => anyhow::bail!("unsupported reference image architecture {architecture}"),
+    })
+}
+
+const GATEWAY_IMAGES: [&str; 2] = ["trino-gateway", "gateway-postgres"];
+
+fn image_recipe(lock: &serde_json::Value, name: &str) -> Result<TrinoImageRef> {
+    let image = &lock["images"][name];
+    let variant = &image["variants"][host_platform()?];
+    let field = |key: &str| {
+        required_string(
+            if variant.get(key).is_some() {
+                variant
+            } else {
+                image
+            },
+            key,
+        )
+    };
+    Ok(TrinoImageRef {
+        alias: field("alias")?.into(),
+        version: field("version")?.into(),
+        image_id: None,
     })
 }
 

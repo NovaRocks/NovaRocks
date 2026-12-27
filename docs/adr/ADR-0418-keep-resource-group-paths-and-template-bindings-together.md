@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0421
+  - id: ADR-0422
     scope: "Enable the file manager. Preserve selection and template bindings."
-    link: "ADR-0421-admit-statements-through-hierarchical-resource-groups.md"
+    link: "ADR-0422-admit-statements-through-hierarchical-resource-groups.md"
 related: [ADR-0394, ADR-0395, ADR-0410, ADR-0414]
 date: 2026-12-27
 provenance:

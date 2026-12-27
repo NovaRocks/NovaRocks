@@ -125,6 +125,30 @@ fn metadata_request_binds_the_storage_object_and_role() {
         .unwrap()
         .request_digest()
     };
+    let refresh = |role, id, cutoff, batch| {
+        ConnectorMetadataMaintenanceOperation::refresh_snapshot_expiry(
+            table.clone(),
+            ConnectorMvMaintenanceTarget {
+                role,
+                object: ConnectorTableObjectId::try_new(Bytes::from(vec![id; 16])).unwrap(),
+            },
+            cutoff,
+            batch,
+        )
+    };
+    let storage = ConnectorMvStorageRole::Result;
+    for (time, count) in [(-1, 1), (0, 0), (1, 2147483648)] {
+        assert!(refresh(storage, 1, time, count).is_err());
+    }
+    let original = digest(refresh(storage, 1, 0, 1).unwrap());
+    for variant in [
+        refresh(storage, 2, 0, 1),
+        refresh(storage, 1, 1, 1),
+        refresh(storage, 1, 0, 2),
+        refresh(ConnectorMvStorageRole::AggregateState, 1, 0, 1),
+    ] {
+        assert_ne!(original, digest(variant.unwrap()));
+    }
     let ordinary = ConnectorMetadataMaintenanceOperation::optimize_manifests(table);
     let private = |role, id| {
         digest(

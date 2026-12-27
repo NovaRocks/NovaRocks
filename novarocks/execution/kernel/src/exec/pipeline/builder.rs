@@ -51,7 +51,9 @@ pub(crate) use compiled::family_fixture::{
     values_chunk_program,
 };
 #[cfg(test)]
-pub(crate) use compiled::join_tests::{with_hash_probe, with_open_nested_mark_probe};
+pub(crate) use compiled::join_tests::{
+    run_selected_hash_join, with_hash_probe, with_open_nested_mark_probe,
+};
 #[cfg(test)]
 pub(crate) use compiled::observe_int64_membership_producer;
 #[cfg(test)]

@@ -70,6 +70,46 @@ fn wide_row(width: usize, first: &[i64], last: &[Option<i64>]) -> ArrayRef {
 }
 
 #[test]
+fn color_comparison_preserves_the_nominal_domain_and_null_semantics() {
+    use arrow_array::Int32Array;
+    use novarocks_scalar_types::ValueLogicalType;
+
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let integer = FunctionValueType::new(DataType::Int32, true);
+    let control = Control::default();
+    let left: ArrayRef = Arc::new(Int32Array::from(vec![Some(-2), Some(-2), None]));
+    let right: ArrayRef = Arc::new(Int32Array::from(vec![Some(-2), Some(0xff0000), None]));
+    let arguments = [
+        EvaluatedArgument::Column(&left),
+        EvaluatedArgument::Column(&right),
+    ];
+    for (operator, nulls) in [
+        (OperatorFunction::Equal, None),
+        (OperatorFunction::Identical, Some(true)),
+    ] {
+        let predicate =
+            PreparedOperatorComparison::try_new(operator, [&color, &color], &control).unwrap();
+        let mut pair = predicate.bind(arguments, None, &control).unwrap();
+        for (row, expected) in [Some(true), Some(false), nulls].into_iter().enumerate() {
+            assert_eq!(
+                pair.compare(row, row).unwrap(),
+                CompositeComparisonResult::Value(expected)
+            );
+        }
+    }
+    assert!(
+        PreparedOperatorComparison::try_new(OperatorFunction::Equal, [&color, &integer], &control)
+            .is_err()
+    );
+    assert!(
+        PreparedOperatorComparison::try_new(OperatorFunction::LessThan, [&color, &color], &control)
+            .is_err()
+    );
+}
+
+#[test]
 fn wide_pair_charges_each_layout_once_then_only_demanded_fields() {
     use novarocks_scalar_types::KeyRelation;
     use novarocks_value_arrays::hash_eq::{KeyRows, PreparedKeyOperations};

@@ -154,3 +154,34 @@ async fn terminal_precedes_future_drop_panic_and_original_cause_stays_in_active_
     drop(row);
     assert_eq!(payload_drops.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn poll_panic_keeps_the_original_failure_and_never_repolls() {
+    use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility;
+    let (active, row) = row();
+    let payload_drops = Arc::new(AtomicUsize::new(0));
+    let polls = Arc::new(AtomicUsize::new(0));
+    let calls = polls.clone();
+    let drops = payload_drops.clone();
+    row.install(Box::pin(std::future::poll_fn(move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        std::panic::panic_any(PanicPayload(drops.clone()))
+    })));
+    let mut execution = ConnectorMetadataMaintenanceExecution::from_source(row.clone());
+    for _ in 0..2 {
+        let error = execution.wait().await.unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::Internal);
+        assert_eq!(
+            execution.cleanup_responsibility(),
+            ConnectorMetadataCleanupResponsibility::Retained
+        );
+    }
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+    assert!(row.state.lock().unwrap().future.is_some());
+    assert_eq!(row.state.lock().unwrap().phase, Phase::Poisoned);
+    drop(execution);
+    drop(row);
+    assert_eq!(payload_drops.load(Ordering::SeqCst), 0);
+    drop(active);
+    assert_eq!(payload_drops.load(Ordering::SeqCst), 1);
+}

@@ -158,7 +158,7 @@ pub use metadata_discovery::{
 };
 pub use metadata_maintenance::{
     CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION, ConnectorExpireSnapshotsExecute,
-    ConnectorManifestRewriteMetrics, ConnectorMaxCompactableDataFiles,
+    ConnectorExpiryPurpose, ConnectorManifestRewriteMetrics, ConnectorMaxCompactableDataFiles,
     ConnectorMaxCompactableDataFilesExecution, ConnectorMaxCompactableDataFilesRequest,
     ConnectorMaxCompactableDataFilesSource, ConnectorMetadataCleanupResponsibility,
     ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest,
@@ -169,8 +169,8 @@ pub use metadata_maintenance::{
     ConnectorMetadataMaintenancePlanSummary, ConnectorMetadataMaintenancePlanningRequest,
     ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceReceiptSummary,
     ConnectorMetadataMaintenanceResolver, ConnectorMetadataMaintenanceSession,
-    ConnectorMvMaintenanceTarget, ConnectorMvStorageRole, EXPIRE_TABLE_VERSIONS_KIND,
-    MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
+    ConnectorMvMaintenanceTarget, ConnectorMvStorageRole, ConnectorRefreshSnapshotExpiryPolicy,
+    EXPIRE_TABLE_VERSIONS_KIND, MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
     MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES, REWRITE_METADATA_LAYOUT_KIND,
 };
 pub use mutation::{

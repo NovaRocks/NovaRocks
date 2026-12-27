@@ -67,12 +67,12 @@ impl BooleanRows {
     pub(super) fn consume(
         &mut self,
         output: &SelectedValues<'_>,
-        ordinals: &[usize],
+        ordinals: &super::Positions,
         shape: ControlShape,
         demand: EvaluationDemand,
         terminal: &mut BTreeMap<usize, RowDataError>,
         work: &mut Work<'_, '_, impl Sized>,
-    ) -> Result<Vec<usize>, KernelFailure> {
+    ) -> Result<super::Positions, KernelFailure> {
         let values = boolean_values(output)?;
         self.consume_rows(
             output.errors(),
@@ -88,12 +88,12 @@ impl BooleanRows {
     pub(super) fn consume_mapped(
         &mut self,
         value: &super::mapped::MappedValues,
-        ordinals: &[usize],
+        ordinals: &super::Positions,
         shape: ControlShape,
         demand: EvaluationDemand,
         terminal: &mut BTreeMap<usize, RowDataError>,
         work: &mut Work<'_, '_, impl Sized>,
-    ) -> Result<Vec<usize>, KernelFailure> {
+    ) -> Result<super::Positions, KernelFailure> {
         self.consume_rows(
             value.errors(),
             ordinals,
@@ -108,16 +108,16 @@ impl BooleanRows {
     fn consume_rows(
         &mut self,
         errors: &[RowDataError],
-        ordinals: &[usize],
+        ordinals: &super::Positions,
         shape: ControlShape,
         demand: EvaluationDemand,
         terminal: &mut BTreeMap<usize, RowDataError>,
         mut value_at: impl FnMut(usize) -> Result<Option<bool>, KernelFailure>,
         work: &mut Work<'_, '_, impl Sized>,
-    ) -> Result<Vec<usize>, KernelFailure> {
+    ) -> Result<super::Positions, KernelFailure> {
         let mut errors = errors.iter().peekable();
-        let mut remaining = Vec::with_capacity(ordinals.len());
-        for (ordinal, &parent) in ordinals.iter().enumerate() {
+        let mut remaining = super::Positions::default();
+        for (ordinal, parent) in ordinals.iter().enumerate() {
             if errors
                 .peek()
                 .is_some_and(|error| error.selected_ordinal() == ordinal)
@@ -132,7 +132,7 @@ impl BooleanRows {
                     self.decided[parent] = Some(result);
                 } else {
                     self.saw_null[parent] |= value.is_none();
-                    remaining.push(parent);
+                    remaining.keep(parent, work)?;
                 }
             }
             work.step()?;

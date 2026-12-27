@@ -97,6 +97,7 @@ impl SqlDescribedColumn {
                 }
             }
             ValueKind::Nominal(ValueLogicalType::Uuid) => 16,
+            ValueKind::Nominal(ValueLogicalType::Color) => 4,
             ValueKind::Temporal(TemporalType::Time(_)) => 8,
             ValueKind::Temporal(TemporalType::TimeWithTimeZone(precision)) => {
                 if precision.digits() <= 9 { 8 } else { 12 }

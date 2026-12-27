@@ -405,7 +405,10 @@ impl Parser<'_, '_, '_> {
         if simple && !self.has_capture(name)? {
             return Err(ParseFailure::Data("undefined regexp capture reference"));
         }
-        let mut cursor = Cursor { remaining: name };
+        let mut cursor = Cursor {
+            remaining: name,
+            padding: 0,
+        };
         let relative = cursor.eat('-', self.work)?;
         if let Decimal::Value(number) = decimal(&mut cursor, None, self.work)?
             && cursor.remaining.is_empty()

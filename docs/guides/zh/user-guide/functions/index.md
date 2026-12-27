@@ -137,6 +137,9 @@
 | [`chr`](strings.md#chr) | scalar | `bigint` | `varchar(1)` |
 | [`coalesce`](../sql-language/predicates.md#coalesce) | scalar | `T...` | `T` |
 | [`codepoint`](strings.md#codepoint) | scalar | `varchar(1)` | `integer` |
+| [`color`](scalar.md#color) | scalar | `double, color, color` | `color` |
+| [`color`](scalar.md#color) | scalar | `double, double, double, color, color` | `color` |
+| [`color`](scalar.md#color) | scalar | `varchar(x)` | `color` |
 | [`combinations`](collections.md#combinations) | scalar | `array(T), integer` | `array(array(T))` |
 | [`concat`](collections.md#concat-数组) | scalar | `T, array(T)` | `array(T)` |
 | [`concat`](collections.md#concat-数组) | scalar | `array(T), T` | `array(T)` |
@@ -524,21 +527,28 @@
 | [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p), bigint` | `varchar(x)` |
 | [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p)` | `array(varchar(x))` |
 | [`regexp_extract_all`](strings.md#regexp_extract_all) | scalar | `varchar(x), varchar(p), bigint` | `array(varchar(x))` |
+| [`regexp_like`](strings.md#regexp_like) | scalar | `varchar(x), joniregexp` | `boolean` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p)` | `integer` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer` | `integer` |
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer, integer` | `integer` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p), varchar(y)` | `varchar(x+max(x*y/2,y)*(x+1))` |
+| [`regexp_split`](strings.md#regexp_split) | scalar | `varchar(x), joniregexp` | `array(varchar(x))` |
 | [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `double, double` | `double` |
 | [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `real, real` | `real` |
 | [`regr_slope`](statistics.md#regr_slope) | aggregate | `double, double` | `double` |
 | [`regr_slope`](statistics.md#regr_slope) | aggregate | `real, real` | `real` |
+| [`render`](scalar.md#render) | scalar | `bigint, color` | `varchar(35)` |
+| [`render`](scalar.md#render) | scalar | `boolean` | `varchar(16)` |
+| [`render`](scalar.md#render) | scalar | `double, color` | `varchar(41)` |
+| [`render`](scalar.md#render) | scalar | `varchar(x), color` | `varchar(x+15)` |
 | [`repeat`](collections.md#repeat) | scalar | `T, bigint` | `array(T)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
 | [`reverse`](collections.md#reverse-数组) | scalar | `array(T)` | `array(T)` |
 | [`reverse`](binary.md#reverse-字节) | scalar | `varbinary` | `varbinary` |
 | [`reverse`](strings.md#reverse-文本) | scalar | `varchar(x)` | `varchar(x)` |
+| [`rgb`](scalar.md#rgb) | scalar | `bigint, bigint, bigint` | `color` |
 | [`round`](math.md#round) | scalar | `bigint` | `bigint` |
 | [`round`](math.md#round) | scalar | `bigint, integer` | `bigint` |
 | [`round`](math.md#round) | scalar | `decimal(p,s)` | `decimal(rp,0)` |

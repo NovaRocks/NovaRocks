@@ -27,7 +27,7 @@ use crate::runtime::task::ExecutionFailure;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 mod paged;
-pub(crate) use paged::{CanonicalJoinOutput, JoinPairRow, PagedJoinGather, ProjectedJoinGather};
+pub(crate) use paged::{JoinPairRow, PagedJoinGather, ProjectedJoinGather};
 
 #[derive(Debug)]
 pub(crate) enum JoinGatherError {

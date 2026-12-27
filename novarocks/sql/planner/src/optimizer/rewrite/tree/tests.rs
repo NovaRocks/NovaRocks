@@ -417,6 +417,7 @@ fn rewrite_traverses_into_join_child() {
 
     let plan = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: None,
@@ -580,6 +581,7 @@ fn bottom_up_rewrite_rebuilds_join_children() {
 
     let plan = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: None,

@@ -24,6 +24,17 @@ pub enum PrimaryFixture {
     #[default]
     Http,
     RemoteHttp,
+    NamedHttps {
+        user: String,
+    },
+    NamedHttp {
+        user: String,
+    },
+    PasswordHttps {
+        user: String,
+        password_file: PathBuf,
+        dual: bool,
+    },
     Dual,
     BearerHttps {
         token_file: PathBuf,
@@ -35,20 +46,31 @@ pub enum PrimaryFixture {
 }
 impl PrimaryFixture {
     pub(crate) fn primary_https(&self) -> bool {
-        matches!(self, Self::AutomaticHttps { .. } | Self::BearerHttps { .. })
+        matches!(
+            self,
+            Self::NamedHttps { .. }
+                | Self::PasswordHttps { .. }
+                | Self::AutomaticHttps { .. }
+                | Self::BearerHttps { .. }
+        )
     }
     pub(crate) fn external_clients(&self) -> bool {
         matches!(
             self,
-            Self::RemoteHttp | Self::AutomaticHttps { .. } | Self::BearerHttps { .. }
+            Self::RemoteHttp
+                | Self::NamedHttp { .. }
+                | Self::NamedHttps { .. }
+                | Self::PasswordHttps { .. }
+                | Self::AutomaticHttps { .. }
+                | Self::BearerHttps { .. }
         )
     }
     pub(crate) fn matches(&self, ready: &RoleDirectoryLaunch, port: u16) -> bool {
         match self {
-            Self::BearerHttps { dual, .. } => {
+            Self::PasswordHttps { dual, .. } | Self::BearerHttps { dual, .. } => {
                 ready.http_port.is_some() == *dual && ready.https_port == Some(port)
             }
-            Self::AutomaticHttps { .. } => {
+            Self::NamedHttps { .. } | Self::AutomaticHttps { .. } => {
                 ready.http_port.is_none() && ready.https_port == Some(port)
             }
             Self::Dual => ready.http_port == Some(port) && ready.https_port.is_some(),
@@ -94,7 +116,8 @@ pub(super) fn management_request(
         .no_proxy()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
-    let mut password = None;
+    let mut basic = None;
+    let mut user = "novarocks-test";
     let mut token = None;
     let scheme = if let Some(trust) = trust
         && trust.fixture.primary.primary_https()
@@ -103,8 +126,18 @@ pub(super) fn management_request(
             reqwest::Certificate::from_der(&trust.automatic_http_root()?)?,
         );
         match &trust.fixture.primary {
+            PrimaryFixture::NamedHttps { user: name } => user = name,
             PrimaryFixture::AutomaticHttps { password_file } => {
-                password = password_file.as_ref().map(fs::read_to_string).transpose()?;
+                if let Some(path) = password_file {
+                    basic = Some(("alice", fs::read_to_string(path)?));
+                }
+            }
+            PrimaryFixture::PasswordHttps {
+                user,
+                password_file,
+                ..
+            } => {
+                basic = Some((user.as_str(), fs::read_to_string(password_file)?));
             }
             PrimaryFixture::BearerHttps { token_file, .. } => {
                 token = Some(fs::read_to_string(token_file)?);
@@ -113,6 +146,9 @@ pub(super) fn management_request(
         }
         "https"
     } else {
+        if let Some(PrimaryFixture::NamedHttp { user: name }) = trust.map(|t| &t.fixture.primary) {
+            user = name;
+        }
         "http"
     };
     let request = builder
@@ -121,8 +157,8 @@ pub(super) fn management_request(
     if let Some(token) = token {
         return Ok(request.bearer_auth(token));
     }
-    Ok(match password {
-        Some(password) => request.basic_auth("alice", Some(password)),
-        None => request.header("X-Trino-User", "novarocks-test"),
+    Ok(match basic {
+        Some((identity, password)) => request.basic_auth(identity, Some(password)),
+        None => request.header("X-Trino-User", user),
     })
 }

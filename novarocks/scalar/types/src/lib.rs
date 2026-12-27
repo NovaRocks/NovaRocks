@@ -53,8 +53,10 @@ mod control_flow;
 mod depth_profile;
 mod effects;
 pub use call_context::*;
+mod color;
 mod function;
 mod largeint;
+pub use color::Color;
 mod logical;
 mod number;
 pub use depth_profile::{

@@ -177,3 +177,39 @@ ORDER BY revenue DESC;
 指定等待秒数，完成时返回 true。只作诊断，长等待和逐行调用都会占用执行资源。
 
 `SELECT sleep(0)` 得到 `true`。
+
+## 终端颜色
+
+### `color`
+
+<!-- doc:function -->
+
+`color(varchar(x)) → color`
+
+八个系统色名是 `black`、`red`、`green`、`yellow`、`blue`、`magenta`、`cyan` 和 `white`，大小写均可。三位十六进制写法 `#rgb` 把每位重复一次。客户端把 `color('#f00')` 显示为 `#ff0000`，六位写法不能直接传给 `color`。
+
+`color(double, color, color) → color` 和 `color(double, double, double, color, color) → color`
+
+用两个 RGB 颜色作端点，按色相、饱和度和亮度插值。三参形式把比例限制在 0 到 1 之间。五参形式先用 `(value - low) / (high - low)` 算出比例。系统色不能作为插值端点。
+
+`SELECT color(0.5, color('#f00'), color('#00f'))` 得到 `#00ff00`。
+
+### `rgb`
+
+<!-- doc:function -->
+
+`rgb(bigint, bigint, bigint) → color`
+
+按红、绿、蓝顺序传入 0 到 255 之间的整数。COLOR 支持相等判断、分组和去重，不支持排序。系统色和 RGB 色即使看起来相同也保留独立的值。
+
+`SELECT rgb(255, 0, 0) = color('#f00'), rgb(255, 0, 0) = color('red')` 得到 `true` 和 `false`。
+
+### `render`
+
+<!-- doc:function -->
+
+`render(varchar(x), color)`、`render(bigint, color)` 和 `render(double, color)` 返回带 ANSI 前景色和末尾重置序列的字符串。RGB 输入会映射到终端的 216 色调色板。返回类型的声明长度分别是 x 加 15（至多 2147483647）、35 和 41。
+
+`render(boolean) → varchar(16)` 把真值显示为绿色 ✓，假值显示为红色 ✗。不支持颜色的客户端可以用十六进制检查控制字节。
+
+`SELECT to_hex(to_utf8(render('x', color('red'))))` 得到 `1B5B33383B353B316D781B5B306D`。

@@ -393,11 +393,15 @@ pub(crate) fn target_file_size_property_value(value: &str) -> Option<i64> {
     value.trim().parse::<i64>().ok()
 }
 
+pub(crate) fn maintenance_enabled(properties: &HashMap<String, String>) -> Option<bool> {
+    properties
+        .get(MAINTENANCE_ENABLED_PROPERTY)
+        .map(|value| maintenance_property_enabled(value))
+}
+
 fn maintenance_policy(properties: &HashMap<String, String>) -> IcebergStorageMaintenancePolicy {
     IcebergStorageMaintenancePolicy {
-        maintenance_enabled: properties
-            .get(MAINTENANCE_ENABLED_PROPERTY)
-            .map(|value| maintenance_property_enabled(value)),
+        maintenance_enabled: maintenance_enabled(properties),
         expire_max_snapshot_age_ms: parsed_property(properties, EXPIRE_MAX_SNAPSHOT_AGE_PROPERTY),
         expire_min_snapshots_to_keep: parsed_property(
             properties,

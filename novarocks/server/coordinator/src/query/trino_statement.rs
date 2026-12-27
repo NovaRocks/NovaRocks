@@ -1170,7 +1170,13 @@ impl CoordinatorQuerySession {
                     .service
                     .command_executor
                     .mv_call
-                    .prepare_trino_refresh(node, explain_refresh, &input.request, &input.command)
+                    .prepare_trino_refresh(
+                        node,
+                        explain_refresh,
+                        input.statement_started_at,
+                        &input.request,
+                        &input.command,
+                    )
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }

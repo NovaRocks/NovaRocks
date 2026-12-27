@@ -1262,7 +1262,7 @@ fn inlist_composite_selected_rows_keep_true_over_unknown_and_report_later_demand
 
 #[test]
 fn callback_control_reexport_preserves_limits_refusal_and_wait_diagnostics() {
-    use novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK;
+    use novarocks_functions::{MAX_UNOBSERVED_KERNEL_WORK, RegexpPhase};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn assert_panic(operation: impl FnOnce(), expected: &str) {
@@ -1291,8 +1291,10 @@ fn callback_control_reexport_preserves_limits_refusal_and_wait_diagnostics() {
 
     let refusing = CallbackControl::new(KernelFailure::DeadlineExceeded, 2);
     refusing.checkpoint(0).unwrap();
-    refusing.regexp_search_progress(128).unwrap();
-    refusing.regexp_search_stopped(128);
+    for phase in [RegexpPhase::Search, RegexpPhase::Compile] {
+        refusing.regexp_progress(phase, 128).unwrap();
+        refusing.regexp_stopped(phase, 128);
+    }
     assert_eq!(refusing.checkpoint(7), Err(KernelFailure::DeadlineExceeded));
     assert_eq!(refusing.trace(), [0, 7]);
     assert_panic(

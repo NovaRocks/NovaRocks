@@ -1,5 +1,5 @@
 ---
-id: ADR-0421
+id: ADR-0422
 title: "Admit statements through hierarchical resource groups"
 domain: [distributed-query-lifecycle, configuration]
 status: active

@@ -308,6 +308,7 @@ fn historical_schema(
         current["last-column-id"] != metadata["last-column-id"]
             && window_snapshot(&current)? == parent
     );
+    select_catalog_and_database(context, conn, MvExternallyTriggeredRefresh::CATALOG)?;
     conn.execute("CREATE MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv AS SELECT count(x) AS n FROM system_mv_external.ns.aggregate_orders")?;
     conn.execute(REFRESH)?;
     let old_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;

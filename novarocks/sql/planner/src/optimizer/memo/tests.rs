@@ -62,6 +62,7 @@ fn column_ref(memo: &mut Memo, id: u32) -> ScalarId {
 
 fn join(condition: Option<ScalarId>) -> Operator {
     Operator::LogicalJoin(LogicalJoinOp {
+        output_columns: None,
         naa_author: None,
         join_type: JoinKind::Inner,
         condition,

@@ -933,6 +933,38 @@ fn count_variant_distinct_host_refusal_and_foreign_merge_keep_original_failure()
 }
 
 #[test]
+fn count_distinct_preserves_named_and_rgb_colors_alone_and_in_arrays() {
+    use arrow_array::{Int32Array, ListArray};
+    use arrow_buffer::OffsetBuffer;
+
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let list = novarocks_functions::signature::declared_list(&color, true).unwrap();
+    let control = Control::default();
+    for source in [&color, &list] {
+        let kernel = kernel(std::slice::from_ref(source), AggregateKernelPhase::Single);
+        let host = Arc::new(Host::default());
+        let mut state = new_state(&kernel, host.clone());
+        for (raw, expected) in [(-2, 1), (0xff0000, 2), (-2, 2)] {
+            let mut value: ArrayRef = Arc::new(Int32Array::from(vec![raw]));
+            if let DataType::List(item) = source.data_type() {
+                value = Arc::new(ListArray::new(
+                    item.clone(),
+                    OffsetBuffer::from_lengths([1]),
+                    value,
+                    None,
+                ));
+            }
+            update(&kernel, &mut state, &[value], &control).unwrap();
+            assert_eq!(state.values.len(), expected);
+        }
+        drop(state);
+        released(&host);
+    }
+}
+
+#[test]
 fn count_variant_distinct_keeps_nested_sql_null_and_variant_null_separate() {
     use arrow_array::ListArray;
     use arrow_buffer::OffsetBuffer;

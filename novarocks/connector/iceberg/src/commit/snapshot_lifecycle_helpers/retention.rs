@@ -116,66 +116,27 @@ impl RetentionPlan {
         )
         .map_err(|_| invalid("retention backing overflow"))
     }
-    pub(crate) fn compute(
-        metadata: &TableMetadata,
-        evaluation_time_ms: i64,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    ) -> Result<Self> {
-        Self::compute_in(
-            metadata,
-            evaluation_time_ms,
-            older_than_ms,
-            retain_last,
-            false,
-            BTreeSet::new(),
-        )
-    }
-
     pub(crate) fn compute_execute(
         metadata: &TableMetadata,
         evaluation_time_ms: i64,
         older_than_ms: i64,
         retain_last: u32,
-        protected: BTreeSet<i64>,
-    ) -> Result<Self> {
-        Self::compute_in(
-            metadata,
-            evaluation_time_ms,
-            Some(older_than_ms),
-            Some(retain_last),
-            true,
-            protected,
-        )
-    }
-
-    fn compute_in(
-        metadata: &TableMetadata,
-        evaluation_time_ms: i64,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-        prefix_only: bool,
         mut protected: BTreeSet<i64>,
     ) -> Result<Self> {
-        if evaluation_time_ms <= 0 || older_than_ms.is_some_and(|time| time < 0) {
+        if evaluation_time_ms <= 0 || older_than_ms < 0 {
             return Err(invalid(
                 "Snapshot expiration requires a valid fixed evaluation time",
             ));
         }
         require_gc(metadata)?;
         let properties = TableProperties::new(metadata.properties());
-        let min_keep = match retain_last {
-            Some(0) => return Err(invalid("Snapshot retention count must be positive")),
-            Some(value) => value as usize,
-            None => properties.min_snapshots_to_keep()?,
-        };
+        let min_keep = retain_last as usize;
         if min_keep == 0 {
             return Err(invalid("Snapshot retention count must be positive"));
         }
-        let snapshot_age = positive(properties.max_snapshot_age_ms()?, "snapshot age")?;
+        positive(properties.max_snapshot_age_ms()?, "snapshot age")?;
         let ref_age = positive(properties.max_ref_age_ms()?, "ref age")?;
-        let cutoff =
-            older_than_ms.unwrap_or_else(|| evaluation_time_ms.saturating_sub(snapshot_age));
+        let cutoff = older_than_ms;
         let mut removed_refs = BTreeSet::new();
         let mut referenced = HashSet::new();
         let mut branches = Vec::new();
@@ -260,7 +221,7 @@ impl RetentionPlan {
                 referenced.insert(id);
                 if prefix_open && (ordinal < keep || snapshot.timestamp_ms() >= branch_cutoff) {
                     protected.insert(id);
-                } else if prefix_only {
+                } else {
                     prefix_open = false;
                 }
                 ordinal += 1;

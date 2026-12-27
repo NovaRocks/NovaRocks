@@ -103,6 +103,23 @@ impl MvStepOriginal {
             Self::Create(step) => step.physical_exit_observed(),
         }
     }
+    pub(super) fn expiry_targets(&self) -> Result<super::expiry::Targets, QueryServiceError> {
+        let Self::Refresh(step) = self else {
+            return Err(service("MV refresh expiry has no refresh step"));
+        };
+        let published = step
+            .execution
+            .published
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .ok_or_else(|| service("MV refresh expiry lost its verified publication"))?;
+        step.execution
+            .source
+            .as_ref()
+            .ok_or_else(|| service("MV refresh expiry lost its original source"))?
+            .expiry_targets(published)
+    }
+
     pub(super) fn refresh_rows(&self) -> Option<u64> {
         match self {
             Self::Refresh(step) => step.execution.committed_rows,

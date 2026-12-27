@@ -165,7 +165,8 @@ impl Scenario for Documents {
         ScenarioDeclaration::container(file!())
             .with_fixture(match self.kind {
                 Kind::Expiry => ScenarioFixture::PrivateRestWithSpark,
-                Kind::Consistent | Kind::Keyed => ScenarioFixture::PrivateRest,
+                Kind::Consistent => ScenarioFixture::PrivateAggregateRest,
+                Kind::Keyed => ScenarioFixture::PrivateRest,
             })
             .with_programs(if matches!(self.kind, Kind::Expiry) {
                 &["python3"]
@@ -193,7 +194,8 @@ impl Scenario for Documents {
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let start = match self.kind {
             Kind::Expiry => ManagedMvRestFixture::start_with_spark_unbound,
-            Kind::Consistent | Kind::Keyed => ManagedMvRestFixture::start_unbound,
+            Kind::Consistent => ManagedMvRestFixture::start_aggregate,
+            Kind::Keyed => ManagedMvRestFixture::start_unbound,
         };
         let (fixture, mut launch) = start(root, deadline)?.launch_recorded(root, self.catalog())?;
         if matches!(self.kind, Kind::Consistent) {
@@ -238,6 +240,9 @@ impl Scenario for Documents {
                 barrier.then(|| root.join(token)).as_deref(),
             ));
         }
+        if matches!(self.kind, Kind::Consistent) {
+            grants.push(control_plan::index_first(root, "document-consistent")?);
+        }
         let launch = if grants.is_empty() {
             FeLaunchIntent::Ordinary
         } else {
@@ -246,8 +251,31 @@ impl Scenario for Documents {
         control_plan::plan(cluster_size, deadline, vec![launch]).map(Some)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        if matches!(self.kind, Kind::Consistent) {
+            control_plan::before_first_scan(context, "document-consistent", |context| {
+                self.run_documents(context)
+            })
+        } else {
+            self.run_documents(context)
+        }
+    }
+    fn teardown(&self) -> Result<()> {
+        if let Some(mut fixture) = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV document fixture lock poisoned"))?
+            .take()
+        {
+            fixture.shutdown()?;
+        }
+        Ok(())
+    }
+}
+
+impl Documents {
+    fn run_documents(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (rest, workspace, env) = {
+        let (rest, spark) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -255,8 +283,14 @@ impl Scenario for Documents {
             let f = fixture.as_ref().context("document fixture missing")?;
             (
                 f.rest_uri().to_owned(),
-                f.rest_fixture()?.workspace_root().to_owned(),
-                f.rest_fixture()?.runtime_env_file()?,
+                if matches!(self.kind, Kind::Expiry) {
+                    Some((
+                        f.rest_fixture()?.workspace_root().to_owned(),
+                        f.rest_fixture()?.runtime_env_file()?,
+                    ))
+                } else {
+                    None
+                },
             )
         };
         let catalog = self.catalog();
@@ -282,22 +316,14 @@ impl Scenario for Documents {
             "INSERT INTO orders VALUES (1, 10), (2, 20)",
         )?;
         match self.kind {
-            Kind::Expiry => run_expiry(context, &mut conn, catalog, &rest, &workspace, &env)?,
+            Kind::Expiry => {
+                let (workspace, env) = spark.context("missing Spark inputs")?;
+                run_expiry(context, &mut conn, catalog, &rest, &workspace, &env)?;
+            }
             Kind::Consistent => self.run_consistent(context, &mut conn, catalog, &rest)?,
             Kind::Keyed => run_keyed(context, &mut conn, &rest)?,
         }
         drop(conn);
-        Ok(())
-    }
-    fn teardown(&self) -> Result<()> {
-        if let Some(mut fixture) = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("document fixture lock poisoned"))?
-            .take()
-        {
-            fixture.shutdown()?;
-        }
         Ok(())
     }
 }
@@ -1840,7 +1866,46 @@ impl Documents {
             let start = self.audit()?.len();
             refresh(context, conn, "stable")?;
             if n == 0 || n == 299 {
-                self.assert_refs_since(start, &stable_storage)?;
+                let audit = self.audit()?;
+                let path = format!("/v1/namespaces/{NS}/tables/{stable_storage}");
+                let requests: Vec<_> = audit[start..]
+                    .iter()
+                    .filter(|r| r.path_and_query.split('?').next() == Some(path.as_str()))
+                    .collect();
+                let (publication, loads) = requests
+                    .iter()
+                    .position(|r| r.method == "POST")
+                    .map(|index| requests.split_at(index))
+                    .context("ordinary refresh never published S")?;
+                let full: Vec<_> = loads
+                    .iter()
+                    .filter(|r| {
+                        r.method == "GET"
+                            && (r.path_and_query == path
+                                || r.path_and_query == format!("{path}?snapshots=all"))
+                    })
+                    .collect();
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("stable-refresh-{n}.json")),
+                    serde_json::to_vec_pretty(
+                        &json!({"before":publication,"publication_and_finish":loads,"full":full.len()}),
+                    )?,
+                )?;
+                ensure!(
+                    publication.iter().any(|r| r.method == "GET")
+                        && publication.iter().filter(|r| r.method == "GET").all(|r| r
+                            .path_and_query
+                            .split('?')
+                            .nth(1)
+                            .is_some_and(|q| q.split('&').any(|p| p == "snapshots=refs"))),
+                    "ordinary S reads before publication must use refs: {publication:?}"
+                );
+                ensure!(
+                    full.len() == 1 && loads.iter().filter(|r| r.method == "POST").count() == 1,
+                    "expected one maintenance observation with no candidates after the ordinary publication: {loads:?}"
+                );
             }
             if n % 25 == 0 {
                 let observed = save_graph(

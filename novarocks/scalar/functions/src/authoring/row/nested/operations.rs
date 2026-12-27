@@ -101,6 +101,7 @@ impl PreparedOperations {
                                     ValueLogicalType::Json
                                         | ValueLogicalType::Variant
                                         | ValueLogicalType::Number
+                                        | ValueLogicalType::Color
                                 )
                         );
                     }

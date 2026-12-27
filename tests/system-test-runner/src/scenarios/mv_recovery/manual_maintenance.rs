@@ -16,7 +16,7 @@
 // under the License.
 
 //! Public procedures run through a real Coordinator. The independent reader
-//! opens the original REST and MinIO endpoints outside both request relays.
+//! opens the original REST and object storage endpoints outside both request relays.
 mod failures;
 mod files;
 mod publication;
@@ -85,7 +85,7 @@ impl Scenario for ManualMaintenance {
             Case::Failures => "failures",
         };
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::DuringExecution(
@@ -101,11 +101,10 @@ impl Scenario for ManualMaintenance {
     }
 
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(root, deadline)?;
+        let fixture = ManagedMvRestFixture::start_aggregate(root, deadline)?;
         let catalog =
             TwoStagePublicationProxy::start(fixture.rest_uri(), root, "manual-maintenance")?;
-        let objects =
-            S3WriteFault::start(fixture.object_store_endpoint()?, Duration::from_secs(30))?;
+        let objects = fixture.object_proxy()?;
         let mut launch = fixture.static_launch_with_properties(
             &root.join("catalog-snapshot"),
             CATALOG,

@@ -149,6 +149,18 @@ client certificate；每条新连接验证 server certificate，每个 RPC 仍�
 
 这两个变量影响整个 worker 进程。未来同进程的 Iceberg 或 S3 客户端若采用原生根，也可能继承同一私有 CA。RPC 的 PEM 信任根仍由各角色的 RPC 配置提供。
 
+### 主监听如何选择证书
+
+当 `internal-communication.https.required=true` 且省略内部密钥库和信任库时，启用自动 HTTPS 信任。四机模板的 `node.properties` 明确给出 `node.internal-address`，例如 `10-0-0-10.ip`。有显式地址时优先采用它。省略地址时采用显式 `node.internal-address-source`。两者都未指定时，自动 HTTPS 将来源缺省改为 `IP_ENCODED_AS_HOSTNAME`，其他情况通常为 `IP`。多网卡主机请核对真实选择和 `node.bind-ip`。自动 HTTPS 证书覆盖所选 IP 和对应编码名，部署环境与共享秘密共同决定信任。
+
+| 同一个 8443 端口 | 证书和校验 |
+|---|---|
+| JDBC、CLI 或管理员连接 `orders-fe.example.org` | 公开 DNS 的 SNI 选择[公开 PEM](cluster-tls.md#准备公开证书)。客户端按公开 CA 和主机名校验 |
+| BE 访问 `https://10.0.0.10:8443` | 原始 IP 无 SNI 时选择自动证书。节点编码名的 SNI 也选择自动证书。节点仍须携带部署 JWT |
+| 显式 PEM 或外部 TLS 代理提供公告入口 | 按实际入口名校验系统根或显式配置的 CA。核名失败时修复证书或入口名，不要关闭验证 |
+
+避免公开 DNS 与节点名称重叠。主监听 HTTP/1.1 和 RPC 是两套配置。`novarocks.internal-communication.transport=automatic` 选择的是 Data 和 Control 的传输，不能代替 `config.properties` 中的 HTTPS 配置。参见[四机部署](../deployment/linux-cluster.md#交付凭据和角色目录)。
+
 ## 安装、迁移与轮换
 
 在维护窗口内为整组 FE 和 BE 部署一致的身份材料与传输模式。

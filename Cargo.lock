@@ -3280,6 +3280,7 @@ dependencies = [
  "arrow-select",
  "novarocks-aggregate-functions",
  "novarocks-collection-functions",
+ "novarocks-color-functions",
  "novarocks-conversion-functions",
  "novarocks-digest-functions",
  "novarocks-failure-types",
@@ -3399,6 +3400,16 @@ dependencies = [
  "novarocks-scalar-types",
  "novarocks-value-arrays",
  "rand 0.8.8",
+]
+
+[[package]]
+name = "novarocks-color-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]

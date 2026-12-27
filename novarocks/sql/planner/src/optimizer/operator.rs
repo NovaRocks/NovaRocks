@@ -410,6 +410,9 @@ impl LogicalAggregateOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LogicalJoinOp {
+    /// Ordered legal occurrences after pruning. None inherits the complete
+    /// layout for this join kind. Some([]) still produces one row per match.
+    pub output_columns: Option<std::sync::Arc<[OutputColumn]>>,
     pub naa_author: Option<crate::common::naa::NaaAuthorFacts<ScalarId>>,
     pub join_type: JoinKind,
     pub condition: Option<ScalarId>,

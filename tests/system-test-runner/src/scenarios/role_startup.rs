@@ -62,7 +62,7 @@ impl Scenario for RoleStartupSigterm {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
+        ScenarioDeclaration::container(file!())
             .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Freeze a role startup observation before each owned role process launches",
@@ -74,8 +74,8 @@ impl Scenario for RoleStartupSigterm {
             (SessionRole::Coordinator, "fe"),
             (SessionRole::Worker, "be"),
         ] {
-            exercise_role(context, role, label, false)?;
-            exercise_role(context, role, label, true)?;
+            exercise_role(context, role, label, false, None)?;
+            exercise_role(context, role, label, true, None)?;
         }
         context.action(
             "observed startup-first and SIGTERM-first outcomes on exact FE and BE processes",
@@ -178,11 +178,27 @@ fn coordinator_starting_refusal(
     Ok(error)
 }
 
+type StartupObserver<'a> = &'a dyn Fn(u16, bool) -> Result<()>;
+
+pub(super) fn observe_coordinator(
+    context: &ScenarioContext,
+    observer: StartupObserver<'_>,
+) -> Result<()> {
+    exercise_role(
+        context,
+        SessionRole::Coordinator,
+        "fe",
+        true,
+        Some(observer),
+    )
+}
+
 fn exercise_role(
     context: &ScenarioContext,
     role: SessionRole,
     label: &str,
     startup_first: bool,
+    observer: Option<StartupObserver<'_>>,
 ) -> Result<()> {
     let ordering = if startup_first {
         "startup-first"
@@ -206,9 +222,13 @@ fn exercise_role(
         context.deadline(),
         &root.join("role-build-info.json"),
     )?;
-    let deadline = context
-        .deadline()
-        .min(Instant::now() + Duration::from_secs(30));
+    let deadline = if observer.is_some() {
+        context.deadline()
+    } else {
+        context
+            .deadline()
+            .min(Instant::now() + Duration::from_secs(30))
+    };
     let http = ReservedTcpPort::new()?;
     let worker_ports = (!fe)
         .then(|| {
@@ -319,6 +339,9 @@ internal-communication.shared-secret={}
             .transpose()?;
         let mut stopping_refusal = None;
         let after_ready = if startup_first {
+            if let Some(observe) = observer {
+                observe(port, true)?;
+            }
             drop(held);
             process
                 .wait_for_log_contains(READY, deadline.saturating_duration_since(Instant::now()))?;
@@ -330,6 +353,9 @@ internal-communication.shared-secret={}
             }
             let ready = info(&client, port)?;
             ensure!(ready["starting"] == false && ready["state"] == "ACTIVE");
+            if let Some(observe) = observer {
+                observe(port, false)?;
+            }
             process.request_termination()?;
             Some(ready)
         } else {

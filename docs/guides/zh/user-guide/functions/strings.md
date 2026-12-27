@@ -421,7 +421,7 @@ VARCHAR 返回 Unicode 码点数，CHAR 要考虑定长填充。计算存储字�
 
 | 单独试验 | 本版结果 | 下一步 |
 |---|---|---|
-| `regexp_like('xy123','[0-9]+')` | FUNCTION_NOT_FOUND | 若只问是否出现，可对支持的非空匹配模式用 `regexp_count(s,p)>0`，保留输入 NULL |
+| `regexp_like('xy123','[0-9]+')` | true | 找到连续数字。要校验整串，需另外限定开头与结尾 |
 | `regexp_count('aaaa','a{2,4}')` | NOT_SUPPORTED | 固定三位可重复写三个字符组。范围、贪婪性和提取长度须另验 |
 | `a(?=b)`、`(?<=a)b`、`(x)\1`、`(?i)xy` | NOT_SUPPORTED | 前后查找、模式内反向引用或标志需要单独迁移 |
 | `regexp_count('ab','[')` | INVALID_FUNCTION_ARGUMENT | 修复未闭合的字符组，定位提供该模式的输入行 |
@@ -469,6 +469,26 @@ SELECT regexp_count(s,p) FROM (VALUES ('xy123','[0-9]+'), ('xy','[')) a(s,p);
 ```
 
 动态模式逐行提供。第一句的非空来源分别得到 (1,xy!) 和 (0,xy)，空来源返回两个 NULL。第二句非法模式对应非空来源，整句报 INVALID_FUNCTION_ARGUMENT，不能假定只丢弃那一行。
+
+### `regexp_like`
+
+<!-- doc:function -->
+
+`regexp_like(varchar(x), joniregexp) → boolean`
+
+检查源串中是否有匹配，空匹配也算命中。`SELECT regexp_like('xxabyy','ab')` 得到 `true`。要让匹配覆盖整串，可写 `regexp_like('xxabyy','\Aab\z')`，结果为 `false`。
+
+`joniregexp` 表示模式参数。可以直接传 VARCHAR 或 CHAR。CHAR 模式按声明长度补空格，例如 `regexp_like('ala', CHAR 'ala  ')` 得到 `false`。模式范围和错误分类见上表。
+
+### `regexp_split`
+
+<!-- doc:function -->
+
+`regexp_split(varchar(x), joniregexp) → array(varchar(x))`
+
+用每个不重叠的匹配切分源串，保留空字段和最后一段。分隔符中的捕获组不写入数组。`SELECT regexp_split('a,,b,','(,)')` 得到 `["a","","b",""]`。没有匹配时数组只有原串。
+
+零宽匹配后搜索前进一个 Unicode 码点，这个码点仍属于下一段。`SELECT regexp_split('é','')` 得到 `["","é",""]`。源串为 NULL 时结果为 NULL，跳过模式转换。
 
 ### `regexp_count`
 

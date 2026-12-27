@@ -582,6 +582,11 @@ impl AdmittedMvDataPublication {
         Ok(())
     }
 
+    /// Only a state snapshot referenced by this publication is an expiry target.
+    pub(crate) fn aggregate_snapshot(&self) -> Option<i64> {
+        self.aggregate_state.map(|state| state.snapshot_id)
+    }
+
     pub(crate) fn bind_aggregate_snapshot(
         &mut self,
         state: AggregatePublicationSnapshot,

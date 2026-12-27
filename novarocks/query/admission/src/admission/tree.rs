@@ -145,7 +145,7 @@ impl Queue {
         RequestId(self.next_order())
     }
 
-    // Design: ADR-0421 (docs/adr/ADR-0421-admit-statements-through-hierarchical-resource-groups.md)
+    // Design: ADR-0422 (docs/adr/ADR-0422-admit-statements-through-hierarchical-resource-groups.md)
     fn resolve(
         &mut self,
         path: &ResourceGroupPath,

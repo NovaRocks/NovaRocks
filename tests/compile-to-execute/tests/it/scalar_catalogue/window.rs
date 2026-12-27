@@ -75,12 +75,24 @@ fn inspect(source: &SqlAuthoredPhysicalPlan) -> usize {
     }
     n
 }
-fn compile(sql: &str, fields: &[Field]) {
+fn compile(sql: &str, fields: &[Field], expected_reads: &[&str]) {
     let source =
         sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, fields);
     assert_eq!(inspect(&source), 2);
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
-    let programs = compiler_results_with_declared_read_fields(&source, fields, &functions)
+    // Plan against the entire table, then check the frozen scan against
+    // the columns used by the result, window arguments and ordering.
+    let reads = expected_reads
+        .iter()
+        .map(|&name| {
+            fields
+                .iter()
+                .find(|field| field.name() == name)
+                .expect("declared window input")
+                .clone()
+        })
+        .collect::<Vec<_>>();
+    let programs = compiler_results_with_declared_read_fields(&source, &reads, &functions)
         .into_iter()
         .map(|(id, result)| (id, result.unwrap()))
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -111,13 +123,13 @@ fn by_window_sql_source_required_three_case_full_binding_receipts() {
 }
 #[test]
 fn by_window_actual_compiler_required_running_int32_decimal_key() {
-    compile(RUNNING, &running_fields());
+    compile(RUNNING, &running_fields(), &["seq", "v", "k"]);
 }
 #[test]
 fn by_window_actual_compiler_required_nullable_decimal_value_utf8_key() {
-    compile(TEXT_KEY, &fields(true));
+    compile(TEXT_KEY, &fields(true), &["c0", "c1", "c2", "c3"]);
 }
 #[test]
 fn by_window_actual_compiler_required_nonnull_int_expression_key() {
-    compile(NONNULL_INT, &fields(false));
+    compile(NONNULL_INT, &fields(false), &["c0", "c1", "c2"]);
 }
