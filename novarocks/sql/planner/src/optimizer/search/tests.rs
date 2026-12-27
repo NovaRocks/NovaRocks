@@ -1440,14 +1440,14 @@ fn only_the_actual_build_operand_can_describe_a_hidden_probe_partition() {
             }]
         );
         let before_exchange = if visible == 20 {
-            assert!(w.enforcer_cost_estimate.as_ref().unwrap().network_cost > 0.);
-            assert_eq!(
-                w.enforcer.as_ref().unwrap().child_props,
-                PhysicalPropertySet::any()
-            );
+            let [exchange] = w.enforcers.as_slice() else {
+                panic!("expected one distribution enforcer")
+            };
+            assert!(exchange.cost_estimate.network_cost > 0.);
+            assert_eq!(exchange.child_props, PhysicalPropertySet::any());
             PhysicalPropertySet::any()
         } else {
-            assert!(w.enforcer_cost_estimate.is_none() && w.enforcer.is_none());
+            assert!(w.enforcers.is_empty());
             required.clone()
         };
         assert_eq!(w.output, required);

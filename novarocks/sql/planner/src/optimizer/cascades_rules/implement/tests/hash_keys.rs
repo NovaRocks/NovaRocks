@@ -1139,12 +1139,12 @@ fn private_build_key_only_passes_its_source_for_another_consumer() {
         if let Some(decision) = &winner.operator_broadcast_decision {
             assert_eq!(decision.grounded_bytes, Some(narrow));
         }
-        let exchange = ctx.winners[&(projected, winner.child_props[1].clone())]
-            .enforcer_cost_estimate
-            .as_ref()
-            .unwrap();
+        let child = &ctx.winners[&(projected, winner.child_props[1].clone())];
+        let [exchange] = child.enforcers.as_slice() else {
+            panic!("expected one distribution enforcer")
+        };
         assert_eq!(
-            exchange.network_cost,
+            exchange.cost_estimate.network_cost,
             stats.compute_size() * if broadcast { fanout } else { 1. }
         );
     }

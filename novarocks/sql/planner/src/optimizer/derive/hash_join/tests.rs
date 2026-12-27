@@ -1201,7 +1201,7 @@ fn repeated_probe_positions_choose_the_first_strict_partner_in_the_aligned_order
             .equivalence_classes
             .merge_pair(ColumnId(1), ColumnId(id));
     }
-    assert!(delivered[0].satisfies_in_group(&requested[0], Some(&probe)));
+    assert!(delivered[0].distribution_satisfies_in_group(&requested[0], Some(&probe)));
     let mut work = CompileCheckpoints::try_new(
         crate::optimizer::test_optimizer_control(),
         novarocks_scalar_types::CompilePhase::Validate,

@@ -1683,7 +1683,6 @@ fn window_extraction_sorts_the_full_prefix_after_the_exchange() {
         &required,
         &winners,
         crate::optimizer::test_optimizer_control(),
-        false,
         2,
     )
     .unwrap();
