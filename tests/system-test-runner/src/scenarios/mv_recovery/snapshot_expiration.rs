@@ -684,8 +684,9 @@ fn rotation(
     let [s, t] = lake.pair(c, &format!("{label}_mv"))?;
     let initial = lake.load(c, &s)?;
     let state = lake.load(c, &t)?;
+    let expected_delete = if delete { "true" } else { "false" };
     ensure!(
-        initial["properties"][DELETE] == delete.to_string()
+        initial["properties"][DELETE] == expected_delete
             && initial["properties"][MAX] == "1"
             && state["properties"][DELETE] == "true"
             && state["properties"][MAX].is_null()
@@ -717,7 +718,7 @@ fn rotation(
             current["refs"] == initial["refs"]
                 && ids(&initial)? == ids(&current)?
                 && current["properties"][MAX] == "1"
-                && current["properties"][DELETE] == delete.to_string()
+                && current["properties"][DELETE] == expected_delete
         );
         for old in &versions[..versions.len() - 1] {
             rotated &= files.contains(old) != delete && store.exists(old)? != delete;
