@@ -85,7 +85,7 @@ partition evolution 后，DV 仍能正确指向各 partition 的 data file（按
 
 V2 表需要逐行删除时，`DELETE` 写出位置删除文件。扫描时通过数据文件路径和行位置 `(file_path, pos)` 排除对应行。主分支上能证明匹配整个文件的删除也可以直接移除文件引用。
 
-V3 表仍可读取已有的位置删除文件。NovaRocks 当前无法通过 DDL 提升[表格式版本](format-versions.md)。
+V3 表仍可读取已有的位置删除文件。从 V2 [提升表格式版本](format-versions.md#版本升级)不会自动把旧的位置删除文件转换为删除向量。
 
 ## ✅ Equality-delete
 
