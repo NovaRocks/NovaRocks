@@ -201,6 +201,12 @@ fn window_sort_pages(program: &Arc<LocalProgram>, policy: ScanOutputPolicy) -> V
         .unwrap();
     let state = RuntimeState::default().with_test_query_memory();
     let factory = SortOperatorFactory::try_new(program.clone(), sort, state.error_state()).unwrap();
+    let binding = state
+        .query_memory()
+        .cloned()
+        .unwrap()
+        .for_operator(factory.memory_role(), None);
+    let state = state.with_query_memory(Some(binding));
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
         LayoutProbe::new("window input sort"),
