@@ -87,7 +87,7 @@ mod replay {
         WorkerRuntimeFilterEnvelope, WorkerRuntimeFilterEnvelopeIngress,
     };
     use crate::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
-    use crate::runtime_filter_participant::tests::{inbound_contribution_install, retry};
+    use crate::runtime_filter_participant::tests::{inbound_install, retry};
     use crate::test_controls::testkit::{Controlled, controlled};
     use novarocks_cluster_types::UniqueId;
     use novarocks_dev_controls::{QueryLifecycleFaultKind, target_binding::ReplayExit};
@@ -112,7 +112,7 @@ mod replay {
                 UniqueId::new(execution.query_id().high(), execution.query_id().low()),
                 execution.attempt_id().get(),
             );
-            let (install, envelope) = inbound_contribution_install(identity);
+            let (install, envelope) = inbound_install(identity, true);
             *fixture.filter_factory.inbound.lock().unwrap() = Some(install);
             fixture
                 .establish(
@@ -140,10 +140,13 @@ mod replay {
         }
 
         fn arm(&self) -> Result<(), String> {
-            self.ingress.arm_accepted_contribution_retry_rendezvous(
+            self.ingress.arm_accepted_membership_retry_rendezvous(
                 self.envelope.participant(),
                 self.envelope.channel_id(),
-                self.envelope.route_identity().as_contribution().unwrap(),
+                self.envelope
+                    .route_identity()
+                    .as_producer_instance()
+                    .unwrap(),
                 retry::accepted_claim(&self.control, self.node.query_execution_id()),
             )
         }
@@ -175,9 +178,8 @@ mod replay {
         });
         retry::assert_exit(&receiver.control, ReplayExit::Matched);
         let snapshot = participant.capture_runtime_filter_observation();
-        let streams = snapshot.producer_streams();
-        assert_eq!(streams.len(), 1);
-        assert_eq!((streams[0].accepted(), streams[0].duplicate()), (1, 1));
+        // Task results carry no partition or batch sequence.
+        assert!(snapshot.producer_streams().is_empty());
         let released = receiver.fixture.release(receiver.node);
         assert_eq!(
             evidence.runtime_filter().unwrap().bytes(),

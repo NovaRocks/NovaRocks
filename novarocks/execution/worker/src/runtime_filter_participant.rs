@@ -54,8 +54,8 @@ use crate::{
     },
 };
 use novarocks_worker::runtime_filter::domain::{
-    BackendChannelIdentity, BackendEnvelopeKind, BackendIngressResult, BackendMaterializedDelivery,
-    BackendMaterializedDeliverySink, BackendParticipantInstall, BackendRouteDecision,
+    BackendChannelIdentity, BackendEnvelopeKind, BackendFilterDeliverySink, BackendIngressResult,
+    BackendMaterializedDelivery, BackendParticipantInstall, BackendRouteDecision,
     BackendRoutingError, BackendTransportEventIdentity, BackendTransportEventKind,
     BackendTransportFailOpenReason, WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent,
     WorkerRuntimeFilterEventObserver,
@@ -186,7 +186,7 @@ pub struct RuntimeFilterParticipant {
     dispatch_closed: Arc<RwLock<bool>>,
     close_hook: RuntimeFilterParticipantCloseHook,
     #[cfg(novarocks_dev_controls)]
-    retry: Arc<AcceptedContributionRetryRendezvous>,
+    retry: Arc<AcceptedMembershipRetryRendezvous>,
 }
 
 /// Runner-only synchronization for the Accepted-after-ACK-drop scenario.
@@ -197,7 +197,7 @@ pub struct RuntimeFilterParticipant {
 /// attempts retain their normal release/no-op behavior.
 #[cfg(novarocks_dev_controls)]
 #[derive(Default)]
-struct AcceptedContributionRetryRendezvous {
+struct AcceptedMembershipRetryRendezvous {
     state: Mutex<RetryState>,
     changed: Condvar,
 }
@@ -206,14 +206,14 @@ struct AcceptedContributionRetryRendezvous {
 #[derive(Default)]
 struct RetryState {
     sealing: bool,
-    armed: Option<AcceptedContribution>,
+    armed: Option<AcceptedMembership>,
     exit: Option<ReplayExit>,
 }
 
 #[cfg(novarocks_dev_controls)]
-struct AcceptedContribution {
+struct AcceptedMembership {
     channel_id: RuntimeFilterChannelId,
-    route: WorkerRpcContributionRouteIdentity,
+    route: BackendRpcProducerInstanceRouteIdentity,
     claim: RpcFaultClaim,
 }
 
@@ -261,8 +261,8 @@ impl RetryState {
 }
 
 #[cfg(novarocks_dev_controls)]
-impl AcceptedContributionRetryRendezvous {
-    fn arm(&self, contribution: AcceptedContribution) -> Result<(), String> {
+impl AcceptedMembershipRetryRendezvous {
+    fn arm(&self, contribution: AcceptedMembership) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.sealing || state.exit.is_some() || state.armed.is_some() {
             return Err("runtime filter retry rendezvous is already armed or sealed".into());
@@ -279,9 +279,9 @@ impl AcceptedContributionRetryRendezvous {
     ) -> Option<RetryReceipt> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let armed = state.armed.as_ref()?;
-        let matches = kind == BackendEnvelopeKind::Contribution
+        let matches = kind == BackendEnvelopeKind::TaskMembership
             && channel_id == armed.channel_id
-            && route == WorkerRpcRouteIdentity::Contribution(armed.route);
+            && route == WorkerRpcRouteIdentity::ProducerInstance(armed.route);
         let receipt = state.finish(matches.then_some(ReplayExit::Matched))?;
         drop(state);
         self.changed.notify_all();
@@ -345,8 +345,8 @@ impl RuntimeFilterParticipant {
             state.observation_emitter(),
             state.memory_delivery().cloned(),
         ));
-        let sink = Arc::clone(&outbound) as Arc<dyn BackendMaterializedDeliverySink>;
-        state.set_materialized_delivery_sink(sink);
+        let sink = Arc::clone(&outbound) as Arc<dyn BackendFilterDeliverySink>;
+        state.set_filter_delivery_sink(sink);
         Ok(Arc::new(Self {
             execution_id,
             state,
@@ -453,7 +453,9 @@ impl RuntimeFilterParticipant {
             BackendEnvelopeKind::Contribution | BackendEnvelopeKind::ProducerClosed => {
                 self.dispatch_producer_envelope(envelope)
             }
-            BackendEnvelopeKind::ProducerUnavailable => self.dispatch_producer_failure(envelope),
+            BackendEnvelopeKind::ProducerUnavailable | BackendEnvelopeKind::TaskMembership => {
+                self.dispatch_task_result(envelope)
+            }
             BackendEnvelopeKind::Ack => rejected(ACK_UNSUPPORTED_REJECTION),
             BackendEnvelopeKind::Artifact
             | BackendEnvelopeKind::FinalArtifact
@@ -477,10 +479,10 @@ impl RuntimeFilterParticipant {
     /// Arms the system-test-only receiver rendezvous after this participant
     /// has accepted the contribution whose unary response is being dropped.
     #[cfg(novarocks_dev_controls)]
-    pub fn arm_accepted_contribution_retry_rendezvous(
+    pub fn arm_accepted_membership_retry_rendezvous(
         &self,
         channel_id: RuntimeFilterChannelId,
-        route: WorkerRpcContributionRouteIdentity,
+        route: BackendRpcProducerInstanceRouteIdentity,
         claim: RpcFaultClaim,
     ) -> Result<(), String> {
         let closed = self
@@ -490,7 +492,7 @@ impl RuntimeFilterParticipant {
         if *closed || self.state.is_cancelled() || claim.execution_id != self.execution_id {
             return Err("runtime filter retry requires the original live participant".into());
         }
-        self.retry.arm(AcceptedContribution {
+        self.retry.arm(AcceptedMembership {
             channel_id,
             route,
             claim,
@@ -560,19 +562,26 @@ impl RuntimeFilterParticipant {
         self.state.dispatch_producer(route, command)
     }
 
-    fn dispatch_producer_failure(
-        &self,
-        envelope: WorkerRuntimeFilterEnvelope,
-    ) -> BackendIngressResult {
+    fn dispatch_task_result(&self, envelope: WorkerRuntimeFilterEnvelope) -> BackendIngressResult {
         let Some(identity) = envelope.route_identity().as_producer_instance() else {
             return rejected(
                 "runtime filter ingress rejected [route-identity]: producer-instance route identity is required",
             );
         };
+        if envelope.kind() == BackendEnvelopeKind::TaskMembership {
+            return self.state.dispatch_membership(
+                envelope.channel_id(),
+                identity.producer_binding_id(),
+                identity.task_key(),
+                *envelope.schema_digest(),
+                envelope.payload(),
+            );
+        }
         self.state.dispatch_producer_failure(
             envelope.channel_id(),
             identity.producer_binding_id(),
             identity.task_key(),
+            envelope.payload(),
         )
     }
 
@@ -937,11 +946,16 @@ impl BackendParticipantOutbound {
             );
             return Ok(());
         };
+        // A peer can respond before this caller returns from try_send.
+        // Serialize the nonblocking queue operations with their route
+        // bookkeeping, never with result construction or the RPC itself.
+        let mut pending = self
+            .pending_transport
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         match self.transport_sink.try_send(route, envelope) {
             WorkerRuntimeFilterSinkSubmitOutcome::Submitted => {
-                self.pending_transport
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
+                pending
                     .entry(route_identity)
                     .or_default()
                     .push_back((identity, bytes));
@@ -985,7 +999,14 @@ impl BackendParticipantOutbound {
     }
 
     fn drain_transport_completions(&self) {
-        while let Some(completion) = self.transport_sink.try_recv_completion() {
+        loop {
+            let mut pending = self
+                .pending_transport
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(completion) = self.transport_sink.try_recv_completion() else {
+                break;
+            };
             let (route_identity, kind, terminal) = match completion {
                 WorkerRuntimeFilterSinkCompletion::Ack(route_identity, status) => (
                     route_identity,
@@ -1014,10 +1035,6 @@ impl BackendParticipantOutbound {
                     )
                 }
             };
-            let pending = &mut *self
-                .pending_transport
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
             let Some(queue) = pending.get_mut(&route_identity) else {
                 continue;
             };
@@ -1097,7 +1114,37 @@ impl RuntimeFilterParticipantOutbound for BackendParticipantOutbound {
     }
 }
 
-impl BackendMaterializedDeliverySink for BackendParticipantOutbound {
+impl BackendFilterDeliverySink for BackendParticipantOutbound {
+    fn send_membership(
+        &self,
+        channel: RuntimeFilterChannelId,
+        binding: RuntimeFilterBindingId,
+        task: UniqueId,
+        digest: [u8; 32],
+        payload: Arc<[u8]>,
+    ) -> Result<(), RuntimeFilterContractViolation> {
+        let kind = BackendEnvelopeKind::TaskMembership;
+        let envelope = WorkerRuntimeFilterEnvelope::new(
+            kind,
+            self.install.participant(),
+            channel,
+            WorkerRpcRouteIdentity::producer_instance(
+                BackendRpcProducerInstanceRouteIdentity::new(binding, task),
+            ),
+            None,
+            None,
+            digest,
+            payload,
+        )
+        .map_err(outbound_domain_violation)?;
+        let decision = self
+            .install
+            .routing()
+            .route_producer(channel, binding, kind)
+            .map_err(|error| outbound_violation(error.to_string()))?;
+        self.send_to_remote_routes(&decision, envelope, binding)
+    }
+
     fn send(
         &self,
         delivery: BackendMaterializedDelivery,

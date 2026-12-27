@@ -1611,3 +1611,45 @@ fn only_prepared_source_finishes_the_last_range_after_an_empty_filter() {
         source.close().unwrap();
     }
 }
+
+#[test]
+fn dynamic_filter_preserves_null_only_and_unknown_files_but_empty_prunes_all() {
+    let amount = amount_column();
+    let handle = handle_with(Some(100), BTreeSet::from([amount.clone()]));
+    let constraint = |domain| {
+        TupleDomain::with_column_domains(BTreeMap::from([(amount.clone(), domain)])).unwrap()
+    };
+    let ty = ConnectorValueType::BigInt;
+    let files = || {
+        let mut nulls = planned(read_file("nulls.parquet", 100, 10));
+        nulls.file_statistics_domain = constraint(Domain::only_null(ty));
+        let mut values = planned(read_file("values.parquet", 100, 10));
+        values.file_statistics_domain = constraint(Domain::not_null(ty));
+        vec![
+            values,
+            nulls,
+            planned(read_file("unknown.parquet", 100, 10)),
+        ]
+    };
+    for (predicate, paths) in [
+        (
+            constraint(Domain::only_null(ty)),
+            vec!["nulls.parquet", "unknown.parquet"],
+        ),
+        (TupleDomain::none(), vec![]),
+        (
+            TupleDomain::all(),
+            vec!["values.parquet", "nulls.parquet", "unknown.parquet"],
+        ),
+    ] {
+        let filter = DynamicFilterSnapshot::new(predicate, true);
+        assert!(!filter.is_empty_content_demand());
+        let mut source = split_source_for(&handle, files());
+        let batch = source.next_batch(8, &filter).unwrap();
+        assert_eq!(
+            batch.splits().iter().map(|s| s.path()).collect::<Vec<_>>(),
+            paths
+        );
+        assert!(batch.no_more_splits());
+    }
+}

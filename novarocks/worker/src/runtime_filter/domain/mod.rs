@@ -61,7 +61,7 @@ pub use routing::{
     BackendRoutingShard,
 };
 pub use session::{
-    BackendMaterializedDelivery, BackendMaterializedDeliverySink, WorkerCoordinatorFeedbackOutcome,
+    BackendFilterDeliverySink, BackendMaterializedDelivery, WorkerCoordinatorFeedbackOutcome,
     WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterSession,
 };
 #[cfg(test)]

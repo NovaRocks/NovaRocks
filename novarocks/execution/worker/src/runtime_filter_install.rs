@@ -1605,6 +1605,9 @@ fn decode_envelope_kind(raw: i32, path: FieldPath) -> CodecResult<BackendEnvelop
         Ok(filter::RuntimeFilterEnvelopeKind::ProducerClosed) => {
             Ok(BackendEnvelopeKind::ProducerClosed)
         }
+        Ok(filter::RuntimeFilterEnvelopeKind::TaskMembership) => {
+            Ok(BackendEnvelopeKind::TaskMembership)
+        }
         Ok(filter::RuntimeFilterEnvelopeKind::ProducerUnavailable) => {
             Ok(BackendEnvelopeKind::ProducerUnavailable)
         }

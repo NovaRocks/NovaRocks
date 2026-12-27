@@ -425,6 +425,7 @@ enum State {
 /// The Driver passes this owned domain to its Task. Each merge consumes the
 /// incoming domain, so an accepted partition can never be mistaken for an
 /// empty input simply because its keys are being merged outside the lock.
+// Design: ADR-0417 (docs/adr/ADR-0417-collect-join-membership-by-task.md)
 #[derive(Debug)]
 pub struct MembershipCollector {
     schema: RuntimeFilterMembershipSchema,
@@ -664,7 +665,7 @@ impl MembershipCollector {
         limits: MembershipLimits,
         domain: Domain,
     ) -> Result<Self, Error> {
-        let mut collector = Self::new(schema, limits)?;
+        let mut collector = Self::new(schema, limits)?.into_partial_union();
         let mismatch = || {
             contract_error(
                 RuntimeFilterContractViolationKind::ContractMismatch,
@@ -755,6 +756,43 @@ impl MembershipCollector {
         }
         digest.finalize().into()
     }
+    /// Range scans and retained hash table growth have separate costs.
+    /// Worker merges visit distinct keys only, under the final consumers'
+    /// size limits and the query's normal memory checks.
+    pub fn into_partial_union(mut self) -> Self {
+        self.rows_seen = 0;
+        self.limits.retained_bytes = usize::MAX;
+        self
+    }
+
+    /// Avoid serializing the whole set just to choose the feedback shape.
+    pub fn can_publish_exact(&self) -> bool {
+        let State::Exact(exact) = &self.state else {
+            return false;
+        };
+        self.limits.max_feedback_bytes != 0
+            && self
+                .declaration
+                .encoded_len_for_count(exact.keys.len(), exact.utf8_bytes)
+                .is_ok_and(|bytes| {
+                    Domain::exact_fits(bytes, self.limits.max_feedback_bytes).unwrap_or(false)
+                })
+    }
+
+    pub fn can_materialize_exact(&self) -> bool {
+        let State::Exact(exact) = &self.state else {
+            return false;
+        };
+        let count = exact.keys.len();
+        self.declaration
+            .encoded_len_for_count(count, exact.utf8_bytes)
+            .ok()
+            .and_then(|bytes| {
+                (self.limits.artifact_minimum)(&self.schema, bytes, count, self.contains_null)
+            })
+            .is_some_and(|size| size <= self.limits.max_artifact_bytes)
+    }
+
     pub fn into_domain(self) -> Domain {
         match self.state {
             State::Exact(exact) => Domain::Exact(ValueDomainDelta::new(

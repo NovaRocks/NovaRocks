@@ -573,7 +573,7 @@ fn run_accepted_after_ack_drop(
                     &target.done,
                 )?;
                 context.action(
-                    "observed the accepted contribution ACK drop while the query was active",
+                    "observed the accepted Task membership ACK drop while the query was active",
                 );
 
                 let rows = target
@@ -602,10 +602,8 @@ fn run_accepted_after_ack_drop(
                     true,
                     selected.deadline,
                 )?;
-            assert_retry_duplicate_conformance(&snapshot)?;
-            context.action(
-                "typed terminal oracle proved a retried sender route and receiver-side duplicate",
-            );
+            assert_retry_sender_conformance(&snapshot)?;
+            context.action("verified a retried and acknowledged sender route");
             Ok(())
         })();
         let result = finish_selected(
@@ -1784,17 +1782,12 @@ fn assert_cancelled_query(
     }
 }
 
-fn assert_retry_duplicate_conformance(snapshot: &QueryLifecycleStructuredSnapshot) -> Result<()> {
+fn assert_retry_sender_conformance(snapshot: &QueryLifecycleStructuredSnapshot) -> Result<()> {
     let (participants, _) = available_rollup(snapshot)?;
     assert_complete_nonduplicated_rollup(participants)?;
-    ensure!(
-        participants
-            .iter()
-            .flat_map(available_details)
-            .flat_map(|details| &details.producer_streams)
-            .any(|stream| stream.duplicate_count > 0),
-        "ACK-drop retry had no receiver duplicate: {snapshot:?}"
-    );
+    // The receiver proves a duplicate of the original Task result in
+    // finish_selected via Requirement::MatchedReplay. A Task result has
+    // no producer partition or sequence to include in producer_streams.
     let retried_and_acked = participants
         .iter()
         .flat_map(available_details)

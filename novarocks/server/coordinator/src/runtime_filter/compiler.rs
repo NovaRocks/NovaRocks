@@ -126,7 +126,7 @@ enum RouteRole {
 #[derive(Clone, Copy)]
 enum RouteKind {
     Direct,
-    ToAggregator,
+    ToAggregator { membership: bool },
     FromAggregator,
 }
 
@@ -589,7 +589,9 @@ fn build_roles(
             for participant in producers {
                 role.add_route(Route {
                     edge_id: allocate_edge(&mut next_edge)?,
-                    kind: RouteKind::ToAggregator,
+                    kind: RouteKind::ToAggregator {
+                        membership: channel.join_membership,
+                    },
                     from_participant: participant,
                     from_binding: producer,
                     to_participant: aggregator,
@@ -851,7 +853,7 @@ fn feedback_publisher(
     let participant = role
         .routes
         .iter()
-        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator))
+        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator { .. }))
         .map(|route| route.from_participant)
         .min()?;
     let owner = if role.aggregator.is_some() {
@@ -1113,10 +1115,17 @@ fn routing_edge(
             RouteRole::Consumer(route.to_binding),
             delivery_kinds(),
         ),
-        RouteKind::ToAggregator => (
+        RouteKind::ToAggregator { membership } => (
             RouteRole::Producer(route.from_binding),
             RouteRole::Aggregator,
-            contribution_kinds(),
+            if membership {
+                vec![
+                    filter::RuntimeFilterEnvelopeKind::TaskMembership as i32,
+                    filter::RuntimeFilterEnvelopeKind::ProducerUnavailable as i32,
+                ]
+            } else {
+                contribution_kinds()
+            },
         ),
         RouteKind::FromAggregator => (
             RouteRole::Aggregator,
@@ -2359,8 +2368,8 @@ mod tests {
             aggregator: Some(1),
             ..Default::default()
         };
-        gathered.add_route(route(1, RouteKind::ToAggregator, 1, 1));
-        gathered.add_route(route(2, RouteKind::ToAggregator, 2, 1));
+        gathered.add_route(route(1, RouteKind::ToAggregator { membership: true }, 1, 1));
+        gathered.add_route(route(2, RouteKind::ToAggregator { membership: true }, 2, 1));
         assert_eq!(feedback_publisher(&gathered), None);
         gathered.add_route(route(3, RouteKind::FromAggregator, 1, 3));
         assert_eq!(

@@ -504,10 +504,6 @@ mod tests {
                 RuntimeFilterContribution, decode_contribution, encode_membership_contributions,
             },
             evaluator::evaluate_rows,
-            membership::{
-                MembershipBounds, MembershipKey, empty_membership_values, for_each_key,
-                incoming_bounds, ordered_values,
-            },
         };
         use novarocks_local_program::FilterMembershipSchemaError;
         use std::{collections::BTreeSet, sync::Arc};

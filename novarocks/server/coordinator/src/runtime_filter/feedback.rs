@@ -3,15 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use crate::query_execution::attempt_runtime_filter_facts::feedback_supports_bounds;
 use novarocks_cluster_types::UniqueId;
 #[cfg(test)]
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot,
+use novarocks_connector_api::connector::read_stack::DynamicFilterSnapshot;
+use novarocks_connector_types::{
+    Bound, ConnectorValue, ConnectorValueType, Domain, MAX_CONNECTOR_VALUE_BYTES,
+    MAX_VALUE_SET_DISCRETE_VALUES, MAX_VALUE_SET_RANGES, Range, TupleDomain, ValueSet,
 };
-use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, TupleDomain, ValueSet};
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
-use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
+use novarocks_execution::runtime_filter::feedback_domain::{
+    RuntimeFilterFeedbackDomain, enclosing_bounds, supports_enclosing_bounds,
+};
 
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
@@ -44,6 +48,10 @@ struct ChannelState {
     required_scope_scans: BTreeSet<ScanNodeKey>,
     required_scope_observers: Vec<Arc<RequiredScopeFeedback>>,
     required_scope_outcome: Option<bool>,
+    scan_type: Option<(ConnectorValueType, bool)>,
+    // Preserve the original terminal bytes for replay. Only the bound
+    // predicate can release the wait or restrict a subsequent split batch.
+    projection: Option<Domain>,
     terminal: Option<TaskFeedbackOutcome>,
 }
 
@@ -217,17 +225,17 @@ impl RuntimeFilterFeedbackState {
     /// channel that is still pending (or that reported unavailable) widens to
     /// `all`; therefore this method is an optimization boundary and can never
     /// make a source omit a file merely because feedback was delayed.
-    pub(crate) fn snapshot_for_scan(
+    pub(crate) fn snapshot_for_scan<C: Clone + Ord + std::fmt::Debug>(
         &self,
         scan: ScanNodeKey,
-        bindings: &[(u32, ConnectorReadColumnHandle)],
-    ) -> ConnectorReadDynamicFilterSnapshot {
+        bindings: &[(u32, C)],
+    ) -> DynamicFilterSnapshot<C> {
         let state = self.state.lock().expect("runtime filter feedback state");
         if state.closed {
-            return ConnectorReadDynamicFilterSnapshot::all_complete();
+            return DynamicFilterSnapshot::all_complete();
         }
 
-        let mut domains: BTreeMap<ConnectorReadColumnHandle, Domain> = BTreeMap::new();
+        let mut domains: BTreeMap<C, Domain> = BTreeMap::new();
         let mut complete = true;
         for (binding_id, column) in bindings {
             let Some(channel) = state
@@ -238,32 +246,14 @@ impl RuntimeFilterFeedbackState {
                 continue;
             };
             complete &= channel.is_terminal();
-            let Some(encoded) = channel.domain() else {
+            let Some(domain) = channel.projection.as_ref() else {
                 continue;
             };
-            let Ok(domain) = RuntimeFilterFeedbackDomain::decode(
-                encoded,
-                &channel.data_type,
-                channel.max_encoded_domain_bytes,
-            ) else {
-                // Admission already rejects malformed feedback.  Retaining a
-                // fail-open guard here keeps a future codec extension from
-                // turning a split-planning optimization into a correctness
-                // risk.
-                continue;
-            };
-            if channel.content_demand
-                && matches!(&domain,
-                RuntimeFilterFeedbackDomain::Exact(values)
-                    if values.values().is_empty() && !values.contains_null())
-            {
-                return ConnectorReadDynamicFilterSnapshot::empty_content_demand();
+            if channel.content_demand && domain.is_none() {
+                return DynamicFilterSnapshot::empty_content_demand();
             }
-            let Some(domain) = connector_domain(&domain) else {
-                continue;
-            };
             match domains.remove(column) {
-                Some(existing) => match existing.intersect(&domain) {
+                Some(existing) => match existing.intersect(domain) {
                     Ok(intersection) => {
                         domains.insert(column.clone(), intersection);
                     }
@@ -272,13 +262,13 @@ impl RuntimeFilterFeedbackState {
                     }
                 },
                 None => {
-                    domains.insert(column.clone(), domain);
+                    domains.insert(column.clone(), domain.clone());
                 }
             }
         }
         let predicate = TupleDomain::with_column_domains(domains)
             .expect("feedback declarations bind at most the connector tuple-domain limit");
-        ConnectorReadDynamicFilterSnapshot::new(predicate, complete)
+        DynamicFilterSnapshot::new(predicate, complete)
     }
 
     /// Whether an initial source wait can still improve pruning. One usable
@@ -308,18 +298,7 @@ impl RuntimeFilterFeedbackState {
                 continue;
             }
             pending |= !channel.is_terminal();
-            let Some(encoded) = channel.domain() else {
-                continue;
-            };
-            if matches!(
-                RuntimeFilterFeedbackDomain::decode(
-                    encoded,
-                    &channel.data_type,
-                    channel.max_encoded_domain_bytes,
-                ),
-                Ok(RuntimeFilterFeedbackDomain::Exact(_)
-                    | RuntimeFilterFeedbackDomain::EnclosingRange { .. })
-            ) {
+            if channel.projection.is_some() {
                 return InitialSplitFeedbackWait::Ready;
             }
         }
@@ -442,14 +421,36 @@ impl RuntimeFilterFeedbackState {
                 Err("runtime filter feedback conflicts with the terminal outcome".into())
             };
         }
-        if let TaskFeedbackOutcome::CanonicalDomain(encoded) = outcome {
-            RuntimeFilterFeedbackDomain::decode(
-                encoded,
-                &channel.data_type,
-                channel.max_encoded_domain_bytes,
-            )
-            .map_err(|error| error.to_string())?;
+        let data_type = channel.data_type.clone();
+        let limit = channel.max_encoded_domain_bytes;
+        let (ty, null_safe) = channel
+            .scan_type
+            .ok_or("runtime filter feedback has no scan type")?;
+        drop(state);
+        let projection = match outcome {
+            TaskFeedbackOutcome::CanonicalDomain(encoded) => {
+                let domain = RuntimeFilterFeedbackDomain::decode(encoded, &data_type, limit)
+                    .map_err(|error| error.to_string())?;
+                connector_domain(&domain, ty, null_safe)?
+            }
+            _ => None,
+        };
+        let mut state = self.state.lock().expect("runtime filter feedback state");
+        if state.closed {
+            return Ok(RuntimeFilterFeedbackAdmission::Applied);
         }
+        let channel = state
+            .channels
+            .get_mut(&feedback.channel_id())
+            .expect("feedback installation remains fixed until close");
+        if let Some(previous) = &channel.terminal {
+            return if previous == outcome {
+                Ok(RuntimeFilterFeedbackAdmission::Applied)
+            } else {
+                Err("runtime filter feedback conflicts with the terminal outcome".into())
+            };
+        }
+        channel.projection = projection;
         channel.terminal = Some(outcome.clone());
         Ok(RuntimeFilterFeedbackAdmission::Applied)
     }
@@ -504,11 +505,11 @@ fn channel_states(
             let Some(binding) = channel.scan_bindings().first() else {
                 return Err("runtime filter feedback declaration has no scan binding".into());
             };
-            if channel
-                .scan_bindings()
-                .iter()
-                .any(|candidate| candidate.data_type != binding.data_type)
-            {
+            if channel.scan_bindings().iter().any(|candidate| {
+                candidate.data_type != binding.data_type
+                    || candidate.connector_type != binding.connector_type
+                    || candidate.null_safe != binding.null_safe
+            }) {
                 return Err(
                     "runtime filter feedback channel binds incompatible scan value types".into(),
                 );
@@ -555,6 +556,11 @@ fn channel_states(
                 required_scope_scans: channel.required_scope_scans.clone(),
                 required_scope_observers: Vec::new(),
                 required_scope_outcome: None,
+                scan_type: channel
+                    .scan_bindings()
+                    .first()
+                    .map(|b| (b.connector_type, b.null_safe)),
+                projection: None,
                 terminal: None,
             },
         );
@@ -566,6 +572,7 @@ impl ChannelState {
     fn is_terminal(&self) -> bool {
         self.terminal.is_some() || self.required_scope_outcome.is_some()
     }
+    #[cfg(test)]
     fn domain(&self) -> Option<&[u8]> {
         match &self.terminal {
             Some(TaskFeedbackOutcome::CanonicalDomain(bytes)) => Some(bytes),
@@ -574,53 +581,72 @@ impl ChannelState {
     }
 }
 
-/// Convert only exact, lossless representations into the Trino-style SPI
-/// domain.  Any unsupported value, range, or resource shape becomes `None`,
-/// which the caller treats as unconstrained.
-fn connector_domain(feedback: &RuntimeFilterFeedbackDomain) -> Option<Domain> {
-    match feedback {
-        RuntimeFilterFeedbackDomain::All => None,
-        RuntimeFilterFeedbackDomain::Exact(values) => {
-            let values = connector_values(values)?;
-            let value_type = values.first()?.value_type();
-            let values = ValueSet::of_values(value_type, values).ok()?;
-            Some(Domain::new(values, values_contains_null(feedback)))
-        }
-        RuntimeFilterFeedbackDomain::EnclosingRange {
-            lower,
-            upper,
-            contains_null,
-        } => {
-            let mut lower = connector_values(lower)?;
-            let mut upper = connector_values(upper)?;
-            let [lower] = lower.as_mut_slice() else {
-                return None;
-            };
-            let [upper] = upper.as_mut_slice() else {
-                return None;
-            };
-            if lower.value_type() != upper.value_type() {
-                return None;
+/// Build a conservative predicate once, widening only at known representation
+/// boundaries. A malformed value or a mismatched binding is an admission error.
+// Design: ADR-0417 (docs/adr/ADR-0417-collect-join-membership-by-task.md)
+fn connector_domain(
+    feedback: &RuntimeFilterFeedbackDomain,
+    ty: ConnectorValueType,
+    null_safe: bool,
+) -> Result<Option<Domain>, String> {
+    use RuntimeFilterFeedbackDomain::*;
+    let null_allowed = match feedback {
+        All => return Ok(None),
+        Exact(values) => values.contains_null(),
+        EnclosingRange { contains_null, .. } => *contains_null,
+    };
+    if null_allowed && !null_safe {
+        return Err("non-null-safe runtime filter admitted a NULL key".into());
+    }
+    let bounds;
+    let (low, high) = match feedback {
+        All => unreachable!(),
+        Exact(values) => {
+            if values.values().is_empty() {
+                return Ok(Some(if null_allowed {
+                    Domain::only_null(ty)
+                } else {
+                    Domain::none(ty)
+                }));
             }
-            let value_type = lower.value_type();
-            let range = Range::try_new(
-                value_type,
-                Bound::Inclusive(lower.clone()),
-                Bound::Inclusive(upper.clone()),
-            )
-            .ok()?;
-            let values = ValueSet::of_ranges(value_type, vec![range]).ok()?;
-            Some(Domain::new(values, *contains_null))
+            let Some(converted) = connector_values(values) else {
+                return Ok(None);
+            };
+            if converted.iter().any(|value| value.value_type() != ty) {
+                return Err("runtime filter values differ from the scan binding".into());
+            }
+            if converted.len() <= MAX_VALUE_SET_DISCRETE_VALUES.min(MAX_VALUE_SET_RANGES)
+                && converted
+                    .iter()
+                    .all(|value| value.payload_bytes() <= MAX_CONNECTOR_VALUE_BYTES)
+            {
+                let set = ValueSet::of_values(ty, converted).map_err(|error| error.to_string())?;
+                return Ok(Some(Domain::new(set, null_allowed)));
+            }
+            if !feedback_supports_bounds(ty) || !supports_enclosing_bounds(values.values()) {
+                return Ok(None);
+            }
+            bounds =
+                enclosing_bounds(values).ok_or("nonempty ordered membership has no extrema")?;
+            (&bounds.0, &bounds.1)
         }
+        EnclosingRange { lower, upper, .. } => (lower, upper),
+    };
+    if !feedback_supports_bounds(ty) {
+        return Ok(None);
     }
-}
-
-fn values_contains_null(feedback: &RuntimeFilterFeedbackDomain) -> bool {
-    match feedback {
-        RuntimeFilterFeedbackDomain::Exact(values) => values.contains_null(),
-        RuntimeFilterFeedbackDomain::EnclosingRange { contains_null, .. } => *contains_null,
-        RuntimeFilterFeedbackDomain::All => true,
+    let (Some(mut low), Some(mut high)) = (connector_values(low), connector_values(high)) else {
+        return Ok(None);
+    };
+    let lower = low.pop().ok_or("missing lower bound")?;
+    let upper = high.pop().ok_or("missing upper bound")?;
+    if lower.payload_bytes().max(upper.payload_bytes()) > MAX_CONNECTOR_VALUE_BYTES {
+        return Ok(None);
     }
+    let range = Range::try_new(ty, Bound::Inclusive(lower), Bound::Inclusive(upper))
+        .map_err(|e| e.to_string())?;
+    let set = ValueSet::of_ranges(ty, vec![range]).map_err(|e| e.to_string())?;
+    Ok(Some(Domain::new(set, null_allowed)))
 }
 
 fn connector_values(
@@ -1222,8 +1248,11 @@ mod tests {
         assert!(TaskRuntimeFilterFeedback::parse(&no_query).is_err());
     }
 
-    #[test]
-    fn initial_wait_stops_at_the_first_usable_domain() {
+    fn two_channels(
+        data_type: DataType,
+        connector_type: ConnectorValueType,
+        null_safe: bool,
+    ) -> (RuntimeFilterFeedbackState, WorkerProcessId, WorkerProcessId) {
         let execution_id = execution_id();
         let first = novarocks_cluster_types::testkit::worker_process_id();
         let second = novarocks_cluster_types::testkit::worker_process_id();
@@ -1242,9 +1271,9 @@ mod tests {
                     fragment_id: 2,
                     plan_node_id: 17,
                     binding_id: 7,
-                    data_type: DataType::Int64,
-                    connector_type: novarocks_connector_types::ConnectorValueType::BigInt,
-                    null_safe: false,
+                    data_type,
+                    connector_type,
+                    null_safe,
                 }],
                 content_demand: false,
                 required_scope_scans: BTreeSet::new(),
@@ -1275,6 +1304,13 @@ mod tests {
         ])
         .expect("valid declaration");
         let state = RuntimeFilterFeedbackState::new(execution_id, declaration).expect("state");
+        (state, first, second)
+    }
+
+    #[test]
+    fn initial_wait_stops_at_the_first_usable_domain() {
+        let execution_id = execution_id();
+        let (state, first, _) = two_channels(DataType::Int64, ConnectorValueType::BigInt, false);
         assert!(state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7, 8]));
         let feedback =
             TaskRuntimeFilterFeedback::parse(&task_envelope(execution_id, 7, [9; 32], exact(41)))
@@ -1286,5 +1322,77 @@ mod tests {
             !state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7, 8]),
             "a later pending channel must not delay the first usable domain"
         );
+    }
+
+    #[test]
+    fn scan_and_wait_share_a_bound_predicate_while_the_other_channel_is_open() {
+        let scan = ScanNodeKey::new(2, 17);
+        let bind = &[(7, 10_u32), (8, 11)];
+        let limit = MAX_VALUE_SET_DISCRETE_VALUES.min(MAX_VALUE_SET_RANGES);
+        let message = |values: MembershipValues, nulls| {
+            let domain = RuntimeFilterFeedbackDomain::Exact(ValueDomainDelta::new(values, nulls));
+            let encoded = domain.encode(64 * 1024).unwrap();
+            TaskRuntimeFilterFeedback::parse(&task_envelope(execution_id(), 7, [9; 32], encoded))
+                .unwrap()
+        };
+        for nullable in [false, true] {
+            for n in [0, limit, limit + 1] {
+                let (state, first, _) =
+                    two_channels(DataType::Int32, ConnectorValueType::Integer, nullable);
+                let msg = message(
+                    MembershipValues::int32((0..n).map(|v| 2 * v as i32 + 1)),
+                    nullable,
+                );
+                state.admit_task_feedback(&msg, first).unwrap();
+                assert!(!state.is_initial_wait_blocked(scan, [7, 8]));
+                let read = state.snapshot_for_scan(scan, bind);
+                assert_eq!(read, state.snapshot_for_scan(scan, bind));
+                assert!(!read.is_complete() && !read.is_empty_content_demand());
+                if n == 0 && !nullable {
+                    assert!(read.current_predicate().is_none());
+                    continue;
+                }
+                let domain = &read.current_predicate().domains().unwrap()[&10];
+                assert_eq!(domain.null_allowed(), nullable);
+                let contains = |x| {
+                    domain
+                        .values()
+                        .contains_value(&ConnectorValue::Integer(x))
+                        .unwrap()
+                };
+                assert_eq!(contains(2), n > limit);
+                assert!(!contains(2 * n as i32));
+                if n > 0 {
+                    assert!(contains(1) && contains(2 * n as i32 - 1));
+                } else {
+                    assert!(domain.values().is_none());
+                }
+            }
+        }
+        let (state, first, second) =
+            two_channels(DataType::Float32, ConnectorValueType::Real, false);
+        let make = |offset| {
+            message(
+                MembershipValues::float32((0..=limit).map(|v| v as f32 + offset)),
+                false,
+            )
+        };
+        state.admit_task_feedback(&make(0.0), first).unwrap();
+        assert!(state.is_initial_wait_blocked(scan, [7, 8]));
+        assert!(
+            state
+                .snapshot_for_scan(scan, bind)
+                .current_predicate()
+                .is_all()
+        );
+        assert!(state.admit_task_feedback(&make(1.0), first).is_err());
+        let second_msg =
+            TaskRuntimeFilterFeedback::parse(&task_envelope(execution_id(), 8, [8; 32], exact(41)))
+                .unwrap();
+        state.admit_task_feedback(&second_msg, second).unwrap();
+        assert!(!state.is_initial_wait_blocked(scan, [7, 8]));
+        let read = state.snapshot_for_scan(scan, bind);
+        assert!(read.is_complete());
+        assert_eq!(read.current_predicate().domains().unwrap().len(), 1);
     }
 }

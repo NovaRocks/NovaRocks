@@ -233,6 +233,7 @@ pub fn rpc_kind_requires_payload(kind: RuntimeFilterEnvelopeKind) -> bool {
             | RuntimeFilterEnvelopeKind::Artifact
             | RuntimeFilterEnvelopeKind::FinalArtifact
             | RuntimeFilterEnvelopeKind::ProducerUnavailable
+            | RuntimeFilterEnvelopeKind::TaskMembership
             | RuntimeFilterEnvelopeKind::Unavailable
             | RuntimeFilterEnvelopeKind::DegradedLogical
     )
@@ -249,7 +250,8 @@ pub fn validate_rpc_route(
         RuntimeFilterEnvelopeKind::Contribution | RuntimeFilterEnvelopeKind::ProducerClosed => {
             matches!(route, Route::Contribution { .. })
         }
-        RuntimeFilterEnvelopeKind::ProducerUnavailable => {
+        RuntimeFilterEnvelopeKind::ProducerUnavailable
+        | RuntimeFilterEnvelopeKind::TaskMembership => {
             matches!(route, Route::ProducerInstance { .. })
         }
         RuntimeFilterEnvelopeKind::Artifact

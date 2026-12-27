@@ -34,8 +34,8 @@ use novarocks_memory_failure::CoverageFailure;
 use crate::RuntimeFilterContractError;
 
 use super::domain::{
-    BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendIngressDedupe,
-    BackendIngressResult, BackendMaterializedDeliverySink, BackendParticipantInstall,
+    BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendFilterDeliverySink,
+    BackendIngressDedupe, BackendIngressResult, BackendParticipantInstall,
     WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver,
     WorkerRuntimeFilterSession,
 };
@@ -313,11 +313,31 @@ impl WorkerRuntimeFilterParticipant {
         )
     }
 
+    pub fn dispatch_membership(
+        &self,
+        channel_id: RuntimeFilterChannelId,
+        binding_id: RuntimeFilterBindingId,
+        task_key: UniqueId,
+        digest: [u8; 32],
+        payload: &[u8],
+    ) -> BackendIngressResult {
+        super::participant_ingress::dispatch_membership(
+            &self.install,
+            &self.producer_sessions,
+            channel_id,
+            binding_id,
+            task_key,
+            digest,
+            payload,
+        )
+    }
+
     pub fn dispatch_producer_failure(
         &self,
         channel_id: RuntimeFilterChannelId,
         binding_id: RuntimeFilterBindingId,
         task_key: UniqueId,
+        payload: &[u8],
     ) -> BackendIngressResult {
         dispatch_producer_failure(
             &self.install,
@@ -325,18 +345,20 @@ impl WorkerRuntimeFilterParticipant {
             channel_id,
             binding_id,
             task_key,
+            payload,
         )
     }
 
-    pub fn set_materialized_delivery_sink(&self, sink: Arc<dyn BackendMaterializedDeliverySink>) {
+    pub fn set_filter_delivery_sink(&self, sink: Arc<dyn BackendFilterDeliverySink>) {
         for session in self.producer_sessions.values() {
-            session.set_materialized_delivery_sink(Arc::clone(&sink));
+            session.set_filter_delivery_sink(Arc::clone(&sink));
         }
     }
 
     pub fn close(&self) {
         self.cancelled.store(true, Ordering::Release);
         for session in self.producer_sessions.values() {
+            session.close_memberships();
             session.clear_coordinator_feedback_sink();
         }
     }

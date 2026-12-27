@@ -822,6 +822,22 @@ pub enum RuntimeFilterSubscriptionPin {
 }
 
 pub trait RuntimeFilterProducer: Send + Sync {
+    /// Only ordinary Join bindings own a complete partition domain.
+    fn membership_limits(&self) -> Option<membership::MembershipLimits> {
+        None
+    }
+
+    fn finish_membership(
+        &self,
+        _partition: PartitionId,
+        _members: membership::MembershipCollector,
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        Err(RuntimeFilterContractViolation::new(
+            RuntimeFilterContractViolationKind::RoleMismatch,
+            "this producer does not accept a complete membership",
+        ))
+    }
+
     /// The maximum canonical contribution payload accepted by this exact
     /// fragment-local producer route. It is an execution capability, not a
     /// deployment descriptor, so callers can bound local encoding without

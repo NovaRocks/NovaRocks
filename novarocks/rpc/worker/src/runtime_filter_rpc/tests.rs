@@ -37,7 +37,7 @@ use novarocks_worker::runtime_filter::domain::{
 
 use super::handle_runtime_filter_envelope;
 #[cfg(novarocks_dev_controls)]
-use super::{drop_accepted_contribution_response, runtime_filter_fault_execution_id};
+use super::{drop_accepted_membership_response, runtime_filter_fault_execution_id};
 use novarocks_worker_execution::runtime_filter_envelope::{
     WorkerRpcContributionRouteIdentity, WorkerRpcRouteIdentity,
     WorkerRuntimeFilterEnvelope as RuntimeFilterEnvelope,
@@ -54,6 +54,7 @@ fn runtime_filter_exact_borrowed_payload_length_matches_the_original_wire_author
     use prost::Message;
     use proto::filter::RuntimeFilterEnvelopeKind as Kind;
     for kind in [
+        Kind::TaskMembership,
         Kind::Contribution,
         Kind::Artifact,
         Kind::FinalArtifact,
@@ -180,6 +181,9 @@ pub(crate) fn valid_wire_envelope(
                 local_partition_count: 24,
             }),
         ),
+        proto::filter::RuntimeFilterEnvelopeKind::TaskMembership => {
+            (producer_instance_route(), b"task".to_vec(), None)
+        }
         proto::filter::RuntimeFilterEnvelopeKind::ProducerUnavailable => (
             producer_instance_route(),
             b"producer-unavailable".to_vec(),
@@ -249,6 +253,11 @@ fn all_valid_kinds_reach_ingress_with_exact_domain_values() {
             b"".as_slice(),
         ),
         (
+            proto::filter::RuntimeFilterEnvelopeKind::TaskMembership,
+            RuntimeFilterEnvelopeKind::TaskMembership,
+            b"task".as_slice(),
+        ),
+        (
             proto::filter::RuntimeFilterEnvelopeKind::ProducerUnavailable,
             RuntimeFilterEnvelopeKind::ProducerUnavailable,
             b"producer-unavailable".as_slice(),
@@ -302,7 +311,8 @@ fn all_valid_kinds_reach_ingress_with_exact_domain_values() {
                 assert_eq!(identity.partition_id(), PartitionId::new(20));
                 assert_eq!(identity.sequence(), ProducerSequence::new(21));
             }
-            RuntimeFilterEnvelopeKind::ProducerUnavailable => {
+            RuntimeFilterEnvelopeKind::TaskMembership
+            | RuntimeFilterEnvelopeKind::ProducerUnavailable => {
                 let identity = envelope
                     .route_identity()
                     .as_producer_instance()
@@ -569,37 +579,39 @@ fn ingress_results_map_exactly_and_echo_validated_route() {
 
 #[cfg(novarocks_dev_controls)]
 #[test]
-fn contribution_ack_drop_fault_never_claims_non_accepted_or_non_contribution_results() {
+fn ack_drop_only_selects_accepted_task_results() {
     let query_id = UniqueId::new(11, 12);
     for (result, kind) in [
         (
             RuntimeFilterIngressResult::duplicate(),
-            RuntimeFilterEnvelopeKind::Contribution,
+            RuntimeFilterEnvelopeKind::TaskMembership,
         ),
         (
             RuntimeFilterIngressResult::rejected("rejected").unwrap(),
-            RuntimeFilterEnvelopeKind::Contribution,
+            RuntimeFilterEnvelopeKind::TaskMembership,
         ),
         (
             RuntimeFilterIngressResult::accepted(),
-            RuntimeFilterEnvelopeKind::Artifact,
+            RuntimeFilterEnvelopeKind::Contribution,
         ),
     ] {
         let ingress = RecordingIngress::new(RuntimeFilterIngressResult::accepted());
         assert!(
-            !drop_accepted_contribution_response(
+            !drop_accepted_membership_response(
                 &ingress,
                 &result,
                 kind,
                 query_id,
                 14,
                 ChannelId::new(13),
-                novarocks_rpc_codec::runtime_filter::decode_route_identity(&contribution_route())
-                    .expect("valid contribution route")
-                    .into(),
+                novarocks_rpc_codec::runtime_filter::decode_route_identity(
+                    &producer_instance_route()
+                )
+                .expect("valid contribution route")
+                .into(),
             )
             .expect("ineligible runtime-filter response cannot claim a fault"),
-            "only accepted Contribution responses may consume the fault token"
+            "only accepted TaskMembership responses may consume the fault token"
         );
     }
 }
@@ -859,7 +871,8 @@ fn accepted_fault_hit_cannot_substitute_for_receiver_installation() {
         let execution = runtime_filter_fault_execution_id(UniqueId::new(11, 12), 14).unwrap();
         bind_statement(&control, kind, execution, &control.token);
         let ingress = Arc::new(WithoutParticipant(control.controls.clone()));
-        let envelope = valid_wire_envelope(proto::filter::RuntimeFilterEnvelopeKind::Contribution);
+        let envelope =
+            valid_wire_envelope(proto::filter::RuntimeFilterEnvelopeKind::TaskMembership);
         let status = handle_runtime_filter_envelope(ingress.clone(), envelope.clone()).unwrap_err();
         let path = fault_binding_path(control.directory.path(), kind, 0, &control.token);
         assert!(path.with_extension("hit.json").exists());

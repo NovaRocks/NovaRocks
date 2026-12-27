@@ -85,8 +85,13 @@ impl RuntimeFilterFeedbackDomain {
     ) -> Result<Self, RuntimeFilterFeedbackDomainError> {
         let max_encoded_bytes = capped_limit(max_encoded_bytes)?;
         let exact = Self::Exact(membership.clone());
-        if exact.encode(max_encoded_bytes).is_ok() {
-            return Ok(exact);
+        match exact.encode(max_encoded_bytes) {
+            Ok(_) => return Ok(exact),
+            Err(RuntimeFilterFeedbackDomainError::ResourceLimit)
+            | Err(RuntimeFilterFeedbackDomainError::Contribution(
+                ContributionCodecError::EncodedSizeExceeded,
+            )) => {}
+            Err(error) => return Err(error),
         }
         Self::project_bounds(
             enclosing_bounds(membership),
@@ -308,6 +313,8 @@ pub(super) fn validate_range(
         || !is_singleton(lower.values())
         || !is_singleton(upper.values())
         || !range_supported(lower.values())
+        || super::membership::incoming_bounds(lower.values())
+            > super::membership::incoming_bounds(upper.values())
     {
         return Err(RuntimeFilterFeedbackDomainError::InvalidRange);
     }

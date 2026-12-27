@@ -22,6 +22,9 @@
 //! lifetime, producer completion, materialization, and subscription fan-out.  It
 //! never evaluates Arrow rows or scan facts.
 
+mod membership;
+use membership::MembershipUnion;
+use novarocks_execution::runtime_filter::membership::{MembershipCollector, MembershipLimits};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -107,9 +110,17 @@ impl BackendMaterializedDelivery {
     }
 }
 
-/// Participant-private physical fanout. It deliberately receives only an
-/// encoded artifact frame and cannot observe reducer or evaluator state.
-pub trait BackendMaterializedDeliverySink: Send + Sync {
+/// The participant owns physical fanout and the route to the aggregator.
+/// Only a cross-worker Task result needs a wire payload.
+pub trait BackendFilterDeliverySink: Send + Sync {
+    fn send_membership(
+        &self,
+        channel: novarocks_execution::runtime_filter::RuntimeFilterChannelId,
+        binding: RuntimeFilterBindingId,
+        task: UniqueId,
+        digest: [u8; 32],
+        payload: Arc<[u8]>,
+    ) -> Result<(), RuntimeFilterContractViolation>;
     fn send(
         &self,
         delivery: BackendMaterializedDelivery,
@@ -193,6 +204,7 @@ impl WorkerRuntimeFilterSessionSubmission {
 
 #[derive(Debug)]
 struct BackendOpenedProducer {
+    members: Arc<Mutex<MembershipUnion<PartitionId>>>,
     partition_count: u32,
     terminal_partitions: HashMap<PartitionId, ProducerSequence>,
 }
@@ -201,6 +213,7 @@ impl BackendOpenedProducer {
     fn new(partition_count: u32) -> Self {
         Self {
             partition_count,
+            members: Arc::default(),
             terminal_partitions: HashMap::new(),
         }
     }
@@ -243,7 +256,7 @@ enum FeedbackDelivery {
 }
 
 /// A channel-wide Backend session. Every expected task of the producer binding
-/// feeds the same strict reduction state.
+/// contributes to a single union or ordered reduction.
 pub struct WorkerRuntimeFilterSession {
     // A participant that only consumes a remotely materialized artifact has
     // no local producer/reducer authority. Its subscription state remains a
@@ -252,9 +265,10 @@ pub struct WorkerRuntimeFilterSession {
     participant: BackendParticipantIdentity,
     channel: BackendChannelInstall,
     producer_progress: Mutex<BackendProducerBindingProgress>,
+    membership_tasks: Mutex<MembershipUnion<UniqueId>>,
     consumers: BTreeMap<RuntimeFilterBindingId, BackendInstalledConsumer>,
     reduction: Option<Mutex<BackendReductionState>>,
-    materialized_delivery_sink: Mutex<Option<Arc<dyn BackendMaterializedDeliverySink>>>,
+    filter_delivery_sink: Mutex<Option<Arc<dyn BackendFilterDeliverySink>>>,
     feedback: Mutex<FeedbackDelivery>,
     events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     memory_delivery: Option<RuntimeFilterMemoryDelivery>,
@@ -278,23 +292,27 @@ impl WorkerRuntimeFilterSession {
                 producer.max_contribution_bytes(),
             )
             .map_err(WorkerRuntimeFilterSessionError::InstallPolicy)?;
-            let accepts = |kind| {
-                channel
-                    .outbound_materialization_groups()
-                    .values()
-                    .any(|group| group.profile().accepts(kind))
-            };
-            let limits = BoundedMembershipLimits {
-                artifact_budget: accepts(ArtifactKind::ValueSet)
-                    .then_some(channel.max_artifact_bytes()),
-                accepts_empty_artifact: accepts(ArtifactKind::EmptyDomain),
-                coordinator_budget: channel
-                    .coordinator_feedback_publication()
-                    .map(WorkerCoordinatorFeedbackPublication::max_encoded_domain_bytes),
-            };
-            let reduction = BackendReductionState::new(policy.clone(), limits)
-                .map_err(WorkerRuntimeFilterSessionError::Reduction)?;
-            (Some(policy), Some(Mutex::new(reduction)))
+            if channel.membership_collection().is_some() {
+                (Some(policy), None)
+            } else {
+                let accepts = |kind| {
+                    channel
+                        .outbound_materialization_groups()
+                        .values()
+                        .any(|group| group.profile().accepts(kind))
+                };
+                let limits = BoundedMembershipLimits {
+                    artifact_budget: accepts(ArtifactKind::ValueSet)
+                        .then_some(channel.max_artifact_bytes()),
+                    accepts_empty_artifact: accepts(ArtifactKind::EmptyDomain),
+                    coordinator_budget: channel
+                        .coordinator_feedback_publication()
+                        .map(WorkerCoordinatorFeedbackPublication::max_encoded_domain_bytes),
+                };
+                let reduction = BackendReductionState::new(policy.clone(), limits)
+                    .map_err(WorkerRuntimeFilterSessionError::Reduction)?;
+                (Some(policy), Some(Mutex::new(reduction)))
+            }
         } else {
             (None, None)
         };
@@ -333,9 +351,10 @@ impl WorkerRuntimeFilterSession {
             participant,
             channel,
             producer_progress: Mutex::default(),
+            membership_tasks: Mutex::default(),
             consumers,
             reduction,
-            materialized_delivery_sink: Mutex::new(None),
+            filter_delivery_sink: Mutex::new(None),
             feedback: Mutex::new(FeedbackDelivery::Waiting),
             events,
             memory_delivery: None,
@@ -372,9 +391,9 @@ impl WorkerRuntimeFilterSession {
         Ok(())
     }
 
-    pub fn set_materialized_delivery_sink(&self, sink: Arc<dyn BackendMaterializedDeliverySink>) {
+    pub fn set_filter_delivery_sink(&self, sink: Arc<dyn BackendFilterDeliverySink>) {
         *self
-            .materialized_delivery_sink
+            .filter_delivery_sink
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(sink);
     }
@@ -481,6 +500,7 @@ impl WorkerRuntimeFilterSession {
         sequence: ProducerSequence,
         contribution: RuntimeFilterContribution,
     ) -> Result<WorkerRuntimeFilterSessionSubmission, RuntimeFilterContractViolation> {
+        self.require_stream()?;
         let stream = self.open_stream(binding_id, task_key, partition)?;
         // Keep reduction and publication in one ordered critical section.
         // Otherwise two producer threads can reduce v1 then v2 under this
@@ -532,6 +552,7 @@ impl WorkerRuntimeFilterSession {
         terminal: ProducerSequence,
     ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
         let install = self.producer_install(binding_id)?;
+        self.require_stream()?;
         let binding_closed = {
             let mut binding = self.progress();
             let binding = &mut *binding;
@@ -755,7 +776,7 @@ impl WorkerRuntimeFilterSession {
         &self,
         binding_id: RuntimeFilterBindingId,
         task_key: UniqueId,
-        _reason: RuntimeFilterProducerFailure,
+        reason: RuntimeFilterProducerFailure,
     ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
         let install = self.producer_install(binding_id)?;
         if !install.expected_tasks().contains(&task_key) {
@@ -764,6 +785,16 @@ impl WorkerRuntimeFilterSession {
                 "producer fragment instance is not authorized by the Backend installation",
             ));
         }
+        if self.channel.membership_collection().is_some() {
+            let mut tasks = self
+                .membership_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !tasks.remember(task_key, Err(reason))? {
+                return Ok(RuntimeFilterSubmitOutcome::Duplicate);
+            }
+            tasks.sealed = true;
+        }
         {
             let mut binding = self.progress();
             if binding.terminal.is_some() {
@@ -771,6 +802,7 @@ impl WorkerRuntimeFilterSession {
             }
             binding.terminal = Some(BackendProducerBindingTerminal::Failed);
         }
+        self.release_partial_memberships();
         self.abandon(UnavailableReason::ProducerFailed)
     }
 
@@ -1087,7 +1119,7 @@ impl WorkerRuntimeFilterSession {
         terminal: Option<LiveTerminal>,
     ) -> Result<(), RuntimeFilterContractViolation> {
         let Some(sink) = self
-            .materialized_delivery_sink
+            .filter_delivery_sink
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
@@ -1214,9 +1246,21 @@ impl WorkerRuntimeFilterSession {
                 Arc::<[u8]>::from(frame.payload()),
             ))
             })?;
+            if delivery.kind() == super::BackendEnvelopeKind::Unavailable
+                && self.is_broadcast_membership()
+            {
+                // This group may still receive another replica's complete artifact.
+                continue;
+            }
             sink.send(delivery)?;
         }
         Ok(())
+    }
+
+    fn is_broadcast_membership(&self) -> bool {
+        self.channel
+            .membership_collection()
+            .is_some_and(|policy| policy.broadcast)
     }
 
     fn send_outbound_terminal(
@@ -1231,14 +1275,16 @@ impl WorkerRuntimeFilterSession {
         terminal: LiveTerminal,
         notifies: impl Fn(&BackendOutboundMaterializationGroup) -> bool,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        if !matches!(
-            terminal,
-            LiveTerminal::CompletedWithoutArtifact | LiveTerminal::Unavailable(_)
-        ) {
+        if self.is_broadcast_membership()
+            || !matches!(
+                terminal,
+                LiveTerminal::CompletedWithoutArtifact | LiveTerminal::Unavailable(_)
+            )
+        {
             return Ok(());
         }
         let Some(sink) = self
-            .materialized_delivery_sink
+            .filter_delivery_sink
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
@@ -1394,6 +1440,16 @@ impl WorkerRuntimeFilterSession {
         )
     }
 
+    fn require_stream(&self) -> Result<(), RuntimeFilterContractViolation> {
+        if self.channel.membership_collection().is_some() {
+            return Err(contract_violation(
+                RuntimeFilterContractViolationKind::RoleMismatch,
+                "join membership requires a complete partition result",
+            ));
+        }
+        Ok(())
+    }
+
     fn producer_install(
         &self,
         binding_id: RuntimeFilterBindingId,
@@ -1423,6 +1479,19 @@ struct WorkerRuntimeFilterProducer {
 }
 
 impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
+    fn membership_limits(&self) -> Option<MembershipLimits> {
+        self.session.membership_limits()
+    }
+
+    fn finish_membership(
+        &self,
+        partition: PartitionId,
+        members: MembershipCollector,
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        self.session
+            .finish_partition(self.binding_id, self.task_key, partition, members)
+    }
+
     fn max_contribution_bytes(&self) -> usize {
         self.session.policy().max_contribution_bytes()
     }
@@ -1457,7 +1526,8 @@ impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
         &self,
         reason: RuntimeFilterProducerFailure,
     ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
-        self.session.fail(self.binding_id, self.task_key, reason)
+        self.session
+            .fail_open_task(self.binding_id, self.task_key, reason)
     }
 }
 

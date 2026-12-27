@@ -66,7 +66,7 @@ pub(crate) fn handle_runtime_filter_envelope_until(
     let delivery = decoded.deliver(ingress.as_ref());
     let result = delivery.result;
     #[cfg(novarocks_dev_controls)]
-    if drop_accepted_contribution_response(
+    if drop_accepted_membership_response(
         ingress.as_ref(),
         &result,
         delivery.kind,
@@ -76,7 +76,7 @@ pub(crate) fn handle_runtime_filter_envelope_until(
         delivery.route,
     )? {
         return Err(tonic::Status::deadline_exceeded(
-            "runner-owned runtime-filter contribution response dropped after Accepted",
+            "runner-owned runtime-filter task membership response dropped after Accepted",
         ));
     }
     let acked_route_identity = Some(delivery.acked_route_identity);
@@ -106,7 +106,7 @@ pub(crate) fn handle_runtime_filter_envelope_until(
 }
 
 /// The test fault is deliberately claimed only after the domain owner has
-/// admitted a Contribution.  The token is consumed before the error is
+/// admitted a Task membership.  The token is consumed before the error is
 /// returned, so the exact retry reaches the ordinary domain dedupe owner and
 /// receives its Duplicate acknowledgement.
 #[cfg(novarocks_dev_controls)]
@@ -114,7 +114,7 @@ pub(crate) fn handle_runtime_filter_envelope_until(
     clippy::result_large_err,
     reason = "The RPC transport adapter returns tonic status directly."
 )]
-fn drop_accepted_contribution_response(
+fn drop_accepted_membership_response(
     ingress: &dyn WorkerRuntimeFilterEnvelopeIngress,
     result: &BackendIngressResult,
     kind: BackendEnvelopeKind,
@@ -123,7 +123,8 @@ fn drop_accepted_contribution_response(
     channel_id: RuntimeFilterChannelId,
     route: WorkerRpcRouteIdentity,
 ) -> Result<bool, tonic::Status> {
-    if kind != BackendEnvelopeKind::Contribution || result.status() != BackendAcceptStatus::Accepted
+    if kind != BackendEnvelopeKind::TaskMembership
+        || result.status() != BackendAcceptStatus::Accepted
     {
         return Ok(false);
     }
@@ -144,9 +145,9 @@ fn drop_accepted_contribution_response(
             .record_hit()
             .map_err(tonic::Status::failed_precondition)?;
         let route = route
-            .as_contribution()
-            .expect("only contribution routes reach the ACK-drop rendezvous");
-        if let Err(error) = ingress.arm_accepted_contribution_retry_rendezvous(
+            .as_producer_instance()
+            .expect("only task membership routes reach the ACK-drop rendezvous");
+        if let Err(error) = ingress.arm_accepted_membership_retry_rendezvous(
             BackendParticipantIdentity::new(query_id, deployment_epoch),
             channel_id,
             route,

@@ -416,6 +416,10 @@ fn retired_query_option_fields_remain_reserved() {
 #[test]
 fn runtime_filter_collection_is_distinct_from_feedback_publication() {
     use novarocks_proto::filter::{RuntimeFilterCollection, RuntimeFilterPolicyRequirement};
+    assert_eq!(
+        novarocks_proto::filter::RuntimeFilterEnvelopeKind::TaskMembership as i32,
+        10
+    );
     let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
     let policy = pool
         .get_message_by_name("novarocks.filter.RuntimeFilterPolicyRequirement")

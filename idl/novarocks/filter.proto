@@ -32,6 +32,8 @@ enum RuntimeFilterEnvelopeKind {
   RUNTIME_FILTER_ENVELOPE_KIND_DEGRADED_LOGICAL = 7;
   RUNTIME_FILTER_ENVELOPE_KIND_FINAL_ARTIFACT = 8;
   RUNTIME_FILTER_ENVELOPE_KIND_PRODUCER_UNAVAILABLE = 9;
+  // One complete membership from an original Task, with producer_instance.
+  RUNTIME_FILTER_ENVELOPE_KIND_TASK_MEMBERSHIP = 10;
 }
 
 message RuntimeFilterContributionRouteIdentity {

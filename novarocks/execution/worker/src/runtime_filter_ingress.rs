@@ -40,9 +40,10 @@ use std::sync::Arc;
 
 use tracing::{error, warn};
 
+#[cfg(novarocks_dev_controls)]
+use crate::runtime_filter_envelope::BackendRpcProducerInstanceRouteIdentity;
 use crate::runtime_filter_envelope::{
-    WorkerRpcContributionRouteIdentity, WorkerRuntimeFilterEnvelope,
-    WorkerRuntimeFilterEnvelopeIngress,
+    WorkerRuntimeFilterEnvelope, WorkerRuntimeFilterEnvelopeIngress,
 };
 use crate::runtime_filter_participant::RuntimeFilterParticipant;
 #[cfg(novarocks_dev_controls)]
@@ -161,11 +162,11 @@ impl WorkerRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngres
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn arm_accepted_contribution_retry_rendezvous(
+    fn arm_accepted_membership_retry_rendezvous(
         &self,
         identity: BackendParticipantIdentity,
         channel_id: RuntimeFilterChannelId,
-        route: WorkerRpcContributionRouteIdentity,
+        route: BackendRpcProducerInstanceRouteIdentity,
         claim: crate::test_controls::RpcFaultClaim,
     ) -> Result<(), String> {
         let mut claimants: Vec<(&'static str, Arc<RuntimeFilterParticipant>)> = Vec::new();
@@ -178,7 +179,7 @@ impl WorkerRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngres
             0 => Err(NO_OWNER_REJECTION.to_string()),
             1 => {
                 let (_, participant) = claimants.pop().expect("one claimant");
-                participant.arm_accepted_contribution_retry_rendezvous(channel_id, route, claim)
+                participant.arm_accepted_membership_retry_rendezvous(channel_id, route, claim)
             }
             _ => Err(CONFLICTING_OWNERS_REJECTION.to_string()),
         }
