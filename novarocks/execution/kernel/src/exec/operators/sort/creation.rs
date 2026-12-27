@@ -354,6 +354,44 @@ impl<'a> SortCreation<'a> {
         Ok((batch, true))
     }
 
+    /// Keep aligned ordinary columns as slices. Only view-bearing branches
+    /// need a new backing decision, shared by the whole selected range.
+    pub(crate) fn retain_ordered_range(
+        &self,
+        source: &Chunk,
+        offset: usize,
+        len: usize,
+        control: &super::super::compiled_expression::RuntimeKernelControl,
+    ) -> ExecutionResult<Chunk> {
+        use super::super::retained_views::{Retention, contains_views};
+        let selected = if offset == 0 && len == source.len() {
+            source.clone()
+        } else {
+            self.slice(source, offset, len)?
+        };
+        if !selected
+            .columns()
+            .iter()
+            .any(|a| contains_views(a.data_type()))
+        {
+            return Ok(selected);
+        }
+        let owner = self.begin(&selected)?;
+        let (batch, _) = self.compact_selected(
+            selected.record_batch().clone(),
+            &mut [],
+            Retention::Complete,
+            &selected,
+            owner.as_ref(),
+            control,
+        )?;
+        let storage = selected.source_storage_lifetime_observed::<ConstructionFailure>(
+            owner.storage_lifetime(),
+            |layout| owner.request(layout),
+        )?;
+        self.publish_with_storage(batch, &selected, storage, owner.as_ref())
+    }
+
     pub(crate) fn retain_chunk_range(
         &self,
         source: &Chunk,
