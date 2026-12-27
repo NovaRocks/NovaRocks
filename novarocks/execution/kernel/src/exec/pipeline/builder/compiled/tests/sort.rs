@@ -622,3 +622,29 @@ fn compiled_topn_prunes_real_view_runs_and_compacts_the_final_offset() {
         assert_eq!(tracker.current(), 0);
     }
 }
+
+#[test]
+fn rank_boundary_distinguishes_rows_and_whole_peers() {
+    use novarocks_physical_plan::PartitionTopNType::{DenseRank, Rank, RowNumber};
+    let input = [3, 3, 2, 1, 2, 1]
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| (Some(1), Some(v), i as i64))
+        .collect::<Vec<_>>();
+    let order = Some(A_ASC_NULLS_FIRST);
+    for (n, kind, positions) in [
+        (6, RowNumber, vec![3, 5]),
+        (6, Rank, vec![3, 5]),
+        (6, DenseRank, vec![3, 5, 2, 4]),
+        (5, RowNumber, vec![3, 2]),
+        (5, Rank, vec![3, 2, 4]),
+    ] {
+        let rows = &input[..n];
+        let program = partition_program(rows, kind, 2, order);
+        let actual = partition_batches(&program, rows, std::iter::repeat(1));
+        assert_eq!(
+            actual.iter().map(|row| row[2].unwrap()).collect::<Vec<_>>(),
+            positions
+        );
+    }
+}

@@ -263,3 +263,74 @@ fn handoff_keeps_the_same_key_buffers_and_one_sort_consumer() {
     assert_eq!(used(), 0);
     pressure.runtime.shutdown_driver_execution().unwrap();
 }
+
+#[test]
+fn arrival_order_and_segment_boundaries_are_independent_of_payload_and_batch_width() {
+    use arrow::array::StringArray;
+    let keys = [4, 1, 2, 1, 3];
+    let control = control();
+    for width in [0, 600 * 1024] {
+        let payload = "a".repeat(width);
+        let original = typed_fixture::columns(
+            &["id", "payload"],
+            &[SlotId::new(1), SlotId::new(2)],
+            &[
+                FunctionValueType::new(DataType::Int32, false),
+                FunctionValueType::new(DataType::Utf8, false),
+            ],
+            vec![
+                Arc::new(Int32Array::from_iter_values(0..5)),
+                Arc::new(StringArray::from(vec![payload.as_str(); 5])),
+            ],
+            5,
+        );
+        let schema = original.chunk_schema_ref();
+        let creation = SortCreation::new(control.construction_factory().unwrap(), &schema);
+        for batches in [&[2, 0, 2, 1][..], &[5], &[1, 1, 1, 1, 1]] {
+            for cap in [1, 2, 5] {
+                let mut runs = Runs::default();
+                let mut start = 0;
+                for &n in batches {
+                    let source = Arc::new(creation.slice(&original, start, n).unwrap());
+                    let mut encoder = Encoder::default();
+                    for &key in &keys[start..start + n] {
+                        encoder.key.order.push(key);
+                        while !runs
+                            .append(
+                                &source,
+                                &encoder,
+                                &mut StepWork::default(),
+                                pages(cap),
+                                &mut GrowthGate::default(),
+                            )
+                            .unwrap()
+                        {}
+                        encoder.advance();
+                    }
+                    start += n;
+                }
+                let mut cursor = complete(runs, None);
+                let Storage::Runs { sources, .. } = &cursor.storage else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    sources
+                        .0
+                        .iter()
+                        .flatten()
+                        .map(Segment::len)
+                        .collect::<Vec<_>>(),
+                    keys.chunks(cap as usize)
+                        .map(<[_]>::len)
+                        .collect::<Vec<_>>()
+                );
+                let expected = if width == 0 {
+                    vec![vec![1, 3, 2], vec![4, 0]]
+                } else {
+                    vec![vec![1], vec![3], vec![2], vec![4], vec![0]]
+                };
+                assert_eq!(take(&mut cursor, &control, &creation, 3), expected);
+            }
+        }
+    }
+}
