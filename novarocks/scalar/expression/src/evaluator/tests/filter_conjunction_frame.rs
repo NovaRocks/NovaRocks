@@ -276,8 +276,16 @@ fn actual_filter_domains_keep_original_columns_through_nested_masks() {
             )
             .unwrap(),
         );
-        let child = root.filtered(&[1, 5], &Control).unwrap();
-        let leaf = child.filtered(&[5], &Control).unwrap();
+        let child = root
+            .filtered(
+                frame,
+                &super::super::Positions::Sparse(vec![1, 5]),
+                &Control,
+            )
+            .unwrap();
+        let leaf = child
+            .filtered(frame, &super::super::Positions::Sparse(vec![5]), &Control)
+            .unwrap();
         for domain in [root, child, leaf] {
             assert_eq!(
                 domain.shape(),
@@ -299,9 +307,97 @@ fn actual_filter_domains_keep_original_columns_through_nested_masks() {
                         .values()
                         .iter()
                         .copied()
-                        .eq(domain.rows().iter().map(|&r| 20 + r as i32))
+                        .eq(domain.rows().iter().map(|r| 20 + r as i32))
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn project_domains_filter_original_columns_once_and_keep_empty_projection_rows() {
+    use super::super::input_source::{ActualInvocationDomain, FrameInput};
+    use crate::{
+        InputColumnProjection, InputSourceStorage, InputStorageFailure, ProjectBatch, ProjectSource,
+    };
+    use arrow::{
+        array::{ArrayRef, Int32Array},
+        datatypes::{DataType, Field, Schema},
+        record_batch::RecordBatch,
+    };
+    use novarocks_scalar_types::{FunctionValueType, TypedValueBinding, ValueTypeStorageLifetime};
+    use std::sync::Arc;
+
+    struct Source(RecordBatch, FunctionValueType);
+    impl InputSourceStorage for Source {
+        fn storage_lifetime_observed(
+            &self,
+            base: ValueTypeStorageLifetime,
+            _: &mut dyn FnMut(std::alloc::Layout) -> Result<(), InputStorageFailure>,
+        ) -> Result<ValueTypeStorageLifetime, InputStorageFailure> {
+            Ok(base)
+        }
+    }
+    impl ProjectSource for Source {
+        fn batch(&self) -> &RecordBatch {
+            &self.0
+        }
+        fn storage(&self) -> &dyn InputSourceStorage {
+            self
+        }
+        fn binding(&self, _: usize) -> &TypedValueBinding {
+            self.1.typed_binding()
+        }
+    }
+    let schema = Schema::new(
+        (0..4)
+            .map(|i| Field::new(format!("c{i}"), DataType::Int32, true))
+            .collect::<Vec<_>>(),
+    );
+    let arrays = (0..4)
+        .map(|i| Arc::new(Int32Array::from_iter_values((0..7).map(|r| 10 * i + r))) as ArrayRef)
+        .collect();
+    let source = Source(
+        RecordBatch::try_new(Arc::new(schema), arrays).unwrap(),
+        FunctionValueType::new(DataType::Int32, true),
+    );
+    let batch = ProjectBatch::new(&source);
+    for columns in [vec![2], vec![]] {
+        let needed = Arc::new(InputColumnProjection::from_owned(
+            columns,
+            ValueTypeStorageLifetime::pure(),
+        ));
+        let frame = FrameInput::project(&batch, &needed);
+        let root =
+            Arc::new(ActualInvocationDomain::root(frame, Selection::all(7), &Control).unwrap());
+        assert!(root.is_original());
+        let middle = root
+            .filtered(
+                frame,
+                &super::super::Positions::Sparse(vec![1, 2, 3, 4, 5]),
+                &Control,
+            )
+            .unwrap();
+        let leaf = middle
+            .filtered(
+                frame,
+                &super::super::Positions::Sparse(vec![1, 5]),
+                &Control,
+            )
+            .unwrap();
+        assert_eq!(leaf.shape(), (2, needed.ordinals().len()));
+        assert!(leaf.column(0).is_none());
+        if !needed.ordinals().is_empty() {
+            assert_eq!(
+                leaf.column(2)
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .values()
+                    .as_ref(),
+                &[21, 25]
+            );
         }
     }
 }

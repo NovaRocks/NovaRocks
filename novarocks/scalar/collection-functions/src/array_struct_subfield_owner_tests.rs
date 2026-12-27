@@ -1789,3 +1789,44 @@ fn public_array_projection_dense_union_nulls_use_the_existing_installed_owner() 
     drop(owner);
     host.released();
 }
+
+#[test]
+fn array_source_maps_demand_through_its_own_actual_domain() {
+    let full = ints(&[0, 10, 20, 30, 40, 50]);
+    let sparse = ints(&[10, 30, 50]);
+    let partial = Selection::try_sparse(6, &[1, 3, 5]).unwrap();
+    let demand = Selection::try_sparse(6, &[1, 5]).unwrap();
+    for (source, domain, expected) in [
+        (&full, Selection::all(6), [1, 5]),
+        (&sparse, partial, [0, 2]),
+    ] {
+        let loan = EvaluatedSourceLoan::new(source, domain);
+        assert!(
+            demand
+                .iter()
+                .map(|row| loan.physical_ordinal(row).unwrap())
+                .eq(expected)
+        );
+        assert_eq!(loan.physical_ordinal(6), None);
+        assert_eq!(loan.physical_ordinal(0), domain.is_all().then_some(0));
+        let field = name("item");
+        let host = Host::with_limit(1 << 22);
+        let sources = [
+            ScalarInvocationSource::Array(loan),
+            ScalarInvocationSource::Constant(&field),
+        ];
+        let mut owner = instance(source, &field, &host);
+        let result = owner
+            .evaluate_scoped(
+                ScalarInvocationScope::new(domain, demand),
+                &sources,
+                ScalarInvocationActivation::Activated,
+                &Control::default(),
+            )
+            .unwrap();
+        assert_eq!(rows(&result), vec![vec![Some(10)], vec![Some(50)]]);
+        drop(result);
+        drop(owner);
+        host.released();
+    }
+}

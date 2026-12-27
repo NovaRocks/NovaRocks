@@ -137,7 +137,7 @@ impl TreeDriver<'_, '_> {
         prepared: &PreparedJsonPath<ConstantReference>,
         arguments: &[ExpressionUseId],
         frame: &Frame,
-        rows: &[usize],
+        rows: &Positions,
         lambda: Option<&LambdaFrame<'_>>,
         lexical: &LexicalFrames<'_>,
         instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
@@ -200,7 +200,7 @@ impl TreeDriver<'_, '_> {
         let mut errors = Vec::new();
         let mut error_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
         let mut diagnostic_bytes = 0usize;
-        for (ordinal, &row) in rows.iter().enumerate() {
+        for (ordinal, row) in rows.iter().enumerate() {
             work.step()?;
             let mut decision = self.evaluate_json_path_row(
                 prepared, arguments, frame, ordinal, row, lambda, lexical, instances, &mut work,
