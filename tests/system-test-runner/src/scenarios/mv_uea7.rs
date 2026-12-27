@@ -96,14 +96,22 @@ impl MvObjectStore {
 
 impl ManagedMvRestFixture {
     pub(super) fn start_with_selected_storage(root: &Path, deadline: Instant) -> Result<Self> {
-        if OssConfig::selected()? {
-            return Ok(Self {
-                rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline)?)),
-                view_storage: true,
-                recording: None,
-            });
+        match Self::start_shared_warehouse(root, deadline)? {
+            Some(rest) => Ok(rest),
+            None => Self::start_unbound(root, deadline),
         }
-        Self::start_unbound(root, deadline)
+    }
+
+    /// Scenarios keep their original local warehouse when no shared store was selected.
+    pub(super) fn start_shared_warehouse(root: &Path, deadline: Instant) -> Result<Option<Self>> {
+        if !OssConfig::selected()? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline)?)),
+            view_storage: true,
+            recording: None,
+        }))
     }
 
     pub(super) fn mv_object_store(&self) -> MvObjectStore {

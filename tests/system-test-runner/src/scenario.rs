@@ -184,7 +184,7 @@ impl ScenarioDeclaration {
         if matches!(fixture, ScenarioFixture::PrivateRestWithSpark) {
             self.programs.push("bash");
         }
-        if fixture.uses_selected_mv_storage() {
+        if fixture.uses_selected_object_store() {
             for path in [
                 "tests/system-test-runner/src/scenarios/mv_uea7.rs",
                 "docker/iceberg-rest/oss_ops.py",
@@ -197,7 +197,7 @@ impl ScenarioDeclaration {
             self = self.with_environment(&[
                 ScenarioEnv::optional_value(
                     "NOVA_ENV_OBJECT_STORE_KIND",
-                    "object store for the private MV catalog",
+                    "object store for the private REST catalog",
                 ),
                 ScenarioEnv::new(
                     "NOVA_ENV_OBJECT_STORE_CONFIG",
@@ -285,6 +285,7 @@ pub enum ScenarioFixture {
     PrivateRest,
     PrivateMvRest,
     PrivateAggregateRest,
+    PrivateWarehouseRest,
     PrivateLocalWarehouseRest,
     PrivateRestWithSpark,
     PublicationRest,
@@ -296,8 +297,11 @@ pub enum ScenarioFixture {
 }
 
 impl ScenarioFixture {
-    pub(crate) fn uses_selected_mv_storage(self) -> bool {
-        matches!(self, Self::PrivateMvRest | Self::PrivateAggregateRest)
+    pub(crate) fn uses_selected_object_store(self) -> bool {
+        matches!(
+            self,
+            Self::PrivateMvRest | Self::PrivateAggregateRest | Self::PrivateWarehouseRest
+        )
     }
 
     /// Whether the fixture starts Spark or needs a Spark image. The default
