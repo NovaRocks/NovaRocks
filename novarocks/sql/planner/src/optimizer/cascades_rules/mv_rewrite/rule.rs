@@ -259,7 +259,7 @@ fn try_rewrite_candidate(
     let mut agg_cols: Vec<Option<OutputColumn>> = vec![None; cand.mv.outputs.len()];
     for (i, mv_out) in cand.mv.outputs.iter().enumerate() {
         let col_def = candidate!(cand.target_table.columns.get(cand.output_targets[i]));
-        let value_type = candidate!(col_def.declared_value_type().ok());
+        let storage_type = candidate!(col_def.declared_value_type().ok());
         let source_type = match &mv_out.expr {
             SpjgOutputExpr::Dimension(expr) => cand.mv_scalars.value_type(*expr),
             SpjgOutputExpr::Aggregate(call) => match &call.source.binding().selected.result_type {
@@ -271,14 +271,19 @@ fn try_rewrite_candidate(
             control,
             novarocks_scalar_types::CompilePhase::LowerProgram,
         )?;
-        let same_type = source_type
-            .exactly_equals_observed::<novarocks_functions::ConstantError>(&value_type, || {
-                type_work.step().map_err(Into::into)
-            })?;
+        // Only policy-free publications reach this rule (ADR-0417). Storage
+        // allows a later masked refresh to write NULL, but this publication
+        // carries the original expression's exact result, including COUNT.
+        let compatible = (!source_type.nullable() || storage_type.nullable())
+            && source_type
+                .same_physical_binding_ignoring_root_nullability_observed(&storage_type, || {
+                    type_work.step()
+                })?;
         type_work.finish()?;
-        if !same_type {
+        if !compatible {
             return Ok(None);
         }
+        let value_type = source_type.clone();
         let id = memo.factory.create(
             Some(cand.target_table.name.clone()),
             col_def.name.clone(),
