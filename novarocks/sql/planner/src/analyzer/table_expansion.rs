@@ -253,8 +253,31 @@ impl AnalyzerContext<'_> {
         let retained = match entry {
             Expansion::ExcludeColumns => self.exclude_columns(&input_scope, columns)?,
         };
+        let input_name = match input {
+            ast::Relation::Aliased(a) => std::slice::from_ref(&a.alias),
+            ast::Relation::Table(table) => table.name.parts.as_slice(),
+            _ => &[],
+        };
         if let Some(group) = call.copartitioning.first() {
-            return Err(self.invalid_copartition(input, group, call.span));
+            return Err(self.invalid_copartition(input_name, group, call.span));
+        }
+        if let Some(alias) = alias
+            && let Some(last) = input_name.last()
+            && alias.name.value.to_lowercase() == last.value.to_lowercase()
+        {
+            let name = input_name
+                .iter()
+                .map(|part| part.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::DuplicateRangeVariable,
+                format!(
+                    "Relation alias: {} is a duplicate of input table name: {name}",
+                    alias.name.value
+                ),
+                alias.name.span,
+            ));
         }
         // Record required input columns before any outer pruning (including COUNT(*)).
         for field in &retained {
@@ -363,11 +386,25 @@ impl AnalyzerContext<'_> {
         let qualifier = alias.map(|a| a.name.value.as_str());
         let mut scope = self.new_scope();
         if let Some(alias) = alias {
-            crate::analysis::schema::apply_column_aliases(
-                &mut output_columns,
-                alias.columns,
-                alias.span,
-            )?;
+            // Trino records canonical names only for table-function output
+            // aliases. Input aliases and explicit SELECT items keep their spelling.
+            if !alias.columns.is_empty() {
+                let count = output_columns.len();
+                if count != alias.columns.len() {
+                    return Err(AnalyzeError::mismatched_column_aliases(
+                        format!(
+                            "Column alias list has {} entries but table function has {count} proper columns",
+                            alias.columns.len()
+                        ),
+                        alias.span,
+                    ));
+                }
+                for (field, name) in output_columns.iter_mut().zip(alias.columns) {
+                    self.check_control()?;
+                    field.name = canonical(name);
+                    field.field_name = Some(field.name.clone());
+                }
+            }
             let mut names = BTreeSet::new();
             for field in &output_columns {
                 self.check_control()?;
@@ -405,15 +442,10 @@ impl AnalyzerContext<'_> {
     // be referenced twice or be accompanied by an unknown argument.
     fn invalid_copartition(
         &self,
-        input: &ast::Relation,
+        input_name: &[ast::Ident],
         group: &[ast::ObjectName],
         span: Span,
     ) -> AnalyzeError {
-        let input_name = match input {
-            ast::Relation::Aliased(a) => std::slice::from_ref(&a.alias),
-            ast::Relation::Table(table) => table.name.parts.as_slice(),
-            _ => &[],
-        };
         let mut seen = false;
         for reference in group {
             let parts = &reference.parts;

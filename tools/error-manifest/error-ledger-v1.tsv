@@ -87,6 +87,7 @@ sql.analyze.ambiguous_function_call	Analyze	Active
 sql.analyze.ambiguous_name	Analyze	Active
 sql.analyze.duplicate_column_name	Analyze	Active
 sql.analyze.duplicate_parameter_name	Analyze	Active
+sql.analyze.duplicate_range_variable	Analyze	Active
 sql.analyze.expression_not_aggregate	Analyze	Active
 sql.analyze.expression_not_constant	Analyze	Active
 sql.analyze.expression_not_in_distinct	Analyze	Active

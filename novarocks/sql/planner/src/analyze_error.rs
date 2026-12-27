@@ -190,6 +190,11 @@ const INVALID_COPARTITIONING: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const DUPLICATE_RANGE_VARIABLE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.duplicate_range_variable"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const MISSING_SCHEMA_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.missing_schema_name"),
     phase: ErrorPhase::Analyze,
@@ -346,6 +351,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     INVALID_LITERAL,
     NUMERIC_OUT_OF_RANGE,
     INVALID_COPARTITIONING,
+    DUPLICATE_RANGE_VARIABLE,
     MISSING_SCHEMA_NAME,
     INVALID_ARGUMENT,
     MISSING_ARGUMENT,
@@ -406,6 +412,7 @@ pub enum AnalyzeErrorKind {
     DuplicateParameterName,
     NumericOutOfRange,
     InvalidCopartitioning,
+    DuplicateRangeVariable,
     MissingSchemaName,
     InvalidArgument,
     MissingArgument,
@@ -471,6 +478,7 @@ impl AnalyzeErrorKind {
             Self::DuplicateParameterName => DUPLICATE_PARAMETER_NAME,
             Self::NumericOutOfRange => NUMERIC_OUT_OF_RANGE,
             Self::InvalidCopartitioning => INVALID_COPARTITIONING,
+            Self::DuplicateRangeVariable => DUPLICATE_RANGE_VARIABLE,
             Self::MissingSchemaName => MISSING_SCHEMA_NAME,
             Self::InvalidArgument => INVALID_ARGUMENT,
             Self::MissingArgument => MISSING_ARGUMENT,

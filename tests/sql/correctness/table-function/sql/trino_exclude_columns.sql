@@ -141,3 +141,32 @@ FROM TABLE(exclude_columns(TABLE(SELECT a,b FROM ${case_db}.exclusion_source WHE
 -- query 30
 -- @skip_result_check=true
 DROP TABLE ${case_db}.exclusion_source;
+
+-- query 31
+SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 a, 2 b, 3 b), DESCRIPTOR(a))) t("Mx",y);
+
+-- query 32
+-- @expect_trino_error=DUPLICATE_RANGE_VARIABLE,USER_ERROR
+SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 a, 2 b) t, DESCRIPTOR(a))) t;
+
+-- query 33
+-- @expect_trino_error=DUPLICATE_RANGE_VARIABLE,USER_ERROR
+WITH src AS (SELECT 1 a, 2 b)
+SELECT * FROM TABLE(exclude_columns(TABLE(src), DESCRIPTOR(a))) SRC;
+
+-- query 34
+WITH src AS (SELECT 1 a, 2 b)
+SELECT * FROM TABLE(exclude_columns(TABLE(src) t, DESCRIPTOR(a))) src;
+
+-- query 35
+-- @expect_trino_error=AMBIGUOUS_NAME,USER_ERROR
+WITH q AS (SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 a, 2 b, 3 b), DESCRIPTOR(a))))
+SELECT q.b FROM q;
+
+-- query 36
+WITH q AS (SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 a, 2 b, 3 b), DESCRIPTOR(a))))
+SELECT q.* FROM q;
+
+-- query 37
+WITH q AS (SELECT * FROM TABLE(exclude_columns(TABLE(SELECT 1 a, 2 b, 3 b), DESCRIPTOR(a))))
+SELECT x,y FROM q AS z(x,y);

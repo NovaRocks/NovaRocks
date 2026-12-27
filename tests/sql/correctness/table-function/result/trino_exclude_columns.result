@@ -55,3 +55,23 @@ id	n
 -- types	bigint
 n
 0
+
+-- query 31
+-- types	integer	integer
+Mx	Y
+2	3
+
+-- query 34
+-- types	integer
+b
+2
+
+-- query 36
+-- types	integer	integer
+b	b
+2	3
+
+-- query 37
+-- types	integer	integer
+x	y
+2	3

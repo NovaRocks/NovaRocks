@@ -65,6 +65,7 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.invalid_literal",
             "sql.analyze.numeric_out_of_range",
             "sql.analyze.invalid_copartitioning",
+            "sql.analyze.duplicate_range_variable",
             "sql.analyze.missing_schema_name",
             "sql.analyze.invalid_argument",
             "sql.analyze.missing_argument",
