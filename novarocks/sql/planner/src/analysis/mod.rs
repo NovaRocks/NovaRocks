@@ -229,6 +229,8 @@ pub(crate) struct GenerateSeriesRelation {
 
 #[derive(Clone, Debug)]
 pub(crate) struct UnnestRelation {
+    /// Evaluate scalar arguments on this occurrence's input, before expansion.
+    pub input_applies: AstVec<ApplyScalarSpec>,
     pub ordinality: Option<crate::column_id::ColumnId>,
     pub args: Vec<TypedExpr>,
     pub binding: crate::binding::SqlFunctionBinding,
@@ -759,6 +761,7 @@ pub(crate) enum SubqueryKind {
 /// WHERE filter, the aggregate, and the projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApplyClause {
+    UnnestInput,
     Where,
     /// A scalar subquery nested in an aggregate argument. Its output must be
     /// produced before the Aggregate consumes that argument.

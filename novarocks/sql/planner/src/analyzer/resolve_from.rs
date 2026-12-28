@@ -1080,17 +1080,20 @@ impl<'a> super::AnalyzerContext<'a> {
                 span,
             ));
         }
-        let Some(outer_scope) = outer_scope else {
-            return Err(AnalyzeError::unsupported_query_shape(
-                "UNNEST is currently supported only in LATERAL JOIN",
-                span,
-            ));
+        let empty;
+        let input_scope = match outer_scope {
+            Some(left) => left,
+            None => {
+                empty = self.new_scope();
+                &empty
+            }
         };
+        let mut input_applies = Vec::new();
 
         let mut args = Vec::with_capacity(array_exprs.len());
         for (idx, expr) in array_exprs.iter().enumerate() {
             self.check_control()?;
-            let typed = self.analyze_expr(expr, outer_scope)?;
+            let typed = self.bind_unnest_argument(expr, input_scope, &mut input_applies)?;
             if !matches!(&typed.value_type.data_type(), DataType::List(_)) {
                 return Err(AnalyzeError::invalid_argument(
                     format!(
@@ -1185,8 +1188,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 is_internal: false,
             });
         }
+        if outer_scope.is_none() && !aliases.is_empty() {
+            scope.mark_table_function_name_collisions();
+        }
         Ok((
             Relation::Unnest(UnnestRelation {
+                input_applies: input_applies.into(),
                 ordinality,
                 args,
                 binding: self.binding_finalizer().finish(binding, "UNNEST", span)?,

@@ -1164,3 +1164,61 @@ fn collection_expression_two_collections_bind_before_the_lexical_body() {
         .unwrap_err();
     assert!(error.to_string().contains("missing_map"), "{error}");
 }
+
+#[test]
+fn standalone_unnest_binds_subqueries_on_its_own_input() {
+    use crate::analysis::{ApplyClause, QueryBody, Relation};
+    use crate::analyze_error::AnalyzeErrorKind;
+    let control = SqlCompileControl::unbounded();
+    let authors = sql_catalog![Collection, Numeric, Value, Conversion];
+    let ctx = context(authors, &control);
+    let result = ctx.analyze_query(&query(
+        "SELECT * FROM UNNEST((SELECT ARRAY[7,8]), (SELECT ARRAY[1])) WITH ORDINALITY AS u(x,y,p)",
+    )).unwrap();
+    assert_eq!(result.output_columns.len(), 3);
+    let QueryBody::Select(select) = result.body else {
+        panic!("select")
+    };
+    assert!(select.apply_specs.is_empty());
+    let Some(Relation::Unnest(unnest)) = select.from else {
+        panic!("unnest")
+    };
+    assert_eq!(unnest.input_applies.len(), 2);
+    for (arg, spec) in unnest.args.iter().zip(unnest.input_applies.iter()) {
+        assert_eq!(spec.clause, ApplyClause::UnnestInput);
+        assert!(spec.need_check_max_rows && spec.output_column.is_internal);
+        assert!(spec.correlation_column_ids.is_empty());
+        assert!(
+            matches!(&arg.kind, crate::analysis::ExprKind::ColumnRef {column_id,..}
+            if *column_id == spec.output_column.column_id)
+        );
+        assert_eq!(arg.value_type, spec.output_column.value_type);
+    }
+    for (sql, kind) in [
+        (
+            "SELECT * FROM UNNEST(missing_array)",
+            AnalyzeErrorKind::UnknownColumn,
+        ),
+        (
+            "SELECT * FROM UNNEST(42)",
+            AnalyzeErrorKind::InvalidArgument,
+        ),
+        (
+            "SELECT * FROM UNNEST(ARRAY[1]) u(a,b)",
+            AnalyzeErrorKind::MismatchedColumnAliases,
+        ),
+        (
+            "SELECT * FROM UNNEST((SELECT ARRAY[1], ARRAY[2]))",
+            AnalyzeErrorKind::InvalidQueryShape,
+        ),
+        (
+            "SELECT (SELECT x FROM UNNEST(t.a) u(x)) FROM (VALUES (ARRAY[1])) t(a)",
+            AnalyzeErrorKind::UnknownColumn,
+        ),
+    ] {
+        let error = context(authors, &control)
+            .analyze_query(&query(sql))
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{sql}: {error:?}");
+    }
+}

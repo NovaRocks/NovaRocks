@@ -325,16 +325,63 @@ impl<'a> AnalyzerContext<'a> {
         scope: &mut AnalyzerScope,
         sq_info: &SubqueryInfo,
     ) -> Result<bool, AnalyzeError> {
-        use crate::analysis::ApplyScalarSpec;
-
-        // 1. Determine which clause the placeholder lives in.
+        // Determine which clause the placeholder lives in.
         let clause = match locate_scalar_placeholder_clause(select, sq_info.id) {
             Some(c) => c,
             None => return Ok(false),
         };
 
-        // 2. Analyze the inner subquery with the merged outer scope. Outer refs
-        //    inside it now carry outer ColumnIds.
+        let (spec, replacement) = self.bind_scalar_apply(scope, sq_info, clause)?;
+        Self::replace_placeholder_in_filter(&mut select.filter, sq_info.id, &replacement);
+        Self::replace_placeholder_in_filter(&mut select.having, sq_info.id, &replacement);
+        Self::replace_placeholder_in_projection(&mut select.projection, sq_info.id, &replacement);
+
+        select.apply_specs.push(spec);
+        Ok(true)
+    }
+
+    /// A relation argument has its own insertion point. Consume only the
+    /// placeholders discovered in this argument, leaving sibling clauses intact.
+    pub(super) fn bind_unnest_argument(
+        &self,
+        argument: &ast::Expr,
+        scope: &AnalyzerScope,
+        applies: &mut Vec<ApplyScalarSpec>,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let first = self.collected_subqueries.borrow().len();
+        let result = self.analyze_expr(argument, scope);
+        let subqueries = self.collected_subqueries.borrow_mut().split_off(first);
+        let mut typed = result?;
+        for info in subqueries {
+            self.check_control()?;
+            if !matches!(info.kind, SubqueryKind::Scalar) {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    "UNNEST arguments support only scalar subqueries",
+                    info.subquery.span,
+                ));
+            }
+            let (spec, replacement) =
+                self.bind_scalar_apply(scope, &info, ApplyClause::UnnestInput)?;
+            crate::analysis::walk::rewrite_expression(&mut typed, &mut |expr| {
+                if is_placeholder(expr, info.id) {
+                    *expr = replacement.clone();
+                    return false;
+                }
+                true
+            });
+            applies.push(spec);
+        }
+        Ok(typed)
+    }
+
+    fn bind_scalar_apply(
+        &self,
+        scope: &AnalyzerScope,
+        sq_info: &SubqueryInfo,
+        clause: ApplyClause,
+    ) -> Result<(ApplyScalarSpec, TypedExpr), AnalyzeError> {
+        // Analyze the inner subquery with the merged outer scope. Outer refs
+        // inside it now carry outer ColumnIds.
         let (mut resolved_sub, inner_scope) =
             self.analyze_query_in_scope_with_inner(&sq_info.subquery, scope)?;
         if resolved_sub.output_columns.len() != 1 {
@@ -355,13 +402,13 @@ impl<'a> AnalyzerContext<'a> {
             )?);
         }
 
-        // 3. Collect correlation column ids after semantic-preserving filter
+        // Collect correlation column ids after semantic-preserving filter
         // normalization.
         let corr_ids = collect_correlation_column_ids(&resolved_sub, &inner_scope, scope);
 
-        // 4. Mint an output column representing the subquery's scalar value in
-        //    the outer expressions. Always nullable (the inner may produce NULL
-        //    for non-matching rows).
+        // Mint an output column representing the subquery's scalar value in
+        // the outer expressions. Always nullable (the inner may produce NULL
+        // for non-matching rows).
         let inner_out = &resolved_sub.output_columns[0];
         let output_name = format!("__scalar_sq_{}", sq_info.id);
         let output_id = self.alloc_column_id(
@@ -381,10 +428,6 @@ impl<'a> AnalyzerContext<'a> {
             is_internal: true,
         };
 
-        // 5. Replace the SubqueryPlaceholder in filter/having/projection with a
-        //    ColumnRef to the minted output column. Reuses the same static
-        //    helpers rewrite_scalar_subquery uses (replace_placeholder_in_filter,
-        //    replace_placeholder_in_projection, replace_placeholder_in_expr).
         let replacement = crate::analysis::TypedExpr {
             kind: crate::analysis::ExprKind::ColumnRef {
                 column_id: output_id,
@@ -395,26 +438,21 @@ impl<'a> AnalyzerContext<'a> {
                 .with_nullable(true)
                 .expect("valid value root nullability transform"),
         };
-        Self::replace_placeholder_in_filter(&mut select.filter, sq_info.id, &replacement);
-        Self::replace_placeholder_in_filter(&mut select.having, sq_info.id, &replacement);
-        Self::replace_placeholder_in_projection(&mut select.projection, sq_info.id, &replacement);
-
-        // 6. Record the spec. The inner query is left INTACT — correlation
-        //    predicates remain in its WHERE; M1b's PushDownApplyFilter rule
-        //    extracts them into the Apply node's correlation_conjuncts.
-        select.apply_specs.push(ApplyScalarSpec {
-            mark_probe: None,
-            mark_key_bindings: None,
-            relation_mark: None,
-            subquery_id: sq_info.id,
-            clause,
-            output_column,
-            inner: resolved_sub,
-            correlation_column_ids: corr_ids,
-            need_check_max_rows: true,
-            subquery_text: crate::parser::query_for_diagnostic(&sq_info.subquery),
-        });
-        Ok(true)
+        Ok((
+            ApplyScalarSpec {
+                mark_probe: None,
+                mark_key_bindings: None,
+                relation_mark: None,
+                subquery_id: sq_info.id,
+                clause,
+                output_column,
+                inner: resolved_sub,
+                correlation_column_ids: corr_ids,
+                need_check_max_rows: true,
+                subquery_text: crate::parser::query_for_diagnostic(&sq_info.subquery),
+            },
+            replacement,
+        ))
     }
 
     /// Apply-spec handler for an EXISTS / NOT EXISTS / IN / NOT IN subquery.
@@ -560,6 +598,12 @@ impl<'a> AnalyzerContext<'a> {
         };
 
         match clause {
+            ApplyClause::UnnestInput => {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    "predicate subquery is not a scalar UNNEST argument",
+                    sq_info.subquery.span,
+                ));
+            }
             ApplyClause::Where => {
                 Self::remove_placeholder_from_filter(&mut select.filter, sq_info.id);
             }

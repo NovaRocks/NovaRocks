@@ -127,7 +127,7 @@ fn bind(
     session.current_catalog = Some("ice".into());
     session.optimizer_settings = optimizer_settings;
     let request = crate::fixtures::plan_request(
-        installed![Value],
+        installed![Value, Collection],
         SqlStatementInput::parsed_query(parse_query(sql)),
         SqlCompileIntent::Query,
         session,
@@ -299,4 +299,29 @@ fn a_worker_count_is_refused_once_planning_has_started() {
         planning.with_worker_count(OptimizerWorkerCount::new(NonZeroU32::new(7))),
         Err(SqlCompileError::InvalidRequest(_))
     ));
+}
+
+#[test]
+fn standalone_unnest_preserves_scalar_input_access_and_cardinality() {
+    let compilation = bind(
+        "SELECT * FROM UNNEST((SELECT ARRAY[x] FROM orders)) u(v)",
+        Default::default(),
+    )
+    .unwrap();
+    let SqlNeedBatch::RelationAccess { relations, .. } = compilation.needs() else {
+        panic!("access must precede expansion");
+    };
+    assert!(relations.iter().any(|read| {
+        read.relation()
+            .is_some_and(|r| r.relation.table == "orders" && r.columns.contains("x"))
+    }));
+    assert!(compilation.bound_query().unwrap().reads_ordinary_table());
+    let _ = plan(compilation);
+    for sql in [
+        "SELECT * FROM UNNEST((SELECT ARRAY[1,2]))",
+        "SELECT * FROM UNNEST((SELECT ARRAY[1,2] WHERE false))",
+        "SELECT * FROM (VALUES (ARRAY[1,2])) t(a) CROSS JOIN UNNEST(t.a) u(x)",
+    ] {
+        let _ = plan(bind(sql, Default::default()).unwrap_or_else(|e| panic!("{sql}: {e:?}")));
+    }
 }
