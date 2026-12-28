@@ -16,12 +16,13 @@
 // under the License.
 
 //! Trino column metadata projected only from the frozen client render contract.
+use novarocks_result_render::trino_type::{
+    ColumnsError, TypeInfo, copy_name, type_info, type_name, type_name_bytes,
+};
 use novarocks_result_types::{
-    CharacterKind, ClientPresentationFamily, ClientRenderSchema, RenderIntervalField,
-    RenderTemporalType, RenderTimeUnit, RenderType, TrinoJsonFacts,
+    ClientPresentationFamily, ClientRenderSchema, RenderType, TrinoJsonFacts,
 };
 use serde::Serialize;
-use std::fmt::{self, Write};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -58,35 +59,6 @@ struct NamedTypeSignature {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 struct RowFieldName {
     name: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ColumnsError {
-    UnsupportedFrozenType,
-    BackingSizeOverflow,
-    BackingLimitExceeded,
-    AllocationFailed,
-}
-impl std::fmt::Display for ColumnsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::UnsupportedFrozenType => "Unsupported type in frozen Trino metadata",
-            Self::BackingSizeOverflow => "Trino column metadata backing size overflows",
-            Self::BackingLimitExceeded => {
-                "Trino column metadata exceeds its original backing limit"
-            }
-            Self::AllocationFailed => "Trino column metadata allocation failed",
-        })
-    }
-}
-impl std::error::Error for ColumnsError {}
-impl ColumnsError {
-    pub(crate) fn is_backing_failure(self) -> bool {
-        matches!(
-            self,
-            Self::BackingSizeOverflow | Self::BackingLimitExceeded | Self::AllocationFailed
-        )
-    }
 }
 
 /// Observe the complete owned heap graph, including spare vector/string capacity.
@@ -156,7 +128,7 @@ pub(crate) fn columns_construction_backing_bound(
         add_backing(&mut bytes, column.name.len())?;
         add_backing(
             &mut bytes,
-            counted_type_name(&column.field.render_type, facts)?,
+            type_name_bytes(&column.field.render_type, facts)?,
         )?;
         add_backing(&mut bytes, signature)?;
     }
@@ -181,8 +153,8 @@ pub(crate) fn columns_with_backing_limit(
     let mut projected = exact_vec(schema.columns().len())?;
     for column in schema.columns() {
         projected.push(TrinoColumn {
-            name: exact_copy(&column.name)?,
-            type_name: exact_type_name(&column.field.render_type, facts)?,
+            name: copy_name(&column.name)?,
+            type_name: type_name(&column.field.render_type, facts)?,
             type_signature: exact_signature(&column.field.render_type, facts)?,
         });
     }
@@ -205,246 +177,10 @@ fn exact_vec<T>(length: usize) -> Result<Vec<T>, ColumnsError> {
     }
     Ok(value)
 }
-fn exact_string(length: usize) -> Result<String, ColumnsError> {
-    let mut value = String::new();
-    value
-        .try_reserve_exact(length)
-        .map_err(|_| ColumnsError::AllocationFailed)?;
-    if value.capacity() != length {
-        return Err(ColumnsError::BackingLimitExceeded);
-    }
-    Ok(value)
-}
-fn exact_copy(source: &str) -> Result<String, ColumnsError> {
-    let mut value = exact_string(source.len())?;
-    value.push_str(source);
-    Ok(value)
-}
 fn signature(raw_type: &'static str, arguments: Vec<ClientTypeArgument>) -> ClientTypeSignature {
     ClientTypeSignature {
         raw_type,
         arguments,
-    }
-}
-fn precision(unit: RenderTimeUnit) -> u64 {
-    match unit {
-        RenderTimeUnit::Second => 0,
-        RenderTimeUnit::Millisecond => 3,
-        RenderTimeUnit::Microsecond => 6,
-        RenderTimeUnit::Nanosecond => 9,
-    }
-}
-#[derive(Clone, Copy)]
-enum ScalarName {
-    Plain(&'static str),
-    Decimal(u8, i8),
-    Parameterized {
-        keyword: &'static str,
-        precision: u64,
-        suffix: &'static str,
-    },
-    Interval {
-        start: RenderIntervalField,
-        end: RenderIntervalField,
-        leading: u8,
-        fractional: u8,
-    },
-}
-struct ScalarInfo {
-    raw_type: &'static str,
-    name: ScalarName,
-    arguments: [u64; 4],
-    argument_count: usize,
-}
-enum TypeInfo<'a> {
-    Scalar(ScalarInfo),
-    QDigest(&'static str),
-    Array(&'a novarocks_result_types::RenderField),
-    Map(
-        &'a novarocks_result_types::RenderField,
-        &'a novarocks_result_types::RenderField,
-    ),
-    Row(&'a [novarocks_result_types::NamedRenderField]),
-}
-fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, ColumnsError> {
-    use RenderType as N;
-    let plain = |name| {
-        TypeInfo::Scalar(ScalarInfo {
-            raw_type: name,
-            name: ScalarName::Plain(name),
-            arguments: [0; 4],
-            argument_count: 0,
-        })
-    };
-    Ok(match ty {
-        N::Null => plain("unknown"),
-        N::Boolean => plain("boolean"),
-        N::SignedInteger(bits) => plain(match bits {
-            8 => "tinyint",
-            16 => "smallint",
-            32 => "integer",
-            64 => "bigint",
-            _ => return Err(ColumnsError::UnsupportedFrozenType),
-        }),
-        N::Float32 => plain("real"),
-        N::Float64 => plain("double"),
-        N::Number => plain(if facts.number { "number" } else { "varchar" }),
-        N::Decimal {
-            precision, scale, ..
-        } if *precision <= 38 && *scale >= 0 => TypeInfo::Scalar(ScalarInfo {
-            raw_type: "decimal",
-            name: ScalarName::Decimal(*precision, *scale),
-            arguments: [u64::from(*precision), *scale as u64, 0, 0],
-            argument_count: 2,
-        }),
-        N::String => TypeInfo::Scalar(ScalarInfo {
-            raw_type: "varchar",
-            name: ScalarName::Plain("varchar"),
-            arguments: [2_147_483_647, 0, 0, 0],
-            argument_count: 1,
-        }),
-        N::BoundedCharacter(character) => {
-            let name = match character.kind() {
-                CharacterKind::Char => "char",
-                CharacterKind::Varchar => "varchar",
-            };
-            let length = u64::from(character.length());
-            TypeInfo::Scalar(ScalarInfo {
-                raw_type: name,
-                name: ScalarName::Parameterized {
-                    keyword: name,
-                    precision: length,
-                    suffix: "",
-                },
-                arguments: [length, 0, 0, 0],
-                argument_count: 1,
-            })
-        }
-        N::Binary => plain("varbinary"),
-        N::HyperLogLog => plain("HyperLogLog"),
-        N::QDigestBigint => TypeInfo::QDigest("bigint"),
-        N::QDigestReal => TypeInfo::QDigest("real"),
-        N::QDigestDouble => TypeInfo::QDigest("double"),
-        N::TDigest => plain("tdigest"),
-        N::SetDigest => plain("SetDigest"),
-        N::Uuid => plain("uuid"),
-        N::Color => plain("color"),
-        N::Date => plain("date"),
-        N::Time { unit } | N::Timestamp { unit, .. } => {
-            let (raw_type, keyword, suffix) = match ty {
-                N::Time { .. } => ("time", "time", ""),
-                N::Timestamp { timezone: None, .. } => ("timestamp", "timestamp", ""),
-                N::Timestamp {
-                    timezone: Some(_), ..
-                } => ("timestamp with time zone", "timestamp", " with time zone"),
-                _ => unreachable!("matched temporal type"),
-            };
-            if facts.parametric_datetime {
-                let precision = precision(*unit);
-                TypeInfo::Scalar(ScalarInfo {
-                    raw_type,
-                    name: ScalarName::Parameterized {
-                        keyword,
-                        precision,
-                        suffix,
-                    },
-                    arguments: [precision, 0, 0, 0],
-                    argument_count: 1,
-                })
-            } else {
-                plain(raw_type)
-            }
-        }
-        N::Temporal(ty) => TypeInfo::Scalar(temporal_type_info(*ty, facts)),
-        N::Json => plain("json"),
-        N::Variant => plain(if facts.variant || facts.variant_binary {
-            "variant"
-        } else {
-            "json"
-        }),
-        N::List(child) => TypeInfo::Array(child),
-        N::Map { key, value } => TypeInfo::Map(key, value),
-        N::Struct(fields) => TypeInfo::Row(fields),
-        N::LargeInt | N::UnsignedInteger(_) | N::Opaque(_) | N::Decimal { .. } => {
-            return Err(ColumnsError::UnsupportedFrozenType);
-        }
-    })
-}
-
-fn temporal_type_info(ty: RenderTemporalType, facts: TrinoJsonFacts) -> ScalarInfo {
-    use RenderTemporalType as T;
-    let (raw_type, keyword, precision, suffix) = match ty {
-        T::Time(p) => ("time", "time", p, ""),
-        T::TimeWithTimeZone(p) => ("time with time zone", "time", p, " with time zone"),
-        T::Timestamp(p) => ("timestamp", "timestamp", p, ""),
-        T::TimestampWithTimeZone(p) => (
-            "timestamp with time zone",
-            "timestamp",
-            p,
-            " with time zone",
-        ),
-        T::Interval {
-            start,
-            end,
-            leading_precision,
-            fractional_precision,
-        } => {
-            let year_month = start <= RenderIntervalField::Month;
-            let raw_type = if year_month {
-                "interval year to month"
-            } else {
-                "interval day to second"
-            };
-            return ScalarInfo {
-                raw_type,
-                name: if facts.parametric_interval {
-                    ScalarName::Interval {
-                        start,
-                        end,
-                        leading: leading_precision,
-                        fractional: fractional_precision,
-                    }
-                } else {
-                    ScalarName::Plain(raw_type)
-                },
-                arguments: [
-                    u64::from(start as u8),
-                    u64::from(end as u8),
-                    u64::from(leading_precision),
-                    u64::from(fractional_precision),
-                ],
-                argument_count: if facts.parametric_interval {
-                    if year_month { 3 } else { 4 }
-                } else {
-                    0
-                },
-            };
-        }
-    };
-    ScalarInfo {
-        raw_type,
-        name: if facts.parametric_datetime {
-            ScalarName::Parameterized {
-                keyword,
-                precision: u64::from(precision),
-                suffix,
-            }
-        } else {
-            ScalarName::Plain(raw_type)
-        },
-        arguments: [u64::from(precision), 0, 0, 0],
-        argument_count: usize::from(facts.parametric_datetime),
-    }
-}
-
-fn interval_field_name(field: RenderIntervalField) -> &'static str {
-    match field {
-        RenderIntervalField::Year => "YEAR",
-        RenderIntervalField::Month => "MONTH",
-        RenderIntervalField::Day => "DAY",
-        RenderIntervalField::Hour => "HOUR",
-        RenderIntervalField::Minute => "MINUTE",
-        RenderIntervalField::Second => "SECOND",
     }
 }
 fn argument_backing(length: usize) -> Result<usize, ColumnsError> {
@@ -458,7 +194,9 @@ fn signature_construction_backing(
 ) -> Result<usize, ColumnsError> {
     let mut bytes = 0;
     match type_info(ty, facts)? {
-        TypeInfo::Scalar(info) => add_backing(&mut bytes, argument_backing(info.argument_count)?)?,
+        TypeInfo::Scalar(info) => {
+            add_backing(&mut bytes, argument_backing(info.arguments().len())?)?
+        }
         TypeInfo::QDigest(_) => add_backing(&mut bytes, argument_backing(1)?)?,
         TypeInfo::Array(child) => {
             add_backing(&mut bytes, argument_backing(1)?)?;
@@ -497,8 +235,8 @@ fn exact_signature(
 ) -> Result<ClientTypeSignature, ColumnsError> {
     Ok(match type_info(ty, facts)? {
         TypeInfo::Scalar(info) => {
-            let mut arguments = exact_vec(info.argument_count)?;
-            for value in &info.arguments[..info.argument_count] {
+            let mut arguments = exact_vec(info.arguments().len())?;
+            for value in info.arguments() {
                 arguments.push(ClientTypeArgument::Long(*value));
             }
             signature(info.raw_type, arguments)
@@ -535,7 +273,7 @@ fn exact_signature(
                     None
                 } else {
                     Some(RowFieldName {
-                        name: exact_copy(&field.name)?,
+                        name: copy_name(&field.name)?,
                     })
                 };
                 arguments.push(ClientTypeArgument::NamedType(NamedTypeSignature {
@@ -547,260 +285,13 @@ fn exact_signature(
         }
     })
 }
-struct NameCount {
-    bytes: usize,
-    overflowed: bool,
-}
-impl Write for NameCount {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        let Some(bytes) = self.bytes.checked_add(value.len()) else {
-            self.overflowed = true;
-            return Err(fmt::Error);
-        };
-        self.bytes = bytes;
-        Ok(())
-    }
-}
-fn counted_type_name(ty: &RenderType, facts: TrinoJsonFacts) -> Result<usize, ColumnsError> {
-    let mut count = NameCount {
-        bytes: 0,
-        overflowed: false,
-    };
-    write_type_name(&mut count, ty, facts).map_err(|_| {
-        if count.overflowed {
-            ColumnsError::BackingSizeOverflow
-        } else {
-            ColumnsError::UnsupportedFrozenType
-        }
-    })?;
-    Ok(count.bytes)
-}
-struct ExactName {
-    value: String,
-    limit: usize,
-}
-impl Write for ExactName {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        if value.len() > self.limit - self.value.len() {
-            return Err(fmt::Error);
-        }
-        self.value.push_str(value);
-        Ok(())
-    }
-}
-/// DESCRIBE always uses exact datetime precision; interval text uses the client capability.
-pub fn described_type_name(ty: &RenderType, mut facts: TrinoJsonFacts) -> Result<String, String> {
-    facts.parametric_datetime = true;
-    exact_type_name(ty, facts).map_err(|error| error.to_string())
-}
-
-/// Count the same presentation bytes emitted by `described_type_name`.
-pub fn described_type_name_bytes(
-    ty: &RenderType,
-    mut facts: TrinoJsonFacts,
-) -> Result<usize, String> {
-    facts.parametric_datetime = true;
-    counted_type_name(ty, facts).map_err(|error| error.to_string())
-}
-
-fn exact_type_name(ty: &RenderType, facts: TrinoJsonFacts) -> Result<String, ColumnsError> {
-    let length = counted_type_name(ty, facts)?;
-    let mut writer = ExactName {
-        value: exact_string(length)?,
-        limit: length,
-    };
-    write_type_name(&mut writer, ty, facts).map_err(|_| ColumnsError::BackingLimitExceeded)?;
-    if writer.value.len() != length {
-        return Err(ColumnsError::BackingLimitExceeded);
-    }
-    Ok(writer.value)
-}
-fn write_type_name(out: &mut impl Write, ty: &RenderType, facts: TrinoJsonFacts) -> fmt::Result {
-    match type_info(ty, facts).map_err(|_| fmt::Error)? {
-        TypeInfo::Scalar(info) => match info.name {
-            ScalarName::Plain(name) => out.write_str(name),
-            ScalarName::Decimal(precision, scale) => write!(out, "decimal({precision}, {scale})"),
-            ScalarName::Parameterized {
-                keyword,
-                precision,
-                suffix,
-            } => write!(out, "{keyword}({precision}){suffix}"),
-            ScalarName::Interval {
-                start,
-                end,
-                leading,
-                fractional,
-            } => {
-                use RenderIntervalField::Second;
-                match (start, end) {
-                    (Second, Second) => write!(out, "INTERVAL SECOND({leading}, {fractional})"),
-                    (start, end) if start == end => {
-                        write!(out, "INTERVAL {}({leading})", interval_field_name(start))
-                    }
-                    (start, end) => {
-                        write!(
-                            out,
-                            "INTERVAL {}({leading}) TO {}",
-                            interval_field_name(start),
-                            interval_field_name(end)
-                        )?;
-                        if end == Second {
-                            write!(out, "({fractional})")?;
-                        }
-                        Ok(())
-                    }
-                }
-            }
-        },
-        TypeInfo::QDigest(domain) => write!(out, "qdigest({domain})"),
-        TypeInfo::Array(child) => {
-            out.write_str("array(")?;
-            write_type_name(out, &child.render_type, facts)?;
-            out.write_char(')')
-        }
-        TypeInfo::Map(key, value) => {
-            out.write_str("map(")?;
-            write_type_name(out, &key.render_type, facts)?;
-            out.write_str(", ")?;
-            write_type_name(out, &value.render_type, facts)?;
-            out.write_char(')')
-        }
-        TypeInfo::Row(fields) => {
-            out.write_str("row(")?;
-            for (index, field) in fields.iter().enumerate() {
-                if index != 0 {
-                    out.write_str(", ")?;
-                }
-                if !field.name.is_empty() {
-                    write_field_name(out, &field.name)?;
-                    out.write_char(' ')?;
-                }
-                write_type_name(out, &field.field.render_type, facts)?;
-            }
-            out.write_char(')')
-        }
-    }
-}
-fn write_field_name(out: &mut impl Write, name: &str) -> fmt::Result {
-    if field_name_unquoted(name) {
-        return out.write_str(name);
-    }
-    out.write_char('"')?;
-    for ch in name.chars() {
-        if ch == '"' {
-            out.write_str("\"\"")?;
-        } else {
-            out.write_char(ch)?;
-        }
-    }
-    out.write_char('"')
-}
-
-fn field_name_unquoted(name: &str) -> bool {
-    // Trino TypeDescriptorTranslator uses its identifier grammar and reserved
-    // identifier set before ProtocolUtil formats row fields. These are protocol
-    // display rules, independent of NovaRocks SQL parser keywords.
-    const RESERVED: &[&str] = &[
-        "ALTER",
-        "AND",
-        "AS",
-        "AUTO",
-        "BETWEEN",
-        "BY",
-        "CASE",
-        "CAST",
-        "CONSTRAINT",
-        "CREATE",
-        "CROSS",
-        "CUBE",
-        "CURRENT_CATALOG",
-        "CURRENT_DATE",
-        "CURRENT_PATH",
-        "CURRENT_ROLE",
-        "CURRENT_SCHEMA",
-        "CURRENT_TIME",
-        "CURRENT_TIMESTAMP",
-        "CURRENT_USER",
-        "DEALLOCATE",
-        "DELETE",
-        "DESCRIBE",
-        "DISTINCT",
-        "DROP",
-        "ELSE",
-        "END",
-        "ESCAPE",
-        "EXCEPT",
-        "EXISTS",
-        "EXTRACT",
-        "FALSE",
-        "FOR",
-        "FROM",
-        "FULL",
-        "GROUP",
-        "GROUPING",
-        "HAVING",
-        "IN",
-        "INNER",
-        "INSERT",
-        "INTERSECT",
-        "INTO",
-        "IS",
-        "JOIN",
-        "JSON_ARRAY",
-        "JSON_EXISTS",
-        "JSON_OBJECT",
-        "JSON_QUERY",
-        "JSON_SERIALIZE",
-        "JSON_TABLE",
-        "JSON_VALUE",
-        "LEFT",
-        "LIKE",
-        "LISTAGG",
-        "LOCALTIME",
-        "LOCALTIMESTAMP",
-        "NATURAL",
-        "NORMALIZE",
-        "NOT",
-        "NULL",
-        "ON",
-        "OR",
-        "ORDER",
-        "OUTER",
-        "OVERLAPS",
-        "PREPARE",
-        "RECURSIVE",
-        "RIGHT",
-        "ROLLUP",
-        "SELECT",
-        "SKIP",
-        "TABLE",
-        "THEN",
-        "TRIM",
-        "TRUE",
-        "UESCAPE",
-        "UNION",
-        "UNNEST",
-        "USING",
-        "VALUES",
-        "WHEN",
-        "WHERE",
-        "WITH",
-    ];
-    let valid = !name.is_empty()
-        && !name.as_bytes()[0].is_ascii_digit()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
-    valid
-        && !RESERVED
-            .iter()
-            .any(|reserved| name.eq_ignore_ascii_case(reserved))
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_result_types::{NamedRenderField, RenderColumn, RenderField, RenderPresentation};
+    use novarocks_result_types::{
+        NamedRenderField, RenderColumn, RenderField, RenderPresentation, RenderTimeUnit,
+    };
     use serde_json::json;
     fn field(render_type: RenderType) -> RenderField {
         RenderField {
@@ -1476,25 +967,5 @@ mod tests {
             .join(", ");
         assert_eq!(wide_columns[0].type_name, format!("row({expected_fields})"));
         assert!(columns_backing_bytes(&wide_columns).unwrap() < wide_schema.backing_bytes());
-    }
-
-    #[test]
-    fn bounded_string_writer_refuses_growth_and_resource_failures_stay_typed() {
-        let mut writer = ExactName {
-            value: exact_string(1).unwrap(),
-            limit: 1,
-        };
-        writer.write_str("x").unwrap();
-        assert!(writer.write_str("中").is_err());
-        assert_eq!(writer.value, "x");
-        assert_eq!(writer.value.capacity(), 1);
-        for error in [
-            ColumnsError::BackingSizeOverflow,
-            ColumnsError::BackingLimitExceeded,
-            ColumnsError::AllocationFailed,
-        ] {
-            assert!(error.is_backing_failure());
-        }
-        assert!(!ColumnsError::UnsupportedFrozenType.is_backing_failure());
     }
 }

@@ -1092,12 +1092,15 @@ Materialized view definition eligibility and explicit capability rejection
 
 - `sql-case:materialized-view/b8a_mv_definition_effects`
 - `sql-case:materialized-view/iceberg_backed_mv_pk_invalid`
-- `sql-case:materialized-view/iceberg_ivm_join_reject_unsupported`
-- `sql-case:materialized-view/iceberg_ivm_rejects_non_v3_base`
 - `sql-case:materialized-view/iceberg_ivm_source_v2_admission`
-- `sql-case:materialized-view/iceberg_ivm_union_shape_rejects_unsupported`
 - `sql-case:materialized-view/iceberg_rest_mv_ddl_errors`
 - `sql-case:materialized-view/iceberg_rest_mv_storage_capability_required`
+- `sql-case:materialized-view/mv_dbt_trino_shapes`
+- `sql-case:materialized-view/mv_full_join_shapes`
+- `sql-case:materialized-view/mv_full_union_shapes`
+- `sql-case:materialized-view/mv_general_full_query`
+- `sql-case:materialized-view/mv_source_format_admission`
+- `sql-case:materialized-view/mv_view_persistence_admission`
 - `sql-case:materialized-view/trino_mv_aggregate_admission`
 - `sql-case:mv-storage/mv_manual_maintenance`
 
@@ -1111,6 +1114,10 @@ Materialized view definition eligibility and explicit capability rejection
 
 Incremental aggregate state, repair, and refresh continuation
 
+**SQL primary**
+
+- `sql-case:iceberg-ivm/mv_aggregate_state_pause`
+
 **SQL secondary**
 
 - `sql-case:mv-storage/mv_manual_maintenance`
@@ -1118,9 +1125,10 @@ Incremental aggregate state, repair, and refresh continuation
 **System primary**
 
 - `system-scenario:mv/aggregate-reset-cold-continuation` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/l3_cold.rs)
+- `system-scenario:mv/aggregate-state-pause` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/bigint-avg` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/empty-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
-- `system-scenario:mv/private-aggregate-conformance/floating-extrema-refusal` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/floating-extrema-full` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/hll-default` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/hll-explicit` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/hll-explicit-p14` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)

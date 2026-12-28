@@ -740,8 +740,9 @@ impl ObservationTimes {
                 .monotonic
                 .saturating_duration_since(start.monotonic)
         };
+        let admission = query.registration.admission();
         Self {
-            admission: query.registration.admission().cloned(),
+            admission: admission.cloned(),
             registered_at: query.created.monotonic,
             queued: elapsed(query.created, times.admitted),
             analysis: times

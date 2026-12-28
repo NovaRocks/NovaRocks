@@ -87,13 +87,13 @@ SELECT id, amount FROM mv_${uuid0} ORDER BY id;
 -- @skip_result_check=true
 CREATE TABLE positional (id INT, a INT, b INT) WITH (format_version = 3);
 INSERT INTO positional VALUES (1, 1, 3);
-CREATE MATERIALIZED VIEW positional_mv WHEN STALE FAIL AS
+CREATE MATERIALIZED VIEW positional_mv GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS
 SELECT z FROM positional AS q(z,x,y) WHERE x < y;
 REFRESH MATERIALIZED VIEW positional_mv;
 
 -- query 12
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW inline_aliases AS SELECT z FROM positional AS q(z,x,y) WHERE x < y;
+CREATE MATERIALIZED VIEW inline_aliases GRACE PERIOD INTERVAL '0' SECOND AS SELECT z FROM positional AS q(z,x,y) WHERE x < y;
 REFRESH MATERIALIZED VIEW inline_aliases;
 ALTER TABLE positional ADD COLUMN extra INT;
 

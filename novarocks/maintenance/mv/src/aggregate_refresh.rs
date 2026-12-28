@@ -72,6 +72,18 @@ pub enum AggregateResultPublication {
 }
 
 impl AggregateRefreshBaseline {
+    pub fn aligned(&self) -> bool {
+        self.published == PublishedState::Unchanged
+    }
+
+    /// A marked S author also owns its aligned T. An independent head
+    /// instead has to pass the exact author check in require_view_generation.
+    pub fn disallow_aligned_reuse(&mut self) {
+        if self.aligned() {
+            self.from = None;
+        }
+    }
+
     pub fn observe(
         target: AggregateRefreshTarget<'_>,
         observation: &ConnectorAggregateStateObservation,

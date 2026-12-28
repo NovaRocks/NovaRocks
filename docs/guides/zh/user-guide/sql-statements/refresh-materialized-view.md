@@ -49,7 +49,7 @@ REFRESH MATERIALIZED VIEW lake.demo_shop.mv_sales;
 SELECT sum(amount) FROM lake.demo_shop.mv_sales;
 ```
 
-首次合计 300。源和定义不变时第二次刷新返回 0。追加后、再次刷新前就可能因 INLINE 看到 600。本例刷新后仍为 600。要确认存储已前进，应核对[实际发布](../connectors/iceberg/materialized-views.md)，不能只看两次 SUM 相同。
+首次合计 300。源和定义不变时第二次刷新返回 0。追加后，省略宽限的点名读取仍看到 300。本例再次刷新后看到 600。要确认存储已前进，应核对[实际发布](../connectors/iceberg/materialized-views.md)，不能只看两次 SUM 相同。
 
 ## 关闭增量后为什么仍返回 0
 

@@ -22,14 +22,11 @@ use novarocks_attempt::effect::OperationIntent;
 use novarocks_coordination::header::{
     NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource,
 };
+use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
 use novarocks_execution_types::ContentFingerprint;
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
 use novarocks_rpc_codec::{domain::stored_message, operation::wire_size};
 
-use crate::{
-    query_execution::lifecycle_plan::QueryCredentialLeases,
-    task_execution::sources::AttemptCreationHeaderFacts,
-};
 use novarocks_execution_types::CodecOwnedContent;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::{
@@ -120,7 +117,6 @@ fn interrupted_creation_header_getter_retains_same_pending_and_completed_facts_w
             Default::default(),
             node_execution_refs.map(|p| (p.worker_process_id(), Default::default())),
             Default::default(),
-            &QueryCredentialLeases::empty(),
         )
         .unwrap();
         let cause = Arc::new("original opaque getter panic".to_owned());
@@ -194,7 +190,6 @@ fn original_creation_header_quote_counts_nonempty_query_options_and_all_original
             pipeline_dop: 3,
             ..Default::default()
         },
-        &QueryCredentialLeases::empty(),
     )
     .unwrap();
     let original = source.facts_for(node_execution).unwrap();

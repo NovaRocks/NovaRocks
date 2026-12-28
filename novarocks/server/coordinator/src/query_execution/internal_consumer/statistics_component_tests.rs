@@ -57,7 +57,7 @@ fn typed_statistics_custody(
         novarocks_query_results::QueryResults,
     ),
 ) {
-    let control = super::domain_cpu::root_action_tests::root_control(cpu_owner);
+    let control = super::domain_cpu::root_control(cpu_owner);
     let capacity = control.results.clone();
     let (root, stage) = admit_statistics_originals(&control);
     (TypedStatisticsCustody { root }, (control, stage, capacity))

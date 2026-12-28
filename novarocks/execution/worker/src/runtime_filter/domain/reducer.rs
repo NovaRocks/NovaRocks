@@ -23,12 +23,14 @@ use arrow::datatypes::DataType;
 
 use novarocks_execution::runtime_filter::{
     RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
-    contribution::{MembershipValues, ValueDomainDelta},
-    feedback_domain::{RuntimeFilterFeedbackDomain, supports_enclosing_bounds},
     membership::{
         MembershipBounds, MembershipKey, empty_membership_values, for_each_key, incoming_bounds,
         ordered_values,
     },
+};
+use novarocks_execution_types::{
+    feedback_domain::RuntimeFilterFeedbackDomain, feedback_domain::supports_enclosing_bounds,
+    filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
 };
 
 use crate::runtime_filter::materializer::membership_exact_minimum_bytes;

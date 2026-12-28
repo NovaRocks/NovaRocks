@@ -118,7 +118,7 @@ macro_rules! search {
 }
 
 macro_rules! readers {
-    ($doc:ty,$module:ident,$scalar:ident,$length:ident,$get:ident,$size:ident,$extract:ident,
+    ($doc:ty,$module:ident,$scalar:ident,$length:ident,$get:ident,$size:ident,$extract:ident,$value:ident,
         $boolean:ident,$integer:ident,$float:ident,$text:ident)=>{
         kernel!($scalar,$doc=>Boolean,|arg,_writer,row,work|{
             match $module::scalar(required(arg)?,work){
@@ -141,6 +141,15 @@ macro_rules! readers {
         kernel!($size,($doc,JsonPath)=>BigInt,|args,_writer,row,work|{
             let path=path(required(args.1)?,work)?;
             finish($module::size(required(args.0)?,path,work))
+        });
+        kernel!($value,($doc,JsonPath)=>Json,|args,writer,row,work|{
+            let path=path(required(args.1)?,work)?;
+            let result=$module::extract_value(required(args.0)?,path,work);
+            if let RowResult::Value(bytes)=finish(result)?{
+                writer.append(&bytes)?;
+                return Ok(RowResult::Value(()))
+            }
+            Ok(RowResult::Null)
         });
         kernel!($extract,($doc,JsonPath)=>Text,|args,writer,row,work|{
             let path=path(required(args.1)?,work)?;
@@ -165,6 +174,7 @@ readers!(
     GetJson,
     SizeJson,
     ExtractJson,
+    ValueJson,
     BoolJson,
     IntJson,
     DoubleJson,
@@ -178,6 +188,7 @@ readers!(
     GetText,
     SizeText,
     ExtractText,
+    ValueText,
     BoolText,
     IntText,
     DoubleText,
@@ -248,6 +259,23 @@ pub(super) fn register(
                     Some(T::JsonPath),
                     T::Int64,
                     RowKernelFactory::new(SizeText),
+                ),
+            ],
+        ),
+        (
+            "json_extract",
+            vec![
+                (
+                    T::Json,
+                    Some(T::JsonPath),
+                    T::Json,
+                    RowKernelFactory::new(ValueJson),
+                ),
+                (
+                    varchar("x"),
+                    Some(T::JsonPath),
+                    T::Json,
+                    RowKernelFactory::new(ValueText),
                 ),
             ],
         ),

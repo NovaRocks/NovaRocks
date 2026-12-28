@@ -55,9 +55,9 @@ FROM (VALUES (1, true, DOUBLE '4'), (2, NULL, DOUBLE '2'),
 ORDER BY seq;
 
 -- query 5
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT count_if(DISTINCT p) OVER (ORDER BY seq)
-FROM (VALUES (1, true), (2, false)) t(seq, p);
+SELECT count_if(DISTINCT p) OVER (ORDER BY seq) AS n
+FROM (VALUES (1, true), (2, false)) t(seq, p)
+ORDER BY seq;
 
 -- query 6
 WITH collected AS (

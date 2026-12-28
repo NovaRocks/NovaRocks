@@ -294,7 +294,7 @@ def append(p, c):
         c.sql(refresh_sql(c, other))
         c.expect(refresh_sql(c, other), [[count]])
         if c.nova:
-            p.bindings(other, dynamic, True, freshness=2 if count else 1)
+            p.bindings(other, dynamic, True, freshness=1 if count else 0)
     p.policy()
 
 

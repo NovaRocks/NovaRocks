@@ -53,10 +53,12 @@ CREATE MATERIALIZED VIEW ${case_db}.trc_l7_count_control AS
 SELECT k, count(*) AS n FROM ${case_db}.trc_l7_measurements GROUP BY k;
 
 -- query 7
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @skip_result_check=true
 CREATE MATERIALIZED VIEW ${case_db}.trc_l7_count_filtered AS
 SELECT k, count(*) FILTER (WHERE v > 0) AS n
 FROM ${case_db}.trc_l7_measurements GROUP BY k;
+
+REFRESH MATERIALIZED VIEW ${case_db}.trc_l7_count_filtered;
 
 -- query 8
 -- @expect_trino_error=MISSING_COLUMN_NAME,USER_ERROR
@@ -103,6 +105,14 @@ WHERE catalog_name = 'ice_rest'
   AND name IN ('trc_l7_count_control', 'trc_l7_count_filtered', 'trc_l7_approx_distinct', 'trc_l7_approx_distinct_explicit');
 
 -- query 17
+-- @skip_result_check=true
+INSERT INTO trc_l7_measurements (k, v) VALUES ROW(1, -2), ROW(1, 20);
+REFRESH MATERIALIZED VIEW trc_l7_count_filtered;
+
+-- query 18
+SELECT k, n FROM trc_l7_count_filtered;
+
+-- query 19
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_bad_avg_star;

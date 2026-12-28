@@ -1,0 +1,29 @@
+-- query 2
+-- types	integer
+v
+7
+
+-- query 6
+-- types	integer
+v
+4
+
+-- query 7
+-- types	varchar
+name
+visible_value
+
+-- query 9
+-- types	varchar
+freshness
+STALE
+
+-- query 10
+-- types	integer
+v
+4
+
+-- query 12
+-- types	integer
+v
+9

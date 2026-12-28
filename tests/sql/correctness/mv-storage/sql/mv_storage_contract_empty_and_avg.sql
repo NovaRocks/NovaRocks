@@ -41,13 +41,14 @@ SET SESSION ice_rest.incremental_refresh_enabled = true;
 -- query 4
 -- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
 -- @skip_result_check=true
--- @result_contains=MV refresh: SkipEmpty
+-- @result_contains=MV refresh: FirstRefresh
+-- @result_contains=Published policy applied: NoPublication
 EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 5
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=3,full-refreshes=1
 REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 6
@@ -55,18 +56,19 @@ REFRESH MATERIALIZED VIEW readings_projection;
 SET SESSION ice_rest.incremental_refresh_enabled = false;
 
 -- query 7
--- @retry_count=1
--- @expect_error=FULL refresh requires a current snapshot
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Reason: IncrementalRefreshDisabled
 EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 8
--- @retry_count=1
--- @expect_error=FULL refresh requires a current snapshot
+-- @skip_result_check=true
+-- @expect_update_count=0
 REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 9
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=2,view=true,table-commits=4,full-refreshes=2
 RESET SESSION ice_rest.incremental_refresh_enabled;
 
 -- query 10
@@ -89,22 +91,23 @@ DELETE FROM ice_rest.ns_${uuid0}.readings WHERE sensor = 'seed';
 SELECT sensor, value FROM readings ORDER BY sensor;
 
 -- query 13
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=0,view=true,table-commits=2,full-refreshes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=2,view=true,table-commits=4,full-refreshes=2
 -- @skip_result_check=true
--- @result_contains=MV refresh: FirstRefresh
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Reason: ChangeWindowUnavailable
 EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 14
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=3,full-refreshes=1,source=readings,logical-rows=0,total-records=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=3,view=true,table-commits=5,full-refreshes=3,source=readings,logical-rows=0,total-records=0
 REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 15
 SELECT sensor, value FROM readings_projection ORDER BY sensor;
 
 -- query 16
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=3,full-refreshes=1,source=readings,logical-rows=0,total-records=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=3,view=true,table-commits=5,full-refreshes=3,source=readings,logical-rows=0,total-records=0
 -- @skip_result_check=true
 -- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
@@ -112,7 +115,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW readings_projection;
 -- query 17
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=1,view=true,table-commits=3,full-refreshes=1,source=readings,logical-rows=0,total-records=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_projection,publications=3,view=true,table-commits=5,full-refreshes=3,source=readings,logical-rows=0,total-records=0
 REFRESH MATERIALIZED VIEW readings_projection;
 
 -- query 18

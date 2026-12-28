@@ -37,7 +37,7 @@ under the License.
 
 ## 第一次构建
 
-使用仓库[指定的 Rust 工具链](../../../../rust-toolchain.toml)，按[构建说明](../../../../README.md#build)在仓库根目录编译。默认开发构建的程序位于 `target/debug/novarocks`。要了解程序怎样选择角色，先看 [CLI 入口](../../../../novarocks-server/src/main.rs)，再看[服务组装与启动](../../../../novarocks-server/library/src/)。
+使用仓库[指定的 Rust 工具链](../../../../rust-toolchain.toml)，按[构建说明](../../../../README.md#build)在仓库根目录编译。默认开发构建的程序位于 `target/debug/novarocks`。要了解程序怎样选择角色，先看 [CLI 入口](../../../../novarocks-server/src/main.rs)，再看[服务组装与启动](../../../../novarocks/server/process/src/)。
 
 ## 动手复现一次改动
 

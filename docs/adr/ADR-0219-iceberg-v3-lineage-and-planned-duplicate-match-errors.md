@@ -5,6 +5,10 @@ domain: [provider-spi, frontend-dml, frontend-mv, error-contracts]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0430
+    scope: "Evaluate lineage per maintenance algorithm. Keep the format rules for writes and duplicate-match checks."
+    link: "ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md"
 partially-supersedes:
   - id: ADR-0055
     scope: "Historical write.row-lineage-dependent eligibility and the v2 plus property write limitation described in compromise 1; Provider-owned strategy, format-version-only DELETE routing, and SQL predicate ownership remain active"

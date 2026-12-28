@@ -17,8 +17,7 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- DOUBLE extrema are supported by ordinary queries. Iceberg MV refresh
--- requires reproducible extrema representatives and rejects this overload.
+-- DOUBLE extrema use complete SQL computation. Compare stored values to direct aggregation.
 
 -- query 1
 -- @skip_result_check=true
@@ -45,53 +44,55 @@ FROM ice_rest.ns_${uuid0}.measurements
 GROUP BY region;
 
 -- query 3
--- @expect_sql_code=query.execution.unsupported
--- @expect_sql_phase=Execution
--- @expect_error=Aggregate definition has no complete private state computation
+-- @skip_result_check=true
+-- @expect_update_count=1
 REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 4
 -- COUNT(reading) includes NaN and excludes NULL.
-SELECT region, MIN(reading) AS mn, MAX(reading) AS mx, COUNT(*) AS c,
-       COUNT(reading) AS non_null_count
-FROM ice_rest.ns_${uuid0}.measurements
-GROUP BY region
-ORDER BY region;
+SELECT m.region, m.mn, m.mx, m.c, d.non_null_count
+FROM float_mv_${uuid0} m
+JOIN (SELECT region, MIN(reading) AS mn, MAX(reading) AS mx,
+             COUNT(*) AS c, COUNT(reading) AS non_null_count
+      FROM ice_rest.ns_${uuid0}.measurements GROUP BY region) d
+ON m.region = d.region AND m.mn = d.mn AND m.mx = d.mx AND m.c = d.c
+ORDER BY m.region;
 
 -- query 5
 -- @skip_result_check=true
 DELETE FROM ice_rest.ns_${uuid0}.measurements WHERE id = 1;
 
 -- query 6
--- @expect_sql_code=query.execution.unsupported
--- @expect_sql_phase=Execution
--- @expect_error=Aggregate definition has no complete private state computation
+-- @skip_result_check=true
+-- @expect_update_count=1
 REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 7
-SELECT region, MIN(reading) AS mn, MAX(reading) AS mx, COUNT(*) AS c,
-       COUNT(reading) AS non_null_count
-FROM ice_rest.ns_${uuid0}.measurements
-GROUP BY region
-ORDER BY region;
+SELECT m.region, m.mn, m.mx, m.c, d.non_null_count
+FROM float_mv_${uuid0} m
+JOIN (SELECT region, MIN(reading) AS mn, MAX(reading) AS mx,
+             COUNT(*) AS c, COUNT(reading) AS non_null_count
+      FROM ice_rest.ns_${uuid0}.measurements GROUP BY region) d
+ON m.region = d.region AND m.mn = d.mn AND m.mx = d.mx AND m.c = d.c
+ORDER BY m.region;
 
 -- query 8
 -- @skip_result_check=true
 DELETE FROM ice_rest.ns_${uuid0}.measurements WHERE id = 3;
 
 -- query 9
--- The same definition remains unsupported after the NaN row is deleted.
--- @expect_sql_code=query.execution.unsupported
--- @expect_sql_phase=Execution
--- @expect_error=Aggregate definition has no complete private state computation
+-- @skip_result_check=true
+-- @expect_update_count=1
 REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 10
-SELECT region, MIN(reading) AS mn, MAX(reading) AS mx, COUNT(*) AS c,
-       COUNT(reading) AS non_null_count
-FROM ice_rest.ns_${uuid0}.measurements
-GROUP BY region
-ORDER BY region;
+SELECT m.region, m.mn, m.mx, m.c, d.non_null_count
+FROM float_mv_${uuid0} m
+JOIN (SELECT region, MIN(reading) AS mn, MAX(reading) AS mx,
+             COUNT(*) AS c, COUNT(reading) AS non_null_count
+      FROM ice_rest.ns_${uuid0}.measurements GROUP BY region) d
+ON m.region = d.region AND m.mn = d.mn AND m.mx = d.mx AND m.c = d.c
+ORDER BY m.region;
 
 -- query 11
 -- @cleanup=true

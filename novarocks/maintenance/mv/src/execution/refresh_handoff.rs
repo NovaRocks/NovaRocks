@@ -1,0 +1,341 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Coordinator refresh-lifecycle handoff assembled from Core SQL facts.
+
+use crate::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
+    AggregateScopedRepairKind, AppendOnlyAggregateKind, PreparedAggregateRepairToSlice,
+};
+use crate::product::MvRefreshAttemptIdentity;
+use novarocks_connector_types::LocalConnectorBindingKey;
+use std::sync::Arc;
+
+use super::refresh_artifact::{
+    MvIncrementalWriteRequest, PreparedMvFirstRefreshWrite, PreparedMvIncrementalWrite,
+    PreparedMvMetadataOnlyWrite,
+};
+use crate::publication::MvRefreshPublicationIntent;
+use novarocks_sql::planning::mv::{MvRefreshFinalizeFacts, MvRefreshStatement, SqlMvTarget};
+
+/// Application request supplied to the side-effect-free SQL preparation port.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MvRefreshPreparationRequest {
+    pub statement: MvRefreshStatement,
+    pub target: SqlMvTarget,
+    pub attempt: MvRefreshAttemptIdentity,
+}
+
+impl MvRefreshPreparationRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        self.attempt.validate()
+    }
+}
+
+/// Application-owned work handoff after SQL planning. SQL plans determine the
+/// semantic shape; this lifecycle envelope owns operation/cohort-bearing
+/// artifacts and is the only value admitted by coordinator staging.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The refresh handoff keeps the exact prepared-work payload at the coordinator boundary."
+)]
+pub enum PreparedMvRefreshWork {
+    NoOp,
+    NoChange,
+    PrivateAggregate(Box<super::aggregate_state_write::PreparedPrivateAggregateRefresh>),
+    MetadataOnly {
+        write: PreparedMvMetadataOnlyWrite,
+        /// Held until the metadata-only publication reaches a terminal, so a
+        /// lost outcome leaves the target unsettled rather than silently
+        /// available for the next effect. It is a data publication's lease
+        /// because a metadata-only refresh freezes the same input watermark:
+        /// advancing that watermark is the whole reason to publish one.
+        admitted: crate::domain::staged_create::AdmittedMvDataPublication,
+    },
+    DataProducing {
+        write: PreparedMvRefreshWrite,
+        /// Held until the data publication reaches a terminal, and carrying
+        /// the input watermark its P records.
+        admitted: crate::domain::staged_create::AdmittedMvDataPublication,
+    },
+}
+
+/// Exactly one SQL-prepared staged write for a data-producing refresh.
+///
+/// The public application handoff intentionally hides the assembly-specific
+/// first-refresh and incremental artifact shapes. Coordinator lifecycle code can
+/// validate its operation, cohort, and publication facts, but only the
+/// query-assembly activation adapter may recover the exact artifact needed to
+/// construct a write.
+pub struct PreparedMvRefreshWrite {
+    artifact: PreparedMvRefreshWriteArtifact,
+    sources: std::sync::Arc<super::refresh_preparation::captured_sources::CapturedRefreshSources>,
+    replace_overlays: Option<super::partition_replace::PreparedPartitionReplacementReads>,
+}
+
+/// The assembly-facing shape remains crate-private so it cannot become part
+/// of the public refresh-lifecycle contract.
+pub(crate) enum PreparedMvRefreshWriteArtifact {
+    FirstRefresh(PreparedMvFirstRefreshWrite),
+    Incremental(PreparedMvIncrementalWrite),
+    AggregateDelta(Box<PreparedAggregateDeltaWrite>),
+}
+
+pub(crate) struct PreparedAggregateDeltaWrite {
+    pub(crate) request: MvIncrementalWriteRequest,
+    pub(crate) intent: MvRefreshPublicationIntent,
+    pub(crate) source: novarocks_sql::planning::mv::first_refresh::SqlMvFirstRefreshArtifact,
+    pub(crate) kind: AggregateDeltaKind,
+}
+
+pub(crate) enum AggregateDeltaKind {
+    Result {
+        stored: Box<crate::persistence::keyed_documents::MvKeyedDocumentProjection>,
+        schema: crate::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+    },
+    State {
+        layout: novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: AggregateStateDeltaSource,
+    },
+}
+
+pub(crate) enum AggregateStateDeltaSource {
+    Window {
+        table: novarocks_catalog_types::naming::TableIdentity,
+        from: i64,
+        to: i64,
+    },
+    Join(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
+    Union(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateBranchWindow>),
+    FanIn(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
+    JoinDistinctRepair(
+        Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>,
+    ),
+    ScopedRepair {
+        window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
+        sliced_to: Option<Arc<PreparedAggregateRepairToSlice>>,
+        kind: AggregateScopedRepairKind,
+        facts: novarocks_connector_api::connector::ConnectorChangeWindowFacts,
+    },
+    AppendOnly {
+        window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
+        facts: novarocks_connector_api::connector::ConnectorChangeWindowFacts,
+        kind: AppendOnlyAggregateKind,
+    },
+    Partition(super::partition_replace::PreparedAggregatePartitionReplace),
+}
+
+impl PreparedMvRefreshWrite {
+    pub(crate) fn aggregate_delta(
+        write: PreparedAggregateDeltaWrite,
+        sources: std::sync::Arc<
+            super::refresh_preparation::captured_sources::CapturedRefreshSources,
+        >,
+    ) -> Self {
+        Self {
+            artifact: PreparedMvRefreshWriteArtifact::AggregateDelta(Box::new(write)),
+            sources,
+            replace_overlays: None,
+        }
+    }
+
+    pub(crate) fn requires_result_withdrawals(&self) -> bool {
+        matches!(&self.artifact, PreparedMvRefreshWriteArtifact::AggregateDelta(write)
+            if matches!(write.kind, AggregateDeltaKind::Result { .. }))
+    }
+
+    pub(crate) fn first_refresh(
+        write: PreparedMvFirstRefreshWrite,
+        sources: std::sync::Arc<
+            super::refresh_preparation::captured_sources::CapturedRefreshSources,
+        >,
+    ) -> Self {
+        Self {
+            artifact: PreparedMvRefreshWriteArtifact::FirstRefresh(write),
+            sources,
+            replace_overlays: None,
+        }
+    }
+
+    pub(crate) fn incremental(
+        write: PreparedMvIncrementalWrite,
+        sources: std::sync::Arc<
+            super::refresh_preparation::captured_sources::CapturedRefreshSources,
+        >,
+    ) -> Self {
+        Self {
+            artifact: PreparedMvRefreshWriteArtifact::Incremental(write),
+            sources,
+            replace_overlays: None,
+        }
+    }
+
+    pub(crate) fn with_partition_replacement_overlays(
+        mut self,
+        overlays: super::partition_replace::PreparedPartitionReplacementReads,
+    ) -> Self {
+        self.replace_overlays = Some(overlays);
+        self
+    }
+
+    pub fn publication_intent(&self) -> &MvRefreshPublicationIntent {
+        match &self.artifact {
+            PreparedMvRefreshWriteArtifact::FirstRefresh(write) => write.publication_intent(),
+            PreparedMvRefreshWriteArtifact::Incremental(write) => write.publication_intent(),
+            PreparedMvRefreshWriteArtifact::AggregateDelta(write) => &write.intent,
+        }
+    }
+
+    /// Borrow the caller-owned artifact and receiving Source for Connector begin.
+    /// The exact target binding is retained by that same caller; incremental
+    /// input fields are projected from it without another Connector observation.
+    pub(crate) async fn begin_session_in(
+        &self,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
+        exact_lease: &novarocks_connector_api::connector::ConnectorWrite,
+        planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+        connector_control_host: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
+        target: &crate::domain::refresh::target_binding::MvTargetBinding,
+        receiving: &novarocks_table_write::write_session::WriteBeginReceiving,
+    ) -> Result<
+        std::sync::Arc<novarocks_table_write::write_session::ConnectorWriteSession>,
+        novarocks_connector_types::ConnectorError,
+    > {
+        match &self.artifact {
+            PreparedMvRefreshWriteArtifact::FirstRefresh(write) => {
+                super::iceberg_activation::begin_first_refresh_connector_write_session_async_in(
+                    write,
+                    context,
+                    exact_lease,
+                    planning_pin,
+                    connector_control_host,
+                    receiving,
+                )
+                .await
+            }
+            PreparedMvRefreshWriteArtifact::Incremental(write) => {
+                begin_incremental(
+                    write.request(),
+                    write.publication_intent(),
+                    write.mode(),
+                    context,
+                    exact_lease,
+                    planning_pin,
+                    connector_control_host,
+                    target,
+                    receiving,
+                )
+                .await
+            }
+            PreparedMvRefreshWriteArtifact::AggregateDelta(write) => {
+                begin_incremental(
+                    &write.request,
+                    &write.intent,
+                    crate::product::MvIncrementalWriteMode::RowDelta,
+                    context,
+                    exact_lease,
+                    planning_pin,
+                    connector_control_host,
+                    target,
+                    receiving,
+                )
+                .await
+            }
+        }
+    }
+
+    pub(crate) fn into_assembly_artifact(
+        self,
+    ) -> (
+        PreparedMvRefreshWriteArtifact,
+        std::sync::Arc<super::refresh_preparation::captured_sources::CapturedRefreshSources>,
+        Option<super::partition_replace::PreparedPartitionReplacementReads>,
+    ) {
+        (self.artifact, self.sources, self.replace_overlays)
+    }
+}
+
+async fn begin_incremental(
+    request: &MvIncrementalWriteRequest,
+    intent: &MvRefreshPublicationIntent,
+    mode: crate::product::MvIncrementalWriteMode,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
+    exact_lease: &novarocks_connector_api::connector::ConnectorWrite,
+    planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    connector_control_host: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
+    target: &crate::domain::refresh::target_binding::MvTargetBinding,
+    receiving: &novarocks_table_write::write_session::WriteBeginReceiving,
+) -> Result<
+    std::sync::Arc<novarocks_table_write::write_session::ConnectorWriteSession>,
+    novarocks_connector_types::ConnectorError,
+> {
+    if !exact_lease.matches_local_connector_binding_key(&request.observed_binding)
+        || exact_lease.control_runtime_id() != planning_pin.control_runtime_id()
+        || !std::sync::Arc::ptr_eq(target.planning_pin().binding(), planning_pin.binding())
+        || target.handle() != request.target_table()
+    {
+        return Err(novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+            "MV incremental begin differs from its prepared target generation",
+        ));
+    }
+    let fields = target.write_input_fields().map_err(|error| {
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+            error,
+        )
+    })?;
+    super::iceberg_activation::begin_incremental_connector_write_session_async_in(
+        request,
+        target.handle(),
+        intent,
+        mode,
+        &fields,
+        context,
+        exact_lease,
+        planning_pin,
+        connector_control_host,
+        receiving,
+    )
+    .await
+}
+
+/// Coordinator lifecycle artifact assembled from SQL facts and a reserved attempt.
+pub struct PreparedMvRefresh {
+    pub attempt: MvRefreshAttemptIdentity,
+    pub observed_binding: LocalConnectorBindingKey,
+    pub finalize: MvRefreshFinalizeFacts,
+    pub work: PreparedMvRefreshWork,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attempt() -> MvRefreshAttemptIdentity {
+        crate::service::MvKeyedProductService::default().reserve_refresh_attempt()
+    }
+
+    #[test]
+    fn refresh_attempt_is_lifecycle_owned() {
+        let attempt = attempt();
+        attempt.validate().expect("complete attempt identity");
+        assert_eq!(
+            attempt.write_operation_id().to_bytes(),
+            attempt.publication_id.to_bytes()
+        );
+    }
+}

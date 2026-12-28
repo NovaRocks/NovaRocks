@@ -421,3 +421,25 @@ pub fn protocol_fixture_schedule(
 pub use novarocks_statement_context::deadlines::AdmittedQuery;
 mod governed_stream;
 pub use governed_stream::GovernedStreamProducer;
+
+pub fn admitted_internal_fixture() -> (
+    crate::cancellation::deadlines::StatementService,
+    crate::test_support::AdmittedQuery,
+    crate::admitted_query_context::QueryResultCapacityBinding,
+    novarocks_query_results::QueryResults,
+) {
+    use crate::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    let capacity = control.results.clone();
+    control.admission.open();
+    let (root, window) = control.test_window(novarocks_query_results::ResultWindowClass::Internal);
+    let binding = crate::admitted_query_context::QueryResultCapacityBinding::try_new(
+        &root.statement.clone(),
+        window.retain_alias(),
+    )
+    .unwrap();
+    drop(window);
+    (control, root, binding, capacity)
+}

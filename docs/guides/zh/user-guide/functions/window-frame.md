@@ -189,9 +189,26 @@ ORDER BY id;
 
 EXCLUDE GROUP 删除当前同伴组，计数为 1、1、2。EXCLUDE TIES 在组内保留当前行，计数为 2、2、3。当前行原本就在帧外时不会加回。EXCLUDE CURRENT ROW 只删除当前行，本例计数均为 2。默认的 EXCLUDE NO OTHERS 保留整个帧。首尾值和第 N 项在排除后的行中取值。
 
+### 累计与滚动去重计数
+
+`count(DISTINCT x)` 统计当前帧内不同的非空值。`count_if(DISTINCT p)` 在帧内有 TRUE 时返回 1，否则返回 0。两者在空帧上都返回 0。需要对多个字段一起去重时，用 `ROW(a,b)` 作为一个实参。ROW 的某个字段为 NULL 时，ROW 自身仍可参与计数。
+
+```sql
+SELECT seq, user_id,
+       count(DISTINCT user_id) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS cumulative_uv,
+       count(DISTINCT user_id) OVER w AS rolling_uv,
+       count_if(DISTINCT paid) OVER w AS has_payment
+FROM (VALUES (1,'A',true),(2,'B',true),(3,'A',false),
+             (4,'C',NULL),(5,'C',false),(6,NULL,true)) t(seq,user_id,paid)
+WINDOW w AS (ORDER BY seq ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY seq;
+```
+
+累计人数依次是 1、2、2、3、3、3。最近三行的人数是 1、2、2、3、2、1。第 4 行移出第一次出现的 A，窗口里还有另一个 A。第 6 行的匿名访问不增加人数，但付款标记仍使 `has_payment` 从 0 变为 1。整分区回连只能复现范围固定的计数，不能用来计算这里的滚动人数。
+
 ### 比较分组与逐行求和
 
-第一句按组计算，得到 2、2、4。第二句的 COUNT(DISTINCT ...) OVER 仍预期 NOT_SUPPORTED。后三句在同一输入上比较。
+第一句按组计算，得到 2、2、4。第二句对整个窗口内的 ID 去重，每行都得到 2。第三句用分组结果回连，最后两句比较按组和按行滑动的差别。
 
 ```sql
 SELECT n,sum(n) OVER (ORDER BY n GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW)

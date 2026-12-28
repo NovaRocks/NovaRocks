@@ -136,8 +136,8 @@ pub struct CompactPublication {
 struct PolicyFacts {
     #[prost(message, repeated, tag = "1")]
     sources: Vec<PolicySource>,
-    #[prost(uint32, tag = "2")]
-    freshness: u32,
+    #[prost(uint32, optional, tag = "3")]
+    unknown_kinds: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -180,14 +180,21 @@ impl PolicySource {
         );
         let uuid = uuid::Uuid::from_slice(&uuid)?.to_string();
         Ok(match (table, version) {
-            (Some(table), None) => SourceState::Table {
-                catalog,
-                namespace,
-                name,
-                uuid,
-                snapshot_id: table.snapshot_id,
-                reference: table.reference,
-            },
+            (Some(table), None)
+                if matches!(
+                    (table.reference.as_deref(), table.snapshot_id),
+                    (Some("main"), _) | (None, Some(_))
+                ) =>
+            {
+                SourceState::Table {
+                    catalog,
+                    namespace,
+                    name,
+                    uuid,
+                    snapshot_id: table.snapshot_id,
+                    reference: table.reference,
+                }
+            }
             (None, Some(version_id)) if version_id > 0 => SourceState::View {
                 catalog,
                 namespace,
@@ -200,14 +207,14 @@ impl PolicySource {
     }
 }
 
-pub fn compact_publication(payload: &[u8], aggregate: bool) -> Result<CompactPublication> {
-    let (tag, length) = if aggregate { (6, 33) } else { (5, 25) };
+pub fn compact_publication(payload: &[u8], active_layout: bool) -> Result<CompactPublication> {
+    let (tag, length) = if active_layout { (8, 33) } else { (7, 25) };
     ensure!(
         payload.len() > length && payload[0] == tag,
         "compact P does not match its referenced binding layout"
     );
     let id = payload[1..17].try_into()?;
-    let state_snapshot = if aggregate {
+    let state_snapshot = if active_layout {
         let state = i64::from_be_bytes(payload[17..25].try_into()?);
         ensure!(state > 0, "aggregate P has an invalid T snapshot");
         Some(state)
@@ -217,8 +224,9 @@ pub fn compact_publication(payload: &[u8], aggregate: bool) -> Result<CompactPub
     let rows = u64::from_be_bytes(payload[length - 8..length].try_into()?);
     let extension = &payload[length..];
     let policy = PolicyFacts::decode(extension)?;
+    let policy_freshness = policy.unknown_kinds.context("missing P policy facts")?;
     ensure!(
-        (1..=3).contains(&policy.freshness) && policy.encode_to_vec() == extension,
+        policy_freshness <= 0x7f && policy.encode_to_vec() == extension,
         "invalid or non-canonical P policy facts"
     );
     Ok(CompactPublication {
@@ -230,7 +238,7 @@ pub fn compact_publication(payload: &[u8], aggregate: bool) -> Result<CompactPub
             .into_iter()
             .map(PolicySource::read)
             .collect::<Result<_>>()?,
-        policy_freshness: policy.freshness,
+        policy_freshness,
     })
 }
 
@@ -261,7 +269,7 @@ mod tests {
 
     #[test]
     fn compact_policy_sources_are_separate_from_the_standard_watermarks() {
-        let mut payload = vec![5];
+        let mut payload = vec![7];
         payload.extend([0x11; 16]);
         payload.extend(7_u64.to_be_bytes());
         // c.n.t at snapshot 12 of main, then c.n.v version 3.
@@ -270,9 +278,9 @@ mod tests {
         payload.extend(b"\x2a\x08\x08\x18\x12\x04main");
         payload.extend(b"\x0a\x1d\x0a\x01c\x12\x01n\x1a\x01v\x22\x10");
         payload.extend([0xbb; 16]);
-        payload.extend([0x30, 6, 0x10, 2]);
+        payload.extend([0x30, 6, 0x18, 1]);
         let p = compact_publication(&payload, false).unwrap();
-        assert_eq!(p.policy_freshness, 2);
+        assert_eq!(p.policy_freshness, 1);
         assert_eq!(p.rows, 7);
         assert!(matches!(
             &p.policy_sources[..],

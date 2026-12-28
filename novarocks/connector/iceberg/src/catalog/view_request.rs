@@ -200,13 +200,13 @@ impl ValidatedViewReplace {
         let materialized = storage_table.is_some();
         let mut merged = current.properties().clone();
         merged.extend(properties.clone());
-        let removals = if materialized
-            && current.properties().contains_key("comment")
-            && !properties.contains_key("comment")
-        {
-            merged.remove("comment");
-            vec!["comment".to_owned()]
-        } else if !materialized && !properties.contains_key(RUN_AS_OWNER) {
+        let removals = if materialized {
+            ["comment", "trino.materialized-view.grace-period"]
+                .into_iter()
+                .filter(|key| !properties.contains_key(*key) && merged.remove(*key).is_some())
+                .map(str::to_owned)
+                .collect()
+        } else if !properties.contains_key(RUN_AS_OWNER) {
             // Another writer can set an owner after our read without changing
             // the UUID. Every INVOKER replacement must remove it atomically.
             merged.remove(RUN_AS_OWNER);

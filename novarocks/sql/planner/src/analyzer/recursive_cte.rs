@@ -60,12 +60,6 @@ impl AnalyzerContext<'_> {
         definition: RecursiveCteDefinition<'_>,
         used: bool,
     ) -> Result<ResolvedQuery, AnalyzeError> {
-        if self.purpose.is_mv_definition() {
-            return Err(AnalyzeError::unsupported_query_shape(
-                "WITH RECURSIVE is not supported in a materialized view definition",
-                cte.span,
-            ));
-        }
         let max_depth = self
             .sql_semantics
             .recursive_cte_max_depth()
@@ -92,7 +86,9 @@ impl AnalyzerContext<'_> {
         };
         // Validate one step even for an unused definition. Only the used
         // relation needs to construct additional rounds or a convergence probe.
-        let emit_rounds = used && !self.purpose.is_view_definition();
+        let declaring_mv =
+            self.purpose.is_mv_definition() || self.factory.borrow().access.mv_policy.is_some();
+        let emit_rounds = used && !self.purpose.is_view_definition() && !declaring_mv;
         let last_output = if emit_rounds { max_depth.get() } else { 1 };
         let mut result = if emit_rounds {
             self.retain_repeatable_round(&mut recursive_sources, anchor, 0)?
@@ -100,7 +96,19 @@ impl AnalyzerContext<'_> {
             anchor
         };
         for depth in 1..=last_output {
-            let next = self.analyze_recursive_round(&mut recursive_sources, depth)?;
+            let next = if declaring_mv {
+                // A persisted declaration binds the anchor once. Each self
+                // reference consumes its columns, never a new source occurrence.
+                let prior = self.cte_registry.borrow_mut().register_recursive_input(
+                    result.clone(),
+                    result.output_columns.clone(),
+                    CteDefinitionKind::IndependentRecursiveInput,
+                )?;
+                let inputs = vec![prior; recursive_sources.definition.references.len()];
+                self.analyze_recursive_step(&mut recursive_sources, inputs)?
+            } else {
+                self.analyze_recursive_round(&mut recursive_sources, depth)?
+            };
             let next = if emit_rounds {
                 self.retain_repeatable_round(&mut recursive_sources, next, depth)?
             } else {

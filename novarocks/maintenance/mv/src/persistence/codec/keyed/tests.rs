@@ -33,13 +33,122 @@ fn decode(
 fn binding_and_compact_publication_roundtrip_with_exact_fact_identities() {
     let (b, p) = fixture();
     let encoded = encode_binding(&b).unwrap();
-    assert_eq!(&encoded.as_bytes()[..2], &[8, 6]);
+    assert_eq!(&encoded.as_bytes()[..2], &[8, 7]);
     assert_eq!(decode_binding(encoded.as_bytes()).unwrap(), b);
     let bytes = encode_publication_payload(&p, &b).unwrap();
-    assert_eq!(&bytes[..17], &[vec![5], vec![0x11; 16]].concat());
+    assert_eq!(&bytes[..17], &[vec![7], vec![0x11; 16]].concat());
     assert_eq!(&bytes[17..25], &1u64.to_be_bytes());
-    assert_eq!(&bytes[25..], &[0x10, 1]);
+    assert_eq!(&bytes[25..], &[0x18, 0]);
     assert_eq!(decode(&bytes, &b, &p).unwrap(), p);
+}
+
+#[test]
+fn cold_constant_view_distinguishes_no_publication_from_no_sources() {
+    for snapshot in [None, Some(17)] {
+        let mut fixture = crate::persistence::test_support::KeyedProjectionFixture::new(
+            crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+            snapshot,
+        );
+        fixture.definition.query.effective_sql = "SELECT DECIMAL '1.00' AS amount".into();
+        fixture.binding.occurrences.clear();
+        fixture.binding.outputs[0].source_fields.clear();
+        if let Some(publication) = &mut fixture.publication {
+            publication.inputs.clear();
+        }
+        let cold = fixture.build().unwrap();
+        assert_eq!(cold.never_published(), snapshot.is_none());
+        assert!(cold.binding().occurrences.is_empty());
+        assert_eq!(cold.publication().is_some(), snapshot.is_some());
+        if let Some(publication) = cold.publication() {
+            assert!(publication.inputs.is_empty());
+            assert!(
+                publication
+                    .refresh_state
+                    .as_ref()
+                    .unwrap()
+                    .source_states
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn constant_and_unknown_only_bindings_need_no_synthetic_watermark() {
+    let (mut binding, mut publication) = fixture();
+    let original_state = publication.refresh_state.take().unwrap();
+    binding.occurrences.clear();
+    for output in &mut binding.outputs {
+        output.source_fields.clear();
+    }
+    let view = binding.view.as_mut().unwrap();
+    view.uses.clear();
+    view.source_nodes.clear();
+    let empty = encode_binding(&binding).unwrap();
+    assert_eq!(decode_binding(empty.as_bytes()).unwrap(), binding);
+    let inputs = MvPublicationInputs::freeze(&binding, &Default::default()).unwrap();
+    let state = inputs
+        .refresh_state(
+            &binding,
+            original_state.view_version_id,
+            publication.publication_prepared_at_ms,
+        )
+        .unwrap();
+    assert!(state.source_states.is_empty());
+    publication.inputs.clear();
+    publication.refresh_state = Some(state);
+    let bytes = encode_publication_payload(&publication, &binding).unwrap();
+    assert_eq!(decode(&bytes, &binding, &publication).unwrap(), publication);
+    assert!(MvPublicationInputs::from_refresh_state(&binding, &original_state).is_err());
+
+    let view = binding.view.as_mut().unwrap();
+    view.unknown_sources = vec![
+        UnknownSource {
+            occurrence_id: 0,
+            kind: UnknownSourceKind::System,
+        },
+        UnknownSource {
+            occurrence_id: 1,
+            kind: UnknownSourceKind::TableChanges,
+        },
+    ];
+    let unknown = encode_binding(&binding).unwrap();
+    assert_ne!(empty.revision(), unknown.revision());
+    assert_eq!(decode_binding(unknown.as_bytes()).unwrap(), binding);
+    assert!(
+        decode(&bytes, &binding, &publication)
+            .unwrap()
+            .inputs
+            .is_empty()
+    );
+    binding.view.as_mut().unwrap().unknown_sources[1].occurrence_id = 0;
+    assert!(encode_binding(&binding).is_err());
+}
+
+#[test]
+fn cross_catalog_binding_keeps_exact_endpoints_and_independent_policy_facts() {
+    let (mut binding, mut p) = fixture();
+    let original = binding.digests();
+    let id = binding.occurrences[0].occurrence_id;
+    let view = binding.view.as_mut().unwrap();
+    view.unknown_sources.push(UnknownSource {
+        occurrence_id: id,
+        kind: UnknownSourceKind::CrossCatalog,
+    });
+    view.policy_applied = true;
+    assert_ne!(binding.digests(), original);
+    let encoded = encode_binding(&binding).unwrap();
+    assert_eq!(decode_binding(encoded.as_bytes()).unwrap(), binding);
+    let standard = p.refresh_state.as_ref().unwrap();
+    p.policy_sources = standard.source_states.clone();
+    p.policy_freshness = PolicyFreshness::SYSTEM | PolicyFreshness::NAMED_REFERENCE;
+    let bytes = encode_publication_payload(&p, &binding).unwrap();
+    assert_eq!(decode(&bytes, &binding, &p).unwrap(), p);
+    p.refresh_state.as_mut().unwrap().source_states.clear();
+    assert!(decode(&bytes, &binding, &p).is_err());
+    assert!(encode_publication_payload(&p, &binding).is_err());
+    binding.view.as_mut().unwrap().unknown_sources[0].kind = UnknownSourceKind::System;
+    assert!(encode_binding(&binding).is_err());
 }
 
 #[test]
@@ -118,15 +227,19 @@ fn private_policy_observations_keep_order_selection_and_independent_versions() {
     assert_ne!(encoded, advanced);
     assert_eq!(decode(&advanced, &b, &p).unwrap(), p);
     for reason in [
-        PolicyFreshness::NonDeterministic,
-        PolicyFreshness::Unversioned,
+        PolicyFreshness::NON_DETERMINISTIC,
+        PolicyFreshness::UNVERSIONED,
+        PolicyFreshness::NON_DETERMINISTIC
+            | PolicyFreshness::NAMED_REFERENCE
+            | PolicyFreshness::CROSS_CATALOG,
     ] {
         p.policy_freshness = reason;
         let bytes = encode_publication_payload(&p, &b).unwrap();
         assert_eq!(decode(&bytes, &b, &p).unwrap(), p);
     }
     let mut bad = advanced;
-    *bad.last_mut().unwrap() = 9;
+    *bad.last_mut().unwrap() = 0x80;
+    bad.push(1);
     assert!(decode(&bad, &b, &p).is_err());
 }
 
@@ -153,11 +266,11 @@ fn publication_matches_the_independent_policy_source_vector() {
             version_id: 3,
         },
     ];
-    p.policy_freshness = PolicyFreshness::NonDeterministic;
+    p.policy_freshness = PolicyFreshness::NON_DETERMINISTIC;
     let expected = hex::decode(concat!(
-        "05111111111111111111111111111111110000000000000007",
+        "07111111111111111111111111111111110000000000000007",
         "0a250a016312016e1a01742210aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2a08081812046d61696e",
-        "0a1d0a016312016e1a01762210bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb30061002"
+        "0a1d0a016312016e1a01762210bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb30061801"
     ))
     .unwrap();
     assert_eq!(encode_publication_payload(&p, &b).unwrap(), expected);
@@ -249,7 +362,7 @@ fn compact_publication_rejects_truncation_trailing_presence_and_occurrence_misma
     let mut bad = bytes.clone();
     bad.push(0);
     assert!(decode(&bad, &b, &p).is_err());
-    for version in [0, 6, u8::MAX] {
+    for version in [0, 8, u8::MAX] {
         let mut bad = bytes.clone();
         bad[0] = version;
         assert!(decode(&bad, &b, &p).is_err());

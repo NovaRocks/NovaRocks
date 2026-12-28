@@ -102,7 +102,7 @@ async fn exercise_pause(lake: &Lake<'_>, sql: &str, stage: &'static str, expecte
             .unwrap()
     };
     let writer = session();
-    let SessionOrigin::ClientStatement(id) = &writer.origin;
+    let SessionOrigin::ClientStatement(id) = writer.origin();
     let mut pause = HeldJob::new(id.as_str(), stage);
     let before = lake.workers.reads();
     let permissions = lake.policy.calls().len();

@@ -17,7 +17,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::query_execution::lifecycle_diagnostics::{
+use novarocks_query::lifecycle_diagnostics::{
     QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
 };
 

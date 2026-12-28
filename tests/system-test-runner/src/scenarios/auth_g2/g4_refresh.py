@@ -17,14 +17,15 @@
 
 """A fresh result survives identity and rule changes. A later aggregate is rebuilt."""
 from client import check
-from g4_common import EAST, apply, rule, run_each
-from mvs import append, at, ddl, head, orders, refresh, storage, totals
+from g4_common import EAST, apply, refresh_plan, rule, run_each
+from mvs import append, at, ddl, head, lake, orders, refresh, steps, storage, totals
 
 
 def refreshes(p, c):
     admin = c.as_user("admin")
     orders(c, "orders")
     admin.sql(f"INSERT INTO {at(c, 'orders')} VALUES (3, NULL, 30)")
+    initial = lake(p) if c.nova else {}
     admin.sql(ddl(c, "totals", totals(c, "orders")))
     sql = refresh(c, "totals")
     admin.sql(sql)
@@ -53,8 +54,20 @@ def refreshes(p, c):
     c.expect(sql, [[0]])
     admin.expect(sql, [[0]])
     admin.expect(read, [["east", 50]])
+    if c.nova:
+        [state] = [key.split("/")[1] for key in lake(p).keys() - initial.keys()
+                   if key.startswith("tables/") and "_mv_state_" in key]
+        served = storage(p, "totals")
+        old_s, old_t = head(p, served), head(p, state)
+        refresh_plan(admin, sql, "NoChange", True, "SourcesUnchanged")
     append(c, "orders", 5)
+    if c.nova:
+        refresh_plan(admin, sql, "FullReplace", True)
     admin.sql(sql)
+    if c.nova:
+        check(len(steps(p, state, old_t)) == 1 and len(steps(p, served, old_s)) == 1,
+              "aligned restricted state must be fully recomputed and published")
+        refresh_plan(admin, sql, "NoChange", False, "SourcesUnchanged")
     admin.expect(read, [["east", 100], ["west", 20], [None, 30]])
 
 

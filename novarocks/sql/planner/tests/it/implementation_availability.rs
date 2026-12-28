@@ -350,7 +350,7 @@ mod fold_frontiers {
                 AnalyzeErrorKind::UnknownFunction,
             ),
             (
-                "SELECT count(DISTINCT 1) OVER ()",
+                "SELECT sum(DISTINCT 1) OVER ()",
                 AnalyzeErrorKind::UnavailableImplementation,
             ),
         ] {
@@ -366,6 +366,7 @@ mod fold_frontiers {
     fn e08s1_supported_over_and_invalid_regexp_data_are_not_evaluated_by_static_gate() {
         for sql in [
             "SELECT count(1) OVER ()",
+            "SELECT count(DISTINCT 1) OVER ()",
             "SELECT max_by(1, 2) OVER ()",
             "SELECT min_by(1, 2) OVER ()",
             "SELECT row_number() OVER ()",
@@ -501,6 +502,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
     ];
     for sql in [
         "SELECT count_if(b) OVER (ORDER BY k), bool_and(b) OVER (ORDER BY k), every(b) OVER (ORDER BY k) FROM t",
+        "SELECT count_if(DISTINCT b) OVER (ORDER BY k), count(DISTINCT v ORDER BY k) OVER () FROM t",
         "SELECT var_pop(x) OVER (ORDER BY k), stddev_pop(x) OVER (ORDER BY k) FROM t",
         "SELECT min(v) OVER (ORDER BY k), array_agg(v ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT array_agg(DISTINCT v ORDER BY v) OVER (ORDER BY k) FROM t",
@@ -557,11 +559,6 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "SELECT min(k, 2) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::UnavailableImplementation,
             "min",
-        ),
-        (
-            "SELECT count_if(DISTINCT b) OVER (ORDER BY k) FROM t",
-            AnalyzeErrorKind::UnavailableImplementation,
-            "count_if",
         ),
         (
             "SELECT bool_and(b ORDER BY k) OVER (ORDER BY k) FROM t",
@@ -701,7 +698,7 @@ fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
         ("format('%s',7)", UnavailableImplementation, 7, 21),
         ("cosh()", UnsupportedExpression, 7, 13),
         ("version()", UnsupportedExpression, 7, 16),
-        ("json_extract(1)", UnsupportedExpression, 7, 22),
+        ("json_extract(1)", UnknownFunction, 7, 22),
     ] {
         let sql = format!("SELECT {expr}");
         let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =

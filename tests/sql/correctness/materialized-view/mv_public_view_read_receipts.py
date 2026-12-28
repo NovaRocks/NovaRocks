@@ -97,7 +97,7 @@ def capture(base, namespace, name, *, storage_namespace=None):
             for name in ("total-records", "total-data-files", "total-delete-files")
         },
         "view_strategy": {
-            name: view["properties"][name]
+            name: view["properties"].get(name)
             for name in (
                 "trino.materialized-view.grace-period",
                 "trino.materialized-view.when-stale-behavior",
@@ -194,8 +194,8 @@ def compare_publication(stage, uri, namespace, name, directory):
     version, root, encoded = head["summary"][PUBLICATION].split(".")
     assert version == "2" and root == s["properties"]["novarocks.doc.v2.root.novarocks.mv"]
     payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-    assert payload[-2:] == b"\x10\x01"
-    if payload[0] == 6:
+    assert payload[-2:] == b"\x18\x00"
+    if payload[0] == 8:
         assert len(payload) == 35
         state, = states
         current["state"] = receipt("tables", state)
@@ -203,7 +203,7 @@ def compare_publication(stage, uri, namespace, name, directory):
         state_snapshot = int.from_bytes(payload[17:25], "big", signed=True)
         assert state_snapshot == t["current-snapshot-id"] == t["refs"]["main"]["snapshot-id"]
     else:
-        assert payload[0] == 5 and len(payload) == 27 and not states
+        assert payload[0] == 7 and len(payload) == 27 and not states
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"{stage}.json").open("x", encoding="utf-8") as stream:
@@ -241,7 +241,10 @@ def main():
     if stage == "strategy":
         uri, namespace, name, grace, when_stale = args
         view, _ = current_view(uri, namespace, name)
-        assert view["properties"]["trino.materialized-view.grace-period"] == grace
+        if grace == "absent":
+            assert "trino.materialized-view.grace-period" not in view["properties"]
+        else:
+            assert view["properties"]["trino.materialized-view.grace-period"] == grace
         assert view["properties"]["trino.materialized-view.when-stale-behavior"] == when_stale
         print("MV_READ_RECEIPTS_STRATEGY")
         return

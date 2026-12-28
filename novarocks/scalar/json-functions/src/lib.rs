@@ -57,10 +57,6 @@ impl FunctionBundleContributor for JsonFunctions {
         document::register(builder)?;
         json_path_owner::register(builder)?;
         json_canonical_owner::register(builder)?;
-        builder.register_name_diagnostic(
-            "json_extract",
-            novarocks_functions::NameDiagnostic::Unavailable,
-        )?;
         for &(operation, name) in FUNCTIONS {
             let facts = ScalarFunctionFacts {
                 name,

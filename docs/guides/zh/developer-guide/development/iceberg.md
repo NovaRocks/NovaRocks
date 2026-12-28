@@ -29,7 +29,7 @@ under the License.
 
 | 症状 | 核对入口 | 先验证什么 |
 |---|---|---|
-| 角色启动拒绝，或目录有名字却不能执行 | [配置声明](../../../../../novarocks/connector/iceberg/src/catalog_config/declarations.rs)、[角色安装](../../../../../novarocks-server/library/src/deployment_config/)、[Catalog 服务](../../../../../novarocks/catalog/service/src/) | 公共文件、扩展文件、角色与取值限制。FE 与实际 BE 独立安装，不能把 FE 凭据放进 Task |
+| 角色启动拒绝，或目录有名字却不能执行 | [配置声明](../../../../../novarocks/connector/iceberg/src/catalog_config/declarations.rs)、[角色安装](../../../../../novarocks/server/process/src/deployment_config/)、[Catalog 服务](../../../../../novarocks/catalog/service/src/) | 公共文件、扩展文件、角色与取值限制。FE 与实际 BE 独立安装，不能把 FE 凭据放进 Task |
 | 新增列后定义或类型错误 | [表定义](../../../../../novarocks/connector/iceberg/src/table_definition.rs)、[源类型](../../../../../novarocks/connector/iceberg/src/source_type.rs)、[字段映射](../../../../../novarocks/connector/iceberg/src/schema_mapping/) | 表身份、字段 ID、逻辑类型、空值要求和实际文件类型。核查嵌套字段和旧文件缺列时的初始默认值 |
 | 历史版本多行、漏行 | [读取快照](../../../../../novarocks/connector/iceberg/src/read_snapshot.rs)、[分片枚举](../../../../../novarocks/connector/iceberg/src/typed_read/split_enumerator.rs) | 使用同一个快照，先比 manifest 与文件集合，再比历史分区规则和应用的删除文件 |
 | 分片正确但值错误 | [读取绑定](../../../../../novarocks/connector/iceberg/src/typed_read/schema_binding.rs)、[页面来源](../../../../../novarocks/connector/iceberg/src/typed_read/page_source.rs)、[文件读取](../../../../../novarocks/connector/iceberg/src/file_reader.rs) | 投影、文件内位置、删除过滤、残余谓词和输出列顺序 |
@@ -41,9 +41,9 @@ under the License.
 
 在[用户写入练习](../../user-guide/connectors/iceberg/changes.md)中，`DELETE ... WHERE id = 3` 只应移除订单 3。调试前另存一份原表，先用普通 `EXPLAIN DELETE` 检查计划，再决定是否对独占表实际执行。
 
-1. [删除路径选择](../../../../../novarocks/server/coordinator/src/query_execution/dml/delete/absorption.rs)依据读取事实和 Connector 能证明的过滤范围，区分空结果、直接元数据提交和行级执行。只在一组输入满足条件时才能安全移除整个文件。
-2. [元数据提交](../../../../../novarocks/server/coordinator/src/query/delete_action/metadata_commit.rs)要核实实际发布结果和计数。行级路径需要处理物理行位置、已有的删除和表格式版本，详见[删除向量](../../user-guide/connectors/iceberg/deletion-vectors.md)。
-3. [根写入结果](../../../../../novarocks/server/coordinator/src/query_execution/write_result.rs)、[写入会话](../../../../../novarocks/server/coordinator/src/query_execution/write_session/)和[Connector 提交](../../../../../novarocks/connector/iceberg/src/commit/)分别负责输入记录、计算结束与外部发布。收到某个 BE 的写入记录时，其他参与方和提交仍可能失败。
+1. [删除路径选择](../../../../../novarocks/query/table-write/src/execution/delete/absorption.rs)依据读取事实和 Connector 能证明的过滤范围，区分空结果、直接元数据提交和行级执行。只在一组输入满足条件时才能安全移除整个文件。
+2. [元数据提交](../../../../../novarocks/query/table-write/src/actions/delete_action/metadata_commit.rs)要核实实际发布结果和计数。行级路径需要处理物理行位置、已有的删除和表格式版本，详见[删除向量](../../user-guide/connectors/iceberg/deletion-vectors.md)。
+3. [根写入结果](../../../../../novarocks/query/table-write/src/write_result.rs)、[写入会话](../../../../../novarocks/query/table-write/src/write_session/)和[Connector 提交](../../../../../novarocks/connector/iceberg/src/commit/)分别负责输入记录、计算结束与外部发布。收到某个 BE 的写入记录时，其他参与方和提交仍可能失败。
 
 同一语句进入不同路径时，分别核对 SQL 更新计数、前后快照、仍可见的行和外部对象。出现请求超时或提交状态未知时，保留原查询和操作身份，查看[冲突处理和清理](../../user-guide/connectors/iceberg/lake-publication.md)。不要自动重投写入或删除归属不清的文件。
 

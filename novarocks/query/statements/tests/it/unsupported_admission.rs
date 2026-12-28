@@ -322,12 +322,8 @@ fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
             ) => {
                 use novarocks_sql_parser::ast::MaterializedViewWhenStale;
                 assert_eq!(
-                    policy.grace_period.as_secs(),
-                    if sql.contains(" GRACE PERIOD ") {
-                        86_400
-                    } else {
-                        0
-                    },
+                    policy.grace_period.map(|duration| duration.as_secs()),
+                    sql.contains(" GRACE PERIOD ").then_some(86_400),
                     "{sql}"
                 );
                 assert_eq!(

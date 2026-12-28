@@ -18,6 +18,7 @@
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{ReferenceHost, RpcEndpoint};
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
+use novarocks_query::worker_snapshot::CoordinatorNodeIdentity;
 use novarocks_rpc_trust::RpcTrust;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,9 +30,6 @@ use tokio::runtime::Handle;
 mod root_observation_identity;
 
 use crate::capabilities as core_capabilities;
-use crate::workload_lifecycle::{
-    CoordinatorServingSnapshotReader, LateBoundCoordinatorServingSnapshotReader,
-};
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
 use novarocks_node_management::management_http::{
@@ -40,14 +38,14 @@ use novarocks_node_management::management_http::{
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
+use novarocks_query::workload_lifecycle::{
+    CoordinatorServingSnapshotReader, LateBoundCoordinatorServingSnapshotReader,
+};
 use novarocks_rpc_trust::RpcClientTransport;
 
-use crate::{
-    application::{
-        CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorCatalogRoleRuntime,
-        CoordinatorExecutionConfig,
-    },
-    topology::CoordinatorNodeIdentity,
+use crate::application::{
+    CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorCatalogRoleRuntime,
+    CoordinatorExecutionConfig,
 };
 
 #[cfg(test)]
@@ -118,32 +116,34 @@ struct CoordinatorRoleProducts {
     /// The complete catalog lifecycle moves here only after all fallible
     /// product construction has succeeded, so Host retains it for startup
     /// rollback and role products retain it for serving shutdown.
-    reconciliation: crate::mv::reconciliation::Reconciler,
+    reconciliation: novarocks_mv::reconciliation::Reconciler,
     #[cfg(test)]
     catalog_shutdown_calls: usize,
     #[cfg(test)]
     release_before_second_pass: Option<tokio::sync::oneshot::Sender<()>>,
     catalog_runtime: CoordinatorCatalogRoleRuntime,
     catalog_service: Arc<crate::catalog_application::query_catalog::QueryCatalogService>,
-    unified_statistics: Arc<crate::connector::UnifiedStatisticsResolver>,
+    unified_statistics:
+        Arc<novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver>,
     catalog_application: Arc<dyn novarocks_catalog::CatalogApplicationPort>,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     connector_control: Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>,
     connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     query_control: novarocks_query::session_control::QueryControlService,
     logical_execution_launcher:
-        Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
+        Arc<dyn novarocks_query::logical_execution::LogicalExecutionLauncher>,
     mv_execution_services: crate::query::mv_action::MvExecutionServices,
     topology: novarocks_coordination::WorkerTopologyService,
     role: novarocks_cluster_types::ClusterRole,
     view_service: Arc<dyn novarocks_query::view::ViewService>,
     system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-    dml_service: Arc<crate::dml::DmlService>,
-    statistics_application: Arc<crate::statistics::service::CoordinatorStatisticsApplicationPort>,
-    mv_rewrite: Arc<crate::mv::service::MvRewritePorts>,
+    dml_service: Arc<novarocks_table_write::dml::DmlService>,
+    statistics_application:
+        Arc<novarocks_statistics::service::CoordinatorStatisticsApplicationPort>,
+    mv_rewrite: Arc<novarocks_mv::service::MvRewritePorts>,
     /// The role graph owns the sole MV process product.
     mv_product_service: Arc<MvKeyedProductService>,
-    mv_service: Arc<crate::mv::CoordinatorMvProductAdapter>,
+    mv_service: Arc<novarocks_mv::CoordinatorMvProductAdapter>,
     maintenance_ports: core_capabilities::MaintenanceCommandPorts,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
 }
@@ -241,7 +241,9 @@ async fn build_coordinator_role_products(
         .map_err(CoordinatorApplicationError::server)?;
     let catalog_service =
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
-    let unified_statistics = Arc::new(crate::connector::UnifiedStatisticsResolver::default());
+    let unified_statistics = Arc::new(
+        novarocks_query::preparation::unified_statistics::UnifiedStatisticsResolver::default(),
+    );
     let catalog_application = host.catalog_application_port();
     let function_catalog = host.function_catalog();
     let connector_control = host.connector_control_registry();
@@ -289,20 +291,21 @@ async fn build_coordinator_role_products(
     let role = host.execution_role();
     let view_service: Arc<dyn novarocks_query::view::ViewService> =
         Arc::new(novarocks_query::view::QueryViewService::new());
-    let dml_service = Arc::new(crate::dml::DmlService::new());
+    let dml_service = Arc::new(novarocks_table_write::dml::DmlService);
     let maintenance_service =
-        crate::table_maintenance::CoordinatorTableMaintenanceService::default();
+        novarocks_table_maintenance::statement::CoordinatorTableMaintenanceService::default();
     #[cfg(novarocks_dev_controls)]
     let maintenance_service = maintenance_service.with_test_controls(
         host.test_session
             .as_ref()
             .and_then(|session| session.maintenance.clone()),
     );
-    let maintenance_service: Arc<dyn crate::query_execution::maintenance::TableMaintenanceService> =
-        Arc::new(maintenance_service);
+    let maintenance_service: Arc<
+        dyn novarocks_table_maintenance::execution::TableMaintenanceService,
+    > = Arc::new(maintenance_service);
 
     let mv_product_service = Arc::new(MvKeyedProductService::default());
-    let mv_rewrite = Arc::new(crate::mv::service::MvRewritePorts {
+    let mv_rewrite = Arc::new(novarocks_mv::service::MvRewritePorts {
         index: Default::default(),
         #[cfg(novarocks_dev_controls)]
         controls: host
@@ -319,7 +322,6 @@ async fn build_coordinator_role_products(
             Arc::clone(&connector_control),
             Arc::clone(&connector_control_host),
             Arc::clone(&unified_statistics),
-            topology.clone(),
             Arc::clone(&mv_rewrite),
             Arc::clone(&mv_storage_observation),
             host.constant_policy(),
@@ -330,45 +332,60 @@ async fn build_coordinator_role_products(
         ),
     );
     let mv_service = Arc::new(
-        crate::mv::CoordinatorMvProductAdapter::with_refresh_dependencies(
+        novarocks_mv::CoordinatorMvProductAdapter::with_refresh_dependencies(
             Arc::clone(&mv_rewrite),
             mv_activation,
             Arc::clone(&mv_product_service),
         ),
     );
+    let completion = crate::query_execution::completion_facts::CompletionFactOwners::new(
+        apply_operations_bytes,
+        catalog_service.clone(),
+        Some(catalog_application.clone()),
+        connector_control_host.clone(),
+        unified_statistics.clone(),
+        mv_rewrite_index.clone(),
+        mv_storage_observation.clone(),
+        host.dispatch_executor(),
+        host.connector_blocking_io_supervisor(),
+        view_service.clone(),
+        system_relations.clone(),
+        host.required_constant_interpreter(),
+    );
     let maintenance_ports = core_capabilities::MaintenanceCommandPorts::new(
-        Arc::clone(&function_catalog),
-        Arc::clone(&catalog_service),
         Some(Arc::clone(&catalog_application)),
         Arc::clone(&connector_control),
         Arc::clone(&connector_control_host),
         Arc::clone(&mv_storage_observation),
         Arc::clone(&maintenance_service),
-        host.constant_policy(),
-        host.static_plan_carrier(),
-        host.required_constant_interpreter().sealed_functions(),
     )
-    .with_rewrite_runtime(crate::query_execution::kernels::MaintenanceRewriteRuntime {
-        launcher: logical_execution_launcher.clone(),
-        completion: crate::query_execution::completion_facts::CompletionFactOwners::new(
-            apply_operations_bytes,
-            catalog_service.clone(),
-            Some(catalog_application.clone()),
-            connector_control_host.clone(),
-            unified_statistics.clone(),
-            mv_rewrite_index.clone(),
-            mv_storage_observation.clone(),
-            host.dispatch_executor(),
-            host.connector_blocking_io_supervisor(),
-            view_service.clone(),
-            system_relations.clone(),
-            host.required_constant_interpreter(),
-        ),
-        execution: (
-            host.connector_blocking_io_supervisor(),
-            host.write_data_runtime(),
-        ),
-    });
+    .with_rewrite_runtime(
+        novarocks_table_maintenance::kernel::MaintenanceRewriteRuntime {
+            blocking: host.connector_blocking_io_supervisor(),
+            writers: Arc::new(crate::query_execution::rewrite_adapter::Writers(
+                novarocks_table_write::rewrite::RewriteServices {
+                    functions: function_catalog.clone(),
+                    sealed_functions: host.required_constant_interpreter().sealed_functions(),
+                    policy: host.constant_policy(),
+                    carrier: host.static_plan_carrier(),
+                    launcher: logical_execution_launcher.clone(),
+                    blocking: host.connector_blocking_io_supervisor(),
+                    source: {
+                        let owners = completion.clone();
+                        Arc::new(move || {
+                            use crate::query_execution::completion_facts::{
+                                CoordinatorCompletionCustody, write::InstalledWriteFacts,
+                            };
+                            Arc::new(InstalledWriteFacts {
+                                custody: CoordinatorCompletionCustody::new(),
+                                owners: Ok(owners.clone()),
+                            })
+                        })
+                    },
+                },
+            )),
+        },
+    );
 
     let statistics_connector_control = Arc::clone(&connector_control)
         as Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>;
@@ -389,11 +406,9 @@ async fn build_coordinator_role_products(
     let statistics_statement_executor = core_capabilities::statistics_attempt_executor(
         core_capabilities::StatisticsAttemptExecutorPorts::new(
             logical_execution_launcher.clone(),
-            statistics_completion.clone(),
-            (
-                host.connector_blocking_io_supervisor(),
-                host.write_data_runtime(),
-            ),
+            apply_operations_bytes,
+            connector_control_host.clone(),
+            host.connector_blocking_io_supervisor(),
             Arc::clone(&function_catalog),
             Handle::current(),
             host.constant_policy(),
@@ -402,16 +417,17 @@ async fn build_coordinator_role_products(
         ),
     );
     let statistics_target_resolver = Arc::new(
-        crate::statistics::application::ConnectorStatisticsTargetResolver::new(
+        novarocks_statistics::application::ConnectorStatisticsTargetResolver::new(
             statistics_connector_control,
             connector_control_host.access_control(),
         ),
     );
-    let statistics_read = crate::statistics::read::StatisticsReadService::new(
+    let statistics_read = novarocks_statistics::read::StatisticsReadService::new(
         statistics_target_resolver.clone(),
         host.connector_blocking_io_supervisor(),
         Handle::current(),
         view_service.clone(),
+        novarocks_mv::domain::iceberg_guard::is_materialized_view_documents,
     )
     .with_planning(
         statistics_completion
@@ -422,7 +438,7 @@ async fn build_coordinator_role_products(
         host.constant_policy(),
     );
     let statistics_application = Arc::new(
-        crate::statistics::service::CoordinatorStatisticsApplicationPort::new(
+        novarocks_statistics::service::CoordinatorStatisticsApplicationPort::new(
             statistics_target_resolver,
             statistics_statement_executor,
             statistics_read,
@@ -432,29 +448,28 @@ async fn build_coordinator_role_products(
     // at the tail means an earlier failure still reaches Host's exact reverse
     // cleanup path, while a serving role owns the catalog lifecycle and its
     // MV product.
-    let reconciliation = crate::mv::reconciliation::Reconciler::new(host, mv_rewrite_index.clone())
-        .map_err(CoordinatorApplicationError::server)?;
+    let reconciliation = novarocks_mv::reconciliation::Reconciler::new(
+        host.catalog_runtime_projection(),
+        host.catalog_service_for_discovery(),
+        host.catalog_application_port(),
+        host.connector_control_host(),
+        #[cfg(novarocks_dev_controls)]
+        host.test_session
+            .as_ref()
+            .and_then(|s| s.mv.as_ref())
+            .and_then(|m| m.index.clone()),
+        mv_rewrite_index.clone(),
+    )
+    .map_err(CoordinatorApplicationError::server)?;
     let catalog_runtime = host.take_catalog_role_runtime()?;
     let mv_execution_services = crate::query::mv_action::MvExecutionServices {
         query_memory_budget_bytes: host.optimizer_query_mem_limit_bytes(),
         launcher: logical_execution_launcher.clone(),
-        completion: crate::query_execution::completion_facts::CompletionFactOwners::new(
-            apply_operations_bytes,
-            catalog_service.clone(),
-            Some(catalog_application.clone()),
-            connector_control_host.clone(),
-            unified_statistics.clone(),
-            mv_rewrite_index.clone(),
-            mv_storage_observation.clone(),
-            host.dispatch_executor(),
-            host.connector_blocking_io_supervisor(),
-            view_service.clone(),
-            system_relations.clone(),
-            host.required_constant_interpreter(),
-        ),
+        completion: completion
+            .with_mv_view_functions(function_catalog.clone(), host.constant_policy()),
         connector_control: connector_control_host.clone(),
         blocking: host.connector_blocking_io_supervisor(),
-        data: host.write_data_runtime(),
+        data: host.write_data_runtime().handle().clone(),
         #[cfg(novarocks_dev_controls)]
         controls: mv_rewrite.controls.clone(),
     };
@@ -518,10 +533,8 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&function_catalog),
             Arc::clone(&catalog_service),
             Some(Arc::clone(&catalog_application)),
-            Arc::clone(&connector_control),
             Arc::clone(&connector_control_host),
             Arc::clone(&unified_statistics),
-            topology.clone(),
             view_service.clone(),
             products.system_relations.clone(),
             Arc::clone(&mv_rewrite),
@@ -532,7 +545,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             host.static_plan_carrier(),
             host.required_constant_interpreter().sealed_functions(),
         ))
-        .with_runtime_metadata(runtime_metadata);
+        .with_runtime_metadata(runtime_metadata.clone());
     let session_catalog_resolver =
         core_capabilities::session_catalog_resolver(core_capabilities::SessionCatalogPorts::new(
             Arc::clone(&catalog_service),
@@ -548,7 +561,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&connector_control),
             products.mv_product_service.activity_gate(),
             mv_rewrite.index.clone(),
-            Arc::clone(&mv_storage_observation),
         ));
     let statistics_command_executor =
         core_capabilities::statistics_command_executor(statistics_application);
@@ -560,12 +572,12 @@ fn build_coordinator_query_session_factory_from_role_products(
             host.constant_policy(),
             host.required_constant_interpreter().sealed_functions(),
         ));
-    let iceberg_ref_command_executor = core_capabilities::iceberg_ref_command_executor(
-        core_capabilities::IcebergRefCommandPorts::new(
-            Arc::clone(&connector_control),
-            Arc::clone(&mv_storage_observation),
-        ),
-    );
+    let iceberg_ref_command_executor =
+        core_capabilities::iceberg_ref_command_executor(Arc::clone(&connector_control));
+    let mut mv_execution_services = products.mv_execution_services.clone();
+    mv_execution_services.completion = mv_execution_services
+        .completion
+        .with_runtime_metadata(runtime_metadata);
     let mv_command_executor =
         core_capabilities::mv_command_executor(core_capabilities::MvCommandPorts::new(
             Arc::clone(&function_catalog),
@@ -580,21 +592,18 @@ fn build_coordinator_query_session_factory_from_role_products(
             products.system_relations.clone(),
             host.required_constant_interpreter().sealed_functions(),
         ))
-        .with_execution_services(products.mv_execution_services.clone());
-    let maintenance_command_executor =
+        .with_execution_services(mv_execution_services);
+    let (maintenance_command_executor, procedure_catalog) =
         core_capabilities::maintenance_command_executor(maintenance_ports);
     let product_command_router = crate::query::product_command_router(
         catalog_command_executor,
         view_command_executor.clone(),
-        iceberg_ref_command_executor.clone(),
-        statistics_command_executor.clone(),
+        iceberg_ref_command_executor,
+        statistics_command_executor,
         host.dispatch_executor(),
         host.connector_blocking_io_supervisor(),
         connector_control_host.access_control(),
     );
-    let alter_mv_guard = crate::query::table_mutation_action::AlterTableMvGuard::new(Arc::clone(
-        &mv_storage_observation,
-    ));
     let dml_engines = core_capabilities::dml_engines(
         core_capabilities::DmlEnginePorts::new(
             function_catalog,
@@ -624,24 +633,34 @@ fn build_coordinator_query_session_factory_from_role_products(
         host.required_constant_interpreter(),
         query_compiler,
         product_command_router,
-        alter_mv_guard,
-        statistics_command_executor,
-        iceberg_ref_command_executor,
-        maintenance_command_executor,
+        novarocks_query::service::table_operation::TableProcedures {
+            maintenance: Arc::new(maintenance_command_executor.clone()),
+            catalog: Arc::new(procedure_catalog),
+            writes: Arc::new(novarocks_table_write::table_procedure::TableWrites {
+                dml: products.dml_service.clone(),
+                add_files: dml_engines.add_files,
+                #[cfg(novarocks_dev_controls)]
+                delete: dml_engines.delete.clone(),
+            }),
+        },
         view_command_executor,
-        mv_command_executor,
+        Arc::new(novarocks_mv::actions::statements::MvStatements {
+            executor: mv_command_executor,
+            maintenance: maintenance_command_executor,
+        }),
         products.query_control.clone(),
         Arc::clone(&products.logical_execution_launcher),
         host.statement_service(),
         role,
         topology,
-        Arc::clone(&products.dml_service),
-        dml_engines.insert,
-        dml_engines.delete,
-        dml_engines.mutation,
-        dml_engines.add_files,
-        dml_engines.ctas,
-        dml_engines.truncate,
+        Arc::new(novarocks_table_write::statements::WriteEngines {
+            dml: Arc::clone(&products.dml_service),
+            insert_engine: dml_engines.insert,
+            delete_engine: dml_engines.delete,
+            mutation_engine: dml_engines.mutation,
+            ctas_engine: dml_engines.ctas,
+            truncate_engine: dml_engines.truncate,
+        }),
         host.dispatch_executor(),
         host.optimizer_query_mem_limit_bytes(),
         host.statement_clock(),
@@ -657,7 +676,10 @@ fn build_coordinator_query_session_factory_from_role_products(
     let query_service = query_service.with_result_handoff(
         host.test_session
             .as_ref()
-            .and_then(|session| session.result_handoff.clone()),
+            .and_then(|session| session.result_handoff.clone())
+            .map(|control| {
+                control as Arc<dyn novarocks_query::service::statement_session::ResultHandoff>
+            }),
     );
     let query_service = Arc::new(query_service);
     Ok(query_service)
@@ -767,7 +789,7 @@ pub async fn shutdown_coordinator_application_to_convergence(
 pub struct CoordinatorManagementServer {
     metrics_registry: Arc<crate::metrics::CoordinatorMetricsRegistry>,
     serving_reader: Arc<LateBoundCoordinatorServingSnapshotReader>,
-    cluster_reader: Arc<crate::topology::LateBoundWorkerClusterSnapshotReader>,
+    cluster_reader: Arc<novarocks_query::worker_snapshot::LateBoundWorkerClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
     #[cfg(test)]
     listener_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -814,9 +836,11 @@ pub fn start_coordinator_management_server(
     let serving_reader = Arc::new(LateBoundCoordinatorServingSnapshotReader::new(
         lifecycle.clone(),
     ));
-    let cluster_reader = Arc::new(crate::topology::LateBoundWorkerClusterSnapshotReader::new(
-        config.node_version.clone(),
-    ));
+    let cluster_reader = Arc::new(
+        novarocks_query::worker_snapshot::LateBoundWorkerClusterSnapshotReader::new(
+            config.node_version.clone(),
+        ),
+    );
     let convergence_reader =
         Arc::new(crate::metrics::LateBoundQueryLifecycleConvergenceReader::default());
     let primary_access = HttpAccess::primary(HttpRole::Coordinator, config.forwarded);
@@ -1150,7 +1174,7 @@ pub async fn serve_ready_coordinator_session_factory(
 }
 
 struct ClientServiceInputs<'a> {
-    reconciliation: &'a mut crate::mv::reconciliation::Reconciler,
+    reconciliation: &'a mut novarocks_mv::reconciliation::Reconciler,
     interval: Duration,
     trino_service: novarocks_trino_http::TrinoServiceSettings,
     session_factory: Arc<dyn QuerySessionFactory>,
@@ -1185,13 +1209,15 @@ async fn run_client_listeners_with_supervision(
         management_server.primary_access,
     );
     let delivery = trino_server.observation();
-    host.serving_lifecycle().install_delivery(delivery.clone());
+    let pending = delivery.clone();
+    host.serving_lifecycle()
+        .install_delivery(move || pending.pending_terminal_deliveries());
     let result = async {
         if shutdown.requested_at().is_some() {
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
-        let metrics = reconciliation.install(&management_server.metrics_registry)
+        let metrics = management_server.metrics_registry.install_mv_reconciliation(reconciliation.count_entries())
             .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_query_history(query_control)
             .map_err(CoordinatorApplicationError::server)?;
@@ -1228,7 +1254,7 @@ async fn run_client_listeners_with_supervision(
             return Ok(());
         }
         emit_coordinator_trino_ready(management_server);
-        shutdown.before_stop(||reconciliation.start(host,interval,metrics));
+        shutdown.before_stop(||reconciliation.start(host.write_data_runtime().handle(),interval,metrics));
         #[cfg(novarocks_dev_controls)]
         if let Some(session) = host.test_session.as_ref()
             && novarocks_node_management::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {
@@ -1370,7 +1396,7 @@ async fn wait_for_coordinator_listener_failure(
     management_server: &mut CoordinatorManagementServer,
     trino_server: &mut novarocks_trino_http::TrinoService,
     host: &CoordinatorApplicationHost,
-    reconciliation: Option<&crate::mv::reconciliation::Reconciler>,
+    reconciliation: Option<&novarocks_mv::reconciliation::Reconciler>,
 ) -> String {
     loop {
         if reconciliation.is_some_and(|service| service.finished()) {
@@ -2332,13 +2358,14 @@ pub(crate) mod tests {
             "sql.admit.session_catalog_not_found"
         );
 
+        use novarocks_query::session::QuerySession;
         // Both statement entrypoints use the same immutable role mode.
         let typed_request = || test_statement_request(&products.query_control, "cp2-cutover");
         let session = session_factory
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let rejected = session
-            .execute_trino_one_statement(
+            .execute_statement(
                 "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test'); SELECT 1",
             )
             .await;
@@ -2356,7 +2383,7 @@ pub(crate) mod tests {
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let created = session
-            .execute_trino_one_statement(
+            .execute_statement(
                 "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test')",
             )
             .await
@@ -2373,7 +2400,7 @@ pub(crate) mod tests {
             .open_coordinator_statement_session(typed_request())
             .expect("open typed statement session");
         let dropped = session
-            .execute_trino_one_statement("DROP CATALOG warehouse")
+            .execute_statement("DROP CATALOG warehouse")
             .await
             .expect("typed DROP CATALOG admission");
         settle_governed_completion(dropped);
@@ -2907,14 +2934,14 @@ pub(crate) mod tests {
         }
 
         fn arm_real_entry(
-            owner: &crate::preparation_diagnostics::StatementObservationOwner,
+            owner: &novarocks_query::preparation_diagnostics::StatementObservationOwner,
             token: &str,
             query: &novarocks_query::session_control::ClientQueryId,
             sql: &str,
         ) -> Result<()> {
             owner
                 .arm(
-                    crate::preparation_diagnostics::StatementObservationArmRequest {
+                    novarocks_query::preparation_diagnostics::StatementObservationArmRequest {
                         run_token: token.to_owned(),
                         client_query_id: Some(query.to_string()),
                         sql_sha256: hex::encode(Sha256::digest(sql.as_bytes())),

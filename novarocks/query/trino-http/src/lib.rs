@@ -26,7 +26,6 @@ pub use settings::TrinoServiceSettings;
 
 mod body;
 mod columns;
-pub use columns::{described_type_name, described_type_name_bytes};
 mod delivery;
 pub use delivery::{InterruptResultRequest, ResultRequest};
 mod driver;

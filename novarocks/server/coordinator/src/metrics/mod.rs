@@ -24,7 +24,7 @@ use novarocks_query::cpu::ElasticExecutorObservation;
 use once_cell::sync::Lazy;
 use prometheus::{Histogram, HistogramOpts, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry};
 
-pub(crate) mod dml_publication;
+pub(crate) use novarocks_table_write::dml_publication;
 
 mod executors;
 mod http;

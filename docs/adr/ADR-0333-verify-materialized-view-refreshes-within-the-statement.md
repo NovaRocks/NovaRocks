@@ -5,6 +5,10 @@ domain: [frontend-mv]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0430
+    scope: "Rule 2. Forced refresh and independently usable state precede the unchanged-result decision. Keep statement-local verification."
+    link: "ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md"
 partially-supersedes:
   - id: ADR-0278
     scope: "Cross-statement replay, durable verification and retirement, and the dedicated execution budget. Visible tuples, input consumption and actual withdrawal checks remain in force. Source delivery follows ADR-0271 rule 5."

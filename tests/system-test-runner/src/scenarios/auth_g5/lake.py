@@ -181,7 +181,7 @@ class Lake(Probe):
         check(len(states) <= 1, "ambiguous state table")
         return storage(self, name), states[0] if states else None
 
-    def bindings(self, name, pair, marked, *, published=None, source=None, freshness=1):
+    def bindings(self, name, pair, marked, *, published=None, source=None, freshness=0):
         s, t = pair
         result = self.metadata(s, self.schema)["metadata"]
         row = {"view": name, "properties": result["properties"],

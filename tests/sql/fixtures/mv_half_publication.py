@@ -63,7 +63,7 @@ def binding_documents(metadata):
     root = properties[ROOT]
     binding = json.loads(properties[DOCUMENT + root])
     assert binding["id"] == root
-    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 6}
+    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 7}
     refs = {ref["rel"]: ref["id"] for ref in binding["refs"]}
     assert set(refs) == {"interpretation", "mapping"}, refs
     referenced = {role: json.loads(properties[DOCUMENT + digest]) for role, digest in refs.items()}
@@ -82,9 +82,9 @@ def paired(capture_result, namespace, expected_rows):
     frame, root, payload = summary[PUBLICATION].split(".")
     assert frame == "2" and root == storage["properties"][ROOT]
     payload = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
-    assert len(payload) == 27 and payload[0] == 5, "Expected compact non-aggregate P"
+    assert len(payload) == 27 and payload[0] == 7, "Expected compact non-aggregate P"
     assert int.from_bytes(payload[17:25], "big") == expected_rows
-    assert payload[25:] == b"\x10\x01"
+    assert payload[25:] == b"\x18\x00"
     state = json.loads(summary[REFRESH_STATE])
     assert state["view-version-id"] == view["current-version-id"]
     assert state["refresh-start-timestamp-ms"] > 0

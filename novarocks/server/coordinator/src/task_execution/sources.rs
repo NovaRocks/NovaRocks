@@ -15,387 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Where one attempt's frozen facts come from.
-//!
-//! The graph builder and the node execution owners ask for facts by identity; this is
-//! the one place that answers from what the planner and encoder already
-//! produced. Nothing here plans, schedules, or encodes: it indexes sealed
-//! output so a builder never has to know which artifact a fact came from.
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::sync::Arc;
-
-use novarocks_connector_api::connector::{CredentialLeaseDescriptor, DevMemoryCatalogDefinition};
-use novarocks_connector_types::CatalogHandle;
-use novarocks_execution::task_execution::domain::{
-    CodecOwnedContent, CredentialDomainId, CredentialEpoch,
-};
-use novarocks_execution::task_execution::identity::NodeExecutionRef;
-use novarocks_execution::task_execution::operation::CredentialUpdate;
-use novarocks_execution_types::CatalogManagementMode;
-use novarocks_rpc_codec::FieldPath;
-use novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment;
-
-use novarocks_cluster_types::WorkerProcessId;
-#[cfg(test)]
-use novarocks_proto::catalog::CatalogSet;
-use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
-use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
-use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
-use novarocks_rpc_codec::operation::{
-    CREATION_HEADER_FILTER_DOMAIN_TAG, CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
-};
-
-use crate::query_execution::artifact::FragmentId;
-
-use crate::query_execution::artifact::{TaskManifestBinding, ValidatedSubmission};
-#[cfg(test)]
-use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
+//! Exercise the Task index with actual frozen fragments and query manifests.
 use novarocks_coordination::error::TaskExecutionError;
-use novarocks_coordination::graph::{TaskPlanFacts, TaskPlanSource};
-
-use novarocks_coordination::{
-    creation::GraphError,
-    header::{NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource},
+use novarocks_coordination::graph::TaskPlanSource;
+use novarocks_query::preparation::artifact::{
+    FragmentId, TaskManifestBinding, ValidatedSubmission,
 };
-
-/// The sealed submissions of one attempt, indexed the way the graph asks.
-///
-/// The encoder emits one submission per fragment instance, each holding its
-/// fragment's shared frozen plan and that instance's own assignment. Nothing
-/// here parses a plan: the frozen fragment already carries the typed facts
-/// the graph binds with. The graph builder asks by
-/// `(fragment_id, instance_index)`, and the schedule is what maps an index to
-/// the instance identity a submission names, so the two are correlated here
-/// once rather than at every lookup.
-#[derive(Debug)]
-pub struct SubmissionTaskPlans {
-    plans: BTreeMap<(FragmentId, usize), TaskPlanFacts>,
-}
-
-impl SubmissionTaskPlans {
-    /// Indexes sealed plans against the exact Task manifest without consulting
-    /// the scheduling plan that preceded it.
-    pub(crate) fn index_manifest(
-        submissions: Vec<ValidatedSubmission>,
-        manifest: &TaskManifestBinding,
-    ) -> Result<Self, TaskExecutionError> {
-        let expected = manifest
-            .tasks()
-            .iter()
-            .map(|task| (task.task_key(), (task.fragment_id(), task.instance_index())))
-            .collect::<BTreeMap<_, _>>();
-        let mut plans = BTreeMap::new();
-        for submission in submissions {
-            let task_key = submission.task_key();
-            let fragment_id = submission.fragment_id();
-            let &(scheduled_fragment, instance_index) = expected.get(&task_key).ok_or_else(|| {
-                TaskExecutionError::Schedule(format!(
-                    "fragment {fragment_id} submission names instance {task_key} absent from the Task manifest"
-                ))
-            })?;
-            if scheduled_fragment != fragment_id {
-                return Err(TaskExecutionError::Schedule(format!(
-                    "manifest instance {task_key} belongs to fragment {scheduled_fragment} but its submission names {fragment_id}"
-                )));
-            }
-            let execution = submission.execution_id();
-            let (fragment, pipeline_dop) = submission.into_creation_parts();
-            manifest
-                .validate_submission_fragment(execution, &fragment)
-                .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?;
-            if plans
-                .insert(
-                    (fragment_id, instance_index),
-                    TaskPlanFacts {
-                        fragment,
-                        pipeline_dop,
-                    },
-                )
-                .is_some()
-            {
-                return Err(TaskExecutionError::Schedule(format!(
-                    "manifest fragment {fragment_id} instance {instance_index} was submitted twice"
-                )));
-            }
-        }
-        if plans.len() != expected.len() {
-            return Err(TaskExecutionError::Schedule(format!(
-                "the Task manifest contains {} tasks but {} plans were submitted",
-                expected.len(),
-                plans.len()
-            )));
-        }
-        Ok(Self { plans })
-    }
-}
-
-impl TaskPlanSource for SubmissionTaskPlans {
-    fn take_plan(
-        &mut self,
-        fragment_id: FragmentId,
-        instance_index: usize,
-    ) -> Result<TaskPlanFacts, novarocks_coordination::creation::GraphError> {
-        self.plans
-            .remove(&(fragment_id, instance_index))
-            .ok_or_else(|| {
-                novarocks_coordination::creation::GraphError::Schedule(format!(
-                    "fragment {fragment_id} instance {instance_index} has no submitted plan"
-                ))
-            })
-    }
-}
-
-/// The credential domain every attempt installs.
-///
-/// One node execution has exactly one, so the value only has to be stable and
-/// nonzero. It is the protocol's own numbering, unrelated to a vended lease's
-/// sixteen-byte storage identity.
-const ATTEMPT_CREDENTIAL_DOMAIN: CredentialDomainId = CredentialDomainId::new(1);
-
-/// The shared facts one attempt establishes on every backend it scheduled.
-///
-/// The catalog set and the credential table are query-wide; the runtime-filter
-/// contribution is not. A filter deployment gives each backend the role
-/// bindings its own tasks play, so handing one backend another's contribution
-/// would install the wrong producer and consumer identities. That is why this
-/// is keyed by backend and why a scheduled backend with no contribution is an
-/// error rather than an empty install.
-pub struct AttemptCreationHeaderFacts {
-    identity: novarocks_connector_types::OperationIdentity,
-    catalogs: CatalogCreationHeaderFacts,
-    filters: BTreeMap<WorkerProcessId, Arc<dyn CodecOwnedContent>>,
-    query_options: Arc<dyn CodecOwnedContent>,
-    query_deadline: Option<std::time::Instant>,
-}
-
-struct CatalogCreationHeaderBinding {
-    catalog: Arc<dyn CodecOwnedContent>,
-    credential: CredentialUpdate,
-}
-
-enum CatalogCreationHeaderFacts {
-    #[cfg(test)]
-    Fixture(CatalogCreationHeaderBinding),
-    Managed(BTreeMap<NodeExecutionRef, CatalogCreationHeaderBinding>),
-}
-
-impl fmt::Debug for AttemptCreationHeaderFacts {
-    /// Renders only the shape: this transitively holds credential material.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AttemptCreationHeaderFacts")
-            .field("backends", &self.filters.len())
-            .field("query_options", &self.query_options.fingerprint())
-            .finish()
-    }
-}
-
-impl AttemptCreationHeaderFacts {
-    /// Freezes one attempt's shared facts.
-    ///
-    /// The credential progression token names the lease whose rotation this
-    /// update represents; an initial install carries the whole table at its
-    /// starting epochs, so the token is the lowest lease id present. An
-    /// attempt with no vended credential carries an empty table rather than a
-    /// missing one, because the backend installs what it is given and an
-    /// absent domain would be a different statement.
-    #[cfg(test)]
-    pub fn freeze(
-        catalog_set: CatalogSet,
-        filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
-        query_options: QueryOptions,
-        leases: &QueryCredentialLeases,
-    ) -> Result<Self, TaskExecutionError> {
-        let handles = novarocks_rpc_codec::catalog::CatalogSet::parse(catalog_set)
-            .and_then(|set| set.catalogs())
-            .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?
-            .into_iter()
-            .map(|definition| definition.handle().clone())
-            .collect();
-        let catalog = Arc::new(WireContent::new(
-            MANAGED_CATALOG_DOMAIN_TAG,
-            NodeExecutionCatalogAssignment::Static(handles).into_proto(),
-        ));
-        let credential = freeze_credential(leases.leases().iter().map(|lease| lease.descriptor()))?;
-        Ok(Self::new(
-            CatalogCreationHeaderFacts::Fixture(CatalogCreationHeaderBinding {
-                catalog,
-                credential,
-            }),
-            filters,
-            query_options,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        ))
-    }
-
-    pub(crate) fn freeze_managed<'a>(
-        mode: CatalogManagementMode,
-        required_by_node_execution: BTreeMap<NodeExecutionRef, BTreeSet<CatalogHandle>>,
-        development_catalogs: &novarocks_rpc_codec::catalog::CatalogSet,
-        filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
-        query_options: QueryOptions,
-        leases: impl IntoIterator<Item = &'a CredentialLeaseDescriptor>,
-        identity: novarocks_connector_types::OperationIdentity,
-    ) -> Result<Self, TaskExecutionError> {
-        let leases = leases.into_iter().collect::<Vec<_>>();
-        let definitions = if mode == CatalogManagementMode::DevMemory {
-            development_catalogs
-                .catalogs()
-                .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?
-                .into_iter()
-                .map(|definition| (definition.handle().clone(), definition))
-                .collect::<BTreeMap<_, _>>()
-        } else {
-            BTreeMap::new()
-        };
-        let mut managed = BTreeMap::new();
-        for (node_execution, required) in required_by_node_execution {
-            let local_leases = leases
-                .iter()
-                .copied()
-                .filter(|descriptor| required.contains(descriptor.owner()));
-            if mode == CatalogManagementMode::DevMemory && local_leases.clone().next().is_some() {
-                return Err(TaskExecutionError::Schedule(
-                    "Development catalogs cannot authorize credential leases".into(),
-                ));
-            }
-            let credential = freeze_credential(local_leases)?;
-            let required = required.into_iter().collect::<Vec<_>>();
-            let catalog = match mode {
-                CatalogManagementMode::Static => NodeExecutionCatalogAssignment::Static(required),
-                CatalogManagementMode::DevMemory => {
-                    let definitions = required
-                        .iter()
-                        .map(|handle| {
-                            let definition = definitions.get(handle).cloned().ok_or_else(|| {
-                                TaskExecutionError::Schedule(format!(
-                                    "Task catalog {} has no original development definition",
-                                    handle.catalog_name().as_str()
-                                ))
-                            })?;
-                            DevMemoryCatalogDefinition::try_new(handle, definition)
-                                .map_err(|error| TaskExecutionError::Schedule(error.to_string()))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    NodeExecutionCatalogAssignment::DevMemory {
-                        required,
-                        definitions,
-                    }
-                }
-            };
-            let catalog = Arc::new(WireContent::new(
-                MANAGED_CATALOG_DOMAIN_TAG,
-                catalog.into_proto(),
-            ));
-            managed.insert(
-                node_execution,
-                CatalogCreationHeaderBinding {
-                    catalog,
-                    credential,
-                },
-            );
-        }
-        Ok(Self::new(
-            CatalogCreationHeaderFacts::Managed(managed),
-            filters,
-            query_options,
-            identity,
-        ))
-    }
-
-    fn new(
-        catalogs: CatalogCreationHeaderFacts,
-        filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
-        query_options: QueryOptions,
-        identity: novarocks_connector_types::OperationIdentity,
-    ) -> Self {
-        Self {
-            identity,
-            catalogs,
-            filters: filters
-                .into_iter()
-                .map(|(backend, contribution)| {
-                    let content = Arc::new(WireContent::new(
-                        CREATION_HEADER_FILTER_DOMAIN_TAG,
-                        contribution,
-                    )) as Arc<dyn CodecOwnedContent>;
-                    (backend, content)
-                })
-                .collect(),
-            query_options: Arc::new(WireContent::new(
-                CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
-                query_options,
-            )),
-            query_deadline: None,
-        }
-    }
-
-    pub(crate) fn with_query_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
-        self.query_deadline = deadline;
-        self
-    }
-}
-
-fn freeze_credential<'a>(
-    leases: impl Iterator<Item = &'a CredentialLeaseDescriptor>,
-) -> Result<CredentialUpdate, TaskExecutionError> {
-    let descriptors = leases
-        .map(encode_credential_lease_descriptor)
-        .collect::<Vec<_>>();
-    let material = WireCredential::decode(&descriptors, FieldPath::root("initial_credential"))
-        .map_err(|error| {
-            TaskExecutionError::Schedule(format!(
-                "credential announcement is not installable: {error}"
-            ))
-        })?;
-    // Each NodeExecution has one credential domain. Its original leases retain
-    // their own identities as the refresh owner advances the table epoch.
-    Ok(CredentialUpdate::new(
-        ATTEMPT_CREDENTIAL_DOMAIN,
-        CredentialEpoch::FIRST,
-        Arc::new(material),
-    ))
-}
-
-impl NodeExecutionCreationHeaderSource for AttemptCreationHeaderFacts {
-    fn facts_for(
-        &self,
-        node_execution: NodeExecutionRef,
-    ) -> Result<NodeExecutionCreationHeaderFacts, GraphError> {
-        let backend = node_execution.worker_process_id();
-        let initial_runtime_filter = self.filters.get(&backend).cloned().ok_or_else(|| {
-            GraphError::Schedule(format!(
-                "backend {backend} hosts tasks but this attempt compiled no runtime filter \
-                 contribution for it"
-            ))
-        })?;
-        let binding = match &self.catalogs {
-            #[cfg(test)]
-            CatalogCreationHeaderFacts::Fixture(binding) => binding,
-            CatalogCreationHeaderFacts::Managed(bindings) => {
-                bindings.get(&node_execution).ok_or_else(|| {
-                    GraphError::Schedule(format!(
-                        "NodeExecution {node_execution} has no frozen Task catalog assignment"
-                    ))
-                })?
-            }
-        };
-        Ok(NodeExecutionCreationHeaderFacts {
-            identity: self.identity.clone(),
-            query_deadline: self.query_deadline,
-            catalog_binding: Arc::clone(&binding.catalog),
-            initial_runtime_filter,
-            query_options: Arc::clone(&self.query_options),
-            initial_credential: binding.credential.clone(),
-        })
-    }
-}
-
+use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     use std::num::NonZeroUsize;
 
@@ -404,8 +34,8 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_physical_plan::PipelineDopDomain;
 
-    use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
-    use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
+    use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
+    use novarocks_query::preparation::frozen::FragmentArtifact;
 
     const ROOT: FragmentId = 1;
     const LEAF: FragmentId = 2;
@@ -460,7 +90,7 @@ mod tests {
     }
 
     fn artifact(fragment_id: FragmentId) -> Arc<FragmentArtifact> {
-        crate::rpc::fragment_encoder::frozen::tests::frozen_package(
+        crate::fixtures::static_fragments::frozen_package(
             fragment_id,
             0,
             [1; 16],
@@ -524,8 +154,9 @@ mod tests {
         // and carries only its own assignment. Taking an instance moves its
         // facts out, so the index keeps no second copy of what a task owns.
         let (submissions, manifest, _) = submission_fixture(3);
-        let mut plans =
-            SubmissionTaskPlans::index_manifest(submissions, &manifest).expect("a full index");
+        let mut plans = manifest
+            .index_submissions(submissions)
+            .expect("a full index");
 
         let first = plans.take_plan(LEAF, 0).expect("instance zero");
         let second = plans.take_plan(LEAF, 1).expect("instance one");
@@ -550,7 +181,8 @@ mod tests {
         // expect.
         let (mut submissions, manifest, leaf) = submission_fixture(2);
         submissions.push(submission_of(&leaf, 7));
-        let error = SubmissionTaskPlans::index_manifest(submissions, &manifest)
+        let error = manifest
+            .index_submissions(submissions)
             .expect_err("an unplaced instance is refused");
         let TaskExecutionError::Schedule(error) = error else {
             panic!("unplaced submission keeps the original schedule error category");
@@ -571,7 +203,8 @@ mod tests {
         // query would wait forever for output nobody was asked to produce.
         let (mut submissions, manifest, _) = submission_fixture(3);
         submissions.truncate(2);
-        let error = SubmissionTaskPlans::index_manifest(submissions, &manifest)
+        let error = manifest
+            .index_submissions(submissions)
             .expect_err("a missing submission is refused");
         let TaskExecutionError::Schedule(error) = error else {
             panic!("missing submission keeps the original schedule error category");
@@ -580,204 +213,5 @@ mod tests {
             error,
             "the Task manifest contains 4 tasks but 2 plans were submitted",
         );
-    }
-
-    #[test]
-    fn each_backend_establishes_its_own_filter_contribution() {
-        use novarocks_execution::task_execution::identity::NodeExecutionRef;
-        use novarocks_rpc_codec::domain::stored_message;
-
-        use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
-
-        // A filter deployment gives each backend the role bindings its own
-        // tasks play. Handing one backend another's contribution would install
-        // the wrong producer and consumer identities, and nothing downstream
-        // would notice until a filter reached the wrong place.
-        let first = novarocks_cluster_types::testkit::worker_process_id();
-        let second = novarocks_cluster_types::testkit::worker_process_id();
-        let query_options = QueryOptions {
-            query_memory_limit_per_node_bytes: Some(4096),
-            pipeline_dop: 3,
-            ..QueryOptions::default()
-        };
-        let facts = AttemptCreationHeaderFacts::freeze(
-            CatalogSet::default(),
-            vec![
-                (
-                    first,
-                    RuntimeFilterContribution {
-                        participant_id: 11,
-                        ..Default::default()
-                    },
-                ),
-                (
-                    second,
-                    RuntimeFilterContribution {
-                        participant_id: 22,
-                        ..Default::default()
-                    },
-                ),
-            ],
-            query_options,
-            &QueryCredentialLeases::empty(),
-        )
-        .expect("a legal attempt");
-
-        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        for (backend, expected) in [(first, 11), (second, 22)] {
-            let node_execution = NodeExecutionRef::new(execution_id(), coordinator, backend);
-            let established = facts
-                .facts_for(node_execution)
-                .expect("a scheduled backend");
-            let contribution = stored_message::<RuntimeFilterContribution>(
-                established.initial_runtime_filter.as_ref(),
-            )
-            .expect("this codec produced it");
-            assert_eq!(contribution.participant_id, expected);
-            assert_eq!(
-                stored_message::<QueryOptions>(established.query_options.as_ref())
-                    .expect("the creation header owns its exact query options"),
-                &query_options
-            );
-        }
-
-        // A backend that hosts tasks but compiled no contribution is a
-        // disagreement between the filter compiler and the scheduler, not an
-        // empty install.
-        let stranger = NodeExecutionRef::new(
-            execution_id(),
-            coordinator,
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        assert!(facts.facts_for(stranger).is_err());
-    }
-
-    #[test]
-    fn managed_creation_header_announces_only_its_catalogs_and_descriptor_owners() {
-        use novarocks_connector_api::connector::{CredentialLeaseId, CredentialLeaseProvider};
-        use novarocks_connector_types::{
-            CatalogName, CatalogVersion, StorageAccessDomainId, StorageCredentialScopePrefix,
-        };
-        use novarocks_proto::catalog::{self, node_execution_catalog_assignment::Mode};
-        use novarocks_rpc_codec::domain::{stored_credential, stored_message};
-
-        let handle = |name| {
-            CatalogHandle::new(
-                CatalogName::try_from_canonical(name).unwrap(),
-                CatalogVersion::from_bytes([7; 32]),
-            )
-        };
-        let alpha = handle("alpha");
-        let beta = handle("beta");
-        let lease = |id, owner, prefix| {
-            CredentialLeaseDescriptor::try_new(
-                CredentialLeaseId::try_from_bytes([id; 16]).unwrap(),
-                1,
-                owner,
-                CredentialLeaseProvider::S3,
-                vec![StorageCredentialScopePrefix::try_from_normalized(prefix).unwrap()],
-                1,
-                true,
-                None,
-                StorageAccessDomainId::from_bytes([id; 32]),
-            )
-            .unwrap()
-        };
-        let leases = [
-            lease(1, alpha.clone(), "s3://bucket/alpha"),
-            lease(2, beta.clone(), "s3://bucket/beta"),
-        ];
-        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let node_execution = || {
-            NodeExecutionRef::new(
-                execution_id(),
-                coordinator,
-                novarocks_cluster_types::testkit::worker_process_id(),
-            )
-        };
-        let tasks = [
-            (node_execution(), Some(alpha)),
-            (node_execution(), Some(beta)),
-            (node_execution(), None),
-        ];
-        let required = tasks
-            .iter()
-            .map(|(node_execution, catalog)| (*node_execution, catalog.iter().cloned().collect()))
-            .collect();
-        let facts = AttemptCreationHeaderFacts::freeze_managed(
-            CatalogManagementMode::Static,
-            required,
-            &novarocks_rpc_codec::catalog::CatalogSet::new([]).unwrap(),
-            tasks.iter().map(|(node_execution, _)| {
-                (
-                    node_execution.worker_process_id(),
-                    RuntimeFilterContribution::default(),
-                )
-            }),
-            QueryOptions::default(),
-            &leases,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .unwrap();
-        for (node_execution, handle) in tasks {
-            let facts = facts.facts_for(node_execution).unwrap();
-            let payload = stored_message::<catalog::NodeExecutionCatalogAssignment>(
-                facts.catalog_binding.as_ref(),
-            )
-            .unwrap();
-            let Some(Mode::StaticHandles(projected)) = &payload.mode else {
-                panic!("the static carrier must contain only handles");
-            };
-            let projected = novarocks_rpc_codec::catalog::decode_catalog_handles(
-                projected,
-                FieldPath::root("catalog"),
-            )
-            .unwrap();
-            assert_eq!(projected, handle.iter().cloned().collect::<Vec<_>>());
-            let credential =
-                stored_credential(facts.initial_credential.material().as_ref()).unwrap();
-            assert_eq!(
-                credential
-                    .leases()
-                    .iter()
-                    .map(|lease| lease.owner())
-                    .collect::<Vec<_>>(),
-                handle.iter().collect::<Vec<_>>()
-            );
-        }
-    }
-
-    #[test]
-    fn the_credential_domain_is_frozen_into_every_creation_header() {
-        use novarocks_execution::task_execution::identity::NodeExecutionRef;
-
-        use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
-
-        // Every node execution is established with the attempt's one credential
-        // domain. The refresh owner that used to read it here is gone with the
-        // rotation it drove (CAD-1 C14); the domain itself still has to be
-        // exactly what each creation header installs.
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let facts = AttemptCreationHeaderFacts::freeze(
-            CatalogSet::default(),
-            vec![(backend, RuntimeFilterContribution::default())],
-            QueryOptions::default(),
-            &QueryCredentialLeases::empty(),
-        )
-        .expect("a legal attempt");
-        let node_execution = NodeExecutionRef::new(
-            execution_id(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            backend,
-        );
-        let established = facts.facts_for(node_execution).expect("its own backend");
-
-        assert_eq!(
-            established.initial_credential.credential_domain_id(),
-            ATTEMPT_CREDENTIAL_DOMAIN
-        );
-
-        // And nothing about the facts renders the material.
-        assert!(!format!("{facts:?}").contains("secret"));
     }
 }

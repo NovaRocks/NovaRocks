@@ -641,10 +641,7 @@ impl<'a> super::AnalyzerContext<'a> {
         // Build scope
         let mut scope = self.new_scope();
         let crate::planner::table::ScanSource::Sql(source) = &mut table_def.source;
-        self.factory
-            .borrow_mut()
-            .access
-            .policy_source(Some(source.binding));
+        self.factory.borrow_mut().access.policy_source(source);
         let mv_view_columns = source.mv_view.take().map(|view| view.storage_ordinals);
         let qualifier = alias_name.as_deref().unwrap_or_else(|| {
             if mv_view_columns.is_some() {
@@ -734,6 +731,15 @@ impl<'a> super::AnalyzerContext<'a> {
                     .zip(&resolved_table.catalog.hidden_columns)
                     .map(|(&id, column)| (id, column.name.as_str())),
             );
+            if self.purpose.is_mv_definition() || self.factory.borrow().access.mv_policy.is_some() {
+                for column in &resolved_table.catalog.hidden_columns {
+                    self.factory.borrow_mut().access.record_physical_input(
+                        occurrence,
+                        source.binding,
+                        &column.name,
+                    );
+                }
+            }
             self.describe_table_origin(&meta_ids, &resolved_table.catalog.identity);
             column_ids.extend(meta_ids);
         }
@@ -798,7 +804,7 @@ impl<'a> super::AnalyzerContext<'a> {
         self.factory
             .borrow_mut()
             .access
-            .policy_source(Some(source.binding));
+            .unknown_policy_source(crate::planning::mv::SqlMvUnknownSourceKind::IcebergMetadata);
         let occurrence = self.factory.borrow_mut().access.bind(
             novarocks_catalog_types::naming::TableIdentity::new(
                 &source.table.catalog,
@@ -949,7 +955,10 @@ impl<'a> super::AnalyzerContext<'a> {
             required_columns.push(ordinal);
         }
         let occurrence = if statement_relation.is_none() {
-            self.factory.borrow_mut().access.policy_source(None);
+            self.factory
+                .borrow_mut()
+                .access
+                .unknown_policy_source(crate::planning::mv::SqlMvUnknownSourceKind::System);
             let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 declaration.binding.catalog_name(),
                 &declaration.schema,
@@ -1198,7 +1207,10 @@ impl<'a> super::AnalyzerContext<'a> {
             let resolved =
                 self.catalog
                     .resolve_table_changes(invocation, None, None, &context.subject)?;
-            self.factory.borrow_mut().access.policy_source(None);
+            self.factory
+                .borrow_mut()
+                .access
+                .unknown_policy_source(crate::planning::mv::SqlMvUnknownSourceKind::TableChanges);
             self.factory.borrow_mut().access.table_changes(&resolved);
             let alias_name = alias.map(|alias| alias.name.value.clone());
             let column_aliases = alias

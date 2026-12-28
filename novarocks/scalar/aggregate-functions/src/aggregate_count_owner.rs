@@ -114,6 +114,29 @@ impl CountOwner {
 }
 
 impl PureAggregateWindowImplementation for CountOwner {
+    fn prepare_aggregate_for_window(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<CountKernel>, KernelFailure> {
+        self.prepare_core(input, contract, control, true, || {
+            self.validate_selected(input.selected, input.request, control)
+        })
+    }
+    fn prepare_aggregate_for_window_checked(
+        &self,
+        input: CallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
+        self.prepare_core(input, contract, control, true, || {
+            checked.require_binding_author(self.resolver.as_ref(), input)
+        })
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
+    }
+
     fn prepare_aggregate_window(
         &self,
         aggregate: Arc<CountKernel>,
@@ -186,6 +209,23 @@ impl AggregateSignatureResolver for CountOwner {
     }
 }
 impl PureFunctionMetadataOwner for CountOwner {
+    fn admit_selected_lifecycle_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle
+            && (ordered || (distinct && logical_argument_count != 1))
+        {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        self.admit_selected_profile_observed(selected, logical_argument_count, control)
+    }
+
     fn binding_resolver_owner(
         self: Arc<Self>,
     ) -> novarocks_functions::FunctionBindingResolverOwner {
@@ -257,7 +297,7 @@ impl PureAggregateImplementation for CountOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<CountKernel>, KernelFailure> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             self.validate_selected(input.selected, input.request, control)
         })
     }
@@ -268,7 +308,7 @@ impl PureAggregateImplementation for CountOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
@@ -315,6 +355,7 @@ impl CountOwner {
         input: CallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
+        window: bool,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<CountKernel>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
@@ -335,15 +376,18 @@ impl CountOwner {
                     "COUNT preparation differs from its exact checked call",
                 ));
             }
-            let supported = !contract.distinct()
+            let supported = (!contract.distinct()
+                || (window && input.request.logical_argument_count == 1))
                 && contract.order_keys().is_empty()
                 && input.request.logical_argument_count <= 1
                 && input.request.logical_argument_count == input.request.arguments.len();
             work.step().map_err(compile_failure)?;
             if !supported {
-                return Err(invalid(
-                    "COUNT lifecycle does not implement DISTINCT or function ORDER BY",
-                ));
+                return Err(invalid(if window {
+                    "COUNT window requires one argument for DISTINCT and no function ORDER BY"
+                } else {
+                    "COUNT lifecycle does not implement DISTINCT or function ORDER BY"
+                }));
             }
             work.flush().map_err(compile_failure)?;
             validate().map_err(|error| match error {

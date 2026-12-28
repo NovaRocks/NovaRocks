@@ -127,11 +127,11 @@ impl MvKeyedVersions {
 
     pub fn decode_aggregate_layout(&self) -> Result<Option<AggregateStateLayout>, MvDocumentError> {
         match (
-            &self.binding_document.aggregate_state,
+            self.binding_document.active_state_layout(),
             &self.aggregate_layout,
         ) {
             (None, None) => Ok(None),
-            (Some(state), Some(layout)) => Ok(Some(state.layout.decode(layout)?)),
+            (Some(reference), Some(layout)) => Ok(Some(reference.decode(layout)?)),
             _ => contract("MV binding and aggregate state layout disagree"),
         }
     }
@@ -247,24 +247,26 @@ fn validate_state_binding(
     interpretation: &InterpretationDocument,
     layout: Option<&ConnectorDocumentVersion>,
 ) -> Result<(), MvDocumentError> {
-    match (&binding.aggregate_state, layout) {
+    if let Some(state) = &binding.aggregate_state {
+        if !state.matches_storage_object(interpretation.target.object_id.as_bytes()) {
+            return contract("aggregate state binding names a different result table UUID");
+        }
+        if interpretation.apply_key.is_some()
+            || interpretation.is_aggregate()
+            || interpretation.target.fields.iter().any(|field| {
+                !matches!(
+                    field.logical_identity,
+                    PhysicalFieldLogicalIdentity::Output(_)
+                )
+            })
+        {
+            return contract("aggregate result interpretation must have only visible outputs");
+        }
+    }
+    match (binding.active_state_layout(), layout) {
         (None, None) => Ok(()),
-        (Some(state), Some(layout)) => {
-            if !state.matches_storage_object(interpretation.target.object_id.as_bytes()) {
-                return contract("aggregate state binding names a different result table UUID");
-            }
-            if interpretation.apply_key.is_some()
-                || interpretation.is_aggregate()
-                || interpretation.target.fields.iter().any(|field| {
-                    !matches!(
-                        field.logical_identity,
-                        PhysicalFieldLogicalIdentity::Output(_)
-                    )
-                })
-            {
-                return contract("aggregate result interpretation must have only visible outputs");
-            }
-            state.layout.decode(layout)?;
+        (Some(reference), Some(layout)) => {
+            reference.decode(layout)?;
             Ok(())
         }
         _ => contract("MV binding and aggregate state layout disagree"),
@@ -1300,7 +1302,7 @@ fn keyed_view_from_fixture(
     }
     let publication = KeyedPublicationDocument {
         policy_sources: Vec::new(),
-        policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::Comparable,
+        policy_freshness: crate::persistence::codec::keyed::PolicyFreshness::COMPARABLE,
         refresh_state: published.then(|| {
             fixture_refresh_state(
                 &versions.binding_document,
@@ -1449,6 +1451,7 @@ mod view_document_tests {
         }
         let source = &binding.occurrences[0];
         binding.view = Some(ViewBindingFacts {
+            unknown_sources: Vec::new(),
             policy_applied: false,
             view_uuid: Some([9; 16]),
             reset_operation_id: None,

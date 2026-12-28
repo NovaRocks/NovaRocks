@@ -24,6 +24,11 @@ use crate::runtime_filter::{
 };
 use arrow::array::{ArrayRef, Int32Array};
 use arrow::datatypes::DataType;
+use arrow::datatypes::TimeUnit;
+use novarocks_execution_types::filter_domain::MembershipValues;
+use novarocks_execution_types::filter_domain::{
+    ContributionSizeError, FINGERPRINT_VERSION_TAG, encode_value_domain,
+};
 
 #[test]
 fn membership_size_matches_canonical_bytes_without_visiting_existing_keys() {
@@ -44,7 +49,7 @@ fn membership_size_matches_canonical_bytes_without_visiting_existing_keys() {
         (
             MembershipValues::Temporal {
                 carrier_width: 14,
-                values: BTreeSet::from([[0; 12], [1; 12]]),
+                values: std::collections::BTreeSet::from([[0; 12], [1; 12]]),
             },
             2,
             0,
@@ -869,7 +874,7 @@ fn membership_text_counts_distinct_bytes_across_physical_carriers() {
         stream.append(&array.slice(2, 2)).unwrap();
         assert_eq!(
             stream.into_domain(),
-            crate::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain::Exact(
+            novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact(
                 ValueDomainDelta::new(MembershipValues::utf8(["a", wide.as_str()]), true)
             )
         );

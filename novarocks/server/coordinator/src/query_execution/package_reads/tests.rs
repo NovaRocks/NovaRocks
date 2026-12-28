@@ -19,6 +19,7 @@
 //! their frozen encodings. The fixture authors a complete read through existing
 //! public constructors; each refusal changes only the fact under examination.
 
+use novarocks_query::preparation::physical_encoding::completed_plan_scan_facts;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -48,9 +49,9 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_sql::compiler::SqlCompileControl;
 
-use super::author_frozen_reads;
-use crate::query_execution::connector_read_facts::FrozenReadEncoding;
-use crate::query_execution::package_freeze::PackageFreezeError;
+use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
+use novarocks_query::preparation::package_reads::FrozenReadEncoding;
+use novarocks_query::preparation::package_reads::author_frozen_reads;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct FixtureColumn;
@@ -249,10 +250,11 @@ fn a_complete_frozen_read_is_authored() {
 
 #[test]
 fn frozen_exact_filter_restores_only_representable_temporal_bounds() {
-    use super::{Bound, ConnectorValue, Domain, FrozenConnectorScan, Range, scan_domain};
+    use novarocks_connector_types::{Bound, ConnectorValue, Domain, FrozenConnectorScan, Range};
     use novarocks_connector_types::{
         ScanColumnId, StaticConnectorScanError, StaticScanAssignment, ValueSet,
     };
+    use novarocks_query::preparation::package_reads::scan_domain;
     use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
 
     let (plan, encodings) = fixture();
@@ -396,10 +398,8 @@ fn ordinary_read_freezes_only_column_bindings_and_keeps_the_planning_values() {
 
 #[test]
 fn runtime_filter_binding_ids_agree_in_scan_deployment_and_each_fragment() {
-    use crate::query_execution::{
-        attempt_runtime_filter_facts::AttemptRuntimeFilterFacts,
-        physical_encoding::completed_plan_scan_facts,
-    };
+    use novarocks_query::preparation::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
+
     use novarocks_physical_plan::{
         FragmentCutDerivation, testkit::runtime_filter_binding::numbered_plan,
     };
@@ -469,12 +469,14 @@ fn runtime_filter_scan_conflict_preserves_width_then_filter_order() {
     let y = &[ValueId::new(2)][..];
     let mut filters = vec![(later, x), (later, y), (first, y), (first, x)];
     assert_eq!(
-        super::scan_dynamic_filters(&filters, &[], encoding).unwrap_err(),
+        novarocks_query::preparation::package_reads::scan_dynamic_filters(&filters, &[], encoding)
+            .unwrap_err(),
         "runtime filter 7 constrains more than one scan value"
     );
     filters.push((later, &[]));
     assert_eq!(
-        super::scan_dynamic_filters(&filters, &[], encoding).unwrap_err(),
+        novarocks_query::preparation::package_reads::scan_dynamic_filters(&filters, &[], encoding)
+            .unwrap_err(),
         "runtime filter 9 constrains 0 values at the scan source"
     );
 }

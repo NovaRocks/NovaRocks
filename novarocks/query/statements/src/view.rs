@@ -21,6 +21,7 @@
 //! vocabulary. Role adapters implement only the connector-backed metadata
 //! operations required by external views.
 
+pub mod command;
 use std::collections::HashMap;
 
 use novarocks_connector_api::connector::ConnectorRequestContext;

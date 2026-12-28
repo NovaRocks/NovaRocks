@@ -83,11 +83,11 @@ pub fn decode_dynamic_filter_response(
             ))
         })?;
         feedback.push(
-            TaskRuntimeFilterFeedback::parse(envelope)
+            parse_feedback(envelope)
                 .map_err(|error| DynamicFilterReadError::Refused(format!("{address}: {error}")))?,
         );
     }
-    Ok(DynamicFilterRead { version, feedback })
+    Ok(DynamicFilterRead::new(version, feedback))
 }
 
 /// Classifies one dynamic filter read failure by type.

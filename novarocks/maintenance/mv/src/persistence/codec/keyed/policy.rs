@@ -10,30 +10,56 @@ use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorMvSourc
 use prost::Message;
 use uuid::Uuid;
 
-use super::{PersistenceCodecError, enum_value, malformed, proto, required, wire};
+use super::{PersistenceCodecError, malformed, proto, required, wire};
 
+/// Reasons why the comparable policy endpoints alone cannot establish freshness.
+/// A named selection is unknown even if it resolved to the current main snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PolicyFreshness {
-    Comparable,
-    NonDeterministic,
-    Unversioned,
+pub struct PolicyFreshness(u32);
+
+impl PolicyFreshness {
+    pub const COMPARABLE: Self = Self(0);
+    pub const NON_DETERMINISTIC: Self = Self(1);
+    pub const UNVERSIONED: Self = Self(1 << 1);
+    pub const CROSS_CATALOG: Self = Self(1 << 2);
+    pub const NAMED_REFERENCE: Self = Self(1 << 3);
+    pub const ICEBERG_METADATA: Self = Self(1 << 4);
+    pub const SYSTEM: Self = Self(1 << 5);
+    pub const TABLE_CHANGES: Self = Self(1 << 6);
+
+    pub fn contains(self, kind: Self) -> bool {
+        if kind == Self::COMPARABLE {
+            self == kind
+        } else {
+            self.0 & kind.0 == kind.0
+        }
+    }
+}
+
+impl std::ops::BitOr for PolicyFreshness {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOrAssign for PolicyFreshness {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
 }
 
 pub(super) fn encode(
     sources: &[ConnectorMvSourceState],
     freshness: PolicyFreshness,
 ) -> Result<proto::PublicationPolicy, PersistenceCodecError> {
-    let freshness = match freshness {
-        PolicyFreshness::Comparable => 1,
-        PolicyFreshness::NonDeterministic => 2,
-        PolicyFreshness::Unversioned => 3,
-    };
     Ok(proto::PublicationPolicy {
         sources: sources
             .iter()
             .map(encode_source)
             .collect::<Result<_, _>>()?,
-        freshness: Some(freshness),
+        unknown_kinds: Some(freshness.0),
     })
 }
 
@@ -46,13 +72,21 @@ fn encode_source(
             source,
             snapshot_id,
             reference,
-        } => (
-            source,
-            Endpoint::Table(proto::PolicyTable {
-                snapshot_id: *snapshot_id,
-                reference: reference.clone(),
-            }),
-        ),
+        } => {
+            if !matches!(
+                (reference.as_deref(), snapshot_id),
+                (Some("main"), _) | (None, Some(_))
+            ) {
+                return malformed("invalid comparable policy table endpoint");
+            }
+            (
+                source,
+                Endpoint::Table(proto::PolicyTable {
+                    snapshot_id: *snapshot_id,
+                    reference: reference.clone(),
+                }),
+            )
+        }
         ConnectorMvSourceState::View { source, version_id } if *version_id > 0 => {
             (source, Endpoint::ViewVersionId(*version_id))
         }
@@ -79,12 +113,13 @@ pub(super) fn decode(
     wire::preflight(bytes, wire::Schema::PublicationPolicy)?;
     let dto =
         proto::PublicationPolicy::decode(bytes).map_err(PersistenceCodecError::ProtobufDecode)?;
-    let freshness = enum_value(dto.freshness, "publication.policy.freshness", |v| match v {
-        1 => Some(PolicyFreshness::Comparable),
-        2 => Some(PolicyFreshness::NonDeterministic),
-        3 => Some(PolicyFreshness::Unversioned),
-        _ => None,
-    })?;
+    let freshness = PolicyFreshness(required(
+        dto.unknown_kinds,
+        "publication.policy.unknown_kinds",
+    )?);
+    if freshness.0 >= 1 << 7 {
+        return malformed("unknown policy dependency kind");
+    }
     let sources = dto
         .sources
         .into_iter()

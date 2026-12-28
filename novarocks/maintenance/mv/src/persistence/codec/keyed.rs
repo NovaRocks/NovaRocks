@@ -158,8 +158,8 @@ pub fn decode_view_interpretation(
     Ok(value)
 }
 
-const PUBLICATION: u8 = 5;
-const AGGREGATE_PUBLICATION: u8 = 6;
+const PUBLICATION: u8 = 7;
+const AGGREGATE_PUBLICATION: u8 = 8;
 
 fn payload_bytes(
     binding: &BindingDocument,
@@ -169,7 +169,7 @@ fn payload_bytes(
         return malformed("publication requires a public view binding");
     }
     // Tag, publication identity, optional T snapshot, row count and policy facts.
-    let fixed = 1 + 16 + 8 * usize::from(binding.aggregate_state.is_some()) + 8;
+    let fixed = 1 + 16 + 8 * usize::from(binding.active_state_layout().is_some()) + 8;
     fixed.checked_add(policy.encoded_len()).ok_or_else(|| {
         PersistenceCodecError::MalformedWire("publication payload length overflow".into())
     })
@@ -204,7 +204,10 @@ pub fn encode_publication_payload(
     {
         return malformed("private and standard MV publication inputs disagree");
     }
-    match (value.state_snapshot, binding.aggregate_state.is_some()) {
+    match (
+        value.state_snapshot,
+        binding.active_state_layout().is_some(),
+    ) {
         (None, false) => out.push(PUBLICATION),
         (Some(snapshot), true) if snapshot > 0 => out.push(AGGREGATE_PUBLICATION),
         _ => return malformed("publication state snapshot does not match its binding layout"),
@@ -260,7 +263,7 @@ pub fn decode_publication_payload_with_state(
         ));
     }
     let mut cursor = Cursor { bytes, at: 0 };
-    let aggregate = match (cursor.take(1)?[0], binding.aggregate_state.is_some()) {
+    let aggregate = match (cursor.take(1)?[0], binding.active_state_layout().is_some()) {
         (PUBLICATION, false) => false,
         (AGGREGATE_PUBLICATION, true) => true,
         (PUBLICATION | AGGREGATE_PUBLICATION, _) => {

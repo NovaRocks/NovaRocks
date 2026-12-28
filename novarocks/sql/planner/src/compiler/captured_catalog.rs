@@ -215,6 +215,27 @@ impl SqlCapturedCatalogPreparation {
         self
     }
 
+    pub fn prepare_mv_table_changes(
+        &self,
+        functions: std::sync::Arc<dyn super::SqlFunctionCatalog>,
+        sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        policy: super::ConstantValidation,
+        time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
+    ) -> Result<Box<[super::TableChangesNeed]>, SqlCompileError> {
+        let mut semantics = crate::sql_mode::SqlSemanticSettings::default();
+        if let Some(time) = time {
+            semantics = semantics.with_statement_time(time);
+        }
+        self.catalog.prepare_table_changes(
+            functions,
+            sealed_functions,
+            &semantics,
+            policy,
+            None,
+            &self.control,
+        )
+    }
+
     pub fn prepare_description_table_changes(
         &self,
         parameters: &super::SqlPreparedParameters,

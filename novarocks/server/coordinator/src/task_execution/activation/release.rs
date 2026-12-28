@@ -15,52 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Release the exact captures on the data runtime. A job result does not prove its exit.
-
-use crate::{
-    query_execution::{
-        artifact::{ManifestBoundAttemptOriginals, TaskExecutionPreparedQuery},
-        attempt_initialization::AttemptReady,
-        internal_consumer::attempt_handoff::AttemptHandoffProducer,
-        lifecycle_plan::AttemptCredentialStorage,
-    },
-    task_execution::profile_diagnostics::ProfileDiagnosticObserver,
-};
 #[cfg(test)]
-pub(crate) use novarocks_coordination::runtime::release::Release;
-pub(crate) use novarocks_coordination::runtime::release::ResourceExit;
-use std::sync::Arc;
+pub(crate) use novarocks_coordination::runtime::release::{Release, ResourceExit};
 #[cfg(test)]
 pub(crate) type ReleaseInputs =
     novarocks_coordination::runtime::release::ReleaseInputs<crate::coordination::Coordinator>;
-/// Only the activation and release jobs may touch these values. An unwind
-/// during disposal leaves every remaining field in the original slot.
-#[derive(Default)]
-pub(crate) struct BackendOriginals {
-    #[cfg(test)]
-    pub(crate) disposal_gate: Option<std::sync::Weak<crate::fixtures::recipe::HoldGate>>,
-    pub(crate) inputs: Option<ManifestBoundAttemptOriginals>,
-    pub(crate) prepared: Option<TaskExecutionPreparedQuery>,
-    pub(crate) credentials: Option<Arc<AttemptCredentialStorage>>,
-    pub(crate) ready: Option<AttemptReady>,
-    pub(crate) handoff: Option<AttemptHandoffProducer>,
-    pub(crate) profile: Option<ProfileDiagnosticObserver>,
-}
-
-impl novarocks_coordination::runtime::ports::ReleaseOriginals for BackendOriginals {
-    fn release(&mut self) {
-        #[cfg(test)]
-        if let Some(gate) = self.disposal_gate.take().and_then(|gate| gate.upgrade()) {
-            tokio::task::block_in_place(|| gate.wait());
-        }
-        if let Some(handoff) = &mut self.handoff {
-            handoff.retire_unclaimed();
-        }
-        drop(self.inputs.take());
-        drop(self.prepared.take());
-        drop(self.credentials.take());
-        drop(self.ready.take());
-        drop(self.handoff.take());
-        drop(self.profile.take());
-    }
-}
+pub(crate) type BackendOriginals = novarocks_query::coordination::release::BackendOriginals<
+    <novarocks_coordinator_rpc::creation_header::RpcActivationEncoding as novarocks_coordination::header::ActivationEncoding>::Contribution,
+>;

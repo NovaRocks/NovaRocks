@@ -24,11 +24,12 @@ use super::*;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime_filter::contribution::{
-    ContributionCodecError, ContributionCodecExpectation, OrderedBoundUpdate, OrderedScalar,
-    OrderedTuple, RuntimeFilterContribution as CodecContribution, RuntimeOrderKey,
-    decode_contribution, encode_contribution,
+    ContributionCodecExpectation, OrderedBoundUpdate, OrderedScalar, OrderedTuple,
+    RuntimeFilterContribution as CodecContribution, RuntimeOrderKey, decode_contribution,
+    encode_contribution,
 };
 use arrow::datatypes::DataType;
+use novarocks_execution_types::filter_domain::ContributionCodecError;
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,

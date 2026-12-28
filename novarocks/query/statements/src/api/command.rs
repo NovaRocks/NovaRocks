@@ -563,6 +563,42 @@ impl CatalogNamespacePropertyBinding {
 }
 
 pub trait CatalogCommandConsumer: Send + Sync + 'static {
+    fn create_catalog(
+        &self,
+        pending: novarocks_sql_parser::ast::TrinoCreateCatalog,
+        input: crate::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn crate::session_control::GovernedStatementAction>,
+        crate::session_error::QueryServiceError,
+    >;
+    fn create_schema(
+        &self,
+        statement: novarocks_sql_parser::ast::TrinoCreateSchema,
+        input: crate::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn crate::session_control::GovernedStatementAction>,
+        crate::session_error::QueryServiceError,
+    >;
+    fn table_properties(
+        &self,
+        pending: crate::service::catalog_properties::TablePropertyInput,
+        access: novarocks_access_control::StatementAccess,
+        input: crate::service::catalog_properties::PropertyStatement<'_>,
+    ) -> Result<
+        Box<dyn crate::session_control::GovernedStatementAction>,
+        crate::session_error::QueryServiceError,
+    >;
+
+    fn create_branch(
+        &self,
+        source: std::sync::Arc<str>,
+        node: novarocks_sql_parser::ast::TrinoCreateBranch,
+        cpu_context: crate::preparation::property_cpu_context::PropertyCpuContext,
+        request: RequestContext,
+        command: CommandContext,
+        worker: crate::service::command_worker::WorkerInput,
+    ) -> crate::service::command_worker::TypedCommandWorker;
+
     fn acquire_namespace_property_binding(
         &self,
         _name: &novarocks_sql::semantic::ObjectName,
@@ -629,18 +665,26 @@ pub trait CatalogCommandConsumer: Send + Sync + 'static {
     ) -> CommandFuture;
 }
 
+pub struct AnalyzeProperties {
+    pub source: std::sync::Arc<str>,
+    pub syntax: novarocks_sql_parser::ast::TrinoAnalyze,
+    pub context: crate::preparation::property_cpu_context::PropertyCpuContext,
+    pub cpu: std::sync::Arc<crate::planning_cpu::CoordinatorPlanningCpuSource>,
+}
+
 pub trait StatisticsCommandConsumer: Send + Sync + 'static {
+    fn prepare_trino_analyze(
+        &self,
+        properties: AnalyzeProperties,
+        request: &RequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, CommandError>;
     fn prepare_statement_action(
         &self,
-        _command: StatisticsSqlCommand,
-        _request_context: RequestContext,
-        _command_context: CommandContext,
-    ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, CommandError> {
-        Err(CommandError::new(
-            CommandErrorKind::Unsupported,
-            "statistics consumer does not provide a governed statement action",
-        ))
-    }
+        command: StatisticsSqlCommand,
+        request_context: RequestContext,
+        command_context: CommandContext,
+    ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, CommandError>;
 
     fn execute(
         &self,

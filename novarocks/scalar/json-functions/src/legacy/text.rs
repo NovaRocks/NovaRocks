@@ -183,6 +183,26 @@ pub(super) fn extract(
     }
 }
 
+pub(super) fn extract_value(raw: &str, path: Path<'_>, work: &mut impl JsonWork) -> Read<Vec<u8>> {
+    let mut c = Cursor::new(raw, work);
+    let Some(item) = c.select(path)? else {
+        return Ok(None);
+    };
+    let selected = match item {
+        Token::Start(_) => {
+            let start = c.scan.position() - 1;
+            c.skip(item)?;
+            &raw[start..c.scan.position()]
+        }
+        Token::String(token, _) | Token::Number(token) => token,
+        Token::Boolean(true) => "true",
+        Token::Boolean(false) => "false",
+        Token::Null => "null",
+        Token::Key(..) | Token::End => return Err(JsonValueError::Scalar.into()),
+    };
+    json_value::parse_extracted(selected, c.work).map(Some)
+}
+
 pub(super) fn get(raw: &str, index: i64, work: &mut impl JsonWork) -> Read<Vec<u8>> {
     if index == i64::MIN {
         return Ok(None);

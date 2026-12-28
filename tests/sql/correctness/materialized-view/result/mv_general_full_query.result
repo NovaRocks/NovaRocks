@@ -1,0 +1,87 @@
+-- query 2
+-- types	bigint	varchar
+order_id	customer_name
+3	NULL
+2	NULL
+
+-- query 4
+-- types	bigint	varchar
+order_id	customer_name
+3	Li
+2	NULL
+
+-- query 6
+-- types	bigint	varchar
+order_id	customer_name
+4	Li
+3	Li
+
+-- query 8
+-- types	integer
+k
+1
+
+-- query 11
+-- types	integer
+k
+2
+2
+3
+
+-- query 14
+-- types	bigint
+k
+0
+1
+2
+3
+
+-- query 17
+-- types	bigint
+k
+2
+3
+
+-- query 20
+-- types	bigint
+k
+
+-- query 23
+-- types	varchar
+freshness
+STALE
+
+-- query 25
+-- types	bigint
+order_id
+1
+2
+3
+4
+
+-- query 27
+-- types	bigint	bigint
+n	total
+0	NULL
+
+-- query 29
+-- types	bigint	bigint
+n	total
+1	5
+
+-- query 31
+-- types	bigint	varchar
+order_id	customer_name
+4	Li
+3	Li
+
+-- query 33
+-- types	bigint
+v
+5
+
+-- query 35
+-- types	bigint
+v
+5
+6

@@ -1204,3 +1204,143 @@ fn a_delete_snapshot_with_equal_endpoints_is_net_zero_in_v2_and_v3() {
         );
     }
 }
+
+fn with_main_switches(metadata: &TableMetadata, switches: &[(i64, i64)]) -> TableMetadata {
+    let mut value = serde_json::to_value(metadata).unwrap();
+    value["snapshot-log"] = serde_json::json!(
+        switches
+            .iter()
+            .map(|(id, ms)| { serde_json::json!({"snapshot-id": id, "timestamp-ms": ms}) })
+            .collect::<Vec<_>>()
+    );
+    if let Some((_, ms)) = switches.last() {
+        value["last-updated-ms"] = serde_json::json!(ms);
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn source_evidence_dates_main_switches_independently_of_snapshot_creation() {
+    use crate::snapshot_history::source_evidence;
+    use novarocks_connector_api::connector::ConnectorMvSourceWindow;
+
+    let metadata = metadata_with_snapshots(vec![
+        snapshot(1, None, Operation::Append, &[], 0),
+        snapshot(2, Some(1), Operation::Replace, &[], 0),
+        snapshot(3, Some(2), Operation::Append, &[], 0),
+        snapshot(4, Some(3), Operation::Replace, &[], 0),
+    ]);
+    let t = 1_700_000_001_000;
+    let ctx = request_context();
+    let main = with_main_switches(&metadata, &[(1, t), (2, t + 5), (4, t + 10)]);
+    let evidence = source_evidence(&main, Some(1), 4, false, &ctx).unwrap();
+    assert_eq!(evidence.relation, ConnectorMvSourceWindow::Advanced);
+    assert_eq!(evidence.first_switch_ms, Some(t + 5));
+    assert_eq!(evidence.first_change_ms, Some(t + 10));
+    assert_eq!(
+        source_evidence(&main, None, 4, false, &ctx)
+            .unwrap()
+            .first_change_ms,
+        Some(t)
+    );
+    for switches in [
+        vec![],
+        vec![(2, t), (4, t + 10)],
+        vec![(1, t), (2, t + 5), (1, t + 6), (4, t + 10)],
+    ] {
+        let main = with_main_switches(&metadata, &switches);
+        let evidence = source_evidence(&main, Some(1), 4, false, &ctx).unwrap();
+        assert_eq!(evidence.relation, ConnectorMvSourceWindow::Advanced);
+        assert!(!evidence.missing_body);
+        assert_eq!(
+            (evidence.first_switch_ms, evidence.first_change_ms),
+            (None, None)
+        );
+    }
+}
+
+#[test]
+fn source_evidence_distinguishes_missing_bodies_from_expired_lower_bounds() {
+    use crate::snapshot_history::source_evidence;
+    use novarocks_connector_api::connector::ConnectorMvSourceWindow;
+    let ctx = request_context();
+    for (operation, changed) in [(Operation::Replace, false), (Operation::Append, true)] {
+        let t = 1_700_000_001_000;
+        let metadata = with_main_switches(
+            &metadata_with_snapshots(vec![snapshot(3, Some(2), operation, &[], 0)]),
+            &[(1, t), (2, t + 1), (3, t + 2)],
+        );
+        for partial in [true, false] {
+            let evidence = source_evidence(&metadata, Some(1), 3, partial, &ctx).unwrap();
+            assert_eq!(evidence.relation, ConnectorMvSourceWindow::Unproven);
+            assert_eq!(evidence.observed_change, changed);
+            assert_eq!(evidence.missing_body, partial);
+            assert_eq!(evidence.first_switch_ms, Some(t + 1));
+            assert_eq!(evidence.first_change_ms, None);
+            let evidence = source_evidence(&metadata, Some(2), 3, partial, &ctx).unwrap();
+            assert_eq!(evidence.first_switch_ms, Some(t + 2));
+            assert_eq!(evidence.first_change_ms, changed.then_some(t + 2));
+            assert_eq!(
+                evidence.relation,
+                if changed {
+                    ConnectorMvSourceWindow::Advanced
+                } else {
+                    ConnectorMvSourceWindow::Equivalent
+                }
+            );
+            assert!(!evidence.missing_body);
+        }
+    }
+}
+
+#[test]
+fn append_scan_requires_every_intermediate_edge_and_excludes_signed_changes() {
+    let ctx = request_context();
+    for operation in [Operation::Delete, Operation::Overwrite] {
+        let metadata = metadata_with_snapshots(vec![snapshot(2, Some(1), operation, &[], 0)]);
+        assert!(append_scan(&metadata, 1, 2, false, &ctx).unwrap().is_none());
+    }
+    let metadata = metadata_with_snapshots(vec![
+        snapshot(2, Some(1), Operation::Replace, &[], 0),
+        snapshot(3, Some(2), Operation::Append, &[], 0),
+        snapshot(4, Some(3), Operation::Replace, &[], 0),
+        snapshot(5, Some(4), Operation::Append, &[], 0),
+    ]);
+    assert!(append_scan(&metadata, 0, 5, false, &ctx).unwrap().is_none());
+    let mixed = append_scan(&metadata, 1, 5, true, &ctx).unwrap().unwrap();
+    assert_eq!(mixed.snapshots.as_ref(), &[3, 5]);
+    assert!(mixed.check_live_files);
+    assert!(
+        !append_scan(&metadata, 1, 3, true, &ctx)
+            .unwrap()
+            .unwrap()
+            .check_live_files
+    );
+    assert!(
+        !append_scan(&metadata, 1, 5, false, &ctx)
+            .unwrap()
+            .unwrap()
+            .check_live_files
+    );
+    assert!(matches!(
+        prepare_change_window(&metadata, 1, 5, &ctx).unwrap(),
+        ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
+            ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken { .. }
+        ))
+    ));
+
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let cancelled = ConnectorRequestContext::try_new(
+        std::time::Instant::now() + std::time::Duration::from_secs(30),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    stop.request_stop();
+    assert_eq!(
+        append_scan(&metadata, 1, 5, true, &cancelled)
+            .unwrap_err()
+            .kind(),
+        ConnectorErrorKind::Cancelled
+    );
+}

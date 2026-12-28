@@ -16,8 +16,9 @@
 // under the License.
 
 // Included as a child of attempt_handoff; all product payloads stay concrete.
-use crate::rpc::task_result_transport::{
-    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead, TaskResultTransport,
+use novarocks_coordination::diagnostics::TaskResultTransport;
+use novarocks_coordinator_rpc::reads::{
+    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead,
 };
 use novarocks_execution_types::OperationOutcome;
 

@@ -39,7 +39,7 @@ SHOW CREATE MATERIALIZED VIEW view_name
 SHOW CREATE MATERIALIZED VIEW lake.demo_shop.mv_sales;
 ```
 
-按创建示例的默认定义能看到零宽限期和 `WHEN STALE INLINE`。刷新状态另查系统表。
+省略宽限的定义不显示 `GRACE PERIOD`，显式零宽限会保留。默认过时行为为 `WHEN STALE INLINE`。刷新状态另查系统表。
 
 ## 相关操作
 

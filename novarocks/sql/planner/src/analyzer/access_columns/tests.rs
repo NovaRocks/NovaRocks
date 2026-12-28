@@ -299,7 +299,10 @@ impl ViewChain {
         self.views.push(SqlViewDefinition {
             execution_mode,
             identity: TableIdentity::new("ice", "db", name),
-            origin: SqlViewOrigin::Session,
+            origin: SqlViewOrigin::Iceberg {
+                uuid: [u8::try_from(self.views.len() + 1).unwrap(); 16],
+                version_id: 1,
+            },
             dialect: SqlViewDialect::Trino,
             version: "1".into(),
             raw_sql: sql.into(),

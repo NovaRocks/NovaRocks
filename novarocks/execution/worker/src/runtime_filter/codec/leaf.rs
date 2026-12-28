@@ -29,8 +29,9 @@ use std::sync::Arc;
 use novarocks_execution::runtime_filter::{
     KernelEvaluationControl, KernelFailure, LogicalVersion, RuntimeFilterMembershipSchema,
     RuntimeFilterNullSemantics,
-    contribution::{self, ValueDomainDelta},
+    contribution::{self},
 };
+use novarocks_execution_types::filter_domain::ValueDomainDelta;
 
 use crate::runtime_filter::artifact::{
     ArtifactKind, ArtifactSchemaDigest, HashContractDigest, LEAF_CODEC_VERSION, PhysicalArtifact,
@@ -477,14 +478,17 @@ fn value_payload(domain: &ValueDomainDelta) -> Result<Vec<u8>, ArtifactCodecErro
         .encode_canonical_into(&mut canonical)
         .map_err(|_| ArtifactCodecError::LengthOverflow)?;
     let prefix = 8usize
-        .checked_add(contribution::FINGERPRINT_VERSION_TAG.len())
+        .checked_add(novarocks_execution_types::filter_domain::FINGERPRINT_VERSION_TAG.len())
         .ok_or(ArtifactCodecError::LengthOverflow)?;
     if canonical.len() < prefix + 1
         || canonical[..8]
-            != u64::try_from(contribution::FINGERPRINT_VERSION_TAG.len())
-                .map_err(|_| ArtifactCodecError::LengthOverflow)?
-                .to_be_bytes()
-        || canonical[8..prefix] != *contribution::FINGERPRINT_VERSION_TAG
+            != u64::try_from(
+                novarocks_execution_types::filter_domain::FINGERPRINT_VERSION_TAG.len(),
+            )
+            .map_err(|_| ArtifactCodecError::LengthOverflow)?
+            .to_be_bytes()
+        || canonical[8..prefix]
+            != *novarocks_execution_types::filter_domain::FINGERPRINT_VERSION_TAG
     {
         return Err(ArtifactCodecError::NonCanonicalPayload);
     }
@@ -496,16 +500,27 @@ fn decode_domain_payload(
     contains_null: bool,
     schema: &RuntimeFilterMembershipSchema,
 ) -> Result<ValueDomainDelta, ArtifactCodecError> {
-    let mut canonical =
-        Vec::with_capacity(8 + contribution::FINGERPRINT_VERSION_TAG.len() + payload.len() + 1);
-    canonical
-        .extend_from_slice(&(contribution::FINGERPRINT_VERSION_TAG.len() as u64).to_be_bytes());
-    canonical.extend_from_slice(contribution::FINGERPRINT_VERSION_TAG);
+    let mut canonical = Vec::with_capacity(
+        8 + novarocks_execution_types::filter_domain::FINGERPRINT_VERSION_TAG.len()
+            + payload.len()
+            + 1,
+    );
+    canonical.extend_from_slice(
+        &(novarocks_execution_types::filter_domain::FINGERPRINT_VERSION_TAG.len() as u64)
+            .to_be_bytes(),
+    );
+    canonical.extend_from_slice(novarocks_execution_types::filter_domain::FINGERPRINT_VERSION_TAG);
     canonical.extend_from_slice(payload);
     canonical.push(u8::from(contains_null));
-    let domain = contribution::decode_value_domain(&canonical, schema.data_type(), canonical.len())
-        .map_err(|_| ArtifactCodecError::NonCanonicalPayload)?;
-    if let contribution::MembershipValues::Temporal { values, .. } = domain.values() {
+    let domain = novarocks_execution_types::filter_domain::decode_value_domain(
+        &canonical,
+        schema.data_type(),
+        canonical.len(),
+    )
+    .map_err(|_| ArtifactCodecError::NonCanonicalPayload)?;
+    if let novarocks_execution_types::filter_domain::MembershipValues::Temporal { values, .. } =
+        domain.values()
+    {
         let declaration = schema
             .value_type()
             .and_then(|value_type| value_type.value_type().temporal())
@@ -1049,9 +1064,9 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
     use arrow::datatypes::DataType;
-    use novarocks_execution::runtime_filter::{
-        RuntimeFilterNullSemantics,
-        contribution::{MembershipValues, ValueDomainDelta},
+    use novarocks_execution::runtime_filter::RuntimeFilterNullSemantics;
+    use novarocks_execution_types::{
+        filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
     };
 
     #[test]

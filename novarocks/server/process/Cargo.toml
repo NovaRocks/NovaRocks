@@ -1,0 +1,123 @@
+[package]
+name = "novarocks-server-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
+novarocks-access-control.workspace = true
+novarocks-access-control-rules.workspace = true
+novarocks-coordination.workspace = true
+novarocks-coordination-runtime.workspace = true
+novarocks-resource-api.workspace = true
+novarocks-worker-rpc.workspace = true
+novarocks-worker-execution.workspace = true
+novarocks-coordinator-rpc.workspace = true
+novarocks-rpc-codec.workspace = true
+novarocks-node-management.workspace = true
+iana-time-zone = "0.1"
+novarocks-builtin-functions.workspace = true
+novarocks-catalog-types.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-http-access.workspace = true
+novarocks-http-security.workspace = true
+novarocks-attempt.workspace = true
+novarocks-config-declaration.workspace = true
+novarocks-config-value.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-iceberg.workspace = true
+novarocks-paimon.workspace = true
+novarocks-iceberg-functions.workspace = true
+novarocks-execution.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
+novarocks-coordinator.workspace = true
+novarocks-catalog.workspace = true
+novarocks-functions.workspace = true
+novarocks-file-resource-groups.workspace = true
+novarocks-fs.workspace = true
+novarocks-memory.workspace = true
+novarocks-mv.workspace = true
+novarocks-trino-http.workspace = true
+novarocks-rpc-trust.workspace = true
+novarocks-worker-server.workspace = true
+novarocks-query.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-secret.workspace = true
+novarocks-connector-api.workspace = true
+novarocks-sql.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-worker.workspace = true
+novarocks-query-admission.workspace = true
+anyhow.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+hex.workspace = true
+http.workspace = true
+libc.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "time"] }
+# The process allocator; see `src/memory_observation.rs`.
+tikv-jemalloc-ctl = { workspace = true, optional = true }
+tikv-jemalloc-sys = { workspace = true, optional = true }
+tikv-jemallocator = { workspace = true, optional = true }
+
+# jemalloc runs background purge threads only on Linux. On macOS it is built
+# without them, and enabling them there makes jemalloc fail to initialise, so
+# the crate feature must not reach any other target.
+# On Linux both roles also route ordinary C allocations into the same heap.
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator = { workspace = true, optional = true, features = ["background_threads", "unprefixed_malloc_on_supported_platforms"] }
+
+[features]
+default = ["jemalloc"]
+# jemalloc is the only supported production allocator. Building without this
+# feature keeps the system allocator for same-revision baselines and for tools
+# that require it; such a build is not a supported deployment.
+jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
+
+[dev-dependencies]
+novarocks-query = { workspace = true, features = ["test-support"] }
+futures.workspace = true
+novarocks-access-control-testkit.workspace = true
+tokio = { workspace = true, features = ["test-util", "io-util", "net"] }
+tokio-rustls.workspace = true
+rcgen.workspace = true
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
+novarocks-expression.workspace = true
+novarocks-expression-types.workspace = true
+novarocks-result-types.workspace = true
+novarocks-local-program.workspace = true
+novarocks-execution = { workspace = true }
+arrow.workspace = true
+prost.workspace = true
+novarocks-worker-server = { workspace = true }
+novarocks-plan-codec = { workspace = true }
+novarocks-proto.workspace = true
+novarocks-sql-testkit.workspace = true
+novarocks-local-compiler.workspace = true
+novarocks-worker = { workspace = true }
+arrow-schema.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+parquet.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = [{ name = "NOVAROCKS_CONFIG", kind = "file-content" },{ name = "NOVAROCKS_NWT1_ENV_REFERENCE_CONFIG", kind = "file-content" },{ name = "NOVAROCKS_NWT1_ENV_REFERENCE_SCENARIO", kind = "value" },{ name = "NOVAROCKS_NWT1_ACCESS_KEY", kind = "value" },{ name = "NOVAROCKS_NWT1_ACCESS_SECRET", kind = "value" }]

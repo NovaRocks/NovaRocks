@@ -34,6 +34,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 
 pub mod api;
 pub mod attempt_handoff;
+pub mod attempt_preparation;
 pub mod identity;
 
 /// Immutable request state captured exactly once at statement admission.
@@ -54,10 +55,12 @@ pub mod execution_error;
 
 /// Exact client-session identity and protocol-owned termination contracts.
 mod client_query_id;
+pub mod completion;
 /// Optimizer rule statistics of one statement and of this process.
 pub mod optimizer_rules;
 /// Session registry and cancellation implementation owned by the query application.
 pub mod query_control;
+pub mod query_reaper;
 pub mod reclaim;
 
 /// Session-derived facts frozen before role-local request assembly.
@@ -77,13 +80,18 @@ pub mod session_value;
 pub mod statement_kind;
 pub use novarocks_statement_context::statement_usage;
 
+pub mod cluster_memory_observation;
 /// Process-local serving admission whose transitions are driven by role composition.
 pub mod serving_admission;
 /// Session generations, governed statement control, and protocol settlement.
 pub mod session_control;
 /// The statement's single wait for active workers.
 pub mod statement_workers;
+pub mod worker_snapshot;
+pub mod workload_lifecycle;
 
+pub mod command_result;
+pub mod metric_rows;
 /// Static system-table registration and statement-scoped snapshot contracts.
 pub mod system_tables;
 pub mod view;
@@ -100,9 +108,28 @@ pub mod observation;
 /// Move-only settlement of governed protocol output and streaming rows.
 pub mod protocol_delivery;
 
+pub mod attempt_initialization;
+pub mod blocking_io;
+pub mod connector_read_facts;
+pub mod internal_consumer;
+pub mod internal_result_cpu;
+pub mod io_admission;
+pub mod logical_execution;
 pub mod persisted_query_definition;
 /// Pure, topology-free preparation and its immutable execution handoff.
 pub mod preparation;
+pub mod read_io;
+pub mod result_retention;
+pub mod rewrite_capture;
+pub mod schema_creation;
+pub mod split_assignment_round;
+#[cfg(novarocks_dev_controls)]
+pub mod split_open;
+pub mod split_source;
+pub mod statement_computation;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_control;
+pub mod wake;
 
 // These policies are query-coordination decisions, not worker protocol. The
 // hidden visibility supports role-adapter integration while keeping them out
@@ -122,3 +149,25 @@ pub mod test_support;
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
 mod engine_error_codes;
+
+pub mod filter;
+
+pub mod lifecycle_diagnostics;
+#[cfg(novarocks_dev_controls)]
+pub mod preparation_diagnostics;
+
+pub mod metadata_capture;
+
+pub mod planning_cpu;
+
+pub mod completion_custody;
+
+pub mod show;
+
+pub mod statement_launcher;
+
+pub mod metadata_cpu;
+
+pub mod read_catalog;
+
+pub mod service;

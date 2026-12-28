@@ -1303,6 +1303,42 @@ async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
 }
 
 #[tokio::test]
+async fn session_preparation_without_submission_keeps_group_out_of_live_and_final_observations() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let owner = fixture
+        .service
+        .begin_governed_query_session_preparation(
+            session.token(),
+            &fixture.workload,
+            Arc::from("WITH SESSION required_workers_count = NULL SELECT 1"),
+            novarocks_query_results::ResultWindowClass::Client,
+            novarocks_query_admission::ResourceGroup::Default,
+        )
+        .unwrap();
+    let assert_unsubmitted = |row: ClientQueryObservation| {
+        let admission = row.admission.expect("registered statement");
+        assert!(admission.group().is_none());
+        assert!(admission.queued_at().is_none());
+        assert!(admission.granted_at().is_none());
+        assert!(admission.rejection().is_none());
+        assert!(admission.released_at().is_none());
+        assert_eq!(row.resource_group_wait, Duration::ZERO);
+    };
+    assert_unsubmitted(fixture.observe(&registration, 2));
+    drop(owner);
+    drop(session);
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&registration, user_canceled(), fixture.at(3)),
+        Some(user_canceled())
+    );
+    assert_unsubmitted(fixture.observe(&registration, 4));
+}
+
+#[tokio::test]
 async fn client_query_lifecycle_returns_one_running_place_after_original_history_handoff() {
     let fixture = Fixture::with_workload(
         Some(ClientQueryHistoryConfig::default()),

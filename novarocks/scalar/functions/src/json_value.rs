@@ -26,7 +26,7 @@ mod presented_number;
 mod render;
 
 pub use build::tokens::{TextScanner, Token, visit_string};
-pub use build::{Input, encode, encode_members, parse};
+pub use build::{Input, encode, encode_extracted, encode_members, parse, parse_extracted};
 pub use codec::{Container, Entries, Entry, Kind, Lookup, Node, Number, Scalar};
 pub use presented_number::encode_element_number;
 mod frame;

@@ -47,6 +47,13 @@ pub struct SplitQuote {
 
 /// Quoting must neither consume the queue nor encode another copy of a split.
 pub trait SplitCodec: Sync + Send {
+    /// Measure one source item before transferring a complete batch.
+    fn measure(
+        &self,
+        split: ConnectorReadSplit,
+        encoder: &dyn ConnectorReadWireEncoder,
+    ) -> Result<MeasuredSplit, SharedFailureCause>;
+
     fn window_bytes(&self) -> u64;
     fn quote(
         &self,

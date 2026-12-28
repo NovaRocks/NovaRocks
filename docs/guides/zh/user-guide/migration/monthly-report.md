@@ -123,7 +123,7 @@ wrong_asia 三行均为 500。多出来的 100 发生在订单 1，按订单求�
 | 需要迁移的部分 | 判定方法 |
 |---|---|
 | try_cast、round、sum | 整数样本可直接对账。出现两笔 1.005 时，先定逐笔 2.02 或汇总 2.01，再看[金额核算](../functions/aggregate.md#为什么同一张报表差一分钱) |
-| json_extract_scalar、json_extract | 金额文本可直接用前者。后者不支持，提取子文档另查 JSON_QUERY。先区分[成员缺失与原文错误](results.md#json_extract-和-json_extract_scalar)，避免把第 5 笔坏金额计为零 |
+| json_extract_scalar、json_extract | 金额文本可直接用前者。提取子文档用后者，结果保留 JSON 类型。先区分[成员缺失与原文错误](results.md#json_extract-和-json_extract_scalar)，避免把第 5 笔坏金额计为零 |
 | UNNEST、rank | 先核[数组行数](../functions/collections.md#一张订单应当展开几行)，再看[并列与累计](../functions/window-frame.md#按天累计和按单累计) |
 | sorted_by、目标文件大小 | 先核[普通表范围](../connectors/iceberg/table-property-index.md)。不能把 MV 的存储选项移到普通表 |
 

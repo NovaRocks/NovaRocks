@@ -434,6 +434,31 @@ pub enum ConnectorMvSourceWindow {
     Unproven,
 }
 
+/// Lineage and main-history evidence from one pinned observation. A change
+/// seen before a missing edge rules out a replace-only window even when
+/// ancestry cannot be established. Switch times are independent of ancestry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConnectorMvSourceEvidence {
+    pub relation: ConnectorMvSourceWindow,
+    /// Completing this partial observation could supply a required body.
+    pub missing_body: bool,
+    pub observed_change: bool,
+    pub first_switch_ms: Option<i64>,
+    pub first_change_ms: Option<i64>,
+}
+
+impl ConnectorMvSourceEvidence {
+    pub const fn new(relation: ConnectorMvSourceWindow) -> Self {
+        Self {
+            relation,
+            missing_body: false,
+            observed_change: matches!(relation, ConnectorMvSourceWindow::Advanced),
+            first_switch_ms: None,
+            first_change_ms: None,
+        }
+    }
+}
+
 pub trait ConnectorMetadata: Send + Sync {
     /// Project visible DDL properties from the same table observation as its schema.
     /// No second table lookup or access to the raw property map is implied.
@@ -707,6 +732,17 @@ pub trait ConnectorMetadata: Send + Sync {
                     ConnectorMvSourceWindow::Unproven
                 }
             })
+    }
+
+    fn mv_source_window_evidence(
+        &self,
+        observed: &ConnectorTableMetadata,
+        from: &super::ConnectorExactSemanticRevision,
+        to: &super::ConnectorExactSemanticRevision,
+        context: &ConnectorRequestContext,
+    ) -> Result<ConnectorMvSourceEvidence, ConnectorError> {
+        self.mv_source_window_relation(observed, from, to, context)
+            .map(ConnectorMvSourceEvidence::new)
     }
 
     /// Interpret a connector-issued exact revision against the same frozen

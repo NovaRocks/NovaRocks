@@ -40,6 +40,24 @@ fn inspect_with_reader(
     also_protect_reader: bool,
 ) -> Result<(ResolvedQuery, Vec<AccessRecord>), SqlCompileError> {
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+    let catalog = captured(&query, filters, masks, also_protect_reader, None)?;
+    let (query, _, mut factory) = analyze(
+        sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+        &query,
+        catalog.provider(),
+        "db",
+    )?;
+    assert!(factory.access.policy_applied());
+    Ok((query, factory.access.take()))
+}
+
+fn captured(
+    query: &novarocks_sql_parser::ast::Query,
+    filters: &[&str],
+    masks: &[(&str, &str)],
+    also_protect_reader: bool,
+    file_column: Option<bool>,
+) -> Result<crate::compiler::SqlCapturedCatalog, SqlCompileError> {
     let mut step = SqlCapturedCatalogPreparation::try_new(
         query.clone(),
         Some("test_catalog"),
@@ -68,9 +86,23 @@ fn inspect_with_reader(
                 }
                 answers.push(CatalogRelationFact::policies(need, answer));
             } else {
-                let table = TestCatalog
+                let mut table = TestCatalog
                     .resolve_table_for_analysis(Some("test_catalog"), "db", &need.relation().table)
                     .unwrap();
+                if let Some(hidden) = file_column {
+                    let mut file = table.catalog.columns[2].clone();
+                    file.name = "_file".into();
+                    if hidden {
+                        table.catalog.hidden_columns.push(file.clone());
+                        table
+                            .planner
+                            .iceberg_row_lineage_metadata_columns
+                            .push(file);
+                    } else {
+                        table.catalog.columns.push(file.clone());
+                        table.planner.columns.push(file);
+                    }
+                }
                 let mut fact = CatalogRelationFact::resolved(need, table).unwrap();
                 fact.request_read_policies(caller.clone());
                 answers.push(fact);
@@ -78,15 +110,82 @@ fn inspect_with_reader(
         }
         step = step.continue_catalog(answers.into_boxed_slice())?;
     }
-    let catalog = step.capture(&[])?;
-    let (query, _, mut factory) = analyze(
-        sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
-        &query,
-        catalog.provider(),
-        "db",
-    )?;
-    assert!(factory.access.policy_applied());
-    Ok((query, factory.access.take()))
+    step.capture(&[])
+}
+
+#[test]
+fn mv_policy_tracks_hidden_file_uses_on_the_bound_raw_input() {
+    let query = novarocks_sql_parser::parser::parse_query(
+        "WITH base AS (SELECT k1, v1 FROM t1) SELECT k1 FROM base",
+    )
+    .unwrap();
+    for (filters, masks, hidden, expected, simple) in [
+        (vec!["_file IS NOT NULL"], vec![], true, true, true),
+        (vec![], vec![("v1", "_file")], true, true, true),
+        (vec!["_file IS NOT NULL"], vec![], false, false, true),
+        (vec!["v1 IS NOT NULL"], vec![], true, false, true),
+        (
+            vec!["EXISTS (SELECT 1 FROM t2 WHERE t2.v2 = t1._file)"],
+            vec![],
+            true,
+            true,
+            false,
+        ),
+    ] {
+        let catalog = captured(&query, &filters, &masks, false, Some(hidden)).unwrap();
+        let policy = crate::analyzer::analyze_mv_policies(
+            &query,
+            catalog.provider(),
+            "db",
+            CheckSubject::Statement,
+            sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+            crate::constant::test_constant_policy(),
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        assert_eq!(policy.simple_scan, simple, "{filters:?}, {masks:?}");
+        assert_eq!(policy.physical_columns.len(), usize::from(expected));
+        if expected {
+            let table = TestCatalog
+                .resolve_table_for_analysis(Some("test_catalog"), "db", "t1")
+                .unwrap();
+            let crate::planner::table::ScanSource::Sql(source) = &table.planner.source;
+            assert_eq!(
+                policy.physical_columns[0],
+                (source.binding, "_file".to_owned())
+            );
+        }
+    }
+}
+
+#[test]
+fn mv_definition_rejects_only_resolved_physical_columns() {
+    for sql in [
+        "SELECT _file FROM t1",
+        "WITH unused AS (SELECT _file FROM t1) SELECT k1 FROM t1",
+        "SELECT k1 FROM t1 ORDER BY _file",
+    ] {
+        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+        for hidden in [true, false] {
+            let catalog = captured(&query, &[], &[], false, Some(hidden)).unwrap();
+            let definition = crate::analyzer::analyze_mv_definition(
+                &query,
+                catalog.provider(),
+                "db",
+                CheckSubject::Statement,
+                sql_catalog![Identity],
+                crate::constant::test_constant_policy(),
+                &SqlCompileControl::unbounded(),
+            );
+            if hidden {
+                let error = definition.err().expect("hidden physical column");
+                assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
+                assert!(error.message().contains("_file"));
+            } else {
+                definition.expect("ordinary field spelled _file");
+            }
+        }
+    }
 }
 
 #[test]

@@ -15,10 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_coordinator_rpc::transport::Client;
 mod send_progress;
-use crate::rpc::transport::ApplyEvent;
-use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::Client};
+use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_coordination::creation::PricedTaskCreation;
+use novarocks_coordinator_rpc::transport::ApplyEvent;
 
 mod ordinary_mass;
 
@@ -227,11 +228,11 @@ async fn run_send_on(
     };
     let held_mismatch = if let Some(replace_pending_channel) = identity_mismatch {
         let method = RpcMethod::ApplyTaskControlOperations;
-        let client = Client::for_endpoint(
+        let client = Client::endpoint_for_test(
             peer_endpoint.as_ref().unwrap().rpc_endpoint().clone(),
             method.contract().endpoint,
             backend,
-            runtime.clone(),
+            runtime.calls.clone(),
         );
         // The lifecycle lane has one slot, so the original physical send must
         // borrow this exact warm generation.
@@ -249,11 +250,11 @@ async fn run_send_on(
     };
     let warm_preparation = if retire_warm_preparation {
         let method = RpcMethod::ApplyTaskControlOperations;
-        let client = Client::for_endpoint(
+        let client = Client::endpoint_for_test(
             peer_endpoint.as_ref().unwrap().rpc_endpoint().clone(),
             method.contract().endpoint,
             backend,
-            runtime.clone(),
+            runtime.calls.clone(),
         );
         let (_, original) = client
             .grpc_with_channel_identity_for_test(method)

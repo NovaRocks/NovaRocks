@@ -13,9 +13,9 @@ name	freshness	last_fresh_time
 system_mv	FRESH	NULL
 
 -- query 7
--- types	varchar	varchar	timestamp(9) with time zone
-name	freshness	last_fresh_time
-system_mv	STALE	NULL
+-- types	varchar	varchar	boolean
+name	freshness	change_recorded
+system_mv	STALE	true
 
 -- query 8
 -- types	boolean
@@ -47,3 +47,30 @@ name	freshness
 k1	v2
 1	10
 2	20
+
+-- query 19
+-- types	varchar
+name
+self_listing
+
+-- query 20
+-- types	varchar
+table_name
+system_base
+
+-- query 21
+-- types	bigint
+n
+2
+
+-- query 22
+-- types	varchar	varchar	boolean
+name	freshness	has_start
+history_size	UNKNOWN	true
+self_listing	UNKNOWN	true
+table_listing	UNKNOWN	true
+
+-- query 25
+-- types	bigint
+n
+3

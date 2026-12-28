@@ -49,6 +49,8 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 enum Evolution {
     ReaddX(Option<i64>),
+    Compact { rewrite_append: bool },
+    MissingAdditions,
     ReaddXAfterOverwrite(Option<i64>),
     Reorder,
     DropKey,
@@ -83,7 +85,10 @@ fn write_file(path: &Path, fields: Vec<(&str, i32, ArrayRef)>) -> u64 {
 /// removes the old global equality delete. Only then does Current evolve.
 /// Both snapshots keep schema 0.
 async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
-    let append = matches!(evolution, Evolution::ReaddX(_));
+    let append = matches!(
+        evolution,
+        Evolution::ReaddX(_) | Evolution::Compact { .. } | Evolution::MissingAdditions
+    );
     let x = append || matches!(evolution, Evolution::ReaddXAfterOverwrite(_));
     let id = Arc::new(NestedField::required(
         1,
@@ -134,10 +139,16 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
             base.default_partition_spec().as_ref().clone(),
         )
     };
-    let file = |key: i64, delete: bool| {
+    let data_file = |key: i64, delete: bool, rewrite: bool| {
         let path = dir.join(format!(
             "{}-{key}.parquet",
-            if delete { "delete" } else { "data" }
+            if rewrite {
+                "rewrite"
+            } else if delete {
+                "delete"
+            } else {
+                "data"
+            }
         ));
         let mut columns: Vec<(&str, i32, ArrayRef)> = Vec::new();
         if !delete {
@@ -175,19 +186,42 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
         }
         builder.build().unwrap()
     };
+    let file = |key, delete| data_file(key, delete, false);
     let mut snapshots = Vec::new();
     let first = file(1, false);
-    for (snapshot, parent, sequence) in [(101, None, 2), (102, Some(101), 4)] {
+    let mut steps = vec![(101, None, 2), (102, Some(101), 4)];
+    if matches!(evolution, Evolution::Compact { .. }) {
+        steps.push((103, Some(102), 6));
+    }
+    let mut appended = None;
+    for (snapshot, parent, sequence) in steps {
         let mut data = manifest(snapshot, "data").build_v2_data();
         if snapshot == 101 {
             data.add_file(first.clone(), 1).unwrap();
             if !x {
                 data.add_file(file(2, false), 1).unwrap();
             }
+        } else if snapshot == 103 {
+            data.add_file(data_file(1, false, true), sequence).unwrap();
+            if matches!(
+                evolution,
+                Evolution::Compact {
+                    rewrite_append: true
+                }
+            ) {
+                data.add_file(data_file(2, false, true), sequence).unwrap();
+            } else {
+                data.add_existing_file(appended.take().unwrap(), 102, 4, Some(4))
+                    .unwrap();
+            }
         } else if append {
             data.add_existing_file(first.clone(), 101, 1, Some(2))
                 .unwrap();
-            data.add_file(file(2, false), 4).unwrap();
+            if !matches!(evolution, Evolution::MissingAdditions) {
+                let added = file(2, false);
+                data.add_file(added.clone(), 4).unwrap();
+                appended = Some(added);
+            }
         } else {
             for key in 3..=5 {
                 data.add_file(file(key, false), 3).unwrap();
@@ -222,7 +256,9 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
                 .with_manifest_list(path)
                 .with_schema_id(0)
                 .with_summary(Summary {
-                    operation: if append || x && snapshot == 101 {
+                    operation: if snapshot == 103 {
+                        Operation::Replace
+                    } else if append || x && snapshot == 101 {
                         Operation::Append
                     } else {
                         Operation::Overwrite
@@ -242,7 +278,9 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
             }
             vec![Arc::new(field), id]
         }
-        Evolution::Reorder => vec![value, id],
+        Evolution::Reorder | Evolution::Compact { .. } | Evolution::MissingAdditions => {
+            vec![value, id]
+        }
         _ => vec![id],
     };
     let mut builder = base.into_builder(None);
@@ -273,7 +311,20 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
             Some(0)
         );
     }
-    fixture.observe(|original| *original = serde_json::to_value(&metadata).unwrap());
+    fixture.observe(|original| {
+        *original = serde_json::to_value(&metadata).unwrap();
+        if matches!(
+            evolution,
+            Evolution::Compact { .. } | Evolution::MissingAdditions
+        ) {
+            for key in ["snapshots", "snapshot-log"] {
+                original[key]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|row| row["snapshot-id"] != 101);
+            }
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -282,11 +333,19 @@ enum Selection {
     Current,
     CurrentWithRefs,
     CurrentSlice,
+    Append {
+        to: i64,
+        policy: bool,
+        physical: bool,
+    },
 }
 
 async fn prepare(fixture: &mut Fixture, selection: Selection) -> Result<(), ConnectorError> {
     let ctx = context().with_io_admission(fixture.io.clone());
-    let observed = if selection == Selection::CurrentWithRefs {
+    let observed = if matches!(
+        selection,
+        Selection::CurrentWithRefs | Selection::Append { .. }
+    ) {
         let connector = &fixture.connector;
         let preparation = connector
             .prepare_table(ConnectorTableRequest {
@@ -308,12 +367,16 @@ async fn prepare(fixture: &mut Fixture, selection: Selection) -> Result<(), Conn
         prepared_source_fixture_metadata(&fixture.connector, "prepared_execution", &ctx).await
     };
     let current = selection != Selection::Historical;
+    let to = match selection {
+        Selection::Append { to, .. } => to,
+        _ => 102,
+    };
     let request = prepared_source_fixture_window(
         &fixture.connector,
         &observed,
         "prepared_execution",
         101,
-        102,
+        to,
     );
     let request = if selection == Selection::CurrentSlice {
         Request::current_at_snapshot(
@@ -337,12 +400,18 @@ async fn prepare(fixture: &mut Fixture, selection: Selection) -> Result<(), Conn
             request.observed_table().clone(),
             request.observed_source_facts().clone(),
             request.object_id().clone(),
-            ConnectorReadChangeWindow::new(101, 102),
+            ConnectorReadChangeWindow::new(101, to),
             request.from_revision().unwrap().clone(),
             request.to_revision().clone(),
         )
     } else {
         request
+    };
+    let request = match selection {
+        Selection::Append {
+            policy, physical, ..
+        } => request.with_append_scan(policy, physical)?,
+        _ => request,
     };
     fixture.read = prepared_source_fixture_control(&fixture.connector, &ctx);
     let mut owner = None;
@@ -400,6 +469,28 @@ async fn rows(
             )
             .unwrap(),
         );
+    }
+    let physical = projection == Projection::Delta
+        && fixture
+            .prepared
+            .request()
+            .append_scan()
+            .is_some_and(|(_, physical)| physical);
+    if physical {
+        let IcebergRuntimeRelation::ChangeWindow(window) = relation else {
+            unreachable!()
+        };
+        for (name, ty) in [
+            ("_file", ConnectorValueType::Varchar),
+            ("_pos", ConnectorValueType::BigInt),
+        ] {
+            let column = window
+                .columns()
+                .iter()
+                .find(|column| column.base_column_identity().name() == name)
+                .unwrap();
+            columns.push(Assignment::try_new(name, column.clone(), ty).unwrap());
+        }
     }
     if projection == Projection::Delta {
         columns.push(
@@ -475,6 +566,22 @@ async fn rows(
                         .unwrap()
                 });
                 for i in 0..count {
+                    if physical {
+                        let path = arrow::util::display::array_value_to_string(
+                            arrays[arrays.len() - 3].as_ref(),
+                            i,
+                        )
+                        .unwrap();
+                        assert!(path.ends_with("data-2.parquet"), "{path}");
+                        assert_eq!(
+                            arrays[arrays.len() - 2]
+                                .as_any()
+                                .downcast_ref::<Int64Array>()
+                                .unwrap()
+                                .value(i),
+                            0
+                        );
+                    }
                     rows.push((
                         ids.value(i),
                         values.filter(|a| a.is_valid(i)).map(|a| a.value(i)),
@@ -679,4 +786,135 @@ fn active_to_key_and_invalid_historical_key_are_read_errors() {
             );
         });
     }
+}
+
+#[test]
+fn append_after_expired_from_keeps_only_the_added_rows_and_pins_the_files() {
+    for rewrite_append in [false, true] {
+        let (executor, warehouse, connector) = connector();
+        executor.block_on(async {
+            let mut source = fixture(&connector).await;
+            history(
+                &source,
+                warehouse.path(),
+                Evolution::Compact { rewrite_append },
+            )
+            .await;
+            let scan = |physical| Selection::Append {
+                to: 103,
+                policy: true,
+                physical,
+            };
+            source.catalog.reads.lock().unwrap().clear();
+            prepare(&mut source, scan(true)).await.unwrap();
+            assert_eq!(
+                *source.catalog.reads.lock().unwrap(),
+                [SnapshotLoading::Refs]
+            );
+            if rewrite_append {
+                assert_eq!(
+                    source.prepared.window_facts(),
+                    Some(&Facts::NotIncremental(Reason::AppendUnavailable {
+                        from_snapshot_id: 101
+                    }))
+                );
+                assert_eq!(
+                    rows(&source, Projection::To, Some(2)).await,
+                    [(1, Some(10), 0), (2, Some(20), 0)]
+                );
+                prepare(&mut source, scan(false)).await.unwrap();
+            }
+            let Some(Facts::Difference { volume, .. }) = source.prepared.window_facts() else {
+                panic!("expected an append receipt")
+            };
+            assert_eq!(volume.source_event_rows_upper_bound, 1);
+            assert!(
+                source
+                    .read
+                    .metadata()
+                    .project_prepared_source_read(
+                        &source.session,
+                        &source.prepared,
+                        Projection::From,
+                    )
+                    .is_err()
+            );
+            // Execution must use the same additions that authored the estimate.
+            std::fs::remove_file(warehouse.path().join("list-102.avro")).unwrap();
+            assert_eq!(
+                rows(&source, Projection::Delta, Some(2)).await,
+                [(2, Some(20), 1)]
+            );
+        });
+    }
+}
+
+#[test]
+fn append_request_projects_current_defaults_and_rejects_missing_evidence() {
+    let (executor, warehouse, connector) = connector();
+    executor.block_on(async {
+        let scan = |policy| Selection::Append {
+            to: 102,
+            policy,
+            physical: false,
+        };
+        let mut source = fixture(&connector).await;
+        history(&source, warehouse.path(), Evolution::ReaddX(Some(7))).await;
+        prepare(&mut source, scan(true)).await.unwrap();
+        assert_eq!(
+            rows(&source, Projection::Delta, Some(3)).await,
+            [(2, Some(7), 1)]
+        );
+        for evolution in [
+            Evolution::MissingAdditions,
+            Evolution::ReaddXAfterOverwrite(None),
+        ] {
+            history(&source, warehouse.path(), evolution).await;
+            prepare(&mut source, scan(true)).await.unwrap();
+            assert_eq!(
+                source.prepared.window_facts(),
+                Some(&Facts::NotIncremental(Reason::AppendUnavailable {
+                    from_snapshot_id: 101
+                }))
+            );
+        }
+        prepare(&mut source, scan(false)).await.unwrap();
+        assert_eq!(
+            rows(&source, Projection::Delta, Some(3)).await,
+            [(1, None, -1), (3, None, 1), (4, None, 1), (5, None, 1)]
+        );
+    });
+}
+
+#[test]
+fn append_completes_refs_for_a_signed_alternative_only_after_missing_file_proof() {
+    let (executor, warehouse, connector) = connector();
+    executor.block_on(async {
+        let mut source = fixture(&connector).await;
+        let scan = Selection::Append {
+            to: 102,
+            policy: false,
+            physical: false,
+        };
+        history(&source, warehouse.path(), Evolution::MissingAdditions).await;
+        source.catalog.reads.lock().unwrap().clear();
+        prepare(&mut source, scan).await.unwrap();
+        assert_eq!(
+            *source.catalog.reads.lock().unwrap(),
+            [SnapshotLoading::Refs, SnapshotLoading::All]
+        );
+        assert_eq!(
+            source.prepared.window_facts(),
+            Some(&Facts::NotIncremental(Reason::SnapshotAncestryBroken {
+                from_snapshot_id: 101
+            }))
+        );
+        source.catalog.reads.lock().unwrap().clear();
+        std::fs::remove_file(warehouse.path().join("data-102.avro")).unwrap();
+        assert!(prepare(&mut source, scan).await.is_err());
+        assert_eq!(
+            *source.catalog.reads.lock().unwrap(),
+            [SnapshotLoading::Refs]
+        );
+    });
 }

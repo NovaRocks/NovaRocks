@@ -36,7 +36,9 @@ use novarocks_scalar_types::CanonicalFactWriter;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// One refresh's complete input watermark, in B's own occurrence order.
+/// One refresh's complete watermark in B's order of versioned occurrences.
+/// B's unknown-only positions have no connector endpoints and never enter
+/// the standard source list. A real cross-catalog binding still has a pin.
 ///
 /// The order and multiplicity are B's, not a table's: a self-join occupies two
 /// occurrences of one physical object and records two inputs, because the
@@ -106,7 +108,7 @@ impl MvPublicationInputs {
             inputs,
             view_sources: Vec::new(),
             policy_sources: Vec::new(),
-            policy_freshness: PolicyFreshness::Comparable,
+            policy_freshness: PolicyFreshness::COMPARABLE,
         })
     }
 
@@ -345,7 +347,7 @@ impl MvPublicationInputs {
             inputs,
             view_sources: view_sources.into_iter().collect(),
             policy_sources: Vec::new(),
-            policy_freshness: PolicyFreshness::Comparable,
+            policy_freshness: PolicyFreshness::COMPARABLE,
         })
     }
 }

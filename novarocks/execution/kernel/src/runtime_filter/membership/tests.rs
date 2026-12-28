@@ -20,8 +20,8 @@ use std::sync::Arc;
 use arrow::array::{Float64Array, Int32Array, StringArray};
 
 use super::super::RuntimeFilterNullSemantics::{NeverMatches, NullSafeEqual};
-use super::super::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
 use super::*;
+use novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
 
 fn limits(bytes: usize) -> MembershipLimits {
     MembershipLimits::new(0, bytes, 0, |_, _, _, _| None)

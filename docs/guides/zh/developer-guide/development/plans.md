@@ -41,7 +41,7 @@ ORDER BY l.k, r.w;
 | 新增等价改写 | [改写规则](../../../../../novarocks/sql/planner/src/optimizer/rewrite/rules/)和[候选规则](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/) | 规则前置条件、输出列身份、可空性、错误求值、是否丢失或重复行 |
 | 调整计划选择 | [统计估算](../../../../../novarocks/sql/planner/src/optimizer/estimate/)和[代价](../../../../../novarocks/sql/planner/src/optimizer/cost.rs) | 基数、选择率、分布属性、广播接收节点和每节点可用资源 |
 | 增加物理信息 | [规划器物理计划](../../../../../novarocks/sql/planner/src/planner/physical/)、[计划定义](../../../../../novarocks/execution/physical-plan/src/)、[表达式根](../../../../../novarocks/execution/physical-plan/src/node_roots.rs) | 构造与校验、输入布局、类型和表达式的实际使用位置 |
-| 改变序列化 | [FE 编码](../../../../../novarocks/server/coordinator/src/query_execution/physical_encoding.rs)、[计划编解码](../../../../../novarocks/execution/plan-codec/src/physical_package_v2/)、[协议定义](../../../../../idl/novarocks/physical_package_v2.proto) | 合法计划往返、错误引用、边界和拒绝行为。保留已预留的字段编号 |
+| 改变序列化 | [FE 编码](../../../../../novarocks/query/statements/src/preparation/physical_encoding.rs)、[计划编解码](../../../../../novarocks/execution/plan-codec/src/physical_package_v2/)、[协议定义](../../../../../idl/novarocks/physical_package_v2.proto) | 合法计划往返、错误引用、边界和拒绝行为。保留已预留的字段编号 |
 | 改变执行 | [BE 绑定](../../../../../novarocks/execution/worker/src/worker_task_execution/compiled_package.rs)、[本地 Join 编译](../../../../../novarocks/execution/local-compiler/src/join.rs)、[Join 流水线](../../../../../novarocks/execution/kernel/src/exec/pipeline/builder/compiled_join.rs) | 输入顺序、构建侧和探测侧、空输入与批次结束、取消、缓冲寿命与退出 |
 
 只改候选代价时，先在规划器解释结果。只有新的语义事实需要跨进程传递时，才需要继续修改计划包。对传输或内存布局的调整还要查看[内存边界](memory-boundary.md)。

@@ -287,6 +287,7 @@ pub(crate) struct MvFirstRefreshPhysicalQuery {
 /// Applications can retain and hand this value back to SQL, but cannot read
 /// its syntax tree or obtain a logical/physical planner graph from it.
 pub struct SqlMvFirstRefreshArtifact {
+    original_definition: bool,
     physical: MvFirstRefreshPhysicalQuery,
     captured_sources: bool,
     has_exact_aggregate_fan_in: bool,
@@ -295,9 +296,25 @@ pub struct SqlMvFirstRefreshArtifact {
 }
 
 impl SqlMvFirstRefreshArtifact {
+    /// Use the already analyzed, authorized relation bindings of the original query.
+    pub fn from_definition(query: ast::Query) -> Self {
+        let mut artifact = Self::from_physical(MvFirstRefreshPhysicalQuery {
+            query: Box::new(query),
+            root_hash_column: String::new(),
+        });
+        artifact.original_definition = true;
+        artifact.captured_sources = true;
+        artifact
+    }
+
+    pub fn is_original_definition(&self) -> bool {
+        self.original_definition
+    }
+
     fn from_physical(physical: MvFirstRefreshPhysicalQuery) -> Self {
         Self {
             physical,
+            original_definition: false,
             captured_sources: false,
             has_exact_aggregate_fan_in: false,
             partition_sources: None,
@@ -362,6 +379,7 @@ impl SqlMvFirstRefreshArtifact {
 /// source.  Connector handles, write leases, lifecycle state and wire payloads
 /// are deliberately absent.
 pub struct SqlMvFirstRefreshAnalyzeContext<'a> {
+    pub sql_semantics: crate::sql_mode::SqlSemanticSettings,
     pub current_catalog: Option<String>,
     pub current_database: String,
     pub optimizer_settings: crate::compiler::SessionOptimizerSettings,
@@ -1087,6 +1105,12 @@ fn analyze_private_aggregate_input(
 pub fn analyze_mv_first_refresh_connector_write(
     artifact: SqlMvFirstRefreshArtifact,
     context: SqlMvFirstRefreshAnalyzeContext<'_>,
+    evaluate: impl FnOnce(
+        Box<[crate::compiler::TableSequenceArgumentNeed]>,
+    ) -> Result<
+        Box<[crate::compiler::TableSequenceArgumentFact]>,
+        crate::compiler::SqlCompileError,
+    >,
 ) -> Result<SqlMvFirstRefreshAnalyzed, crate::compiler::SqlCompileError> {
     if matches!(
         &artifact.private_aggregate,
@@ -1118,25 +1142,31 @@ pub fn analyze_mv_first_refresh_connector_write(
         QueryAnalysisPurpose::Ordinary,
         private_aggregate::PrivateAggregateComputation::analysis_purpose,
     );
-    let request = crate::compiler::SqlAnalyzeRequest::new(
-        crate::compiler::SqlStatementInput::parsed_query(artifact.physical.query),
-        crate::compiler::SqlCompileIntent::IcebergWrite { root_distribution },
-        crate::compiler::SqlSessionContext {
-            sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
-            current_catalog: context.current_catalog,
-            current_database: context.current_database,
-            optimizer_settings: context.optimizer_settings,
-        },
-        context.environment,
-        context.catalog,
-        context.functions,
-        Arc::clone(&context.sealed_functions),
-        None,
-        context.constant_policy,
-        context.control,
-    )
-    .with_analysis_purpose(purpose);
-    let mut analyzed = crate::compiler::SqlCompiler::analyze(request)?.into_pending()?;
+    let request = || {
+        crate::compiler::SqlAnalyzeRequest::new(
+            crate::compiler::SqlStatementInput::parsed_query(artifact.physical.query.clone()),
+            crate::compiler::SqlCompileIntent::IcebergWrite {
+                root_distribution: root_distribution.clone(),
+            },
+            crate::compiler::SqlSessionContext {
+                sql_semantics: context.sql_semantics.clone(),
+                current_catalog: context.current_catalog.clone(),
+                current_database: context.current_database.clone(),
+                optimizer_settings: context.optimizer_settings.clone(),
+            },
+            context.environment,
+            context.catalog,
+            context.functions,
+            Arc::clone(&context.sealed_functions),
+            None,
+            context.constant_policy,
+            context.control.clone(),
+        )
+        .with_analysis_purpose(purpose)
+    };
+    let mut analyzed =
+        crate::compiler::SqlCompiler::analyze_with_table_arguments(request, evaluate)?
+            .into_pending()?;
     if let Some(sources) = artifact.partition_sources {
         bind_mv_partition_sources(&mut analyzed, &sources, &control)?;
     }
@@ -1145,7 +1175,11 @@ pub fn analyze_mv_first_refresh_connector_write(
     }
     Ok(SqlMvFirstRefreshAnalyzed {
         analyzed,
-        sink: context.sink,
+        sink: if artifact.original_definition {
+            context.sink
+        } else {
+            context.sink.require_input_drain()
+        },
         settings,
     })
 }
@@ -1162,7 +1196,7 @@ pub fn compile_final_mv_first_refresh_connector_write_plan(
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::compile_final_connector_write_plan(
         crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
-        analyzed.sink.require_input_drain(),
+        analyzed.sink,
         write_target_ordinal,
         required_aggregations,
         &analyzed.settings,
@@ -1188,7 +1222,7 @@ pub fn begin_final_mv_first_refresh_connector_write_plan(
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::begin_final_connector_write_plan(
         crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
-        analyzed.sink.require_input_drain(),
+        analyzed.sink,
         write_target_ordinal,
         required_aggregations,
         &analyzed.settings,

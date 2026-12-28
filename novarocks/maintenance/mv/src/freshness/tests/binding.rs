@@ -101,6 +101,7 @@ fn read_binding_preserves_ordered_uses_branch_paths_and_the_output_contract() {
         field_id_path: vec![source.paths[path].nodes[0].field_id.clone()],
     };
     original.view = Some(ViewBindingFacts {
+        unknown_sources: Vec::new(),
         policy_applied: false,
         view_uuid: Some([1; 16]),
         reset_operation_id: None,

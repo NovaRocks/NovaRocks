@@ -17,7 +17,7 @@ CREATE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case_db}.noncur
 
 -- query 2
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case_db}.noncurrent_probe_view;
+CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT id FROM ${case_db}.noncurrent_probe_view;
 
 -- query 3
 -- @skip_result_check=true
@@ -25,7 +25,7 @@ CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case
 
 -- query 4
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case_db}.noncurrent_probe_view;
+CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT id FROM ${case_db}.noncurrent_probe_view;
 
 -- query 5
 -- @skip_result_check=true
@@ -33,14 +33,14 @@ CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case
 
 -- query 6
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case_db}.noncurrent_probe_view;
+CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT id FROM ${case_db}.noncurrent_probe_view;
 
 -- query 7
 -- @skip_result_check=true
 INSERT INTO ${case_db}.noncurrent_probe_source VALUES (2);
 CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case_db}.noncurrent_probe_source;
-CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case_db}.noncurrent_probe_view;
-CREATE MATERIALIZED VIEW ${case_db}.fail_probe WHEN STALE FAIL AS SELECT id FROM ${case_db}.noncurrent_probe_view;
+CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT id FROM ${case_db}.noncurrent_probe_view;
+CREATE MATERIALIZED VIEW ${case_db}.fail_probe GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id FROM ${case_db}.noncurrent_probe_view;
 REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
 REFRESH MATERIALIZED VIEW ${case_db}.fail_probe;
 CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case_db}.noncurrent_probe_source FOR VERSION AS OF 'pinned';

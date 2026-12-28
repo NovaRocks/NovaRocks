@@ -53,7 +53,7 @@ SELECT regexp_like('aaab','a{2,4}') AS in_range,
 | 原调用 | 目标端判断 | 怎么核对 |
 |---|---|---|
 | `json_extract_scalar(j,'$.a[1]')` | 完全支持（限所列形式）。输入 JSON 得 VARCHAR，输入 VARCHAR(x) 得 VARCHAR(x) | [同一份输入](results.md#json_extract-和-json_extract_scalar)得到文本 2。缺键和选中整个数组都得到 SQL NULL。分别测试[坏路径和坏文档](../functions/json.md#json_extract_scalar) |
-| `json_extract(j,'$.a')` | 不支持。需要序列化后的数组文本时可试 `JSON_QUERY(j,'lax $.a')` | 上例应得到文本 `[1,2]`。原调用返回 JSON。需要整数和错误分流时用 [JSON_VALUE](results.md#json-路径与空值)，把缺键、JSON null、类型错误与 SQL NULL 分开 |
+| `json_extract(j,'$.a')` | 支持两种输入，均返回 JSON | 上例得到 JSON 数组 `[1,2]`。需要文本时再调用 `json_format`。需要整数和错误分流时用 [JSON_VALUE](results.md#json-路径与空值)，把缺键、JSON null、类型错误与 SQL NULL 分开 |
 | `JSON_TABLE` | 不支持且无通用等价替代 | 已有类型明确的数组并且只要逐项成行时，可用 [UNNEST](queries.md#from关联和列展开)。嵌套路径、序号、空结果补行和各列错误策略需另行实现并逐行核对 |
 
 ## 格式化与生成行

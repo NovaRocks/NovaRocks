@@ -139,4 +139,4 @@ FROM (VALUES '{"a":[1,2]}') AS t(j);
 
 前两列都是文本 `2`，依次为 VARCHAR(11)、VARCHAR。第三列为 VARCHAR(11) 的 SQL NULL。把路径换成 `$.a` 选中了数组，标量提取同样返回 NULL。错误的路径和坏文档要[分别处理](../functions/json.md#json_extract_scalar)。
 
-`json_extract` 返回 JSON 值，目标端拒绝该函数。需要数组时可试 `JSON_QUERY(j, 'lax $.a')`，上例得到文本 `[1,2]`。SQL/JSON 用另一套路径规则，需逐项核对包装方式、字符串引号、返回类型和空结果。检查存在性用 `JSON_EXISTS`。沿[八条订单输入](../functions/json.md#订单明细为什么是空的)区分缺失、非法输入和真实的零。
+对上例使用 [json_extract](../functions/json.md#json_extract) 提取 `$.a`，结果是 JSON 数组 `[1,2]`。路径缺失时返回 SQL NULL，选中 JSON null 时保留这个 JSON 值。需要序列化文本时可用 `json_format`。SQL/JSON 用另一套路径规则，需逐项核对包装方式、字符串引号、返回类型和空结果。检查存在性用 `JSON_EXISTS`。沿[八条订单输入](../functions/json.md#订单明细为什么是空的)区分缺失、非法输入和真实的零。

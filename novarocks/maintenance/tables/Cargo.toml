@@ -8,12 +8,41 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+arrow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+novarocks-catalog.workspace = true
+novarocks-connector-api.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-coordination.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-query-results.workspace = true
+novarocks-resource-api.workspace = true
+novarocks-result-types.workspace = true
+novarocks-sql.workspace = true
+novarocks-sql-parser.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-query.workspace = true
 
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+serde = { workspace = true,features=["derive"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+uuid = { workspace = true,features=["v7"] }
+
 [dev-dependencies]
+sha2.workspace = true
+tempfile.workspace = true
+novarocks-table-write = {workspace = true, features = ["test-support"]}
+novarocks-catalog = { workspace = true, features = ["test-support"] }
+novarocks-query = { workspace = true, features = ["test-support"] }
+novarocks-coordination = { workspace = true, features = ["test-support"] }
+novarocks-cluster-types.workspace = true
+novarocks-query-admission.workspace = true
+bytes.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [package.metadata.novarocks.test]

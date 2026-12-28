@@ -310,3 +310,33 @@ SELECT json_size(json_parse(doc), CAST(p AS JsonPath)) FROM (VALUES (CAST(NULL A
 -- query 85
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT COUNT(DISTINCT p) FROM (VALUES CAST('$' AS JsonPath)) t(p);
+
+-- query 86
+WITH t(d) AS (VALUES '{"items":["A",null],"coupon":null}')
+SELECT json_format(json_extract(d, '$.items')) AS items,
+       json_format(json_extract(json_parse(d), '$.items[0]')) AS first_item,
+       json_extract(d, '$.coupon') IS NULL AS coupon_missing,
+       json_extract(d, '$.missing') IS NULL AS absent
+FROM t;
+
+-- query 87
+SELECT json_format(json_extract('{"a.b":1,"a.b":2}', '$["a.b"]')) AS first_key,
+       json_format(json_extract('{"x":[1],', '$.x')) AS complete,
+       json_extract('{"x":[1', '$.x') IS NULL AS truncated,
+       json_format(json_extract('10.0100', '$')) AS original,
+       json_format(json_extract(json_parse('10.0100'), CAST('$' AS JsonPath))) AS parsed;
+
+-- query 88
+SELECT json_extract(CAST(NULL AS varchar), 'bad') IS NULL AS skipped,
+       TRY(json_extract('[]', 'bad')) IS NULL AS caught,
+       json_extract('null', '$') IS NULL AS missing;
+
+-- query 89
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT json_extract('[]', '$[');
+
+-- query 90
+-- @skip_result_check=true
+-- @result_contains=json_extract	json	json, jsonpath	scalar	true
+-- @result_contains=json_extract	json	varchar(x), jsonpath	scalar	true
+SHOW FUNCTIONS LIKE 'json_extract';

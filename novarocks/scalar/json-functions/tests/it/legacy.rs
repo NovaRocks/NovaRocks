@@ -56,12 +56,12 @@ fn kernel(name: &str, types: &[FunctionValueType]) -> Arc<dyn PreparedScalarKern
 }
 
 #[test]
-fn legacy_json_eighteen_selected_ports_prepare_and_rebind() {
+fn legacy_json_selected_ports_prepare_and_rebind() {
     for doc in [ty(DataType::Utf8), json(true)] {
         for name in ["is_json_scalar", "json_array_length"] {
             let _ = kernel(name, std::slice::from_ref(&doc));
         }
-        for name in ["json_size", "json_extract_scalar"] {
+        for name in ["json_size", "json_extract_scalar", "json_extract"] {
             let _ = kernel(name, &[doc.clone(), path()]);
         }
         let _ = kernel("json_array_get", &[doc.clone(), ty(DataType::Int64)]);
@@ -238,6 +238,12 @@ fn legacy_json_selected_rows_match_the_declared_output_and_skip_nulls() {
         check_scalar(&case).unwrap();
     };
     check(
+        "json_extract",
+        Some((path(), &paths)),
+        json(true),
+        parse(vec![Some("[1,2]"), Some("true"), None, Some("[]"), None]),
+    );
+    check(
         "json_array_get",
         Some((ty(DataType::Int64), &offsets)),
         json(true),
@@ -388,4 +394,167 @@ fn legacy_json_tolerant_reads_keep_host_failures_out_of_sql_nulls() {
         ScalarEvaluationInstance::instantiate_with_allocator(kernel, None),
         Err(KernelFailure::InvalidProgram(_))
     ));
+}
+
+#[test]
+fn legacy_json_extract_keeps_complete_nodes_and_distinguishes_absence() {
+    let docs = vec![
+        Some(r#"{"a.b":["A",null]}"#),
+        Some(r#"{"a":"a\u00e9\n"}"#),
+        Some(r#"{"k":1,"k":2}"#),
+        Some(r#"{"a":null}"#),
+        Some("{}"),
+        Some("null"),
+        Some("[10.0100,1e+0099]"),
+        Some("10.0100"),
+        Some(r#"{"b":1,"a":2,"a":3}"#),
+    ];
+    let paths: ArrayRef = Arc::new(LargeBinaryArray::from_iter_values([
+        r#"$["a.b"]"#,
+        "$.a",
+        "$.k",
+        "$.a",
+        "$.a",
+        "$",
+        "$",
+        "$",
+        "$",
+    ]));
+    for (doc, values, decimal, array) in [
+        (
+            ty(DataType::Utf8),
+            Arc::new(StringArray::from(docs.clone())) as ArrayRef,
+            "10.01",
+            "[10.01,1.0E99]",
+        ),
+        (json(true), parse(docs), "10.0100", "[10.0100,1.0E99]"),
+    ] {
+        let output = run("json_extract", &[doc, path()], &[values, paths.clone()]);
+        assert_eq!(
+            texts(&output)
+                .iter()
+                .map(Option::as_deref)
+                .collect::<Vec<_>>(),
+            [
+                Some(r#"["A",null]"#),
+                Some(r#""aé\n""#),
+                Some("1"),
+                Some("null"),
+                None,
+                Some("null"),
+                Some(array),
+                Some(decimal),
+                Some(r#"{"b":1,"a":2,"a":3}"#),
+            ]
+        );
+    }
+}
+
+#[test]
+fn legacy_json_extract_stops_only_after_the_selected_value_is_complete() {
+    let digits = "9".repeat(1000);
+    let body = format!("[{digits}]");
+    let values: ArrayRef = Arc::new(StringArray::from(vec![
+        r#"{"x":[1]"#,
+        r#"{"x":[1"#,
+        r#"{"x":null,"#,
+        r#"{"x":"q","#,
+        r#"{"bad":[,],"x":1}"#,
+        "1e400",
+        "-0",
+        &body,
+    ]));
+    let paths: ArrayRef = Arc::new(LargeBinaryArray::from_iter_values([
+        "$.x", "$.x", "$.x", "$.x", "$.x", "$", "$", "$",
+    ]));
+    let output = run(
+        "json_extract",
+        &[ty(DataType::Utf8), path()],
+        &[values, paths],
+    );
+    assert_eq!(
+        texts(&output)
+            .iter()
+            .map(Option::as_deref)
+            .collect::<Vec<_>>(),
+        [
+            Some("[1]"),
+            None,
+            Some("null"),
+            Some(r#""q""#),
+            None,
+            Some(r#""Infinity""#),
+            Some("0"),
+            Some(body.as_str()),
+        ]
+    );
+    let elements = run(
+        "json_array_get",
+        &[ty(DataType::Utf8), ty(DataType::Int64)],
+        &[
+            Arc::new(StringArray::from(vec!["[1e+0099]", "[-0]"])),
+            Arc::new(Int64Array::from(vec![0, 0])),
+        ],
+    );
+    let normalized = run(
+        "json_extract",
+        &[json(true), path()],
+        &[
+            elements,
+            Arc::new(LargeBinaryArray::from_iter_values(["$", "$"])),
+        ],
+    );
+    assert_eq!(
+        texts(&normalized),
+        vec![Some("1.0E99".into()), Some("0".into())]
+    );
+}
+
+#[test]
+fn legacy_json_extract_work_tracks_target_not_unread_suffix() {
+    let kernel = kernel("json_extract", &[ty(DataType::Utf8), path()]);
+    let paths: ArrayRef = Arc::new(LargeBinaryArray::from_iter_values(["$[0]"]));
+    let measure = |suffix: &str| {
+        let doc: ArrayRef = Arc::new(StringArray::from(vec![format!("[[1],{suffix}]")]));
+        let args = [
+            EvaluatedArgument::Column(&doc),
+            EvaluatedArgument::Column(&paths),
+        ];
+        let budget = host();
+        let mut call = ScalarEvaluationInstance::instantiate_with_allocator(
+            kernel.clone(),
+            Some(budget.clone()),
+        )
+        .unwrap();
+        let control = EvaluationRecorder::new(false, None);
+        let bytes = {
+            let output = call.evaluate(Selection::all(1), &args, &control).unwrap();
+            assert!(output.errors().is_empty());
+            output
+                .values()
+                .as_any()
+                .downcast_ref::<LargeBinaryArray>()
+                .unwrap()
+                .value(0)
+                .len()
+        };
+        drop(call);
+        assert_eq!(budget.outstanding(), 0);
+        (bytes, control.snapshot().events)
+    };
+    assert_eq!(
+        measure("[]"),
+        measure(&format!("[{}0]", "0,".repeat(32768)))
+    );
+    let doc: ArrayRef = Arc::new(StringArray::from(vec![format!(
+        "[[{}0]]",
+        "0,".repeat(32768)
+    )]));
+    check_cancel(
+        kernel,
+        &[
+            EvaluatedArgument::Column(&doc),
+            EvaluatedArgument::Column(&paths),
+        ],
+    );
 }

@@ -38,6 +38,11 @@ const MAX_TOKEN: usize = ELEMENT_DIGITS + 5;
 // Tag, number discriminant, scale, one-byte length, and the F6 coefficient.
 const MAX_SCALAR_BYTES: usize = 7 + super::number::CAPACITY;
 
+pub(super) fn can_present_integer(token: &str) -> bool {
+    let digits = token.strip_prefix('-').unwrap_or(token).len();
+    digits > crate::cast::array_json::NUMBER_PRECISION && digits <= ELEMENT_DIGITS
+}
+
 pub fn encode_element_number(
     token: &str,
     work: &mut impl super::JsonWork,
