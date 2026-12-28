@@ -337,8 +337,16 @@ where
                     changed |= self.fold_sort_keys(&mut spec.function_order_by)?;
                     changed |= self.fold_slots(&mut spec.partition_by)?;
                     changed |= self.fold_sort_keys(&mut spec.order_by)?;
-                    for root in spec.window_frame.iter_mut().flat_map(|frame|frame.inputs_mut()) {
-                        changed |= self.fold_slot(root)?;
+                    // RANGE arithmetic is strict. Folding a NULL sort key
+                    // must not erase the offset check before the two become
+                    // separate projections. Count distances can still fold
+                    // to a fixed BIGINT.
+                    if let Some(frame) = &mut spec.window_frame
+                        && frame.frame_type != crate::common::WindowFrameType::Range
+                    {
+                        for root in frame.inputs_mut() {
+                            changed |= self.fold_slot(root)?;
+                        }
                     }
                 }
                 changed

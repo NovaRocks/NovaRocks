@@ -19,9 +19,11 @@ under the License.
 
 # Branch / Tag DDL 与分支写入
 
-[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+[Iceberg 操作与版本](README.md) · [分支误删演练](recovery.md) · [用户手册](../../README.md)
 
 Iceberg branch 和 tag 是命名的 snapshot ref。可以在分支内隔离写入，也可以用标签保留一个快照。
+
+先确认[分支管理权限](../../sql-statements/delete.md#按两种身份核对三笔订单)。系统级文件授权拒绝 CREATE BRANCH 和 DROP BRANCH，即使拥有该表也会收到 `NOT_SUPPORTED`。对已有分支写入另查目标表权限、行过滤和列掩码。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |

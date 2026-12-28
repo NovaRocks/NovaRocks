@@ -511,6 +511,14 @@ impl StatementDecision {
         self.on_return.get_or_init(|| Box::new(observer));
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn observe_quotas(
+        &self,
+        observer: impl Fn(&novarocks_query_admission::QuotaEvent) + Send + Sync + 'static,
+    ) {
+        self.place.observe_quotas(observer);
+    }
+
     pub(crate) fn settle_admission(&self) -> bool {
         #[cfg(any(test, novarocks_dev_controls))]
         let before = self

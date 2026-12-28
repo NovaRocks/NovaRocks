@@ -269,6 +269,24 @@ pub(crate) struct ScalarWindowSpec {
     pub ignore_nulls: bool,
 }
 
+impl ScalarWindowSpec {
+    /// Includes lambda captures, ordering and frame dependencies, not just
+    /// the arguments submitted for overload selection.
+    pub(crate) fn input_roots(&self) -> impl Iterator<Item = ScalarId> + '_ {
+        self.args
+            .iter()
+            .chain(&self.partition_by)
+            .chain(
+                self.order_by
+                    .iter()
+                    .chain(&self.function_order_by)
+                    .map(|key| &key.expr),
+            )
+            .chain(self.window_frame.iter().flat_map(WindowFrame::inputs))
+            .copied()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScanOp {
     pub database: String,
@@ -452,6 +470,9 @@ pub(crate) struct TopNOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WindowOp {
+    /// The immediate Sort was introduced for this group, not reused
+    /// from an independently ordered input.
+    pub owns_sort: bool,
     pub window_exprs: Vec<ScalarWindowSpec>,
     pub output_columns: Vec<OutputColumn>,
 }

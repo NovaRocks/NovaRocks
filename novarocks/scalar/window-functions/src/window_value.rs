@@ -15,16 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FIRST_VALUE, LAST_VALUE and NTH_VALUE selection from the original complete frame table.
+//! FIRST_VALUE, LAST_VALUE and NTH_VALUE over retained frame segments.
 //! Input/geometry and immutable contract backing remain under their host owners.
 
+mod stream;
+
+use crate::window_selection::{OFFSET, VALUE, non_null_positions};
 use arrow_array::{Array, ArrayRef, Int64Array, UInt64Array};
+use novarocks_functions::control_values::visit_indexed_value_offsets;
 use novarocks_functions::kernel_control::{internal, invalid, invalid_function_argument};
 use novarocks_functions::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use novarocks_functions::{
-    KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
-    WindowCallContract, WindowFrameRows, WindowKernelPartition, WindowPartitionInput,
+    AggregateStateAllocator, KernelEvaluationControl, KernelFailure, PreparedWindowKernel,
+    SelectedValues, Selection, WindowCallContract, WindowClass, WindowEvaluationFailure,
+    WindowFrameRows, WindowInputView, WindowInvocationContext, WindowKernelPartition,
+    WindowPartitionInput, WindowRowCursor, WindowRowRange,
 };
+use novarocks_scalar_types::WindowFrameExclusion;
 use std::{alloc::Layout, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +50,7 @@ pub(super) struct PreparedValue {
 struct ValuePartition<'a> {
     prepared: Arc<PreparedValue>,
     input: WindowPartitionInput<'a>,
-    addresses: Box<[Option<u64>]>,
+    positions: Option<Vec<usize>>,
     closed: bool,
 }
 
@@ -86,137 +93,108 @@ fn copy_plan(
     }
 }
 
-fn frame_addresses(
-    input: WindowPartitionInput<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-    mut select: impl FnMut(usize, WindowFrameRows) -> Result<Option<usize>, KernelFailure>,
-) -> Result<Vec<Option<u64>>, KernelFailure> {
-    let source = input.full_input().logical_arguments()[0];
-    let frames = input.retained_frames();
-    let mut addresses = reserve(frames.len(), work)?;
-    for (row, frame) in frames.enumerate() {
-        // An empty original frame takes precedence over an invalid offset.
-        let target = if frame.raw().start == frame.raw().end {
-            None
-        } else {
-            select(row, frame)?
-        };
-        let address = target
-            .map(|row| u64::try_from(source.value_row(row, row)))
-            .transpose()
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        addresses.push(address);
-        work.step()?;
+/// An empty original frame precedes offset validation. An empty retained
+/// set after EXCLUDE does not suppress an invalid NTH_VALUE argument.
+fn requested_index(
+    operation: ValueOperation,
+    input: &dyn WindowInputView,
+    row: usize,
+    frame: WindowFrameRows,
+) -> Result<Option<usize>, KernelFailure> {
+    if frame.raw().start == frame.raw().end {
+        return Ok(None);
     }
-    Ok(addresses)
-}
-
-fn edge_addresses(
-    input: WindowPartitionInput<'_>,
-    first: bool,
-    ignore: bool,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Vec<Option<u64>>, KernelFailure> {
-    let rows = input.full_input().partition_rows();
-    let source = input.full_input().logical_arguments()[0];
-    // Scan from the opposite edge to carry the nearest non-NULL row.
-    let mut nearest = Vec::new();
-    if ignore {
-        nearest = reserve(rows, work)?;
-        let mut found = None;
-        for step in 0..rows {
-            let row = if first { rows - 1 - step } else { step };
-            if !logical_is_null(source.array().as_ref(), source.value_row(row, row), 1, work)? {
-                found = Some(row);
-            }
-            nearest.push(found);
-            work.step()?;
-        }
+    if operation != ValueOperation::Nth {
+        return Ok(Some(0));
     }
-    frame_addresses(input, work, |_, frame| {
-        let mut segments = frame.segments();
-        Ok(match (first, ignore) {
-            (true, false) => segments.next().map(|s| s.start),
-            (false, false) => segments.next_back().map(|s| s.end - 1),
-            (true, true) => {
-                segments.find_map(|s| nearest[rows - 1 - s.start].filter(|row| *row < s.end))
-            }
-            (false, true) => segments
-                .rev()
-                .find_map(|s| nearest[s.end - 1].filter(|row| *row >= s.start)),
-        })
-    })
-}
-
-fn nth_addresses(
-    input: WindowPartitionInput<'_>,
-    ignore: bool,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Vec<Option<u64>>, KernelFailure> {
-    let arguments = input.full_input().logical_arguments();
-    let source = arguments[0];
-    let offset = arguments[1];
-    let offsets = offset
-        .array()
+    let (array, address) = input.value(OFFSET, row)?;
+    let offsets = array
         .as_any()
         .downcast_ref::<Int64Array>()
         .ok_or_else(|| invalid("NTH_VALUE offset requires its selected BIGINT carrier"))?;
-    // Partition-local rows stay in frame order. The temporary index is released
-    // before preflighting the take, leaving only output addresses in the partition.
-    let mut positions = Vec::new();
-    if ignore {
-        let rows = input.full_input().partition_rows();
-        positions = reserve(rows, work)?;
-        for row in 0..rows {
-            if !logical_is_null(source.array().as_ref(), source.value_row(row, row), 1, work)? {
-                positions.push(row);
+    if offsets.is_null(address) {
+        return Ok(None);
+    }
+    let n = offsets.value(address);
+    if n < 1 {
+        return Err(invalid_function_argument("Offset must be at least 1"));
+    }
+    Ok(usize::try_from(n - 1).ok())
+}
+
+fn selected_position(
+    operation: ValueOperation,
+    frame: WindowFrameRows,
+    mut index: usize,
+    positions: Option<&[usize]>,
+) -> Option<usize> {
+    let mut spans = frame.segments();
+    let last = operation == ValueOperation::Last;
+    loop {
+        let span = if last {
+            spans.next_back()?
+        } else {
+            spans.next()?
+        };
+        if let Some(positions) = positions {
+            let start = positions.partition_point(|p| *p < span.start);
+            let end = positions.partition_point(|p| *p < span.end);
+            let members = &positions[start..end];
+            if index < members.len() {
+                return Some(
+                    members[if last {
+                        members.len() - 1 - index
+                    } else {
+                        index
+                    }],
+                );
             }
-            work.step()?;
+            index -= members.len();
+        } else {
+            let len = span.end - span.start;
+            if index < len {
+                return Some(if last {
+                    span.end - 1 - index
+                } else {
+                    span.start + index
+                });
+            }
+            index -= len;
         }
     }
-    frame_addresses(input, work, |row, frame| {
-        let address = offset.value_row(row, row);
-        if offsets.is_null(address) {
-            return Ok(None);
-        }
-        let n = offsets.value(address);
-        if n < 1 {
-            return Err(invalid_function_argument("Offset must be at least 1"));
-        }
-        let Ok(mut index) = usize::try_from(n - 1) else {
-            return Ok(None);
-        };
-        // Each segment contributes its retained length, or the length of
-        // the corresponding slice in the ordered non-NULL index.
-        for segment in frame.segments() {
-            if ignore {
-                let first = positions.partition_point(|position| *position < segment.start);
-                let end = positions.partition_point(|position| *position < segment.end);
-                if let Some(&row) = positions[first..end].get(index) {
-                    return Ok(Some(row));
-                }
-                index -= end - first;
-            } else {
-                let len = segment.end - segment.start;
-                if index < len {
-                    return Ok(Some(segment.start + index));
-                }
-                index -= len;
-            }
-        }
-        Ok(None)
-    })
 }
 
 impl PreparedWindowKernel for PreparedValue {
+    fn start_stream(
+        self: Arc<Self>,
+        _: WindowInvocationContext,
+        class: WindowClass,
+        allocator: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+        control.checkpoint(0)?;
+        stream::begin(&self, class, allocator)
+    }
+
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        match self.operation {
+            ValueOperation::First | ValueOperation::Last => WindowAccess::Frame,
+            ValueOperation::Nth => WindowAccess::Partition,
+        }
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
 
     fn partition_retained_upper_bound(&self, rows: usize) -> Result<usize, KernelFailure> {
-        let heap = Layout::array::<Option<u64>>(rows)
-            .map_err(|_| KernelFailure::ResourceExhausted)?
-            .size();
+        let layout = Layout::array::<usize>(rows).map_err(|_| KernelFailure::ResourceExhausted)?;
+        let heap = if self.contract.options().ignore_nulls() {
+            layout.size()
+        } else {
+            0
+        };
         size_of::<ValuePartition<'_>>()
             .checked_add(heap)
             .ok_or(KernelFailure::ResourceExhausted)
@@ -240,24 +218,28 @@ impl PreparedWindowKernel for PreparedValue {
             let rows = input.full_input().partition_rows();
             self.partition_retained_upper_bound(rows)?;
             let source = input.full_input().logical_arguments()[0];
-            let ignore = self.contract.options().ignore_nulls();
-            let addresses = match self.operation {
-                ValueOperation::Nth => nth_addresses(input, ignore, &mut work)?,
-                ValueOperation::First | ValueOperation::Last => {
-                    let first = self.operation == ValueOperation::First;
-                    edge_addresses(input, first, ignore, &mut work)?
-                }
-            };
-            // Complete setup, including format/extent refusal, precedes any
-            // output demand. This creates no hidden full-partition value array.
-            copy_plan(source, &addresses, &mut work)?;
-            work.flush()?;
-            let addresses = addresses.into_boxed_slice();
+            let positions = self
+                .contract
+                .options()
+                .ignore_nulls()
+                .then(|| non_null_positions(source, rows, &mut work))
+                .transpose()?;
+            let mut missing = false;
+            for (row, frame) in input.retained_frames().enumerate() {
+                let index = requested_index(self.operation, &input.full_input(), row, frame)?;
+                missing |= index
+                    .and_then(|i| selected_position(self.operation, frame, i, positions.as_deref()))
+                    .is_none();
+                work.step()?;
+            }
+            if missing {
+                copy_plan(source, &[None], &mut work)?;
+            }
             work.flush()?;
             let partition = Box::new(ValuePartition {
                 prepared: self,
                 input,
-                addresses,
+                positions,
                 closed: false,
             }) as Box<dyn WindowKernelPartition>;
             work.flush()?;
@@ -267,7 +249,45 @@ impl PreparedWindowKernel for PreparedValue {
     }
 }
 
+impl ValuePartition<'_> {
+    fn result_address(&self, row: usize) -> Result<Option<usize>, KernelFailure> {
+        let raw = *self
+            .input
+            .frames()
+            .get(row)
+            .ok_or_else(|| invalid("window value row outside partition"))?;
+        let peers = self.input.peers();
+        let peer = peers[peers.partition_point(|peer| peer.end <= row)];
+        let exclusion = self
+            .prepared
+            .contract
+            .options()
+            .frame()
+            .map_or(WindowFrameExclusion::NoOthers, |frame| frame.exclusion);
+        let frame = WindowFrameRows::resolve(raw, peer, row, exclusion);
+        let input = self.input.full_input();
+        let index = requested_index(self.prepared.operation, &input, row, frame)?;
+        let target = index.and_then(|i| {
+            selected_position(self.prepared.operation, frame, i, self.positions.as_deref())
+        });
+        Ok(target.map(|p| input.logical_arguments()[0].value_row(p, p)))
+    }
+}
+
 impl WindowKernelPartition for ValuePartition<'_> {
+    fn visit_output_row_offsets(
+        &self,
+        row: usize,
+        visit: &mut dyn FnMut(usize, usize) -> Result<(), KernelFailure>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        if let Some(index) = self.result_address(row)? {
+            let source = self.input.full_input().logical_arguments()[0];
+            visit_indexed_value_offsets(source.array().as_ref(), index, 0, visit, control)?;
+        }
+        Ok(())
+    }
+
     fn evaluate<'s>(
         &mut self,
         selection: Selection<'s>,
@@ -281,7 +301,7 @@ impl WindowKernelPartition for ValuePartition<'_> {
             control.checkpoint(0)?;
             let mut work = EvaluationCheckpoints::new(control);
             let result = (|| {
-                let shape = selection.batch_rows() == self.addresses.len()
+                let shape = selection.batch_rows() == self.input.full_input().partition_rows()
                     && selection.len() <= row_capacity;
                 work.step()?;
                 if !shape {
@@ -291,7 +311,12 @@ impl WindowKernelPartition for ValuePartition<'_> {
                 }
                 let mut indices = reserve::<Option<u64>>(selection.len(), &mut work)?;
                 for row in selection.iter() {
-                    indices.push(self.addresses[row]);
+                    indices.push(
+                        self.result_address(row)?
+                            .map(u64::try_from)
+                            .transpose()
+                            .map_err(|_| KernelFailure::ResourceExhausted)?,
+                    );
                     work.step()?;
                 }
                 let source = self.input.full_input().logical_arguments()[0];
@@ -333,6 +358,10 @@ impl WindowKernelPartition for ValuePartition<'_> {
     }
 
     fn retained_bytes(&self) -> usize {
-        size_of::<Self>() + self.addresses.len() * size_of::<Option<u64>>()
+        size_of::<Self>()
+            + self
+                .positions
+                .as_ref()
+                .map_or(0, |p| p.capacity() * size_of::<usize>())
     }
 }

@@ -20,6 +20,25 @@ use crate::aggregate_window_adapter::tracked::{FrameFold, WindowChannel};
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 
 impl FrameFold for PublicHllAggregate {
+    fn window_add(
+        &self,
+        state: &mut Self::State,
+        logical: &[(&ArrayRef, usize)],
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        self.add(state, logical[0], work.control())
+    }
+    fn window_result(
+        &self,
+        state: &mut Self::State,
+        _: &HostAggregateAllocator,
+        host: &Arc<dyn AggregateStateAllocator>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let value = state.serialize(work.control())?;
+        self.output(std::iter::once(&value), host, work)
+    }
+
     type Frame = Option<PublicHllBytes>;
     type Prefix = PublicHllState;
 

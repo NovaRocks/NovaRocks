@@ -72,7 +72,27 @@ SELECT CAST(ROW(4, 'sh') AS ROW(id INTEGER, city VARCHAR)).city;
 - 定长 `CHAR(4)` 在 A 后补三个空格，显式转 `VARCHAR(2)` 只保留 ab。`X'4142'` 是两个字节的 `VARBINARY`，十六进制显示为 4142。文本和字节转换可用 `to_utf8` 与 `from_utf8`。
 - `ARRAY` 的第一个位置是 1。第二条得到 7、9 和 NULL。`element_at` 支持从末尾倒数，查不到 MAP 键时返回 NULL。`ARRAY[7][0]` 会报 `INVALID_FUNCTION_ARGUMENT`。
 - `ROW` 里各字段可用不同类型。为字段命名后用点号访问，结果为 sh。JSON 文本需要先解析才能当作 JSON 值处理。已有 [VARIANT 列](../connectors/iceberg/variant.md)另有类型和访问限制。
-- `UUID` 可从标准文本显式转换，例如 `CAST('00000000-0000-0000-0000-000000000001' AS UUID)`。`IPADDRESS`、`HYPERLOGLOG`、`P4HYPERLOGLOG`、`QDIGEST`、`TDIGEST` 的 SQL 类型声明当前不受支持。
+- `UUID` 可从标准文本显式转换，例如 `CAST('00000000-0000-0000-0000-000000000001' AS UUID)`。普通表的 [UUID 写入限制](../connectors/iceberg/data-types.md#外部列和建表限制)仍然适用。
+
+## 摘要、颜色和路径
+
+想按周统计去重访客时，先确定每日保存的量。相同访客可以出现多天，不能把每天的去重人数直接相加。保留每日的 HyperLogLog，读回后合并再取人数。需要集合交集或分位数时，选择不同的摘要。
+
+| 表达式类型 | 如何构造 | 如何使用 |
+|---|---|---|
+| `HyperLogLog` | [approx_set](../functions/statistics.md#approx_set)，空集合用 `empty_approx_set()` | `merge` 合并后用 `cardinality` 估计基数 |
+| `qdigest(V)` | [qdigest_agg](../functions/statistics.md#qdigest_agg)，V 为 BIGINT、REAL 或 DOUBLE | `merge` 的输入域须一致，`value_at_quantile` 返回 V。声明 `qdigest` 时不能省略参数，也不能写 `qdigest(integer)` |
+| `tdigest` | [tdigest_agg](../functions/statistics.md#tdigest_agg)，输入 DOUBLE | `merge` 合并后可查询分位，结果为 DOUBLE |
+| `SetDigest` | [make_set_digest](../functions/statistics.md#make_set_digest) | 用 `merge_set_digest` 合并，支持交集估计与相似度。转为 HyperLogLog 后只保留基数摘要 |
+
+这四类摘要不能直接用等号比较，也不能用作去重、分组或排序键。按日期等业务键分组，取出基数或分位值后再比较。直接投影时，[Trino HTTP](../clients/http.md) 在列信息中保留摘要类型，在数据中传输 Base64 编码的字节。需要在 Iceberg 中[按日保存和恢复摘要](../functions/statistics.md#按日保存和恢复摘要)时，显式转换为 VARBINARY，并记录算法和参数类型。相同字节表示不保证同一种含义。
+
+另外两种表达式类型也要区分函数参数、结果列和存储列。
+
+- **Color** 可用 [color](../functions/scalar.md#color) 和 `rgb` 构造。`color('red') = rgb(255,0,0)` 返回 false。HTTP 分别显示 `red` 和 `#ff0000`，一个是有名称的颜色，一个是 RGB。可以判等，不能按颜色值排序，不能用 `CAST('red' AS COLOR)` 代替构造函数。
+- **JsonPath** 可写 `CAST('$[0]' AS JsonPath)`，用作 [json_extract_scalar](../functions/json.md#json_extract_scalar) 等函数的参数。不能直接比较、分组、排序或转回 VARCHAR。即使装在数组或行里，也不能把路径本身作为 Trino HTTP 的返回列。需要展示时保留输入路径文本。
+
+`IPADDRESS` 与 `P4HyperLogLog` 仍不可用。保留 IP 文本只能保存原值，无法提供地址比较语义。迁移 P4 摘要时先核实原始数据能否重建，不要直接把它当成这里的 HyperLogLog。
 
 ## 日期、时间和时区
 

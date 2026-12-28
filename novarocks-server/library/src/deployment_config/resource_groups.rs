@@ -19,6 +19,7 @@
 
 use std::fs;
 use std::io::Read;
+use std::path::Path;
 use std::sync::Arc;
 
 use novarocks_file_resource_groups::{
@@ -26,8 +27,8 @@ use novarocks_file_resource_groups::{
     SoftMemoryLimit,
 };
 use novarocks_query_admission::{
-    ConfigurationManager, ExpansionFailure, GroupSettings, ResourceGroupPath, SchedulingPolicy,
-    SelectedGroup, SelectionCriteria,
+    AdmissionError, ConfigurationManager, ExpansionFailure, GroupSettings, QuotaSettings,
+    ResourceGroupPath, SchedulingPolicy, SelectedGroup, SelectionCriteria,
 };
 
 use super::properties;
@@ -109,7 +110,7 @@ pub(super) fn load(
     let content = path
         .read_optional(directory)?
         .ok_or_else(|| path.error(directory, DiagnosticKind::MissingFile))?;
-    prepare(&content).map_err(|(kind, error)| {
+    prepare_file(&content, path.public_path().map(Arc::from)).map_err(|(kind, error)| {
         directory.content_error(
             &config_file.source,
             kind,
@@ -126,30 +127,30 @@ pub(super) fn load(
 }
 
 // Design: ADR-0422 (docs/adr/ADR-0422-admit-statements-through-hierarchical-resource-groups.md)
+#[cfg(any(test, novarocks_dev_controls))]
 pub(super) fn prepare(
     bytes: &[u8],
+) -> Result<Arc<dyn ConfigurationManager>, (DiagnosticKind, ContentError)> {
+    prepare_file(bytes, None)
+}
+
+fn prepare_file(
+    bytes: &[u8],
+    file: Option<Arc<Path>>,
 ) -> Result<Arc<dyn ConfigurationManager>, (DiagnosticKind, ContentError)> {
     let configuration =
         FileConfiguration::parse(bytes).map_err(|error| (DiagnosticKind::InvalidValue, error))?;
     // Check every template, even if no selector currently targets it. Periods
     // alone have no effect. The default 100% memory limit is not enforced yet.
     for (id, group) in configuration.groups() {
-        let (field, feature) = if group.soft_cpu_limit.is_some() {
-            ("softCpuLimit", "CPU quotas (RG-06)")
-        } else if group.hard_cpu_limit.is_some() {
-            ("hardCpuLimit", "CPU quotas (RG-06)")
-        } else if group.hard_physical_data_scan_limit.is_some() {
-            (
-                "hardPhysicalDataScanLimit",
-                "physical data scan quotas (RG-06)",
-            )
-        } else if group.effective_soft_memory_limit() != SoftMemoryLimit::Fraction(1.0) {
-            ("softMemoryLimit", "memory limits (RG-07)")
-        } else if group.jmx_export == Some(true) {
-            ("jmxExport", "group statistics export (RG-07)")
-        } else {
-            continue;
-        };
+        let (field, feature) =
+            if group.effective_soft_memory_limit() != SoftMemoryLimit::Fraction(1.0) {
+                ("softMemoryLimit", "memory limits (RG-07)")
+            } else if group.jmx_export == Some(true) {
+                ("jmxExport", "group statistics export (RG-07)")
+            } else {
+                continue;
+            };
         return Err((
             DiagnosticKind::Unsupported(Impact::ResourceProtection),
             ContentError {
@@ -160,42 +161,102 @@ pub(super) fn prepare(
             },
         ));
     }
-    Ok(Arc::new(FileManager(Arc::new(configuration))))
+    Ok(Arc::new(FileManager {
+        configuration: Arc::new(configuration),
+        file,
+    }))
 }
 
-struct FileManager(Arc<FileConfiguration>);
+struct FileManager {
+    configuration: Arc<FileConfiguration>,
+    file: Option<Arc<Path>>,
+}
 
 impl ConfigurationManager for FileManager {
     fn select(
         &self,
         criteria: SelectionCriteria<'_>,
     ) -> Result<Option<Box<dyn SelectedGroup>>, ExpansionFailure> {
-        let selection = self.0.select(criteria).map_err(|error| match error {
-            ExpansionError::MissingCapture => ExpansionFailure::MissingCapture,
-            ExpansionError::EmptySegment => ExpansionFailure::EmptySegment,
-        })?;
-        Ok(selection.map(selected_group))
+        let selection = self
+            .configuration
+            .select(criteria)
+            .map_err(|error| match error {
+                ExpansionError::MissingCapture => ExpansionFailure::MissingCapture,
+                ExpansionError::EmptySegment => ExpansionFailure::EmptySegment,
+            })?;
+        Ok(selection.map(|group| selected_group(group, self.file.clone())))
     }
 }
 
-struct SelectedFileGroup(FileSelection);
-
-fn selected_group(selection: FileSelection) -> Box<dyn SelectedGroup> {
-    Box::new(SelectedFileGroup(selection))
+struct SelectedFileGroup {
+    binding: FileSelection,
+    file: Option<Arc<Path>>,
 }
 
+fn selected_group(binding: FileSelection, file: Option<Arc<Path>>) -> Box<dyn SelectedGroup> {
+    Box::new(SelectedFileGroup { binding, file })
+}
+
+// Design: ADR-0427 (docs/adr/ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md)
 impl SelectedGroup for SelectedFileGroup {
     fn path(&self) -> ResourceGroupPath {
-        self.0.shared_path()
+        self.binding.shared_path()
     }
 
     fn parent_context(&self) -> Option<Box<dyn SelectedGroup>> {
-        self.0.parent_context().map(selected_group)
+        self.binding
+            .parent_context()
+            .map(|group| selected_group(group, self.file.clone()))
     }
 
-    fn configure(&self) -> GroupSettings {
-        let settings = self.0.configure();
-        GroupSettings {
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
+        let settings = self.binding.configure();
+        let millis =
+            |duration: novarocks_config_value::DurationValue, field: &str, global: bool| {
+                duration
+                    .round_millis()
+                    .map_err(|_| AdmissionError::InvalidQuotaDuration {
+                        file: self.file.clone(),
+                        field: if global {
+                            field.to_owned()
+                        } else {
+                            format!("{}.{field}", self.binding.template_path())
+                        },
+                    })
+            };
+        // Period dependencies and unrounded soft/hard ordering were checked
+        // at file load. Convert only limits used by this new group.
+        let mut quotas = QuotaSettings::default();
+        if let Some(hard) = settings.hard_cpu_limit {
+            let soft = settings
+                .soft_cpu_limit
+                .map(|v| millis(v, "softCpuLimit", false))
+                .transpose()?;
+            quotas = quotas.with_cpu(
+                soft,
+                millis(hard, "hardCpuLimit", false)?,
+                millis(
+                    settings
+                        .cpu_quota_period
+                        .expect("validated CPU quota period"),
+                    "cpuQuotaPeriod",
+                    true,
+                )?,
+            );
+        }
+        if let Some(hard) = settings.hard_physical_data_scan_limit {
+            quotas = quotas.with_scan(
+                hard,
+                millis(
+                    settings
+                        .physical_data_scan_quota_period
+                        .expect("validated physical scan quota period"),
+                    "physicalDataScanQuotaPeriod",
+                    true,
+                )?,
+            );
+        }
+        Ok(GroupSettings {
             hard_concurrency_limit: settings.hard_concurrency_limit,
             soft_concurrency_limit: settings.soft_concurrency_limit,
             max_queued: settings.max_queued,
@@ -206,7 +267,8 @@ impl SelectedGroup for SelectedFileGroup {
                 FilePolicy::QueryPriority => SchedulingPolicy::QueryPriority,
             }),
             scheduling_weight: settings.scheduling_weight,
-        }
+            quotas,
+        })
     }
 }
 

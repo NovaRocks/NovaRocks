@@ -8,514 +8,387 @@
 //
 //   http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
+//! Stage one contiguous run of source rows. The current row stays on the
+//! evaluator if its measured values would overflow this block. No scalar is
+//! reevaluated when it becomes the first row of the next block.
 use super::*;
-#[cfg(test)]
-use crate::runtime::layout_probe::LayoutProbe;
-
+use crate::exec::chunk::output_batch::{OutputExtent, fixed_width, indexed_row_bytes};
 use crate::exec::pipeline::operator::InputConstructionFactory;
+use arrow::array::{Float64Array, Int64Array};
+use arrow::datatypes::DataType;
 use novarocks_functions::control_values::{
-    indexed_value_offset_count, visit_indexed_value_offsets,
+    assemble_indexed_values_in, indexed_value_offset_count, visit_indexed_value_offsets,
 };
-use novarocks_functions::selected_copy::{CopyOperationError, OriginalCopyData, concat_copy_in};
-use novarocks_functions::{SourceBackingOwner, retain_source_backing};
-
-pub(super) struct PreparedPartitionCall {
-    pub(super) range: WindowRowRange,
-    pub(super) ordinal: usize,
-    pub(super) continuation: Option<WindowEvaluationPartition<'static>>,
-}
-
-pub(super) enum BatchedCall {
-    Complete(CallOutput),
-    Owned(WindowInvocationScratch<PreparedPartitionCall>),
-}
-
-impl BatchedCall {
-    pub(super) fn complete(&self) -> Option<&CallOutput> {
-        match self {
-            Self::Complete(output) => Some(output),
-            Self::Owned(_) => None,
-        }
-    }
-
-    fn visit_offsets(
-        &self,
-        row: usize,
-        visit: &mut dyn FnMut(usize, usize) -> Result<(), KernelFailure>,
-        control: &RuntimeKernelControl,
-    ) -> Result<(), KernelFailure> {
-        match self {
-            Self::Complete(output) => {
-                visit_indexed_value_offsets(output.values.as_ref(), row, 0, visit, control)
-            }
-            Self::Owned(partitions) => {
-                let i = partitions.partition_point(|part| part.range.end <= row);
-                let part = partitions
-                    .get(i)
-                    .filter(|part| part.range.start <= row)
-                    .ok_or_else(|| invalid_batch("window result row has no prepared partition"))?;
-                part.continuation
-                    .as_ref()
-                    .ok_or_else(|| invalid_batch("window geometry used a finished partition"))?
-                    .visit_output_row_offsets(row - part.range.start, visit, control)
-            }
-        }
-    }
-
-    fn evaluate(
-        &mut self,
-        range: std::ops::Range<usize>,
-        call: usize,
-        source: &Chunk,
-        creation: &SortCreation<'_>,
-        owner: &dyn InputConstructionOwner,
-        source_storage: &ValueTypeStorageLifetime,
-        host: &Arc<dyn AggregateStateAllocator>,
-        control: &RuntimeKernelControl,
-    ) -> ExecutionResult<ArrayRef> {
-        match self {
-            Self::Complete(output) => {
-                let values = std::slice::from_ref(&output.values);
-                Ok(slice_observed(values, range.start, range.len(), owner)?
-                    .pop()
-                    .expect("one window result column"))
-            }
-            Self::Owned(partitions) => {
-                let first = partitions.partition_point(|part| part.range.end <= range.start);
-                let last = partitions.partition_point(|part| part.range.start < range.end);
-                let mut pieces = WindowInvocationScratch::try_with_capacity(
-                    last - first,
-                    Arc::clone(host),
-                    control,
-                )?;
-                for part in &mut partitions.as_mut_slice()[first..last] {
-                    let rows = part.range.end - part.range.start;
-                    let begin = range.start.max(part.range.start) - part.range.start;
-                    let end = range.end.min(part.range.end) - part.range.start;
-                    let len = end - begin;
-                    let mut sparse = WindowInvocationScratch::try_with_capacity(
-                        if len == rows { 0 } else { len },
-                        Arc::clone(host),
-                        control,
-                    )?;
-                    let selection = if len == rows {
-                        Selection::all(rows)
-                    } else {
-                        for row in begin..end {
-                            sparse.try_push(row, control)?;
-                        }
-                        Selection::try_sparse_observed::<KernelFailure>(rows, &sparse, || {
-                            control.checkpoint(1)
-                        })?
-                    };
-                    let continuation = part
-                        .continuation
-                        .as_mut()
-                        .ok_or_else(|| invalid_batch("window output used a finished partition"))?;
-                    let output = continuation.evaluate_evaluated(selection, len, control)?;
-                    if end == rows {
-                        continuation.finish_evaluated(control)?;
-                        part.continuation = None;
-                    }
-                    let (_, values, errors) = output.into_parts();
-                    validate_unmasked_window_output(
-                        call,
-                        part.ordinal,
-                        len,
-                        values.len(),
-                        errors.len(),
-                    )?;
-                    pieces.try_push(values, control)?;
-                }
-                match pieces.as_slice() {
-                    [] => {
-                        Err(invalid_batch("window output interval has no checked partition").into())
-                    }
-                    [only] => Ok(Arc::clone(only)),
-                    many => {
-                        let mut arrays = creation.vector::<ArrayRef>(many.len(), owner)?;
-                        arrays.extend(many.iter().cloned());
-                        let storage = source
-                            .source_storage_lifetime_observed::<ConstructionFailure>(
-                                source_storage.clone(),
-                                |layout| owner.request(layout),
-                            )?;
-                        retain_concat(arrays, storage, host, control)
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub(super) struct PreparedWindowOutput {
-    pub(super) calls: WindowInvocationScratch<BatchedCall>,
-    pub(super) source: Chunk,
-    pub(super) argument_storage: ValueTypeStorageLifetime,
-}
-
-// Design: ADR-0274 (docs/adr/ADR-0274-window-setup-precedes-tracked-batch-output.md)
-pub(super) struct WindowBatchCursor {
-    // A group contains one ordinary partition or the existing complete BY
-    // invocation source. Completed groups are released as they advance.
-    groups: WindowInvocationScratch<Option<PreparedWindowOutput>>,
-    group: usize,
-    row: usize,
-    arrival_ends: WindowInvocationScratch<usize>,
-    arrival: usize,
-    // The original input charges back any BY aliases on an emitted batch.
-    invocation_input: Option<InvocationInputBuffer>,
-    pub(super) eos: bool,
-}
-
-impl WindowBatchCursor {
-    pub(super) fn new(
-        groups: WindowInvocationScratch<Option<PreparedWindowOutput>>,
-        arrival_ends: WindowInvocationScratch<usize>,
-        invocation_input: Option<InvocationInputBuffer>,
-        eos: bool,
-    ) -> Self {
-        Self {
-            groups,
-            group: 0,
-            row: 0,
-            arrival_ends,
-            arrival: 0,
-            invocation_input,
-            eos,
-        }
-    }
-
-    pub(super) fn drained(&self) -> bool {
-        self.group == self.groups.len()
-    }
-
-    pub(super) fn next(
-        &mut self,
-        row_target: usize,
-        columns: &[OutputSource],
-        schema: &ChunkSchemaRef,
-        factory: &dyn InputConstructionFactory,
-        control: &RuntimeKernelControl,
-    ) -> ExecutionResult<Chunk> {
-        let host = control
-            .allocator()
-            .ok_or_else(|| invalid_batch("batched window output requires its actual allocator"))?;
-        let available = self
-            .arrival_ends
-            .get(self.arrival)
-            .map_or(row_target, |end| row_target.min(*end - self.row));
-        let prefix = self.prefix(available, columns, schema, &host, control)?;
-        let mut remaining = prefix;
-        let mut output = WindowInvocationScratch::try_new(Arc::clone(&host), control)?;
-        while remaining > 0 {
-            let group = self.groups.as_mut_slice()[self.group]
-                .as_mut()
-                .expect("live prepared window group");
-            let len = remaining.min(group.source.len() - self.row);
-            let range = self.row..self.row + len;
-            let chunk = emit_group(
-                group,
-                range,
-                columns,
-                schema,
-                factory,
-                &host,
-                self.invocation_input.as_ref(),
-                control,
-            )?;
-            output.try_push(chunk, control)?;
-            remaining -= len;
-            self.row += len;
-            if self.arrival_ends.get(self.arrival) == Some(&self.row) {
-                self.arrival += 1;
-            }
-            if self.row == group.source.len() {
-                self.groups.as_mut_slice()[self.group] = None;
-                self.group += 1;
-                self.row = 0;
-            }
-        }
-        combine_output(&output, schema, factory, &host, control)
-    }
-
-    fn prefix(
-        &self,
-        target: usize,
-        columns: &[OutputSource],
-        schema: &ChunkSchemaRef,
-        host: &Arc<dyn AggregateStateAllocator>,
-        control: &RuntimeKernelControl,
-    ) -> ExecutionResult<usize> {
-        let mut widths =
-            WindowInvocationScratch::try_with_capacity(columns.len(), Arc::clone(host), control)?;
-        let mut cells = 0usize;
-        for slot in schema.slots() {
-            let width = indexed_value_offset_count(slot.field().data_type())?;
-            widths.try_push((cells, width), control)?;
-            cells = cells
-                .checked_add(width)
-                .ok_or(KernelFailure::ResourceExhausted)?;
-        }
-        let mut totals =
-            WindowInvocationScratch::try_with_capacity(cells, Arc::clone(host), control)?;
-        for _ in 0..cells {
-            totals.try_push(0usize, control)?;
-        }
-        let mut count = 0;
-        for group in self.groups[self.group..].iter().flatten() {
-            let begin = if count == 0 { self.row } else { 0 };
-            for row in begin..group.source.len() {
-                let mut oversized = None;
-                for ((source, &(first, width)), slot) in
-                    columns.iter().zip(widths.iter()).zip(schema.slots())
-                {
-                    if width == 0 {
-                        continue;
-                    }
-                    let mut add = |ordinal: usize, units: usize| {
-                        if ordinal >= width {
-                            return Err(invalid_batch(
-                                "window output geometry differs from its bound result type",
-                            ));
-                        }
-                        let total = &mut totals.as_mut_slice()[first + ordinal];
-                        *total = total.saturating_add(units);
-                        if *total > i32::MAX as usize {
-                            oversized = Some((slot.field().data_type(), ordinal, *total));
-                        }
-                        Ok(())
-                    };
-                    match *source {
-                        OutputSource::Input(ordinal) => visit_indexed_value_offsets(
-                            group.source.record_batch().column(ordinal).as_ref(),
-                            row,
-                            0,
-                            &mut add,
-                            control,
-                        )?,
-                        OutputSource::Call(call) => {
-                            group.calls[call].visit_offsets(row, &mut add, control)?
-                        }
-                    }
-                    if oversized.is_some() {
-                        break;
-                    }
-                }
-                if let Some((ty, ordinal, required)) = oversized {
-                    if count == 0 {
-                        return Err(
-                            novarocks_functions::control_values::window_i32_offset_failure(
-                                ty, ordinal, required,
-                            )
-                            .into(),
-                        );
-                    }
-                    return Ok(count);
-                }
-                count += 1;
-                if count == target {
-                    return Ok(count);
-                }
-            }
-        }
-        if count == 0 {
-            return Err(invalid_batch("prepared window cursor cannot yield an empty batch").into());
-        }
-        Ok(count)
-    }
-}
-
-fn emit_group(
-    group: &mut PreparedWindowOutput,
-    range: std::ops::Range<usize>,
-    sources: &[OutputSource],
-    schema: &ChunkSchemaRef,
-    factory: &dyn InputConstructionFactory,
-    host: &Arc<dyn AggregateStateAllocator>,
-    invocation_input: Option<&InvocationInputBuffer>,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<Chunk> {
-    let source = &group.source;
-    let construction = factory.begin_input_construction(source)?;
-    let creation = SortCreation::new(factory, schema);
-    let mut columns = creation.vector::<ArrayRef>(sources.len(), construction.as_ref())?;
-    let mut calls =
-        WindowInvocationScratch::try_with_capacity(group.calls.len(), Arc::clone(host), control)?;
-    for (ordinal, call) in group.calls.as_mut_slice().iter_mut().enumerate() {
-        calls.try_push(
-            call.evaluate(
-                range.clone(),
-                ordinal,
-                source,
-                &creation,
-                construction.as_ref(),
-                &group.argument_storage,
-                host,
-                control,
-            )?,
-            control,
-        )?;
-    }
-    for column in sources {
-        let value = match *column {
-            OutputSource::Input(ordinal) => {
-                let value = source.record_batch().column(ordinal);
-                construction.observe(
-                    ordinal,
-                    &[],
-                    crate::exec::chunk::ArrayNormalizationStep::SliceArray {
-                        source: value,
-                        offset: range.start,
-                        length: range.len(),
-                    },
-                )?;
-                value.slice(range.start, range.len())
-            }
-            OutputSource::Call(ordinal) => Arc::clone(&calls[ordinal]),
-        };
-        columns.push(value);
-    }
-
-    let local_storage = construction
-        .storage_lifetime()
-        .retaining_observed::<ConstructionFailure>(&group.argument_storage, |layout| {
-            construction.request(layout)
-        })?;
-    let local_storage = source
-        .source_storage_lifetime_observed::<ConstructionFailure>(local_storage, |layout| {
-            construction.request(layout)
-        })?;
-    let storage = if let Some(input) = invocation_input {
-        Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
-            input.chunks(),
-            local_storage,
-            |layout| construction.request(layout),
-        )?
-    } else {
-        local_storage
-    };
-    // Some result columns alias an evaluated argument rather than the raw
-    // batch. Bind the real custody to the buffers before publishing columns
-    // that may outlive this Chunk or the current continuation.
-    let backing = SourceBackingOwner::try_from_owned(storage.clone(), Arc::clone(host), control)?;
-    for column in &mut columns {
-        *column = retain_source_backing(Arc::clone(column), &backing, control)?;
-    }
-    let output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-        schema.clone(),
-        columns,
-        range.len(),
-        storage,
-        |step| construction.observe(0, &[], step),
-    )?;
-    if output
-        .columns()
-        .iter()
-        .any(|array| super::super::retained_views::contains_views(array.data_type()))
-    {
-        creation.retain_chunk_range(&output, 0, output.len(), control)
-    } else {
-        Ok(output)
-    }
-}
-
-fn combine_output(
-    output: &[Chunk],
-    schema: &ChunkSchemaRef,
-    factory: &dyn InputConstructionFactory,
-    host: &Arc<dyn AggregateStateAllocator>,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<Chunk> {
-    match output {
-        [] => Err(invalid_batch("prepared window cursor has no output").into()),
-        [one] => Ok(one.clone()),
-        _ => {
-            let creation = SortCreation::new(factory, schema);
-            let retained = factory.begin_input_construction(&output[0])?;
-            let storage = Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
-                output,
-                retained.storage_lifetime(),
-                |layout| retained.request(layout),
-            )?;
-            let rows = output.iter().try_fold(0usize, |rows, chunk| {
-                rows.checked_add(chunk.len())
-                    .ok_or(KernelFailure::ResourceExhausted)
-            })?;
-            let mut columns =
-                creation.vector::<ArrayRef>(schema.slots().len(), retained.as_ref())?;
-            for ordinal in 0..schema.slots().len() {
-                let mut sources = creation.vector::<ArrayRef>(output.len(), retained.as_ref())?;
-                for chunk in output {
-                    control.checkpoint(1)?;
-                    sources.push(Arc::clone(chunk.record_batch().column(ordinal)));
-                }
-                columns.push(retain_concat(sources, storage.clone(), host, control)?);
-            }
-            Ok(Chunk::try_new_typed_with_columns_owned_observed::<
-                ConstructionFailure,
-                _,
-            >(
-                schema.clone(),
-                columns,
-                rows,
-                storage,
-                |step| retained.observe(0, &[], step),
-            )?)
-        }
-    }
-}
-
-fn retain_concat(
-    arrays: Vec<ArrayRef>,
-    storage: ValueTypeStorageLifetime,
-    host: &Arc<dyn AggregateStateAllocator>,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<ArrayRef> {
-    match concat_copy_in(arrays, storage, Arc::clone(host), control) {
-        Ok(result) => Ok(result.into_values()),
-        Err(CopyOperationError::Control(cause)) => Err(cause.into()),
-        Err(CopyOperationError::Preflight(cause)) => Err(cause.into_kernel().into()),
-        Err(CopyOperationError::OriginalData(cause)) => Err(ExecutionFailure::from_domain(
-            WindowBatchConcatFailure(cause),
-        )),
-    }
-}
-
-#[derive(Debug)]
-struct WindowBatchConcatFailure(OriginalCopyData);
-
-impl std::fmt::Display for WindowBatchConcatFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "compiled window ConcatenatePartitions: {}", self.0)
-    }
-}
-
-impl std::error::Error for WindowBatchConcatFailure {}
-
-impl novarocks_failure_types::FailureProjection for WindowBatchConcatFailure {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureFact::new(
-            novarocks_failure_types::FailureClass::Invariant,
-            crate::runtime::task::ExecutionReason::WindowArrow.reason(),
-        )
-    }
-}
 
 pub(super) fn invalid_batch(message: &str) -> KernelFailure {
     KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(message))
 }
 
+struct Layout {
+    ranges: Vec<std::ops::Range<usize>>,
+    totals: Vec<usize>,
+}
+
+impl Layout {
+    fn new(schema: &ChunkSchemaRef) -> ExecutionResult<Self> {
+        let mut count = 0usize;
+        let mut ranges = Vec::with_capacity(schema.slots().len());
+        for slot in schema.slots() {
+            let start = count;
+            count = count
+                .checked_add(indexed_value_offset_count(slot.field().data_type())?)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            ranges.push(start..count);
+        }
+        Ok(Self {
+            ranges,
+            totals: vec![0; count],
+        })
+    }
+
+    fn fits(
+        &mut self,
+        column: usize,
+        array: &ArrayRef,
+        row: usize,
+        first: bool,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<bool> {
+        let totals = &mut self.totals[self.ranges[column].clone()];
+        if totals.is_empty() {
+            return Ok(true);
+        }
+        let mut fits = true;
+        visit_indexed_value_offsets(
+            array.as_ref(),
+            row,
+            0,
+            &mut |i, n| {
+                let offset = totals
+                    .get_mut(i)
+                    .ok_or_else(|| invalid_batch("invalid indexed output geometry"))?;
+                *offset = offset.saturating_add(n);
+                if *offset > i32::MAX as usize {
+                    if first {
+                        return Err(
+                            novarocks_functions::control_values::window_i32_offset_failure(
+                                array.data_type(),
+                                i,
+                                *offset,
+                            ),
+                        );
+                    }
+                    fits = false;
+                }
+                Ok(())
+            },
+            control,
+        )?;
+        Ok(fits)
+    }
+}
+
+/// A run of selected values shares its source and its accounting hold.
+/// Null entries are synthetic. A selected NULL still has a source address.
+struct Indexed {
+    sources: AggregateVec<ArrayRef>,
+    choices: AggregateVec<Option<(usize, usize)>>,
+}
+enum Column {
+    Integers(AggregateVec<i64>),
+    Floats(AggregateVec<f64>),
+    Indexed(Indexed),
+}
+
+fn push<T>(values: &mut AggregateVec<T>, value: T) -> Result<(), KernelFailure> {
+    if values.len() == values.capacity() {
+        let allocator = values.allocator().clone();
+        allocator.reserve_operation("window output positions", || values.try_reserve(1))?;
+    }
+    values.push(value);
+    Ok(())
+}
+
+impl Column {
+    fn new(first: &WindowRowResult, control: &RuntimeKernelControl) -> Self {
+        let allocator = AggregateAllocator(control.state_host());
+        match first {
+            WindowRowResult::Int64(_) => Self::Integers(AggregateVec::new_in(allocator)),
+            WindowRowResult::Float64(_) => Self::Floats(AggregateVec::new_in(allocator)),
+            _ => Self::Indexed(Indexed {
+                sources: AggregateVec::new_in(allocator.clone()),
+                choices: AggregateVec::new_in(allocator),
+            }),
+        }
+    }
+    fn append(&mut self, value: &WindowRowResult, input: &CallInput<'_>) -> ExecutionResult<()> {
+        use WindowRowResult::*;
+        match (self, value) {
+            (Self::Integers(out), Int64(n)) => push(out, *n)?,
+            (Self::Floats(out), Float64(n)) => push(out, *n)?,
+            (Self::Indexed(out), Null) => push(&mut out.choices, None)?,
+            (Self::Indexed(out), Value(array)) => out.select(array, 0)?,
+            (Self::Indexed(out), Source { channel, position }) => {
+                let (array, row) = input.value(*channel, *position)?;
+                out.select(array, row)?;
+            }
+            _ => {
+                return Err(
+                    invalid_batch("window result changed its carrier within a block").into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn assemble(
+        self,
+        target: &DataType,
+        creation: &SortCreation<'_>,
+        owner: &dyn InputConstructionOwner,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<ArrayRef> {
+        Ok(match self {
+            Self::Integers(values) => {
+                let mut actual = creation.vector(values.len(), owner)?;
+                actual.extend_from_slice(&values);
+                Arc::new(Int64Array::from(actual))
+            }
+            Self::Floats(values) => {
+                let mut actual = creation.vector(values.len(), owner)?;
+                actual.extend_from_slice(&values);
+                Arc::new(Float64Array::from(actual))
+            }
+            Self::Indexed(indexed) => indexed.assemble(target, control)?,
+        })
+    }
+}
+
+impl Indexed {
+    fn select(&mut self, array: &ArrayRef, row: usize) -> ExecutionResult<()> {
+        if self.sources.last().is_none_or(|s| !Arc::ptr_eq(s, array)) {
+            push(&mut self.sources, array.clone())?;
+        }
+        push(&mut self.choices, Some((self.sources.len() - 1, row)))?;
+        Ok(())
+    }
+
+    fn assemble(
+        self,
+        target: &DataType,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<ArrayRef> {
+        let host: Arc<dyn AggregateStateAllocator> = control.state_host();
+        let mut sources =
+            WindowInvocationScratch::try_with_capacity(self.sources.len(), host.clone(), control)?;
+        for source in &self.sources {
+            sources.try_push(Some(source), control)?;
+        }
+        Ok(assemble_indexed_values_in(
+            target,
+            &sources,
+            &self.choices,
+            host,
+            control,
+        )?)
+    }
+}
+
+fn synthetic_bytes(ty: &DataType) -> ExecutionResult<u128> {
+    if let Some(width) = fixed_width(ty)? {
+        return Ok(width as u128);
+    }
+    Ok(match ty {
+        DataType::Struct(_) | DataType::FixedSizeList(_, _) => 1,
+        DataType::Map(_, _)
+        | DataType::List(_)
+        | DataType::Binary
+        | DataType::Utf8
+        | DataType::Dictionary(_, _) => 4,
+        DataType::LargeList(_) | DataType::LargeBinary | DataType::LargeUtf8 => 8,
+        DataType::BinaryView | DataType::Utf8View => 16,
+        _ => {
+            return Err(
+                invalid_batch("window synthetic NULL requires a bound result layout").into(),
+            );
+        }
+    })
+}
+
+pub(super) struct WindowBatchCursor {
+    source: Chunk,
+    batch: usize,
+    start: usize,
+    extent: OutputExtent,
+    layout: Layout,
+    columns: Vec<Column>,
+    owner: Box<dyn InputConstructionOwner>,
+}
+
+impl WindowBatchCursor {
+    pub(super) fn new(
+        lane: &Lane,
+        schema: &ChunkSchemaRef,
+        factory: &dyn InputConstructionFactory,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<Self> {
+        let live = lane
+            .partition
+            .store
+            .live(lane.row)
+            .expect("current window input");
+        let owner = factory.begin_input_construction(&live.chunk)?;
+        let columns = lane
+            .results
+            .iter()
+            .map(|v| Column::new(v, control))
+            .collect();
+        Ok(Self {
+            source: live.chunk.clone(),
+            batch: live.original.batch,
+            start: live.original.row + (lane.row - live.rows.start),
+            columns,
+            extent: OutputExtent::default(),
+            layout: Layout::new(schema)?,
+            owner,
+        })
+    }
+
+    pub(super) fn full(&self, pages: WorkPages) -> bool {
+        self.extent.rows >= pages.rows()
+            || self.extent.bytes >= u128::from(pages.output_policy().soft_target_new_column_bytes)
+            || self.start + self.extent.rows == self.source.len()
+    }
+
+    pub(super) fn stage(
+        &mut self,
+        lane: &Lane,
+        plan: &WindowPlan,
+        schema: &ChunkSchemaRef,
+        pages: WorkPages,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<bool> {
+        let location = lane.partition.store.original(lane.row)?;
+        if self.batch != location.batch || self.start + self.extent.rows != location.row {
+            return Ok(false);
+        }
+        let mut bytes = 0;
+        for (column, (source, slot)) in plan.columns.iter().zip(schema.slots()).enumerate() {
+            let ty = slot.field().data_type();
+            let (array, row) = match source {
+                OutputSource::Input(i) => (&self.source.columns()[*i], location.row),
+                OutputSource::Call(i) => match &lane.results[*i] {
+                    WindowRowResult::Int64(_) | WindowRowResult::Float64(_) => {
+                        bytes += 8;
+                        continue;
+                    }
+                    WindowRowResult::Null => {
+                        bytes += synthetic_bytes(ty)?;
+                        continue;
+                    }
+                    WindowRowResult::Value(values) => (values, 0),
+                    WindowRowResult::Source { channel, position } => plan.calls[*i]
+                        .input(&lane.partition)
+                        .selected(*channel, *position)?,
+                },
+            };
+            if !self
+                .layout
+                .fits(column, array, row, self.extent.rows == 0, control)?
+            {
+                return Ok(false);
+            }
+            bytes += indexed_row_bytes(array, ty, row, control)?;
+        }
+        if !self.extent.try_push(bytes, pages.output_policy()) {
+            return Ok(false);
+        }
+        for ((column, value), call) in self.columns.iter_mut().zip(&lane.results).zip(&plan.calls) {
+            column.append(value, &call.input(&lane.partition))?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn build(
+        self,
+        plan: &WindowPlan,
+        schema: &ChunkSchemaRef,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<Chunk> {
+        let creation = SortCreation::new(control.construction_factory()?, schema);
+        let owner = self.owner.as_ref();
+        let mut results = Vec::with_capacity(self.columns.len());
+        for (column, call) in self.columns.into_iter().zip(&plan.calls) {
+            control.checkpoint(1)?;
+            results.push(column.assemble(
+                call.kernel.contract().result_type().data_type(),
+                &creation,
+                owner,
+                control,
+            )?);
+        }
+        let rows = self.extent.rows;
+        let mut columns = creation.vector(plan.columns.len(), owner)?;
+        let output_storage = owner.storage_lifetime();
+        let independent = SourceBackingOwner::try_from_owned(
+            output_storage.clone(),
+            control.state_host(),
+            control,
+        )?;
+
+        for (index, source) in plan.columns.iter().enumerate() {
+            let value = match source {
+                OutputSource::Input(ordinal) => {
+                    let value = &self.source.columns()[*ordinal];
+                    owner.observe(
+                        index,
+                        &[],
+                        crate::exec::chunk::ArrayNormalizationStep::SliceArray {
+                            source: value,
+                            offset: self.start,
+                            length: rows,
+                        },
+                    )?;
+                    retain_source_backing(value.slice(self.start, rows), &independent, control)?
+                }
+                OutputSource::Call(i) => {
+                    retain_source_backing(results[*i].clone(), &independent, control)?
+                }
+            };
+            columns.push(value);
+        }
+        let mut chunk = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+            schema.clone(),
+            columns,
+            rows,
+            output_storage,
+            |step| owner.observe(0, &[], step),
+        )?;
+        if chunk
+            .columns()
+            .iter()
+            .any(|c| contains_views(c.data_type()))
+        {
+            chunk = creation.retain_chunk_range(&chunk, 0, rows, control)?;
+        }
+        if let Some(source) = self.source.position_shard_source() {
+            chunk.set_position_shard_source(source.clone());
+        }
+        Ok(chunk)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+    use crate::runtime::layout_probe::LayoutProbe;
     use arrow::array::{ListArray, NullArray};
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{DataType, Field};
@@ -539,42 +412,79 @@ mod tests {
         let tracker = LayoutProbe::new("window offset prefix fixture");
         let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
         control.observe_allocations(Arc::clone(&tracker));
-        let host = control.allocator().unwrap();
-        let mut groups =
-            WindowInvocationScratch::try_with_capacity(2, Arc::clone(&host), &control).unwrap();
-        for _ in 0..2 {
-            let array: ArrayRef = Arc::new(ListArray::new(
-                Arc::clone(&item),
-                OffsetBuffer::new(vec![0, width].into()),
-                Arc::new(NullArray::new(width as usize)),
-                None,
-            ));
-            let source = Chunk::try_new_with_columns(Arc::clone(&schema), vec![array]).unwrap();
-            let calls = WindowInvocationScratch::try_new(Arc::clone(&host), &control).unwrap();
-            groups
-                .try_push(
-                    Some(PreparedWindowOutput {
-                        calls,
-                        source,
-                        argument_storage: ValueTypeStorageLifetime::pure(),
-                    }),
-                    &control,
-                )
+        let array: ArrayRef = Arc::new(ListArray::new(
+            Arc::clone(&item),
+            OffsetBuffer::new(vec![0, width].into()),
+            Arc::new(NullArray::new(width as usize)),
+            None,
+        ));
+        let mut layout = Layout::new(&schema).unwrap();
+        assert!(layout.fits(0, &array, 0, true, &control).unwrap());
+        assert!(!layout.fits(0, &array, 0, false, &control).unwrap());
+        assert!(
+            Layout::new(&schema)
+                .unwrap()
+                .fits(0, &array, 0, true, &control)
+                .unwrap()
+        );
+        assert_eq!(tracker.current(), 0);
+    }
+    #[test]
+    fn compiled_window_distinguishes_hidden_payload_from_a_missing_row() {
+        use arrow::array::{FixedSizeListArray, StringArray, StructArray};
+        use arrow::buffer::NullBuffer;
+        let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
+        let tracker = LayoutProbe::new("window nested selection");
+        control.observe_allocations(tracker.clone());
+        let field = Arc::new(Field::new("entry", DataType::Utf8, true));
+        let child: ArrayRef = Arc::new(StringArray::from(vec!["x".repeat(8192), "visible".into()]));
+        let list: ArrayRef = Arc::new(FixedSizeListArray::new(field, 2, child, None));
+        let parent: ArrayRef = Arc::new(StructArray::new(
+            vec![Arc::new(Field::new("pair", list.data_type().clone(), true))].into(),
+            vec![list.clone()],
+            Some(NullBuffer::new_null(1)),
+        ));
+        let bytes = indexed_row_bytes(&parent, parent.data_type(), 0, &control).unwrap();
+        assert!(bytes >= 8199);
+        assert!(synthetic_bytes(parent.data_type()).unwrap() < 8192);
+        let mut layout = Vec::new();
+        visit_indexed_value_offsets(
+            parent.as_ref(),
+            0,
+            0,
+            &mut |i, n| {
+                layout.push((i, n));
+                Ok(())
+            },
+            &control,
+        )
+        .unwrap();
+        assert_eq!(layout.iter().map(|(_, n)| *n).sum::<usize>(), 8199);
+        for present in [true, false] {
+            let sources = [Some(&list)];
+            let output = assemble_indexed_values_in(
+                list.data_type(),
+                if present { &sources } else { &[] },
+                &[None, present.then_some((0, 0))],
+                control.state_host(),
+                &control,
+            )
+            .unwrap();
+            let result = output
+                .as_any()
+                .downcast_ref::<FixedSizeListArray>()
                 .unwrap();
+            assert_eq!(result.data_type(), list.data_type());
+            assert_eq!(result.values().len(), 4);
+            assert!(result.is_null(0));
+            assert_eq!(result.is_valid(1), present);
+            if present {
+                let values = result.value(1);
+                let pair = values.as_any().downcast_ref::<StringArray>().unwrap();
+                assert_eq!(pair.value(0).len(), 8192);
+                assert_eq!(pair.value(1), "visible");
+            }
         }
-        let arrival_ends = WindowInvocationScratch::try_new(Arc::clone(&host), &control).unwrap();
-        let mut cursor = WindowBatchCursor::new(groups, arrival_ends, None, true);
-        let output = [OutputSource::Input(0)];
-        assert_eq!(
-            cursor.prefix(2, &output, &schema, &host, &control).unwrap(),
-            1,
-        );
-        cursor.group = 1;
-        assert_eq!(
-            cursor.prefix(2, &output, &schema, &host, &control).unwrap(),
-            1,
-        );
-        drop(cursor);
         assert_eq!(tracker.current(), 0);
     }
 }

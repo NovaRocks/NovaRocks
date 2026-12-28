@@ -19,12 +19,10 @@
 //! evaluated through compiled roots. Each operator binds to its graph-local
 //! node ID. Unsupported node families are refused explicitly.
 //!
-//! Reuse boundary: families that evaluate expressions (Project, Filter, Sort
-//! and every row-count TopN phase, ChangeEventExpand, Aggregate,
-//! Analytic) run compiled operators that own one instance per root and
-//! driver; Aggregate reuses only the key table that owns group-key
-//! equivalence, and Analytic runs pure window kernels over its own partition
-//! geometry. Legacy operators are
+//! Project, Filter, Sort, row-count TopN, ChangeEventExpand and Aggregate
+//! own compiled root instances per driver. Analytic reads projected columns
+//! and frozen constants, instantiating only aggregate callback bodies. Its
+//! partition geometry and row cursors belong to the driver. Operators are
 //! reused only where they evaluate nothing: the all-constant Values source,
 //! Limit, the local gather exchange, the row-count assertion and the UnionAll
 //! fan-in queue. A Values with dynamic cells evaluates each cell root once
@@ -1011,15 +1009,14 @@ fn build_recursive_node(
             Ok(build)
         }
         ProgramNodeKind::Analytic { input, .. } => {
-            // M1 evaluates every partition on one driver: the instance input
-            // is gathered, in the order its sorted source emits it.
-            let factory = WindowOperatorFactory::try_new_with_output_batch_rows(
+            let factory = WindowOperatorFactory::try_new_with_pages(
                 Arc::clone(program),
                 id,
                 Arc::clone(error),
-                ctx.work_pages.output_rows(),
-            )?;
-            let build = build_node(program, *input, ctx, error, ordered, false)?;
+                ctx.work_pages,
+            )?
+            .with_prompt(prompt);
+            let build = build_node(program, *input, ctx, error, ordered, prompt)?;
             let mut build = gather_to_one(build, ctx, owner)?;
             owner.push(&mut build.pipeline, Box::new(factory));
             build.stream = StreamDesc::single();
@@ -1778,7 +1775,6 @@ mod runtime_filter_compile_tests;
 mod window_fixture;
 
 #[cfg(test)]
-#[path = "compiled_window_tests.rs"]
 mod compiled_window_tests;
 
 #[cfg(test)]

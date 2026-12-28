@@ -28,6 +28,8 @@ under the License.
 
 [普通表属性索引](table-property-index.md)列出可声明属性，改变分区和版本时先查对应条目。
 
+列操作不接受表级 `IF EXISTS` 或列级存在性条件。改列名可保留字段 ID，改表名的 `ALTER TABLE … RENAME TO` 则不支持。参见[允许的 ALTER TABLE 写法](../../sql-statements/alter-table.md#选择动作)。
+
 ## ✅ ADD COLUMN
 
 ```sql
@@ -162,7 +164,7 @@ ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['a', 'b'], if_exists 
 | 类别 | 键 / 前缀 | 原因 |
 | --- | --- | --- |
 | NovaRocks 私有命名空间 | `novarocks.*`（含未知键） | 留扩展空间，避免用户先占用未来 NovaRocks 内部键 |
-| Iceberg 标识 | `format-version` | 不支持直接升级格式版本 |
+| Iceberg 标识 | `format-version` | 受保护的元数据字段。升级用 [SQL 属性 format_version](format-versions.md#版本升级) |
 | Iceberg 标识 | `identifier-field-ids` / `current-schema-id` / `default-spec-id` / `default-sort-order-id` / `last-column-id` / `last-partition-id` / `last-sequence-number` | 引擎内部维护 |
 
 扩展属性的键和值使用字符串。一次操作中不能重复给出同一个键，设置和删除要分开提交。删除不存在的键默认报错，允许缺失时显式写 `if_exists => true`。禁止修改的键会使整条语句被拒绝。

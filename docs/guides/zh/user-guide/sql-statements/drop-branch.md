@@ -23,6 +23,8 @@ under the License.
 
 移除指定表的分支引用。这个操作不会把分支内容合并到主分支。
 
+使用系统级文件授权时不支持此操作，先查[分支管理和写入条件](../connectors/iceberg/branches-and-tags.md)。
+
 ## 语法
 
 ```text

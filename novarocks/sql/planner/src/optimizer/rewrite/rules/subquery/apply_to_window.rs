@@ -259,6 +259,7 @@ fn apply_plan_inner(
     window_output.push(win_output.clone());
     let window = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            owns_sort: true,
             window_exprs: vec![win_expr],
             output_columns: window_output,
         }),

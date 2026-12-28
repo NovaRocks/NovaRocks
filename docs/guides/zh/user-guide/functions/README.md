@@ -19,9 +19,9 @@ under the License.
 
 # 函数与运算符
 
-[按返回值选择函数](#按返回值选择函数) · [所有公开签名](index.md) · [UNNEST 展开规则](collections.md#unnest)
+[按返回值选择函数](#按返回值选择函数) · [公开签名](index.md) · [表函数与 UNNEST](table.md)
 
-[用户手册](../README.md) · [按名称查全部签名](index.md)
+[用户手册](../README.md) · [按名称查重载](index.md)
 
 按输入和期望的结果选择函数。下面的查询只需要能执行 SQL 的[本地实例](../getting-started/README.md)，无需建表。
 
@@ -30,7 +30,7 @@ under the License.
 | 每行增加一个值 | [标量函数](scalar.md) | [识别无效金额](scalar.md#区分转换失败和业务默认值)、[计算达成率](scalar.md#计算百分比并处理零分母)、[求月初](scalar.md#求整月的起止日期) |
 | 每组返回一行 | [聚合函数](aggregate.md) | [比较两种平均值](aggregate.md#补零会改变平均值)、[只统计大额订单](aggregate.md#用-filter-单独筛选一项统计) |
 | 保留每一行并查看上下文 | [窗口函数](window.md) | [累计金额](window.md#按交易顺序累计金额)、[比较并列名次](window.md#并列时怎样排名)、[每组取一笔](window.md#每个地区只取一笔) |
-| 将一个数组展开为多行 | [表函数](#展开数组) | 一行订单展开为多行商品 |
+| 生成整数行、展开数组或去掉几列 | [表函数](table.md) | `TABLE(sequence(...))`、[展开订单商品](#展开数组)、`exclude_columns` |
 | 比较或转换值 | [表达式和运算符](../sql-language/README.md) | 处理 NULL、类型转换和条件 |
 
 想把几种函数放在同一条查询里，可以用[月度销售报表](../sql-statements/monthly-sales.md)练习转换文本金额、统计异常笔数和处理零目标。
@@ -57,7 +57,7 @@ SHOW FUNCTIONS LIKE 'count';
 ```
 
 结果里 `count` 有两行。看参数列区分空参数形式和接受一个值的形式，再核对返回类型。
-在[签名索引](index.md#c)中，`T` 代表由实参确定的类型，`...` 表示可变长参数。索引来自当前源码的公开重载。连接其他版本时，以该服务的 `SHOW FUNCTIONS` 为准。
+在[签名索引](index.md#c)中，`T` 代表由实参确定的类型，`...` 表示可变长参数。索引来自当前源码的公开重载。连接其他版本时，核对该服务的 `SHOW FUNCTIONS`。索引未枚举所有返回关系的入口，例如 [sequence 表函数](table.md#sequence-表函数)还要查 FROM。
 
 ```sql
 SELECT current_groups();
@@ -75,7 +75,7 @@ SELECT current_groups(1);
 SHOW FUNCTIONS FROM system.builtin;
 ```
 
-这里限定在 `system.builtin`，只列该范围的表函数。当前可查到 `unnest`。当前构建要求左侧提供输入关系，使用横向关联展开每行中的数组。单独写 `FROM UNNEST(ARRAY[42, 7])` 会得到 `NOT_SUPPORTED`。
+这里限定在 `system.builtin`。展开数组时，当前构建要求左侧提供输入关系，使用横向关联展开每行中的数组。单独写 `FROM UNNEST(ARRAY[42, 7])` 会得到 `NOT_SUPPORTED`。
 
 ```sql
 SELECT item

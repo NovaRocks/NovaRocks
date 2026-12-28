@@ -18,6 +18,7 @@
 //! Inspect subtree counts, local waiters, and actual attachment separately.
 //! The public snapshot only reports totals across all roots.
 use super::*;
+use crate::admission::tests::idle_usage;
 use crate::{
     CancellationReason, ConfigurationManager, DecisionOutcome, ExpansionFailure, QueryAdmission,
     QueryPriority as Priority, ResourceGroup, SchedulingPolicy::*, SelectionCriteria,
@@ -34,6 +35,7 @@ use std::{
 use tokio::time::Instant;
 
 mod decisions;
+mod quotas;
 mod scheduling;
 
 // The file parser and selector are tested at the server seam. These tests
@@ -64,6 +66,7 @@ fn settings(hard: u32, queued: u32) -> GroupSettings {
         max_queued: Some(queued),
         scheduling_policy: None,
         scheduling_weight: None,
+        quotas: Default::default(),
     }
 }
 
@@ -117,12 +120,12 @@ impl SelectedGroup for Binding {
         }))
     }
 
-    fn configure(&self) -> GroupSettings {
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
         let order = self.trace.configured.load(Relaxed);
         self.trace
             .configured
             .store(order * 10 + self.depth, Relaxed);
-        self.settings[self.depth - 1]
+        Ok(self.settings[self.depth - 1])
     }
 }
 
@@ -167,7 +170,11 @@ fn submit(admission: &QueryAdmission, path: &[Level<'_>], priority: i32) -> Entr
     let place = admission.statement();
     let count = PositionCount::default();
     let claim = place
-        .submit(Binding::new(path).schedule(priority), Some(count.clone()))
+        .submit(
+            Binding::new(path).schedule(priority),
+            Some(count.clone()),
+            idle_usage(),
+        )
         .unwrap();
     Entry {
         place,
@@ -183,7 +190,7 @@ fn reject(
     expected: AdmissionError,
 ) -> Arc<StatementPlace> {
     let place = admission.statement();
-    let result = place.submit(Binding::new(path).schedule(priority), None);
+    let result = place.submit(Binding::new(path).schedule(priority), None, idle_usage());
     assert_eq!(result.err(), Some(expected.clone()));
     let snapshot = place.observation().snapshot();
     let names = path.iter().map(|(name, _)| *name).collect::<Vec<_>>();
@@ -429,7 +436,9 @@ fn only_missing_suffixes_derive_shared_contexts_and_dots_remain_in_segments() {
     let check = |path: &[Level<'_>], parents, configured| {
         let binding = Binding::new(path);
         let place = q.statement();
-        let claim = place.submit(binding.clone().schedule(1), None).unwrap();
+        let claim = place
+            .submit(binding.clone().schedule(1), None, idle_usage())
+            .unwrap();
         let observation = place.observation().snapshot();
         assert_eq!(binding.trace.parents.load(Relaxed), parents);
         assert_eq!(binding.trace.configured.load(Relaxed), configured);

@@ -20,12 +20,20 @@ use std::task::Waker;
 #[derive(Default)]
 pub(super) struct Notifications {
     pub wake: Vec<Waker>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub quotas: Vec<(super::tree::observation::Observer, super::QuotaEvent)>,
 }
 
 impl Notifications {
     pub fn deliver(self, dispatch: &dyn Fn(Waker)) {
         for waiter in self.wake {
             dispatch(waiter);
+        }
+        #[cfg(any(test, novarocks_dev_controls))]
+        for (observer, event) in self.quotas {
+            if let Some(report) = observer.get() {
+                report(&event);
+            }
         }
     }
 }

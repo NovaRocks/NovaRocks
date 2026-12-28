@@ -21,13 +21,25 @@ under the License.
 
 [差异索引](compatibility.md) · [类型](../sql-language/types.md) · [函数](../functions/README.md)
 
-本页 SQL 无需数据湖。源端语义参照 [Trino 484 SELECT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md) 等同版材料。下方结果均为目标端核对。每次比较同时保存列类型、行数、空值和顺序。预期失败的原写法单独运行，避免打断其余示例。
+本页 SQL 无需数据湖。源端语义参照 [Trino 484 SELECT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md) 等同版材料。下面给出目标端预期。每次比较同时保存列类型、行数、空值和顺序。预期失败的原写法单独运行，避免打断其余示例。
 
 ## 先确定哪几行会入选
 
+<!-- example:topn-default -->
+
 ```sql
 SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x LIMIT 2;
+```
+
+<!-- example:topn-last -->
+
+```sql
 SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST LIMIT 2;
+```
+
+<!-- example:topn-descending -->
+
+```sql
 SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x DESC LIMIT 2;
 ```
 
@@ -75,7 +87,7 @@ CROSS JOIN UNNEST(a,sequence(1,cardinality(a))) AS u(x,ord)
 ORDER BY id,ord;
 ```
 
-第一条把条件放进 [sum](../functions/aggregate.md#sum)，结果为 `(1,2)`、`(2,2)`，分别是 INTEGER、BIGINT。原窗口 FILTER 在目标返回 `NOT_SUPPORTED`。未入选的行交给 sum 的是 NULL。不能替换为零，否则全不入选时语义改变。
+第一条把条件放进 [sum](../functions/aggregate.md#sum)，结果为 `(1,2)`、`(2,2)`，分别是 INTEGER、BIGINT。`sum(v) FILTER (WHERE v>1) OVER ()` 在 [Trino 484](https://github.com/trinodb/trino/blob/484/core/trino-main/src/main/java/io/trino/sql/analyzer/StatementAnalyzer.java#L4994-L4998) 和 NovaRocks 都返回 `NOT_SUPPORTED`。未入选的行交给 sum 的是 NULL。不能替换为零，否则全不入选时语义改变。普通分组聚合的 FILTER 不受这条窗口限制。
 
 第二条为非空数组显式提供跟元素一一对应的 [sequence](../functions/collections.md#sequence)，结果是 `(1,3,1)`、`(1,1,2)`、`(1,3,3)`。前两列为 INTEGER，序号是 BIGINT。两次出现的 3 位置不同。目标拒绝 `WITH ORDINALITY`。这里仅覆盖长度为正的单数组，空数组会使序列的终点变为 0，不能照搬。涉及多数组填充、空数组或保留左行时重新定义并验证。
 
@@ -93,7 +105,7 @@ SELECT typeof(timestamp '2024-01-01 00:00:00.123456789'),
 
 ## JSON 路径与空值
 
-[Trino 的 json_extract_scalar](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/json.md) 返回 VARCHAR。NovaRocks 支持同名函数。需要显式指定结果类型和错误策略时可使用 JSON_VALUE。以下假设业务需要整数，并能区分两个保留的负值。
+如果报表要输出整数并区分缺失和转换失败，可用 SQL/JSON 的 `JSON_VALUE`。以下假设业务能区分两个保留的负值。原调用返回文本时，先查[同名提取](#json_extract-和-json_extract_scalar)。
 
 ```sql
 SELECT k, json_exists(j, 'lax $.a'),
@@ -114,4 +126,17 @@ ORDER BY k;
 
 ### `json_extract` 和 `json_extract_scalar`
 
-两者均支持传统路径。[json_extract](../functions/json.md#json_extract) 保留 JSON 类型，能区分 JSON null 与路径缺失。选取字符串时，json_extract_scalar 返回去掉引号的文本。单值先对照 JSON_VALUE，数组与对象先对照 JSON_QUERY，存在性单独用 JSON_EXISTS。沿[八条订单输入](../functions/json.md#订单明细为什么是空的)检查引号、类型、缺失、非法输入和真实的零。
+[Trino 484](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/json.md) 的 `json_extract_scalar` 取单个标量。目标端保留同名调用。对同一份文档，分别传入原文和已经解析的 JSON。
+
+<!-- example:json-scalar -->
+
+```sql
+SELECT json_extract_scalar(j, '$.a[1]') AS from_text,
+       json_extract_scalar(json_parse(j), '$.a[1]') AS from_json,
+       json_extract_scalar(j, '$.absent') AS missing
+FROM (VALUES '{"a":[1,2]}') AS t(j);
+```
+
+前两列都是文本 `2`，依次为 VARCHAR(11)、VARCHAR。第三列为 VARCHAR(11) 的 SQL NULL。把路径换成 `$.a` 选中了数组，标量提取同样返回 NULL。错误的路径和坏文档要[分别处理](../functions/json.md#json_extract_scalar)。
+
+对上例使用 [json_extract](../functions/json.md#json_extract) 提取 `$.a`，结果是 JSON 数组 `[1,2]`。路径缺失时返回 SQL NULL，选中 JSON null 时保留这个 JSON 值。需要序列化文本时可用 `json_format`。SQL/JSON 用另一套路径规则，需逐项核对包装方式、字符串引号、返回类型和空结果。检查存在性用 `JSON_EXISTS`。沿[八条订单输入](../functions/json.md#订单明细为什么是空的)区分缺失、非法输入和真实的零。

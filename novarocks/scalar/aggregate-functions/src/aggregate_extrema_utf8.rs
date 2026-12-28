@@ -24,7 +24,7 @@ pub use novarocks_functions::aggregate_values::aggregate_extrema_utf8::*;
 use novarocks_functions::kernel_control::{internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::*;
-use std::{cmp::Ordering, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub(super) struct BytesExtremaKernel {
@@ -56,33 +56,42 @@ impl BytesExtremaKernel {
         current: Option<usize>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Option<usize>, KernelFailure> {
-        let source = byte_source(source, self.contract.final_type().data_type())?;
+        if self.window_wins((source, candidate), current.map(|row| (source, row)), work)? {
+            Ok(Some(candidate))
+        } else {
+            Ok(current)
+        }
+    }
+
+    /// Compare positions that may belong to different input batches.
+    pub(super) fn window_wins(
+        &self,
+        candidate: (&ArrayRef, usize),
+        current: Option<(&ArrayRef, usize)>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<bool, KernelFailure> {
+        let ty = self.contract.final_type();
+        let source = byte_source(candidate.0, ty.data_type())?;
         work.step()?;
-        let Some(candidate_bytes) = source
-            .value(candidate)
+        let Some(value) = source
+            .value(candidate.1)
             .map_err(KernelFailure::from_domain)?
         else {
-            return Ok(current);
+            return Ok(false);
         };
-        if let Some(current) = current {
-            let order = compare(
-                candidate_bytes,
-                source
-                    .value(current)
-                    .map_err(KernelFailure::from_domain)?
-                    .ok_or_else(|| internal("MIN/MAX window retained a NULL winner"))?,
-                self.contract.final_type(),
-                work,
-            )?;
-            let better = match self.operation {
-                ExtremaOperation::Min => Ordering::Less,
-                ExtremaOperation::Max => Ordering::Greater,
-            };
-            if order != better {
-                return Ok(Some(current));
-            }
-        }
-        Ok(Some(candidate))
+        let Some((array, row)) = current else {
+            return Ok(true);
+        };
+        let retained = byte_source(array, ty.data_type())?;
+        let winner = retained
+            .value(row)
+            .map_err(KernelFailure::from_domain)?
+            .ok_or_else(|| internal("MIN/MAX window retained a NULL winner"))?;
+        let order = compare(value, winner, ty, work)?;
+        Ok(match self.operation {
+            ExtremaOperation::Min => order.is_lt(),
+            ExtremaOperation::Max => order.is_gt(),
+        })
     }
 }
 

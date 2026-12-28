@@ -2581,13 +2581,25 @@ async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
     admission.open();
     let running = admission.statement();
     running
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            std::sync::Arc::new(
+                novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
+            ),
+        )
         .unwrap()
         .await
         .unwrap();
     let queued = admission.statement();
     let waiter = queued
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            std::sync::Arc::new(
+                novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
+            ),
+        )
         .unwrap();
     admission.close();
     assert!(queued.observation().queued_at().is_some());
@@ -2777,6 +2789,16 @@ fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
             "Empty resource group segment",
         ),
         (
+            E::InvalidQuotaDuration {
+                file: Some(std::sync::Arc::from(std::path::Path::new(
+                    "/private-marker/groups.json",
+                ))),
+                field: "rootGroups[0].hardCpuLimit.private-marker".into(),
+            },
+            "GENERIC_INTERNAL_ERROR",
+            "Resource group quota duration exceeds the millisecond range",
+        ),
+        (
             E::InvalidGroupContext,
             "GENERIC_INTERNAL_ERROR",
             "Invalid resource group selection context",
@@ -2803,6 +2825,10 @@ fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
         ),
     ] {
         assert_eq!(reason.to_string(), detail);
+        let public_message = match &reason {
+            E::InvalidQuotaDuration { .. } => format!("[query.execution.invariant] {detail}"),
+            _ => detail.to_string(),
+        };
         let error = novarocks_query::session_outcome::governed_statement_begin_error(
             GovernedQueryStatementBeginError::Admission(reason.clone().into()),
         );
@@ -2829,7 +2855,7 @@ fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
         ] {
             let wire = query_error(source);
             assert_wire(&wire, name);
-            assert_eq!(wire.message, detail);
+            assert_eq!(wire.message, public_message);
             assert!(
                 !serde_json::to_string(&wire)
                     .unwrap()
