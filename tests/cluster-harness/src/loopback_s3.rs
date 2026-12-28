@@ -428,6 +428,18 @@ fn read_request(stream: &mut TcpStream, max_object_bytes: usize) -> Result<Parse
         headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
     }
     let mut request_bytes = bytes[(header_end + 4)..].to_vec();
+    if version == "HTTP/1.1"
+        && request_bytes.is_empty()
+        && headers
+            .get("expect")
+            .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
+    {
+        // An S3 client that asks first holds its body for seconds unless it
+        // receives this interim response.
+        stream
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .context("write loopback S3 interim response")?;
+    }
     let aws_chunked = headers
         .get("content-encoding")
         .is_some_and(|value| has_coding(value, "aws-chunked"));
@@ -1089,6 +1101,40 @@ mod tests {
         assert_eq!(status, 200);
         let (status, _, body) = request(&fixture, &signed("GET", "/bucket/data/chunked", ""));
         assert_eq!(status, 200);
+        assert_eq!(body, b"abcdef");
+    }
+
+    #[test]
+    fn answers_a_client_that_waits_before_sending_its_body() {
+        let fixture = fixture();
+        let address = fixture
+            .endpoint()
+            .strip_prefix("http://")
+            .expect("http endpoint");
+        let mut stream = TcpStream::connect(address).expect("connect fixture");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("bound the wait for a missing interim response");
+        stream
+            .write_all(
+                signed("PUT", "/bucket/data/waiting", "abcdef")
+                    .replacen("\r\n\r\nabcdef", "\r\nExpect: 100-continue\r\n\r\n", 1)
+                    .as_bytes(),
+            )
+            .expect("write request headers");
+        let interim = b"HTTP/1.1 100 Continue\r\n\r\n";
+        let mut received = vec![0; interim.len()];
+        stream
+            .read_exact(&mut received)
+            .expect("read interim response");
+        assert_eq!(received, interim);
+        stream.write_all(b"abcdef").expect("write request body");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .expect("read final response");
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        let (_, _, body) = request(&fixture, &signed("GET", "/bucket/data/waiting", ""));
         assert_eq!(body, b"abcdef");
     }
 

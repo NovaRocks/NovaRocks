@@ -35,7 +35,7 @@ use crate::scenario::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
-    QueryLifecycleStructuredSnapshot as Terminal, TestClusterOwner,
+    QueryLifecycleStructuredSnapshot as Terminal, RoleFile, RoleTarget, TestClusterOwner,
     test_sessions::ClusterTestSessionPlan,
 };
 use novarocks_dev_controls::target_binding::StatementExecutionBinding;
@@ -57,6 +57,18 @@ pub(super) struct WriteAfterWorkerExit {
 impl Scenario for WriteAfterWorkerExit {
     fn name(&self) -> &'static str {
         "query-recovery/write-after-worker-exit"
+    }
+
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        // The failed write and the lost node's closure each wait out this window.
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Config,
+            "query.remote-task.max-error-duration",
+            "10s",
+        );
+        Ok(launch)
     }
 
     fn features(&self) -> ScenarioFeatures {

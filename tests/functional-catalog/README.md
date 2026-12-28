@@ -1765,7 +1765,6 @@ Query recovery or explicit failure after execution participants exit
 **SQL primary**
 
 - `sql-case:query-lifecycle/fragment-execution-failure`
-- `sql-case:query-lifecycle/kill-be-during-query`
 - `sql-case:query-lifecycle/query-control-be-restart`
 
 **System primary**

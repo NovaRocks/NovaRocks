@@ -18,6 +18,7 @@
 //! Exercise the actual delivery and collection order for the same partitioned query.
 use super::*;
 use crate::scenarios::trino_protocol::marker_value;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_observation_markers as markers;
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 
@@ -172,6 +173,19 @@ impl Scenario for Diagnostics {
 
     fn name(&self) -> &'static str {
         "runtime-filter/final-node-execution-diagnostics"
+    }
+
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        // NoClosure and MissingCounters wait until the FE stops asking for
+        // final statistics. The window still fits several short reads.
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Config,
+            "query.remote-task.max-error-duration",
+            "10s",
+        );
+        Ok(launch)
     }
 
     fn test_session_plan(
