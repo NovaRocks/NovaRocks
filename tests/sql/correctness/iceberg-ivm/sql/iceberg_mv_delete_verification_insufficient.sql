@@ -120,18 +120,18 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialize
 
 -- query 18
 -- @skip_result_check=true
+RESET SESSION ice_rest.incremental_refresh_enabled;
+
+-- query 19
+-- @skip_result_check=true
 -- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 19
+-- query 20
 -- @skip_result_check=true
 -- @expect_update_count=0
 -- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=3,view=true,table-commits=5,full-refreshes=2,source=source_rows,logical-rows=1,total-records=1
 REFRESH MATERIALIZED VIEW verified_mv;
-
--- query 20
--- @skip_result_check=true
-RESET SESSION ice_rest.incremental_refresh_enabled;
 
 -- query 21
 SELECT k FROM source_rows WHERE include_row ORDER BY k;

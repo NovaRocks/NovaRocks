@@ -34,7 +34,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.dim (
 USE ice_rest.ns_${uuid0};
 INSERT INTO dim VALUES ROW(10, 'east'), ROW(20, 'west');
 INSERT INTO fact VALUES ROW(1, 10, 100), ROW(2, 10, 200), ROW(3, 20, 50);
-CREATE MATERIALIZED VIEW join_agg_mv_${uuid0} AS SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
+CREATE MATERIALIZED VIEW join_agg_mv_${uuid0} GRACE PERIOD INTERVAL '0' SECOND AS SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
 FROM fact AS f
 JOIN dim AS d ON f.dim_id = d.id
 GROUP BY d.region;

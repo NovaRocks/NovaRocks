@@ -1029,12 +1029,13 @@ fn only_held_refresh_and_cold_policy_recovery_request_finite_holds() {
                 .iter()
                 .filter(|l| l["role"] == "fe")
                 .collect();
-            assert_eq!(fe.len(), 4);
-            for launch in &fe[..3] {
+            // One held FE per interrupted state write, then an ordinary FE.
+            assert_eq!(fe.len(), 6);
+            for launch in &fe[..5] {
                 assert_eq!(launch["grants"].as_array().unwrap().len(), 1);
                 assert_eq!(launch["grants"][0]["action"], "recovery-hold");
             }
-            assert!(fe[3]["grants"].as_array().unwrap().is_empty());
+            assert!(fe[5]["grants"].as_array().unwrap().is_empty());
             continue;
         }
         if case.name() != "auth-g3/mv-refresh" {

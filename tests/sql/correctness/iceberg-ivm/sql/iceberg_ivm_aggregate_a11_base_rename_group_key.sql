@@ -31,7 +31,7 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW('east', 20),
   ROW('west', 5);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW agg_mv_${uuid0} AS SELECT region, COUNT(*) AS c, SUM(amount) AS s
+CREATE MATERIALIZED VIEW agg_mv_${uuid0} GRACE PERIOD INTERVAL '0' SECOND AS SELECT region, COUNT(*) AS c, SUM(amount) AS s
 FROM orders
 GROUP BY region;
 

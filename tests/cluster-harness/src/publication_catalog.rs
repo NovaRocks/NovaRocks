@@ -3173,7 +3173,7 @@ mod tests {
     #[test]
     fn aggregate_publication_trace_projects_the_compact_record_and_ordered_standard_sources() {
         let binding = "0".repeat(64);
-        let frame = format!("2.{binding}.BgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACEAE");
+        let frame = format!("2.{binding}.CAMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACGAA");
         let refresh = r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[{"type":"table","catalog":"ice","namespace":["ns"],"name":"left","uuid":"00000001-0000-4000-8000-000000000000","snapshot-id":9,"ref":"main"},{"type":"table","catalog":"ice","namespace":["ns"],"name":"right","uuid":"00000002-0000-4000-8000-000000000000","snapshot-id":10,"ref":"main"}]}"#;
         let observed = aggregate_publication_observation(&frame, refresh).unwrap();
         assert_eq!(observed.binding, binding);
@@ -3193,7 +3193,7 @@ mod tests {
             reversed.ordered_inputs_sha256
         );
 
-        let nonaggregate = format!("2.{binding}.BQMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAhAB");
+        let nonaggregate = format!("2.{binding}.BwMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAhgA");
         assert!(aggregate_publication_observation(&nonaggregate, refresh).is_none());
         assert!(aggregate_publication_observation(&format!("{frame}="), refresh).is_none());
         assert!(aggregate_publication_observation(&frame, "{}").is_none());
