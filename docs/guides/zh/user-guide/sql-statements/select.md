@@ -86,7 +86,7 @@ FROM (VALUES 2,1) t(x) ORDER BY x;
 
 ### ORDER BY、OFFSET 和 LIMIT
 
-可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。FETCH FIRST 目前不可用。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
+可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。`FETCH FIRST n ROWS ONLY` 与 LIMIT 作用相同，不写数量时取一行，数量小于 1 时返回 `NUMERIC_VALUE_OUT_OF_RANGE`。`WITH TIES` 目前不可用。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
 
 ## 先看输入行
 
