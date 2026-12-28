@@ -27,7 +27,33 @@ export function sections(file, text) {
   const slugger = new GitHubSlugger();
   const blocks = markdown.parse(text, {});
   const entries = [];
+  let line = 1;
   for (const [i, block] of blocks.entries()) {
+    // Table cells inherit their row position.
+    if (block.map) line = block.map[0] + 1;
+    // Only explicitly annotated, visible statements about this checkout are
+    // checked. Historical observations and migration advice remain prose.
+    if (block.type === 'html_block' && block.content.trimStart().startsWith('<!-- ref:')) {
+      throw Error(file + ':' + line + ': place the reference marker inside a table cell');
+    }
+    if (block.type === 'inline') {
+      const children = block.children;
+      for (const [j, token] of children.entries()) {
+        if (token.type !== 'html_inline' || !token.content.startsWith('<!-- ref:')) continue;
+        const match = token.content.match(/^<!-- ref:(function|config|session|table) (.+) -->$/);
+        const object = children[j + 1];
+        const status = children[j + 2];
+        const at = file + ':' + line;
+        if (!match || object?.type !== 'code_inline' || status?.type !== 'text' ||
+            !/^ [^\s，。；]+$/.test(status.content)) {
+          throw Error(at + ': expected reference marker followed by a code name and status');
+        }
+        for (const scope of match[2].split(' / ')) {
+          entries.push({ file, at, kind: match[1], name: object.content, scope,
+            claim: status.content.trim() });
+        }
+      }
+    }
     if (block.type !== 'heading_open') continue;
     const tokens = blocks[i + 1].children;
     const anchor = slugger.slug(tokens.filter(t => ['text', 'code_inline'].includes(t.type))
@@ -66,6 +92,8 @@ export function render(sources, entries, required) {
   const gaps = [];
   const used = new Set();
   const counts = {};
+  const claims = entries.filter(e => e.claim);
+  const explanations = entries.filter(e => !e.claim);
   const navigation = ['# 按键查部署配置', '',
     '[配置文件](README.md) · [完整支持矩阵](config-support.md) · [怎样判断生效条件](lookup.md)', '',
     '声明角色列只列出程序声明。显式设置前先查生效条件，例如 [`query.max-memory-per-node`](lookup.md#声明角色和允许设置的角色) 只允许在 BE 配置。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。'];
@@ -90,20 +118,35 @@ export function render(sources, entries, required) {
       } else if (kind === 'function') {
         scope = '(' + (value === '—' ? '' : value) + ')';
       } else if (kind === 'session') {
-        if (['无执行效果', '不支持'].includes(value)) return row;
         scope = section;
       } else {
-        if (status === 'accepted-no-effect' || status.startsWith('unsupported (')) return row;
         scope = type;
+      }
+      const id = file + ':' + (index + 1) + ' ' + name + ' ' + scope;
+      // Check the full declaration before excluding settings without a
+      // dedicated section. A role in the matrix is not proof of admission.
+      const declared = kind === 'function' ? '已安装' : kind === 'table' ? type :
+        kind === 'session' ? value : status.startsWith('unsupported (') ? '不支持' :
+        status === 'accepted-no-effect' ? '无执行效果' : status;
+      for (const entry of claims) {
+        if (entry.kind !== kind || entry.name !== name || entry.scope !== scope) continue;
+        if (entry.claim !== declared) {
+          throw Error(entry.at + ': ' + name + ' says ' + entry.claim +
+            ', expected ' + declared + ' from ' + id);
+        }
+        used.add(entry);
+      }
+      if (kind === 'session' && ['无执行效果', '不支持'].includes(value)) return row;
+      if (kind === 'config') {
+        if (status === 'accepted-no-effect' || status.startsWith('unsupported (')) return row;
         if (scope !== lastFile) {
           navigation.push('', '## `' + scope + '`', '', '| 键 | 声明角色 | 状态 |', '|---|---|---|');
           lastFile = scope;
         }
       }
       total++;
-      const targets = entries.filter(e => e.kind === kind && e.name === name &&
+      const targets = explanations.filter(e => e.kind === kind && e.name === name &&
         (e.scope === scope || (kind === 'function' && !e.scope)));
-      const id = file + ':' + (index + 1) + ' ' + name + ' ' + scope;
       if (targets.length > 1) {
         throw Error(id + ': conflicting sections at ' + targets.map(e => e.at).join(', '));
       }

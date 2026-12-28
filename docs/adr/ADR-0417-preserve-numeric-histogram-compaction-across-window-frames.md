@@ -5,6 +5,10 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0427
+    scope: "Rule 2 only. Retain each output during row advancement instead of preparing every snapshot during partition layout."
+    link: "ADR-0427-advance-windows-by-row-and-frame-readiness.md"
 related: [ADR-0403]
 date: 2026-12-26
 provenance:
@@ -12,7 +16,7 @@ provenance:
 code-anchors:
   - "novarocks/scalar/aggregate-functions/src/numeric_histogram/buckets.rs (Histogram)"
   - "novarocks/scalar/aggregate-functions/src/numeric_histogram/window.rs (FrameFold)"
-  - "novarocks/scalar/aggregate-functions/src/aggregate_window_adapter_tracked/fold.rs (repeat_output)"
+  - "novarocks/scalar/aggregate-functions/src/aggregate_window_adapter_tracked/fold.rs (window_finalization)"
 ---
 
 ## 问题

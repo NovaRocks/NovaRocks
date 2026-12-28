@@ -17,6 +17,19 @@
 
 use super::*;
 
+#[derive(Default)]
+struct Totals(std::sync::Mutex<Usage>);
+
+impl UsageSource for Totals {
+    fn read_usage(&self) -> Usage {
+        *self.0.lock().unwrap()
+    }
+}
+
+pub(super) fn idle_usage() -> Arc<dyn UsageSource> {
+    Arc::new(Totals::default())
+}
+
 fn scheduler(limit: usize) -> QueryAdmission {
     let control = QueryAdmission::new(
         AdmissionConfig {
@@ -28,6 +41,55 @@ fn scheduler(limit: usize) -> QueryAdmission {
     .unwrap();
     control.open();
     control
+}
+
+// The live reader on the original request is private to admission.
+#[tokio::test]
+async fn direct_and_queued_grants_retain_the_first_live_usage_source() {
+    let control = scheduler(1);
+    for queued in [false, true] {
+        let holder = control.statement();
+        if queued {
+            holder
+                .submit(StatementScheduling::for_default_group(), None, idle_usage())
+                .unwrap()
+                .await
+                .unwrap();
+        }
+        let place = control.statement();
+        let source = Arc::new(Totals::default());
+        let claim = place
+            .submit(
+                StatementScheduling::for_default_group(),
+                None,
+                source.clone(),
+            )
+            .unwrap();
+        assert_eq!(place.observation().queued_at().is_some(), queued);
+        assert!(matches!(
+            place.submit(StatementScheduling::for_default_group(), None, idle_usage()),
+            Err(AdmissionError::AlreadySubmitted)
+        ));
+        if queued {
+            assert!(holder.settle());
+        }
+        claim.await.unwrap();
+        let reader = place.request.usage.get().unwrap();
+        for totals in [
+            Usage {
+                cpu_ms: 5,
+                physical_bytes: 14,
+            },
+            Usage {
+                cpu_ms: 6,
+                physical_bytes: i64::MAX as u64 + 9,
+            },
+        ] {
+            *source.0.lock().unwrap() = totals;
+            assert_eq!(reader.read_usage(), totals);
+        }
+        assert!(place.settle());
+    }
 }
 
 #[test]
@@ -50,17 +112,17 @@ fn loom_grant_cancellation_and_late_wake_return_one_running_place() {
         assert!(
             poll(
                 &mut first
-                    .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                    .submit(StatementScheduling::for_default_group(), None, idle_usage())
                     .unwrap(),
                 &mut cx
             )
             .is_ready()
         );
         let mut waiting = second
-            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .submit(StatementScheduling::for_default_group(), None, idle_usage())
             .unwrap();
         let mut next = last
-            .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+            .submit(StatementScheduling::for_default_group(), None, idle_usage())
             .unwrap();
         assert!(poll(&mut waiting, &mut cx).is_pending());
         let cancel = loom::thread::spawn(move || {
@@ -84,19 +146,19 @@ fn closing_rejects_all_queued_requests_and_retains_the_unclaimed_grant() {
     let admission = scheduler(257);
     let running = admission.statement();
     let grant = running
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap();
     let mut requests = (0..257)
         .map(|_| {
             admission
                 .statement()
-                .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                .submit(StatementScheduling::for_default_group(), None, idle_usage())
                 .unwrap()
         })
         .collect::<Vec<_>>();
     let full = admission.statement();
     assert!(matches!(
-        full.submit(StatementScheduling::GLOBAL_DEFAULT, None),
+        full.submit(StatementScheduling::for_default_group(), None, idle_usage()),
         Err(AdmissionError::QueryQueueFull(_))
     ));
     assert_eq!(full.observation().queued_at(), None);
@@ -126,7 +188,7 @@ async fn original_deadline_wins_over_late_grant_and_shutdown() {
     let control = scheduler(2);
     let first = control.statement();
     first
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap()
         .await
         .unwrap();
@@ -138,11 +200,11 @@ async fn original_deadline_wins_over_late_grant_and_shutdown() {
         PlanningTimeLimit::new(Duration::from_millis(500), "500ms"),
     )));
     let waiting = second
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap();
     let last = control.statement();
     let next = last
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap();
     tokio::time::advance(Duration::from_millis(501)).await;
     first.settle();
@@ -173,7 +235,7 @@ fn cancel_before_submission_preserves_the_winning_reason() {
     }));
     control.close();
     assert!(matches!(
-        place.submit(StatementScheduling::GLOBAL_DEFAULT, None),
+        place.submit(StatementScheduling::for_default_group(), None, idle_usage()),
         Err(AdmissionError::Cancelled(
             CancellationReason::ExplicitKill {
                 requester_session: 9
@@ -202,17 +264,17 @@ fn delayed_grant_notification_cannot_reclaim_the_next_position() {
     assert!(
         Pin::new(
             &mut first
-                .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+                .submit(StatementScheduling::for_default_group(), None, idle_usage())
                 .unwrap()
         )
         .poll(&mut context)
         .is_ready()
     );
     let mut waiting = second
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap();
     let mut next = third
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap();
     assert!(Pin::new(&mut waiting).poll(&mut context).is_pending());
     assert!(Pin::new(&mut next).poll(&mut context).is_pending());
@@ -248,11 +310,11 @@ fn replacing_a_waiter_drops_its_callback_outside_both_locks() {
     let control = scheduler(1);
     let first = control
         .statement()
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap();
     let place = control.statement();
     let mut waiting = place
-        .submit(StatementScheduling::GLOBAL_DEFAULT, None)
+        .submit(StatementScheduling::for_default_group(), None, idle_usage())
         .unwrap();
     let waker = Waker::from(Arc::new(Probe(place.clone())));
     assert!(

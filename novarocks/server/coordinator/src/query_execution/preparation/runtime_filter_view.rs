@@ -223,6 +223,10 @@ impl RuntimeFilterChannelDeploymentFacts<'_> {
         self.channel.producer_wait
     }
 
+    pub(crate) fn join_membership(self) -> bool {
+        self.channel.join_membership
+    }
+
     pub fn required_consumer_capabilities(self) -> Vec<RuntimeFilterArtifactCapability> {
         self.channel
             .required_consumer_capabilities

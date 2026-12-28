@@ -30,4 +30,6 @@ Connector 决定如何理解外部表，Catalog 是这份连接定义的实例�
 | 查询各版本可执行的操作 | [Iceberg 专题](iceberg/README.md) | 按格式版本和具体操作核对 |
 | 查看 Paimon 状态 | [当前限制](paimon.md) | 保留配置与投影，目录和读取目前返回不支持 |
 
+从 Trino 迁移时，先按[数据源、文件和表操作](../migration/lake.md)逐层核对。
+
 在 FE 以及所有可能执行该查询的 BE 上分别安装定义。滚动更换时先按[角色本地 Catalog 部署](../configuration/catalogs.md)核对定义、凭据与生效时机。

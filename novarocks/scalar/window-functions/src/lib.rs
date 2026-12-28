@@ -34,6 +34,7 @@ mod window_offset;
 mod window_offset_owner;
 mod window_ranking;
 mod window_ranking_owner;
+mod window_selection;
 mod window_value;
 mod window_value_owner;
 #[cfg(test)]

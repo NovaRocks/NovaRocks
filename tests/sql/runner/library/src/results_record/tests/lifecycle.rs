@@ -105,7 +105,7 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         cluster_owner: Arc::new(Mutex::new(Box::new(NoServer))),
         failure_artifacts: artifacts,
         publication_catalog_control: None,
-        private_mv_rest_uri: None,
+        private_mv_rest: None,
         publication_service_control: None,
         results: Some(recorder),
     };

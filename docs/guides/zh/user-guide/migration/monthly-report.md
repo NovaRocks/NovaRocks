@@ -56,7 +56,7 @@ FROM orders WHERE d>=DATE '2025-02-01' AND d<DATE '2025-03-01'
 ORDER BY id;
 ```
 
-[Trino 484 的正则说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/regexp.md)将包含匹配和整串匹配分开。源查询用首尾锚点校验完整的订单号。本版 NovaRocks 支持 `regexp_like`，但此处的计数量词 `{3}` 和行尾锚点 `$` 会触发 NOT_SUPPORTED。
+[Trino 484 的正则说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/regexp.md)将包含匹配和整串匹配分开。源查询用首尾锚点校验完整的订单号。NovaRocks 可直接执行这条查询，`{3}` 要求恰好三位数字。下面保留使用 `regexp_extract` 的等价写法，方便核对已有报表。在本例的非空、无换行输入上，两条查询应得到相同的五行。
 
 ## NovaRocks 目标查询
 
@@ -81,6 +81,8 @@ ORDER BY id;
 预期只有 1 至 5，编码校验都为 true。第 5 行 amount 为 NULL。这里输入编码必填，缺失也按不合格处理。允许缺失且须保留 NULL 时改用[三态校验](../functions/strings.md#清洗订单号)。不要用只匹配前缀的表达式，xy123! 会被误收。要求前后查找或保留复杂反向引用语义时先停止替换。
 
 再直接运行[原始月报的两段完整 SQL](../sql-statements/monthly-sales.md#先核对本月的订单)，保持其中的目标清单和按地区汇总。逐列比较 NULL 和数值，再比较显示格式。
+
+<!-- example:sales-table -->
 
 | 地区 | 订单 | 异常 | 销售额 | 目标 | 达成率 |
 |---|---:|---:|---:|---:|---:|
@@ -121,7 +123,7 @@ wrong_asia 三行均为 500。多出来的 100 发生在订单 1，按订单求�
 | 需要迁移的部分 | 判定方法 |
 |---|---|
 | try_cast、round、sum | 整数样本可直接对账。出现两笔 1.005 时，先定逐笔 2.02 或汇总 2.01，再看[金额核算](../functions/aggregate.md#为什么同一张报表差一分钱) |
-| json_extract、json_extract_scalar | 先区分[成员缺失与原文错误](results.md#json_extract-和-json_extract_scalar)，再决定是否补零 |
+| json_extract_scalar、json_extract | 金额文本可直接用前者。后者不支持，提取子文档另查 JSON_QUERY。先区分[成员缺失与原文错误](results.md#json_extract-和-json_extract_scalar)，避免把第 5 笔坏金额计为零 |
 | UNNEST、rank | 先核[数组行数](../functions/collections.md#一张订单应当展开几行)，再看[并列与累计](../functions/window-frame.md#按天累计和按单累计) |
 | sorted_by、目标文件大小 | 先核[普通表范围](../connectors/iceberg/table-property-index.md)。不能把 MV 的存储选项移到普通表 |
 
@@ -154,4 +156,4 @@ WHERE d>=DATE '2025-02-01' AND d<DATE '2025-03-01' GROUP BY region ORDER BY regi
 
 采用非零宽限时，还要用[关闭改写的对照](../connectors/iceberg/materialized-views.md#有宽限时为什么直查也只有四行)。保存基表头、定义、刷新计数、计划和实际行集。确认发布状态后依次执行 `DROP MATERIALIZED VIEW mv_sales` 和 `DROP TABLE sales`。切换时只要订单、异常、名次或时效对不上，就先保留原报表入口。
 
-本例的无湖部分在 Trino 484 与 NovaRocks 分别执行过。目标查询、重复明细、缺失上界和原始两条月报的列名、类型与行值在这组输入上一致。源正则查询按各端支持情况分别核对。湖上刷新与计划只在 NovaRocks 上验证。
+[首次核对记录](https://github.com/NovaRocks/NovaRocks/blob/1910350bfa0eaff81bbf2e415ac689e9f19adb83/docs/guides/zh/user-guide/migration/monthly-report.md)中，Trino 484 和当时的 NovaRocks 在这组输入上得到一致的目标查询、重复明细、缺失上界和两条月报结果。复验本版时，前两段编码校验都可以直接在目标端运行。改用其他正则函数要[分别检查模式](expressions.md#正则表达式)。本页的湖上刷新与计划仅用于验证 NovaRocks。

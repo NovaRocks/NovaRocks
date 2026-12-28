@@ -67,6 +67,7 @@ pub(crate) use resolve_expr::{
 };
 mod policy;
 mod resolve_from;
+pub(crate) mod table_expansion;
 mod value_conversion;
 mod view;
 pub(crate) mod write_assignment;
@@ -2912,6 +2913,36 @@ fn cube_grouping_sets<'s>(groups: &[&'s [ast::Expr]]) -> Vec<Vec<&'s ast::Expr>>
         );
     }
     grouping_sets
+}
+
+fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQuery {
+    let projection = output_columns
+        .iter()
+        .map(|field| ProjectItem {
+            expr: field.column_ref(),
+            output_name: field.name.clone(),
+            output_column_id: field.column_id,
+        })
+        .collect();
+    ResolvedQuery {
+        body: QueryBody::Select(ResolvedSelect {
+            from: Some(from),
+            filter: None,
+            group_by: vec![],
+            having: None,
+            projection,
+            has_aggregation: false,
+            distinct: false,
+            repeat: None,
+            apply_specs: Vec::new().into(),
+            predicate_apply_specs: Vec::new().into(),
+        }),
+        order_by: vec![],
+        limit: None,
+        offset: None,
+        output_columns,
+        local_cte_ids: vec![],
+    }
 }
 
 fn sync_output_columns_from_projection(

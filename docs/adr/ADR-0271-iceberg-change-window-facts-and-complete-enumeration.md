@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0423
+    scope: "Endpoint comparison and rule 5 range production use one preparation and independent cursors. Volume, closure and complete enumeration still apply."
+    link: "ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md"
   - id: ADR-0380
     scope: "Ruling 4 only. The optional partition hint has its own shared budget across additions and removals."
     link: "ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md"

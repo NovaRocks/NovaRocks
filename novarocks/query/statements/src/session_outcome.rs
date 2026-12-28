@@ -163,10 +163,7 @@ pub fn governed_statement_begin_error(
             governed_cancellation_error(reason)
         }
         GovernedQueryStatementBeginError::Admission(
-            error @ (StatementError::Admission(
-                novarocks_query_admission::AdmissionError::QueryQueueFull(_)
-                | novarocks_query_admission::AdmissionError::NonPositiveQueryPriority,
-            )
+            error @ (StatementError::Admission(_)
             | StatementError::Capacity(_)
             | StatementError::ArithmeticOverflow),
         ) => QueryServiceError::from_failure_cause(

@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact MIN/MAX for fixed-width and byte values, with tracked UTF-8 windows.
+//! MIN/MAX for fixed-width and byte values, plus window-only ROW selection.
+
+pub(super) mod row;
 
 use super::aggregate_extrema_dispatch::{ExtremaState, PreparedExtrema};
 use super::aggregate_extrema_utf8::BytesExtremaKernel;
@@ -190,6 +192,30 @@ impl InlineAggregateWindowKernel for PreparedExtrema {
 }
 
 impl PureAggregateWindowImplementation for ExtremaOwner {
+    fn prepare_aggregate_for_window(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<PreparedExtrema>, KernelFailure> {
+        self.prepare_core(input, contract, control, true, || {
+            self.validate_selected(input.selected, input.request, control)
+        })
+    }
+
+    fn prepare_aggregate_for_window_checked(
+        &self,
+        input: CallEffectInput<'_>,
+        checked: &CheckedCallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<PreparedExtrema>, CheckedOwnerFailure<KernelFailure>> {
+        self.prepare_core(input, contract, control, true, || {
+            checked.require_binding_author(self.resolver.as_ref(), input)
+        })
+        .map_err(CheckedOwnerFailure::Original)
+    }
+
     fn prepare_aggregate_window(
         &self,
         aggregate: Arc<PreparedExtrema>,
@@ -201,6 +227,9 @@ impl PureAggregateWindowImplementation for ExtremaOwner {
                 .checkpoint(CompilePhase::FunctionSpecialization, 0)
                 .map_err(compile_failure)?;
             return Err(invalid(message));
+        }
+        if let PreparedExtrema::Row(selection) = aggregate.as_ref() {
+            return row::prepare(Arc::clone(selection), contract, control);
         }
         if matches!(aggregate.as_ref(), PreparedExtrema::Bytes(_)) {
             TrackedWindowOwner::Utf8Extrema(aggregate).prepare(contract, control)
@@ -320,9 +349,8 @@ impl PureFunctionMetadataOwner for ExtremaOwner {
         lifecycle: PureCallLifecycle,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        self.admit_selected_profile_observed(selected, logical_argument_count, control)?;
         let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle else {
-            return Ok(());
+            return self.admit_selected_profile_observed(selected, logical_argument_count, control);
         };
         if distinct || ordered {
             return Err(FunctionBindingError::UnavailableImplementation(
@@ -332,12 +360,21 @@ impl PureFunctionMetadataOwner for ExtremaOwner {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         work.step()?;
         self.declaration.effect_declaration(&selected.overload)?;
-        if logical_argument_count != 1 || selected.argument_types.len() != 1 {
+        let [FunctionArgumentType::Value(source)] = selected.argument_types.as_ref() else {
             return Err(FunctionBindingError::InvalidBinding(
                 "MIN/MAX window admission requires one exact value channel".into(),
             ));
+        };
+        if logical_argument_count != 1 {
+            return Err(FunctionBindingError::InvalidBinding(
+                "MIN/MAX window admission requires one logical argument".into(),
+            ));
         }
-        let supported = unsupported_window_input(selected).is_none();
+        let supported = if matches!(source.data_type(), DataType::Struct(_)) {
+            ExtremaOrder::supports_row_window(source, || work.step())?
+        } else {
+            supports_source(source) && unsupported_window_input(selected).is_none()
+        };
         work.finish()?;
         if supported {
             Ok(())
@@ -406,7 +443,7 @@ impl PureAggregateImplementation for ExtremaOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<PreparedExtrema>, KernelFailure> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             self.validate_selected(input.selected, input.request, control)
         })
     }
@@ -417,7 +454,7 @@ impl PureAggregateImplementation for ExtremaOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
@@ -468,6 +505,7 @@ impl ExtremaOwner {
         input: CallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
+        for_window: bool,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<PreparedExtrema>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
@@ -532,6 +570,9 @@ impl ExtremaOwner {
             else {
                 return Err(invalid("MIN/MAX requires its selected value channel"));
             };
+            if for_window && matches!(source.data_type(), DataType::Struct(_)) {
+                return row::selection(source, contract, self.operation, &mut work);
+            }
             let temporal = source.value_type().temporal();
             let variable_width = is_variable_width(source.data_type());
             let supported = supports_source(source);

@@ -2713,8 +2713,9 @@ pub(crate) mod tests {
             host.statement_service()
                 .statement(None)
                 .submit(
-                    novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
-                    None
+                    novarocks_query_admission::StatementScheduling::for_default_group(),
+                    None,
+                    novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
                 )
                 .is_err()
         );
@@ -2758,8 +2759,9 @@ pub(crate) mod tests {
                 host.statement_service()
                     .statement(None)
                     .submit(
-                        novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
-                        None
+                        novarocks_query_admission::StatementScheduling::for_default_group(),
+                        None,
+                        novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
                     )
                     .is_err()
             );

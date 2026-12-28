@@ -12,6 +12,7 @@ use novarocks_query_admission::AdmissionConfig;
 
 mod operation_access;
 mod planning_limit;
+mod selection;
 
 fn policy() -> (Arc<TestPolicy>, StatementAccess) {
     let policy = Arc::new(TestPolicy::default());
@@ -159,6 +160,50 @@ async fn invisible_use_keeps_the_original_catalog_and_schema() {
         },
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exclude_columns_checks_retained_columns_even_under_constant_projection() {
+    let (policy, _) = policy();
+    let host = control(policy.clone());
+    crate::server::with_statement_service_and_control(
+        AdmissionConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        host.clone(),
+        async |service, workload, _| {
+            let run = async |sql: &str| {
+                let session = service
+                    .open_coordinator_statement_session(request(&service, &host))
+                    .unwrap();
+                let result = execute(&session, sql).await;
+                session.close();
+                workload.wait_until_idle().await;
+                result
+            };
+            run("CREATE VIEW src AS SELECT 1 AS secret, 2 AS visible").await.unwrap();
+            policy.decide(|_, call| match call {
+                Call::Catalog(_, CatalogAction::SelectFromColumns { table, columns, .. })
+                    if table.table == "src" && columns.contains("secret") =>
+                {
+                    Err(AccessError::Denied("source column".into()))
+                }
+                _ => Ok(()),
+            });
+            run("CREATE VIEW safe_result AS SELECT * FROM TABLE(exclude_columns(TABLE(src), DESCRIPTOR(secret)))").await.unwrap();
+            for sql in [
+                // This service installs only identity. A constant projection also
+                // consumes no columns from the required table-function output.
+                "CREATE VIEW rejected AS SELECT 1 AS n FROM TABLE(exclude_columns(TABLE(src) t(a,b), DESCRIPTOR(b)))",
+                "CREATE VIEW rejected AS SELECT * FROM TABLE(exclude_columns(TABLE(SELECT secret, visible FROM src), DESCRIPTOR(secret)))",
+            ] {
+                let error = run(sql).await.unwrap_err();
+                assert_eq!(error.user_error().unwrap().code().as_str(),"sql.analyze.permission_denied","{sql}");
+            }
+        },
+    ).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -312,8 +357,10 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
     crate::server::with_statement_service(
         Default::default(),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        async |mut service, workload, request| {
+        async |mut service, _, request| {
             service.topology = crate::query::tests::ready_statement_topology();
+            let manager = selection::Selections::install(&mut service);
+            let workload = service.statement_service.clone();
             let snapshot = PreparedStatementSnapshot::new(vec![(
                 "p".into(),
                 PreparedStatementDefinition::new(Arc::from(
@@ -350,7 +397,7 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
                     "{raw:?} {error:?}"
                 );
                 assert_eq!(
-                    *session.selected_queries.lock().unwrap(),
+                    manager.take_calls(),
                     [(raw.to_owned(), Some(QueryType::Select))]
                 );
                 session.close();
@@ -359,7 +406,8 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
                 .open_coordinator_statement_session(request(&service.query_control, "alice"))
                 .unwrap();
             assert!(session.execute_statement("EXECUTE missing").await.is_err());
-            assert!(session.selected_queries.lock().unwrap().is_empty());
+            assert!(manager.take_calls().is_empty());
+            assert!(manager.configured().is_empty());
             session.close();
             assert_eq!(workload.admission.snapshot().admitted_queries, 0);
             assert_eq!(workload.admission.snapshot().queued_queries, 0);
@@ -369,11 +417,12 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_override() {
+async fn only_execute_queues_with_the_target_query_priority() {
     use novarocks_access_control::SystemAction;
     use novarocks_query::session_value::{
         PreparedStatementDefinition, PreparedStatementSnapshot, SessionValue,
     };
+    use novarocks_resource_group_types::QueryType;
 
     crate::server::with_statement_service(
         AdmissionConfig {
@@ -381,18 +430,21 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
             waiting_limit: 1,
         },
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        async |mut service, workload, request| {
+        async |mut service, _, request| {
             service.topology = crate::query::tests::ready_statement_topology();
+            let manager = selection::Selections::install(&mut service);
+            let workload = service.statement_service.clone();
             let holder = service
                 .open_coordinator_statement_session(request(&service.query_control, "alice"))
                 .unwrap();
-            // Keep the sole running place until all eight submissions have settled.
+            // Keep the sole running place until all submissions have settled.
             let held = holder
                 .execute_statement("SET SESSION query_priority = 1")
                 .await
                 .unwrap();
             assert_eq!(workload.admission.snapshot().admitted_queries, 1);
 
+            assert_eq!(manager.take_calls().len(), 1);
             for (outer, inner) in [(3, 0), (0, 3)] {
                 let target = format!("WITH SESSION query_priority = {inner} SELECT 1");
                 let snapshot = PreparedStatementSnapshot::new(vec![(
@@ -400,11 +452,14 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
                     PreparedStatementDefinition::new(Arc::from(target.as_str())),
                 )])
                 .unwrap();
-                for (sql, expected_priority, expected_checks) in [
-                    (format!("EXPLAIN {target}"), outer, 1),
-                    (format!("EXPLAIN ANALYZE {target}"), outer, 1),
-                    ("EXECUTE p".to_owned(), inner, 2),
-                    (format!("EXECUTE IMMEDIATE '{target}'"), inner, 2),
+                for (sql, query_type, expected_priority, expected_checks) in [
+                    (format!("EXPLAIN {target}"), QueryType::Explain, outer, 1),
+                    (format!("EXPLAIN ANALYZE {target}"), QueryType::Select, outer, 1),
+                    ("DESCRIBE INPUT p".to_owned(), QueryType::Describe, outer, 1),
+                    ("DESCRIBE OUTPUT p".to_owned(), QueryType::Describe, outer, 1),
+                    ("CREATE TABLE ice.db.created AS SELECT 1 AS id".to_owned(), QueryType::Insert, outer, 1),
+                    ("EXECUTE p".to_owned(), QueryType::Select, inner, 2),
+                    (format!("EXECUTE IMMEDIATE '{target}'"), QueryType::Select, inner, 2),
                 ] {
                     let policy = Arc::new(TestPolicy::default());
                     let (id, identity, value) =
@@ -440,6 +495,8 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
                             .await
                             .unwrap_or_else(|_| panic!("did not settle outer={outer}, {sql}"));
                     let error = finish_rejected_statement(outcome);
+                    assert_eq!(manager.take_calls(), [(sql.clone(), Some(query_type))]);
+                    assert_eq!(manager.configured(), [1, 2]);
                     assert_eq!(
                         queued,
                         expected_priority > 0,
@@ -457,7 +514,7 @@ async fn explain_queues_with_the_outer_priority_while_execute_uses_the_target_ov
                     let assignment = Call::System(SystemAction::SetSystemSessionProperty(
                         "query_priority".into(),
                     ));
-                    // Both paths authorize the header. Only EXECUTE reaches its
+                    // All statements authorize the header. Only EXECUTE reaches its
                     // target's override before the queue decision.
                     assert_eq!(
                         policy
@@ -524,8 +581,10 @@ async fn claimed_property_failures_keep_selection_inputs_without_admission_event
     crate::server::with_statement_service(
         Default::default(),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        async |mut service, workload, request| {
+        async |mut service, _, request| {
             service.topology = crate::query::tests::ready_statement_topology();
+            let manager = selection::Selections::install(&mut service);
+            let workload = service.statement_service.clone();
             let control = &service.query_control;
             for (sql, expected_property) in [
                 ("WITH SESSION required_workers_count = NULL SELECT 1", None),
@@ -545,9 +604,10 @@ async fn claimed_property_failures_keep_selection_inputs_without_admission_event
                     claimed_session(&service, request(control, "alice"), policy.clone());
                 let error = finish_rejected_statement(session.execute_statement(sql).await);
                 assert_eq!(
-                    *session.selected_queries.lock().unwrap(),
+                    manager.take_calls(),
                     [(sql.to_owned(), Some(QueryType::Select))]
                 );
+                assert!(manager.configured().is_empty());
                 let calls = policy.calls();
                 let checks: Vec<_> = calls
                     .iter()
@@ -573,6 +633,7 @@ async fn claimed_property_failures_keep_selection_inputs_without_admission_event
                     .admission()
                     .expect("claimed statement")
                     .admission;
+                assert!(admission.group().is_none());
                 assert!(admission.queued_at().is_none());
                 assert!(admission.granted_at().is_none());
                 assert!(admission.released_at().is_none());
@@ -608,8 +669,10 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
             ..Default::default()
         },
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        async |mut service, workload, request| {
+        async |mut service, _, request| {
             service.topology = crate::query::tests::ready_statement_topology();
+            let manager = selection::Selections::install(&mut service);
+            let workload = service.statement_service.clone();
             let control = &service.query_control;
             for (sql, blocked) in [
                 ("WITH SESSION query_priority = 7 SELECT 1", "query_priority"),
@@ -618,6 +681,7 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     "novarocks_pipeline_dop",
                 ),
             ] {
+                let configured = manager.configured();
                 let policy = Arc::new(TestPolicy::default());
                 let (registration, session) =
                     claimed_session(&service, request(control, "alice"), policy.clone());
@@ -635,6 +699,7 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     .admission()
                     .expect("claimed statement")
                     .admission;
+                assert!(admission.group().is_none());
                 assert!(admission.queued_at().is_none());
                 assert!(admission.granted_at().is_none());
                 assert_eq!(workload.admission.snapshot().admitted_queries, 0);
@@ -673,10 +738,12 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                         "{sql} {calls:?}"
                     );
                 }
+                assert!(admission.group().is_none());
                 assert!(admission.queued_at().is_none());
                 assert!(admission.granted_at().is_none());
                 assert!(admission.released_at().is_none());
-                assert_eq!(session.selected_queries.lock().unwrap().len(), 1);
+                assert_eq!(manager.take_calls().len(), 1);
+                assert_eq!(manager.configured(), configured);
                 session.close();
                 assert_eq!(
                     control.settle_client_query(
@@ -695,6 +762,8 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     .await
                     .unwrap();
                 successor.close();
+                assert_eq!(manager.take_calls().len(), 1);
+                assert_eq!(manager.configured(), [1, 2]);
                 assert_eq!(workload.admission.snapshot().admitted_queries, 0);
             }
         },

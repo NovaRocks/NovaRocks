@@ -417,7 +417,7 @@ impl CapturedRefreshSources {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
@@ -426,7 +426,10 @@ mod tests {
         ConnectorTablePlanningFacts,
     };
 
-    fn observed(planning_pin: ConnectorControlPlanningPin, snapshot: i64) -> CapturedRefreshSource {
+    pub(in super::super) fn observed(
+        planning_pin: ConnectorControlPlanningPin,
+        snapshot: i64,
+    ) -> CapturedRefreshSource {
         let context = crate::connector::test_request_context();
         let identity = ConnectorTableIdentity {
             catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
@@ -483,7 +486,7 @@ mod tests {
             revision,
         )
     }
-    fn planning_pin(epoch: u8) -> ConnectorControlPlanningPin {
+    pub(in super::super) fn planning_pin(epoch: u8) -> ConnectorControlPlanningPin {
         ConnectorControlPlanningPin::new(
             Arc::new(novarocks_catalog::test_support::test_control_binding_for(
                 CatalogName::parse("ice").unwrap(),

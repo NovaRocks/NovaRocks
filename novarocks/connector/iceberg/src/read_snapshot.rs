@@ -61,6 +61,7 @@ use std::num::NonZeroU64;
 const MAX_STATS_DELETE_MEMBERS: usize = 256;
 const MAX_STATS_FIELD_COMPARISONS: usize = 1024;
 use sha2::{Digest, Sha256};
+pub(crate) mod change_window;
 pub(crate) mod manifest_jobs;
 pub(crate) mod manifest_scan;
 #[cfg(test)]
@@ -719,8 +720,25 @@ pub(crate) async fn make_scoped_read_snapshot(
             }
             domain.clone()
         }
-        SnapshotReadKind::ChangeWindow { schema, .. } => {
-            mint_read_domain(metadata, snapshot_id, schema)?
+        SnapshotReadKind::ChangeWindow {
+            domains,
+            current_from,
+        } => {
+            let endpoints = change_window::WindowRead {
+                table: &table,
+                source: ObservationSource::request(Some(&context), None),
+                original: Some((&io, &capture)),
+            }
+            .observe(domains.clone(), *current_from)
+            .await?;
+            return Ok(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
+                window: Some(endpoints),
+                missing_additions: false,
+                files: Vec::new(),
+                referenced_specs: None,
+                rewrite_entries: None,
+                _retention_guard: original.retention_guard(),
+            });
         }
         _ => {
             let schema = snapshot.schema(metadata).map_err(|e| e.to_string())?;
@@ -736,30 +754,18 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     let mut rewrite_entries =
         matches!(kind, SnapshotReadKind::Rewrite).then(rewrite_entries::RewriteEntries::default);
-    let mut historical_equality_key = None;
     let mut missing_additions = false;
     let purpose = if let SnapshotReadKind::Append { snapshots, .. } = &kind {
         ReadPurpose::Append {
             snapshots,
             missing_files: &mut missing_additions,
         }
-    } else if matches!(
-        kind,
-        SnapshotReadKind::ChangeWindow {
-            current_from: true,
-            ..
-        }
-    ) {
-        ReadPurpose::CurrentWindowFrom(&mut historical_equality_key)
     } else {
         ReadPurpose::Ordinary
     };
     let files = match kind {
-        SnapshotReadKind::ChangeWindow { .. }
-        | SnapshotReadKind::PreparedSource { .. }
-        | SnapshotReadKind::Append { .. } => {
-            // Preserve the original full endpoint projection and delete
-            // applicability. Both endpoints use the SAME To schema above.
+        SnapshotReadKind::ChangeWindow { .. } => unreachable!("window returned above"),
+        SnapshotReadKind::PreparedSource { .. } | SnapshotReadKind::Append { .. } => {
             observe_read_files_original::<DataFile>(
                 &table,
                 domain,
@@ -796,8 +802,8 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     Ok(
         crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
-            historical_equality_key,
             missing_additions,
+            window: None,
             files,
             referenced_specs,
             rewrite_entries,
@@ -852,7 +858,6 @@ enum ReadPurpose<'a> {
         snapshots: &'a [i64],
         missing_files: &'a mut bool,
     },
-    CurrentWindowFrom(&'a mut Option<i32>),
     MvContentTarget,
     ManifestStatistics(&'a [&'a str]),
     ScanCandidates {
@@ -1196,21 +1201,12 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
     .await?;
     let scan_candidates = matches!(purpose, ReadPurpose::ScanCandidates { .. });
     let mv_content_target = matches!(purpose, ReadPurpose::MvContentTarget);
-    let (historical_delete_schema, missing_key, append) = match purpose {
-        ReadPurpose::CurrentWindowFrom(missing) => (
-            Some(
-                snapshot
-                    .schema(metadata)
-                    .map_err(|error| error.to_string())?,
-            ),
-            Some(missing),
-            None,
-        ),
+    let append = match purpose {
         ReadPurpose::Append {
             snapshots,
             missing_files,
-        } => (None, None, Some((snapshots, missing_files))),
-        _ => (None, None, None),
+        } => Some((snapshots, missing_files)),
+        _ => None,
     };
     let inputs = Arc::new(ObservationInputs {
         table: table.clone(),
@@ -1222,7 +1218,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
         governed: governed_scan.cloned(),
         mv_content_target,
         append_only,
-        historical_delete_schema,
+        historical_delete_schema: None,
     });
     let parallel = parallel.filter(|_| selected.len() >= MIN_PARALLEL_MANIFESTS);
     let manifests = if let Some((jobs, context)) = parallel {
@@ -1338,7 +1334,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
         domain,
         delete_manifests,
         observed_backing,
-        inputs.historical_delete_schema.as_deref().zip(missing_key),
+        None,
         observe_active,
     )?;
 
@@ -2198,7 +2194,7 @@ pub(crate) mod tests {
             .build()
             .unwrap()
     }
-    fn dv(path: &str, target: &str, offset: i64, count: u64) -> DataFile {
+    pub(super) fn dv(path: &str, target: &str, offset: i64, count: u64) -> DataFile {
         file(path, DataContentType::PositionDeletes, Struct::empty())
             .file_format(DataFileFormat::Puffin)
             .record_count(count)

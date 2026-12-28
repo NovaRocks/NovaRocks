@@ -52,6 +52,8 @@ FROM lake.demo_shop.supply;
 
 得到 1、41、1、b、3。`to_hex` 把字节显示成十六进制。数组下标从 1 开始，ROW 使用命名字段。
 
+HyperLogLog、QDigest、TDigest、SetDigest 可用于 SQL 表达式，不能直接声明为同名 Iceberg 列。保存时显式转成 VARBINARY，读取时按原摘要类型和参数恢复，参见[按日保存和恢复摘要](../../functions/statistics.md#按日保存和恢复摘要)。
+
 ## 顶层窄整数
 
 NovaRocks 把顶层 `TINYINT` 和 `SMALLINT` 存为 Iceberg `int`，并在表属性 `novarocks.nominal-types.v1` 中按字段 ID 记录类型。改名保留原声明，删除后新建的同名列按新 ID 解释。没有声明的 `int` 按 `INTEGER` 读取。

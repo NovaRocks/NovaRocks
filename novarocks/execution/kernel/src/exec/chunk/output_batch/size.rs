@@ -326,7 +326,18 @@ pub(crate) fn output_row_bytes(
     measure_cell(array, output, row, control, false)
 }
 
-/// Unlike logical sizing, selection copies physical ranges hidden by NULLs.
+/// Indexed extension copies the physical child slices, including payload
+/// hidden by a real parent NULL. A missing position never reaches this path.
+pub(crate) fn indexed_row_bytes(
+    array: &ArrayRef,
+    output: &DataType,
+    row: usize,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<u128> {
+    measure_cell(array, output, row, control, true)
+}
+
+/// Use the physical source layout and any byte offsets already measured by the gather.
 pub(crate) fn physical_row_bytes(
     array: &ArrayRef,
     row: usize,
@@ -337,7 +348,7 @@ pub(crate) fn physical_row_bytes(
         // The offset walk already measured this physical byte range.
         return Ok(size_of::<i32>() as u128 + offsets[0] as u128);
     }
-    measure_cell(array, array.data_type(), row, control, true)
+    indexed_row_bytes(array, array.data_type(), row, control)
 }
 
 fn measure_cell(

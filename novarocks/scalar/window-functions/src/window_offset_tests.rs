@@ -437,6 +437,14 @@ fn exact_offset_zero_two_max_and_nullable_non_null_cv_preserve_selected_ordinal(
                 let prepared = fixture
                     .prepare(options(ignore), &CompileControl::default())
                     .unwrap();
+                let expected = if ignore {
+                    novarocks_functions::WindowAccess::Partition
+                } else if name == "lead" {
+                    novarocks_functions::WindowAccess::Lead(offset as u64)
+                } else {
+                    novarocks_functions::WindowAccess::Lag(offset as u64)
+                };
+                assert_eq!(prepared.access(), expected);
                 assert_eq!(
                     prepared.contract().logical_argument_types().nth(1).unwrap(),
                     offset_cv.value_type()
@@ -747,6 +755,10 @@ fn dynamic_offsets_and_typed_parameter_refusals_follow_partition_addresses() {
         let prepared = dynamic
             .prepare(options(false), &CompileControl::default())
             .unwrap();
+        assert_eq!(
+            prepared.access(),
+            novarocks_functions::WindowAccess::Partition
+        );
         let values: ArrayRef = Arc::new(Int32Array::from(vec![10, 20, 30]));
         let offsets: ArrayRef = Arc::new(Int64Array::from(vec![0, 1, 2]));
         let arguments = [

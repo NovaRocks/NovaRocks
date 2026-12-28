@@ -103,6 +103,28 @@ impl DmlStatisticsSnapshot {
         Ok(self)
     }
 
+    /// A scan still owns its statistics reference when no consumer needed a
+    /// catalog observation. Keep this distinct from a failed observation.
+    pub(crate) fn from_completion(
+        entries: impl IntoIterator<Item = DmlStatisticsEvidence>,
+        unrequested: Vec<(crate::binding::SqlTableBindingId, String)>,
+    ) -> Self {
+        use crate::optimizer::stats_input::{
+            BaseTableStatistics, SqlTableStatisticsEvidence, StatsMissingReason,
+        };
+        let mut snapshot = Self::from_evidence(entries);
+        for (binding, label) in unrequested {
+            snapshot.0.insert(
+                binding,
+                SqlTableStatisticsEvidence {
+                    label,
+                    statistics: BaseTableStatistics::missing(StatsMissingReason::NotRequested),
+                },
+            );
+        }
+        snapshot
+    }
+
     pub fn from_evidence(entries: impl IntoIterator<Item = DmlStatisticsEvidence>) -> Self {
         use crate::optimizer::stats_input::{
             BaseTableStatistics, SqlTableStatisticsEvidence, StatsMissingReason,
@@ -3007,7 +3029,7 @@ fn build_statistics_connector_physical(
         stats: crate::planner::physical::PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: 0.0,
-            output_size_bytes: 0.0,
+            output_size_bytes: None,
             rows_known: false,
             row_count_confidence: crate::planner::physical::PlannerConfidence::Fallback,
             column_statistics: std::collections::HashMap::new(),
@@ -3139,7 +3161,7 @@ fn build_statistics_connector_physical(
     let stats = crate::planner::physical::PhysicalPlanStats {
         row_layout: Vec::new(),
         output_row_count: 1.0,
-        output_size_bytes: 0.0,
+        output_size_bytes: None,
         rows_known: false,
         row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
         column_statistics: std::collections::HashMap::new(),

@@ -25,6 +25,8 @@ under the License.
 
 本页使用 `b3d03aafe9` 的 dev 构建（优化级别 1，保留行号表）。本机 1 个 FE 和 3 个 BE 各用独立进程。下文记录单次运行，客户端通过 HTTP 取完全部结果页。
 
+示例用[序列表函数](../functions/table.md#sequence-表函数)生成整数行。
+
 ## 确认输入
 
 ```sql

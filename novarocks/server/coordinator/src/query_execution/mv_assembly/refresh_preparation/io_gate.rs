@@ -305,7 +305,10 @@ struct SourceWindowControl {
     target: novarocks_sql::planning::mv::SqlMvTarget,
 }
 
+mod cost_evidence;
+
 pub(crate) struct MvRefreshPreparationIo {
+    cost_evidence: Mutex<Option<cost_evidence::Evidence>>,
     pub(super) statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
 activity:Option<MvActivityRegistration>,
     state: Mutex<Option<State>>,
@@ -379,6 +382,7 @@ impl MvRefreshPreparationIo {
     ) -> Self {
         Self {
             activity: None,
+            cost_evidence: Mutex::new(None),
             statement_time: None,
             state: Mutex::new(Some(State::Idle)),
             poisoned: AtomicBool::new(false),
@@ -1407,6 +1411,9 @@ impl MvRefreshPreparationIo {
                 "MV statistics have no original source observation",
             )
         })?;
+        if let Some(answer) = self.cost_answer(planning_pin, metadata, &context, &metrics) {
+            return Ok(Some(answer));
+        }
         let Response::ContentStatistics(result) = self
             .exchange(Request::ContentStatistics {
                 planning_pin: planning_pin.clone(),
@@ -1417,7 +1424,7 @@ impl MvRefreshPreparationIo {
                     narrowed_read: None,
                     data_version,
                     metrics,
-                    context,
+                    context: context.clone(),
                 },
             })
             .await
@@ -1425,7 +1432,10 @@ impl MvRefreshPreparationIo {
             panic!("MV content statistics response changed kind");
         };
         match result {
-            Ok(evidence) => Ok(Some(evidence)),
+            Ok(evidence) => {
+                self.remember_cost_answer(planning_pin, metadata, &context, &evidence);
+                Ok(Some(evidence))
+            }
             Err(error)
                 if matches!(
                     error.kind(),

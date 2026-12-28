@@ -49,7 +49,7 @@ async fn original_writer_loss_cannot_retract_end_or_a_sealed_page() {
                 None,
                 None,
                 ResultWindowClass::Client,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();

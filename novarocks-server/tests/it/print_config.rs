@@ -232,3 +232,105 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     assert!(!log.contains(SECRET));
     process.stop().unwrap();
 }
+
+#[test]
+fn file_resource_groups_are_prepared_for_the_coordinator_only() {
+    use std::fs;
+    let _lock = lock_server_binary_smoke();
+    let mut pair = ConfigPair::new();
+    let preview = |dir: &std::path::Path, expected: &str| {
+        let output = run_binary(&[
+            "run",
+            "--etc-dir",
+            dir.to_str().unwrap(),
+            "--print-config",
+            "--format",
+            "json",
+        ]);
+        assert!(output.status.success(), "{output:?}");
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let role = &document["roles"][0];
+        let groups = role["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "resource-groups")
+            .unwrap();
+        assert_eq!(groups["state"], expected);
+        if expected == "active" {
+            for key in ["query.max-concurrent-queries", "query.max-queued-queries"] {
+                let entry = role["properties"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["key"] == key)
+                    .unwrap();
+                assert_eq!(entry["status"], "accepted-no-effect", "{entry}");
+                assert_eq!(entry["value"]["state"], "accepted-no-effect");
+            }
+        }
+    };
+    let root = pair.fe_config.path();
+    preview(root, "absent");
+    fs::write(
+        pair.be_config.path().join("resource-groups.properties"),
+        "invalid",
+    )
+    .unwrap();
+    preview(pair.be_config.path(), "not-applicable");
+    fs::write(root.join("resource-groups.properties"),
+        "resource-groups.configuration-manager=file\nresource-groups.config-file=etc/resource-groups.json\n").unwrap();
+    let groups = root.join("resource-groups.json");
+    let valid = r#"{
+        "rootGroups": [{
+            "name": "global",
+            "hardConcurrencyLimit": 2, "maxQueued": 2, "schedulingPolicy": "fair",
+            "subGroups": [
+                {"name": "interactive", "hardConcurrencyLimit": 1, "maxQueued": 2},
+                {"name": "batch", "hardConcurrencyLimit": 1, "maxQueued": 2}
+            ]
+        }],
+        "selectors": [
+            {"source": "jdbc.*", "group": "global.interactive"},
+            {"group": "global.batch"}
+        ]
+    }"#;
+    fs::write(&groups, valid).unwrap();
+    preview(root, "active");
+    let config = root.join("config.properties");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{original}\nquery.max-concurrent-queries=1\nquery.max-queued-queries=1\n"),
+    )
+    .unwrap();
+    preview(root, "active");
+
+    let invalid = valid.replace(
+        r#""name": "global""#,
+        r#""name": "global", "softMemoryLimit": "80%""#,
+    );
+    fs::write(&groups, invalid).unwrap();
+    let fe = root.to_str().unwrap();
+    let rejected = run_binary(&["run", "--etc-dir", fe, "--print-config", "--format", "json"]);
+    let startup = run_binary(&["run", "--etc-dir", fe]);
+    assert!(!rejected.status.success() && !startup.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["key"], "resource-groups.config-file");
+    assert_eq!(
+        diagnostic["content"]["path"],
+        "rootGroups[0].softMemoryLimit"
+    );
+    assert!(diagnostic["recovery"].as_str().unwrap().contains("RG-07"));
+    assert!(!report.to_string().contains("delete-key"));
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("RG-07") && String::from_utf8_lossy(&startup.stderr).contains(message)
+    );
+    assert!(!pair.runtime.path().join("data").exists());
+    fs::write(groups, valid).unwrap();
+    pair.release_fe();
+    let mut process = spawn_novarocks("fe", pair.fe_config.path());
+    process.stop().unwrap();
+}

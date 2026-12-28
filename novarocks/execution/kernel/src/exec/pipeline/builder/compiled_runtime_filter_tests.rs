@@ -619,6 +619,12 @@ fn sorted_rows(chunks: &[Chunk]) -> Vec<(i64, i64)> {
 /// What a producer was asked to do, in order.
 #[derive(Debug, Eq, PartialEq)]
 enum ProducerEvent {
+    Membership {
+        partition: u32,
+        digest: [u8; 32],
+        domain: execution::feedback_domain::RuntimeFilterFeedbackDomain,
+    },
+
     Submit {
         partition: u32,
         sequence: u64,
@@ -637,6 +643,29 @@ struct RecordingProducer {
 }
 
 impl execution::RuntimeFilterProducer for RecordingProducer {
+    fn membership_limits(&self) -> Option<execution::membership::MembershipLimits> {
+        Some(execution::membership::MembershipLimits::new(
+            0,
+            execution::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
+            0,
+            |_, _, _, _| None,
+        ))
+    }
+
+    fn finish_membership(
+        &self,
+        partition: execution::PartitionId,
+        members: execution::membership::MembershipCollector,
+    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
+    {
+        self.events.lock().unwrap().push(ProducerEvent::Membership {
+            partition: partition.get(),
+            digest: members.schema().digest(),
+            domain: members.into_domain(),
+        });
+        Ok(execution::RuntimeFilterSubmitOutcome::Completed)
+    }
+
     fn max_contribution_bytes(&self) -> usize {
         1 << 20
     }
@@ -1268,6 +1297,7 @@ fn published_membership(events: &[ProducerEvent], digest: [u8; 32]) -> Published
                 assert!(close.is_none(), "the partition closes once");
                 close = Some((*partition, *sequence));
             }
+            ProducerEvent::Membership { .. } => panic!("content demand uses contribution frames"),
             ProducerEvent::Fail(reason) => panic!("a completed build fails nothing: {reason:?}"),
         }
     }
@@ -1287,9 +1317,7 @@ pub(crate) fn observe_int64_membership_producer(
     (session, report)
 }
 
-// The build driver publishes exactly the membership of its evaluated build
-// keys: NULL keys included as a NULL fact, for whichever NULL semantics the
-// key's equality fixes, then closes its one partition after the build.
+// Ordinary equality never includes NULL. Null-safe equality preserves it.
 #[test]
 fn a_compiled_hash_join_publishes_the_exact_membership_of_its_build_keys() {
     let build_keys = RIGHT_ROWS
@@ -1333,14 +1361,22 @@ fn a_compiled_hash_join_publishes_the_exact_membership_of_its_build_keys() {
             "null-safe {null_safe}: a producer does not change the join"
         );
         let events = std::mem::take(&mut *recording.events.lock().unwrap());
-        let (values, contains_null, close) = published_membership(&events, canonical.digest());
-        assert_eq!(values, build_keys, "null-safe {null_safe}");
-        assert!(
-            contains_null,
-            "null-safe {null_safe}: the build has NULL keys"
+        let [
+            ProducerEvent::Membership {
+                partition: 0,
+                digest,
+                domain: execution::feedback_domain::RuntimeFilterFeedbackDomain::Exact(domain),
+            },
+        ] = events.as_slice()
+        else {
+            panic!("expected one exact partition at EOF: {events:?}")
+        };
+        assert_eq!(*digest, canonical.digest());
+        assert_eq!(
+            domain.values(),
+            &execution::contribution::MembershipValues::Int64(build_keys.clone())
         );
-        let submits = u64::try_from(events.len() - 1).unwrap();
-        assert_eq!(close, Some((0, submits)), "null-safe {null_safe}");
+        assert_eq!(domain.contains_null(), null_safe);
         let opened = session.opened.lock().unwrap();
         assert_eq!(opened.len(), 1, "null-safe {null_safe}");
         assert_eq!(
@@ -2213,7 +2249,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|event| matches!(event, ProducerEvent::Close { partition: 1, .. })),
+                .any(|event| matches!(event, ProducerEvent::Membership { partition: 1, .. })),
             "unstarted E cannot become empty completion"
         );
         if !complete_empty {
@@ -2227,7 +2263,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
             assert!(
                 !events
                     .iter()
-                    .any(|event| matches!(event, ProducerEvent::Close { partition: 1, .. }))
+                    .any(|event| matches!(event, ProducerEvent::Membership { partition: 1, .. }))
             );
             assert_eq!(
                 events
@@ -2253,57 +2289,32 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
         ));
         drop(empty);
         let events = recording.events.lock().unwrap();
-        let mut values = BTreeSet::new();
-        let mut contains_null = false;
+        let mut partitions = BTreeMap::new();
         for event in events.iter() {
-            if let ProducerEvent::Submit {
+            let ProducerEvent::Membership {
                 partition,
-                sequence,
-                contribution,
+                digest,
+                domain: execution::feedback_domain::RuntimeFilterFeedbackDomain::Exact(delta),
             } = event
-            {
-                assert_eq!((*partition, *sequence), (0, 0));
-                let decoded = execution::contribution::decode_contribution(
-                    contribution.canonical_bytes(),
-                    &contribution.contract_digest(),
-                    execution::contribution::ContributionCodecExpectation::membership(
-                        &DataType::Int64,
-                        canonical.digest(),
-                    ),
-                    usize::MAX,
-                )
-                .unwrap();
-                let execution::contribution::RuntimeFilterContribution::Membership(domain) =
-                    decoded
-                else {
-                    panic!("original membership contribution");
-                };
-                let execution::contribution::MembershipValues::Int64(submitted) = domain.values()
-                else {
-                    panic!("original signed Int64 keys");
-                };
-                values.extend(submitted.iter().copied());
-                contains_null |= domain.contains_null();
-            }
+            else {
+                panic!("expected a complete membership per partition: {events:?}")
+            };
+            assert_eq!(*digest, canonical.digest());
+            let execution::contribution::MembershipValues::Int64(values) = delta.values() else {
+                panic!("expected signed Int64 membership")
+            };
+            assert!(
+                partitions
+                    .insert(*partition, (values.clone(), delta.contains_null()))
+                    .is_none()
+            );
         }
-        assert_eq!(values, (0..17).collect());
-        assert!(contains_null);
-        let mut closes = events
-            .iter()
-            .filter_map(|event| match event {
-                ProducerEvent::Close {
-                    partition,
-                    sequence,
-                } => Some((*partition, *sequence)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        closes.sort();
-        assert_eq!(closes, vec![(0, 1), (1, 0)]);
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, ProducerEvent::Fail(_)))
+        assert_eq!(
+            partitions,
+            BTreeMap::from([
+                (0, ((0..17).collect(), null_safe)),
+                (1, (BTreeSet::new(), false))
+            ])
         );
         drop(events);
         assert!(

@@ -297,30 +297,52 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     }
     fn select_exact_overload_observed(
         &self,
-        _function: &novarocks_functions::FunctionId,
-        _kind: novarocks_functions::FunctionKind,
-        _overload: &novarocks_functions::FunctionOverloadId,
-        _request: novarocks_functions::FunctionBindingRequest<'_>,
+        function: &novarocks_functions::FunctionId,
+        kind: novarocks_functions::FunctionKind,
+        overload: &novarocks_functions::FunctionOverloadId,
+        request: novarocks_functions::FunctionBindingRequest<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         Arc<novarocks_functions::FunctionBindingSelection>,
         novarocks_functions::FunctionBindingError,
     > {
-        let selected = self
-            .original
-            .select_exact_overload_observed(_function, _kind, _overload, _request, control)?;
-        if selected.overload != *_overload {
+        self.select_exact_for_lifecycle_observed(
+            function,
+            kind,
+            overload,
+            request,
+            novarocks_functions::PureCallLifecycle::from_kind(kind),
+            control,
+        )
+    }
+
+    fn select_exact_for_lifecycle_observed(
+        &self,
+        function: &novarocks_functions::FunctionId,
+        kind: novarocks_functions::FunctionKind,
+        overload: &novarocks_functions::FunctionOverloadId,
+        request: novarocks_functions::FunctionBindingRequest<'_>,
+        lifecycle: novarocks_functions::PureCallLifecycle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
+    ) -> Result<
+        Arc<novarocks_functions::FunctionBindingSelection>,
+        novarocks_functions::FunctionBindingError,
+    > {
+        let selected = self.original.select_exact_for_lifecycle_observed(
+            function, kind, overload, request, lifecycle, control,
+        )?;
+        if selected.overload != *overload {
             return Err(FunctionBindingError::InvalidBinding(
                 "binding owner selected a different exact overload".into(),
             ));
         }
         self.admit_selection(
-            _function,
-            _kind,
+            function,
+            kind,
             &selected,
-            _request.logical_argument_count,
-            novarocks_functions::PureCallLifecycle::from_kind(_kind),
-            _request.arguments,
+            request.logical_argument_count,
+            lifecycle,
+            request.arguments,
             control,
         )?;
         Ok(selected)
@@ -624,6 +646,29 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
         )?;
         self.admit(binding, _arguments, control)
     }
+    fn select_window_aggregate(
+        &self,
+        name: &str,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+        let mut binding = self
+            .original
+            .select_window_aggregate(name, request, control)?;
+        // Freeze the installed identity now. Only finish_sql_aggregate knows
+        // the update channels and can admit the carrier for this invocation.
+        let declaration = self
+            .pure_overload_declaration_observed(
+                &binding.function_id,
+                binding.kind,
+                &binding.selected.overload,
+                control,
+            )
+            .map_err(admission_error)?;
+        binding.admitted_execution_abi = Some(declaration.implementation().abi);
+        Ok(binding)
+    }
+
     fn resolve_aggregate_binding_trusted(
         &self,
         name: &str,

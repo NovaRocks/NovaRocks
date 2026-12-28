@@ -51,6 +51,7 @@ use crate::query_control::{
     ManagementCancellationRequest,
 };
 use crate::statement_error::StatementError;
+use crate::statement_usage::StatementUsageReader;
 use novarocks_query_admission::{
     CancellationReason, ResourceGroup, StatementPlace, StatementScheduling,
 };
@@ -887,7 +888,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             None,
-            StatementScheduling::GLOBAL_DEFAULT,
+            StatementScheduling::for_default_group(),
         )
         .now_or_never()
         .expect("fixture must provision an available query position")
@@ -911,7 +912,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             None,
-            StatementScheduling::GLOBAL_DEFAULT,
+            StatementScheduling::for_default_group(),
         )
         .await
     }
@@ -955,7 +956,12 @@ impl QueryControlService {
         let registration = self.register_query(&scope, session, timeout_ms, statement_text)?;
         let retention = (window == Some(ResultWindowClass::Internal))
             .then(|| StatementResultCapacity::RootRetention(scope.results().preparation()));
-        let admitted = queue_original_query(&scope, window, scheduling);
+        let admitted = queue_original_query(
+            &scope,
+            window,
+            scheduling,
+            registration.decision.usage_reader(),
+        );
         let queue = match admitted {
             Ok(value) => value,
             Err(error) => {
@@ -1009,8 +1015,7 @@ impl QueryControlService {
         owner.result_window = Some(StatementResultCapacity::RootRetention(retention));
         owner.session_query_admission = Some(SessionQueryAdmissionSlots {
             class,
-            group,
-            queue_started: false,
+            group: Some(group),
         });
         Ok(owner)
     }
@@ -1075,7 +1080,7 @@ impl QueryControlService {
             timeout_ms,
             statement_text,
             Some(window),
-            StatementScheduling::GLOBAL_DEFAULT,
+            StatementScheduling::for_default_group(),
         )
         .now_or_never()
         .expect("fixture must provision an available query position")
@@ -1273,8 +1278,9 @@ fn queue_original_query(
     scope: &StatementContext,
     class: Option<ResultWindowClass>,
     scheduling: StatementScheduling,
+    usage: StatementUsageReader,
 ) -> Result<SessionQueryAdmission, StatementError> {
-    let pending = scope.submit(scheduling, class)?;
+    let pending = scope.submit(scheduling, class, usage)?;
     let place = scope.place().clone();
     Ok(Box::pin(async move {
         let window = pending.await?;
@@ -1283,9 +1289,8 @@ fn queue_original_query(
 }
 
 struct SessionQueryAdmissionSlots {
-    group: ResourceGroup,
+    group: Option<ResourceGroup>,
     class: ResultWindowClass,
-    queue_started: bool,
 }
 
 /// A synchronous borrow of one original action's existing root slots.
@@ -1434,20 +1439,21 @@ impl<'a> GovernedActionContext<'a> {
             .as_deref_mut()
             .and_then(Option::as_mut)
             .ok_or(SessionQueryAdmissionError::Queue(StatementError::Conflict))?;
-        if slots.queue_started {
+        if slots.group.is_none() {
             return Err(SessionQueryAdmissionError::Queue(StatementError::Conflict));
         }
+        let decision = self
+            .decision
+            .ok_or(SessionQueryAdmissionError::Queue(StatementError::Conflict))?;
         self.scope
             .bind_timeout(timeout)
             .map_err(|e| SessionQueryAdmissionError::BindDeadline(e.into()))?;
-        slots.queue_started = true;
+        let group = slots.group.take().expect("checked pending selection");
         let result = queue_original_query(
             self.scope,
             Some(slots.class),
-            StatementScheduling {
-                group: slots.group,
-                priority,
-            },
+            StatementScheduling { group, priority },
+            decision.usage_reader(),
         );
         result.map_err(SessionQueryAdmissionError::Queue)
     }
@@ -1465,7 +1471,7 @@ impl<'a> GovernedActionContext<'a> {
             .ok_or(StatementError::Conflict)?;
         let pending = slots
             .as_ref()
-            .filter(|pending| pending.queue_started)
+            .filter(|pending| pending.group.is_none())
             .ok_or(StatementError::Conflict)?;
         let result = self
             .query_result

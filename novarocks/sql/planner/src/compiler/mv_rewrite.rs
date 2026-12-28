@@ -2956,20 +2956,42 @@ impl SqlMvRewriteAnalysis {
     }
 }
 
-pub(super) fn completion_statistics_tables(
-    analysis: &SqlMvRewriteAnalysis,
-) -> Vec<(String, crate::planner::table::TableDef)> {
-    analysis
-        .entries
-        .iter()
-        .filter_map(|entry| match entry {
-            SqlMvRewriteAnalysisEntry::Candidate(candidate) => Some((
-                candidate.target_database.clone(),
-                candidate.target_table.clone(),
-            )),
-            SqlMvRewriteAnalysisEntry::Diagnostic(_) | SqlMvRewriteAnalysisEntry::Ignored => None,
-        })
-        .collect()
+/// Keep the attachment set and the statistics round identical. Diagnostics
+/// survive even when another candidate has no eligible physical source.
+pub(super) fn completion_statistics_tables<'a>(
+    analysis: &mut SqlMvRewriteAnalysis,
+    enabled: bool,
+    scans: impl Iterator<Item = (&'a crate::planner::table::TableDef, bool)> + Clone,
+    control: &crate::compiler::SqlCompileControl,
+) -> Result<
+    Vec<(SqlTableBindingId, crate::planner::table::TableDef)>,
+    crate::compiler::SqlCompileError,
+> {
+    use crate::optimizer::cascades_rules::mv_rewrite::rule::{accepts_selection, accepts_shape};
+    let mut inputs = Vec::new();
+    for entry in &mut analysis.entries {
+        control.check()?;
+        let SqlMvRewriteAnalysisEntry::Candidate(candidate) = entry else {
+            continue;
+        };
+        let mut eligible = false;
+        if enabled && let Some(selection) = &candidate.selection {
+            for (table, may_aggregate) in scans.clone() {
+                control.check()?;
+                let crate::planner::table::ScanSource::Sql(source) = &table.source;
+                if accepts_shape(table, may_aggregate, &candidate.mv)
+                    && accepts_selection(source, selection)
+                {
+                    inputs.push((source.binding, candidate.target_table.clone()));
+                    eligible = true;
+                }
+            }
+        }
+        if !eligible {
+            *entry = SqlMvRewriteAnalysisEntry::Ignored;
+        }
+    }
+    Ok(inputs)
 }
 
 pub(super) struct SqlMvCandidateNormalization {

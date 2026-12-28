@@ -1071,6 +1071,7 @@ mod tests {
                 Box::new(|plan| {
                     aggregate_child_mut(plan).children[0].kind =
                         PhysicalPlanKind::Window(PlanWindowNode {
+                            owns_sort: false,
                             window_exprs: Vec::new(),
                             output_columns: Vec::new(),
                         })
@@ -1689,7 +1690,7 @@ mod tests {
         PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: 1.0,
-            output_size_bytes: 8.0,
+            output_size_bytes: Some(8.0),
             rows_known: true,
             row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
             column_statistics: Default::default(),

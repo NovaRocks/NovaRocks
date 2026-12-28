@@ -1976,6 +1976,7 @@ pub(crate) async fn choose_content_strategy(
     if io.captured_sources().policies().is_some() {
         return Ok((facts.decide_for_policy()?, None));
     }
+    let _comparison = io.compare_refresh_costs();
     let admission = if facts.can_locate_content() {
         estimate_content_admission(
             io, source, rewrite, target, context, &windows, is_join, budget,
@@ -2069,6 +2070,34 @@ async fn cost_candidates(
         .await
 }
 
+/// Fallback widths are known only after checking the target. Collect them
+/// per captured observation while retaining the mapping for each alias.
+struct SourceWidths {
+    source: Arc<super::captured_sources::CapturedRefreshSource>,
+    occurrences: Vec<u32>,
+    metrics: std::collections::BTreeSet<novarocks_connector_types::StatisticsMetric>,
+}
+
+impl SourceWidths {
+    fn collect(
+        groups: &mut Vec<Self>,
+        source: Arc<super::captured_sources::CapturedRefreshSource>,
+        occurrence: u32,
+        metrics: std::collections::BTreeSet<novarocks_connector_types::StatisticsMetric>,
+    ) {
+        if let Some(group) = groups.iter_mut().find(|g| Arc::ptr_eq(&g.source, &source)) {
+            group.occurrences.push(occurrence);
+            group.metrics.extend(metrics);
+        } else {
+            groups.push(Self {
+                source,
+                occurrences: vec![occurrence],
+                metrics,
+            });
+        }
+    }
+}
+
 async fn estimate_content_admission(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
@@ -2102,7 +2131,7 @@ async fn estimate_content_admission(
         ));
     }
 
-    let target_metrics = fields
+    let mut target_metrics = fields
         .iter()
         .zip(&declarations)
         .filter(|(_, declaration)| needs_average_size(declaration))
@@ -2113,6 +2142,7 @@ async fn estimate_content_admission(
     let target_statistics = if target_metrics.is_empty() {
         None
     } else {
+        target_metrics.extend([StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]);
         io.content_statistics(
             target.planning_pin(),
             target.metadata(),
@@ -2171,25 +2201,42 @@ async fn estimate_content_admission(
             coordinates[index] = Some((reference.occurrence_id, name));
         }
     }
-    let mut source_statistics = BTreeMap::new();
+    let mut groups = Vec::new();
     for (occurrence_id, metrics) in source_metrics {
         let base = rewrite
             .base_refs
             .iter()
             .find(|base| base.occurrence_id.get() == occurrence_id)
             .ok_or("MV content statistics lost its exact source occurrence")?;
-        let pinned = captured.require(&base.table)?;
-        let metadata = pinned.metadata()?;
+        SourceWidths::collect(
+            &mut groups,
+            captured.require(&base.table)?,
+            occurrence_id,
+            metrics,
+        );
+    }
+    let mut source_statistics = BTreeMap::new();
+    for SourceWidths {
+        source,
+        occurrences,
+        mut metrics,
+    } in groups
+    {
+        metrics.extend([StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes]);
+        let metadata = source.metadata()?;
         if let Some(evidence) = io
             .content_statistics(
-                &pinned.planning_pin,
+                &source.planning_pin,
                 &metadata,
                 StatisticsMetricRequest::try_new(metrics.into_iter().collect())?,
                 context,
             )
             .await?
         {
-            source_statistics.insert(occurrence_id, evidence);
+            let evidence = Arc::new(evidence);
+            for occurrence in occurrences {
+                source_statistics.insert(occurrence, Arc::clone(&evidence));
+            }
         }
     }
     let columns = fields
@@ -3048,6 +3095,28 @@ mod tests {
     }
 
     #[test]
+    fn fallback_widths_combine_only_the_same_capture_and_keep_aliases() {
+        use super::super::captured_sources::tests::{observed, planning_pin};
+        use super::SourceWidths;
+        use novarocks_connector_types::StatisticsMetric;
+        use std::sync::Arc;
+        let first = Arc::new(observed(planning_pin(7), 17));
+        let separate = Arc::new(observed(planning_pin(7), 17));
+        let width = |name: &'static str| StatisticsMetric::AverageSize {
+            column: Arc::from(name),
+        };
+        let mut groups = Vec::new();
+        SourceWidths::collect(&mut groups, first.clone(), 1, [width("a")].into());
+        SourceWidths::collect(&mut groups, separate, 2, [width("c")].into());
+        SourceWidths::collect(&mut groups, first, 3, [width("a"), width("b")].into());
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].occurrences, [1, 3]);
+        assert_eq!(groups[0].metrics, [width("a"), width("b")].into());
+        assert_eq!(groups[1].occurrences, [2]);
+        assert_eq!(groups[1].metrics, [width("c")].into());
+    }
+
+    #[test]
     fn result_read_uses_the_observed_head_only_for_an_aligned_delta() {
         use novarocks_mv::aggregate_refresh::AggregateResultPublication::*;
         let delta = ApplyChanges {
@@ -3107,7 +3176,7 @@ mod tests {
                 None,
                 None,
                 ResultWindowClass::Local,
-                novarocks_query_admission::StatementScheduling::GLOBAL_DEFAULT,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();

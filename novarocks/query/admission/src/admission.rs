@@ -19,14 +19,16 @@ use crate::{
     AdmissionConfig, AdmissionError, CancellationReason, DecisionOutcome, DecisionRecord,
     PlanningTimeLimit,
 };
+use crate::{
+    ConfigurationManager, DefaultGroup, Manager, QueueLimit, ResourceGroup, ResourceGroupPath,
+    SelectionCriteria, StatementScheduling,
+};
 #[cfg(all(test, loom))]
 use loom::sync::Mutex;
 use novarocks_resource_api::{CountedPosition, PositionCount};
-use novarocks_resource_group_types::{QueryPriority, SelectionCriteria};
 #[cfg(not(all(test, loom)))]
 use std::sync::Mutex;
 use std::{
-    collections::VecDeque,
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock},
@@ -35,96 +37,125 @@ use std::{
 };
 use tokio::time::Instant;
 mod delivery;
+mod policy;
+mod tree;
+mod usage;
 use delivery::Notifications;
-
-/// Selected by the coordinator before planning the original statement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResourceGroup {
-    Global,
-}
-
-impl ResourceGroup {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Global => "global",
-        }
-    }
-}
-
-/// Default mode has one configured group. Selection never occupies a place.
-pub fn select_resource_group(_criteria: SelectionCriteria<'_>) -> ResourceGroup {
-    ResourceGroup::Global
-}
-
-/// Only the selection result and the effective priority cross the queue boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StatementScheduling {
-    pub group: ResourceGroup,
-    pub priority: QueryPriority,
-}
-
-impl StatementScheduling {
-    /// For work submitted without a client session.
-    pub const GLOBAL_DEFAULT: Self = Self {
-        group: ResourceGroup::Global,
-        priority: QueryPriority::DEFAULT,
-    };
-}
+use rand::Rng;
+pub use tree::QuotaRefresh;
+#[cfg(any(test, novarocks_dev_controls))]
+pub use tree::observation::{QuotaEvent, QuotaEventKind, QuotaGroup, QuotaSample};
+use tree::{GroupId, Placement, Queue, RequestId};
+pub use usage::{Usage, UsageSource};
 
 /// Read-only admission facts. History may retain these without keeping a root,
 /// a permit or a wake target alive. The authority writes the decision once,
 /// under the same lock that transfers the running place.
 #[derive(Clone, Debug)]
 pub struct StatementAdmission {
-    group: ResourceGroup,
     events: Arc<AdmissionEvents>,
 }
 
 #[derive(Debug, Default)]
 struct AdmissionEvents {
+    path: OnceLock<ResourceGroupPath>,
     queued_at: OnceLock<Instant>,
     decision: OnceLock<Decision>,
     released: OnceLock<Instant>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    quota_queued: OnceLock<QuotaEvent>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    quota_granted: OnceLock<QuotaEvent>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Decision {
     Granted(Instant),
-    Rejected(Instant),
+    Rejected {
+        reason: AdmissionError,
+        decided_at: Instant,
+        removed_at: Option<Instant>,
+    },
+}
+
+/// A single projection cannot acquire later events while being serialized.
+#[derive(Clone, Debug)]
+pub struct AdmissionObservation {
+    group: Option<ResourceGroupPath>,
+    queued: Option<Instant>,
+    decision: Option<Decision>,
+    released: Option<Instant>,
+}
+
+impl AdmissionObservation {
+    pub fn group(&self) -> Option<&ResourceGroupPath> {
+        self.group.as_ref()
+    }
+    pub fn queued_at(&self) -> Option<Instant> {
+        self.queued
+    }
+    pub fn dequeued_at(&self) -> Option<Instant> {
+        self.queued?;
+        match &self.decision {
+            Some(Decision::Granted(at)) => Some(*at),
+            Some(Decision::Rejected { removed_at, .. }) => *removed_at,
+            None => None,
+        }
+    }
+    pub fn rejection(&self) -> Option<(&AdmissionError, Instant)> {
+        match &self.decision {
+            Some(Decision::Rejected {
+                reason, decided_at, ..
+            }) => Some((reason, *decided_at)),
+            _ => None,
+        }
+    }
+    pub fn granted_at(&self) -> Option<Instant> {
+        match self.decision {
+            Some(Decision::Granted(at)) => Some(at),
+            _ => None,
+        }
+    }
+    pub fn released_at(&self) -> Option<Instant> {
+        self.released
+    }
+    pub fn wait_duration(&self, now: Instant) -> Duration {
+        self.queued.map_or(Duration::ZERO, |start| {
+            self.dequeued_at()
+                .unwrap_or(now)
+                .saturating_duration_since(start)
+        })
+    }
 }
 
 impl StatementAdmission {
-    pub fn group(&self) -> ResourceGroup {
-        self.group
+    pub fn snapshot(&self) -> AdmissionObservation {
+        // Events are published once, in the opposite order. Read dependencies last.
+        AdmissionObservation {
+            released: self.events.released.get().copied(),
+            decision: self.events.decision.get().cloned(),
+            queued: self.events.queued_at.get().copied(),
+            group: self.events.path.get().cloned(),
+        }
     }
-
+    pub fn group(&self) -> Option<&ResourceGroupPath> {
+        self.events.path.get()
+    }
     pub fn queued_at(&self) -> Option<Instant> {
         self.events.queued_at.get().copied()
     }
-
     pub fn dequeued_at(&self) -> Option<Instant> {
-        self.queued_at()?;
-        match *self.events.decision.get()? {
-            Decision::Granted(at) | Decision::Rejected(at) => Some(at),
-        }
+        self.snapshot().dequeued_at()
     }
-
     pub fn granted_at(&self) -> Option<Instant> {
-        match *self.events.decision.get()? {
-            Decision::Granted(at) => Some(at),
-            Decision::Rejected(_) => None,
-        }
+        self.snapshot().granted_at()
     }
-
     pub fn released_at(&self) -> Option<Instant> {
         self.events.released.get().copied()
     }
 
-    pub(crate) fn record_release(&self) {
-        self.events
-            .released
-            .set(Instant::now())
-            .expect("one return per grant");
+    fn record_release(&self, at: Instant) {
+        self.events.released.set(at).expect("one return per grant");
     }
 
     pub fn wait_duration(&self, now: Instant) -> Duration {
@@ -150,16 +181,12 @@ pub struct AdmissionSnapshot {
     pub peak_queued_queries: usize,
 }
 
-#[derive(Default)]
-struct Queue {
-    open: bool,
-    waiting: VecDeque<Arc<Request>>,
-    running: usize,
-    peak: usize,
+fn uniform_draw(total: u128) -> u128 {
+    rand::thread_rng().gen_range(0..total)
 }
 
 struct Scheduler {
-    config: AdmissionConfig,
+    manager: Manager,
     queue: Mutex<Queue>,
     notify: Box<dyn Fn(Waker) + Send + Sync>,
 }
@@ -169,6 +196,9 @@ pub struct QueryAdmission(Arc<Scheduler>);
 
 struct Request {
     observation: StatementAdmission,
+    usage: OnceLock<Arc<dyn UsageSource>>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    quota_observer: tree::observation::Observer,
     state: Mutex<State>,
 }
 
@@ -183,9 +213,9 @@ struct State {
 enum Phase {
     #[default]
     Unsubmitted,
-    Queued(Option<PositionCount>),
-    Granted(Option<CountedPosition>),
-    Claimed,
+    Queued(RequestId, Option<PositionCount>),
+    Granted(RequestId, Option<CountedPosition>),
+    Claimed(RequestId),
     Returned,
     Rejected,
 }
@@ -198,13 +228,30 @@ impl QueryAdmission {
         notify: impl Fn(Waker) + Send + Sync + 'static,
     ) -> Result<Self, AdmissionError> {
         config.validate()?;
-        Ok(Self(Arc::new(Scheduler {
-            config,
-            queue: Mutex::new(Queue::default()),
-            notify: Box::new(notify),
-        })))
+        Ok(Self::install(
+            Manager::Default(DefaultGroup::new(&config)),
+            notify,
+        ))
     }
 
+    pub fn with_manager(
+        manager: Arc<dyn ConfigurationManager>,
+        notify: impl Fn(Waker) + Send + Sync + 'static,
+    ) -> Self {
+        Self::install(Manager::File(manager), notify)
+    }
+
+    fn install(manager: Manager, notify: impl Fn(Waker) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(Scheduler {
+            manager,
+            queue: Mutex::new(Queue::default()),
+            notify: Box::new(notify),
+        }))
+    }
+
+    pub fn select(&self, criteria: SelectionCriteria<'_>) -> Result<ResourceGroup, AdmissionError> {
+        self.0.manager.select(criteria)
+    }
     pub fn open(&self) {
         self.0.queue.lock().unwrap().open = true;
     }
@@ -212,17 +259,14 @@ impl QueryAdmission {
     pub fn close(&self) {
         self.update(|queue, notifications| {
             queue.open = false;
-            self.advance(queue, notifications);
+            while let Some(request) = queue.first_waiter() {
+                request.review(queue, notifications, |_| Instant::now());
+            }
         });
     }
 
     pub fn snapshot(&self) -> AdmissionSnapshot {
-        let queue = self.0.queue.lock().unwrap();
-        AdmissionSnapshot {
-            admitted_queries: queue.running,
-            queued_queries: queue.waiting.len(),
-            peak_queued_queries: queue.peak,
-        }
+        self.0.queue.lock().unwrap().snapshot()
     }
 
     /// An identity exists before any eligibility decision or queue event.
@@ -231,9 +275,11 @@ impl QueryAdmission {
             scheduler: self.clone(),
             request: Arc::new(Request {
                 observation: StatementAdmission {
-                    group: ResourceGroup::Global,
                     events: Arc::default(),
                 },
+                usage: OnceLock::new(),
+                #[cfg(any(test, novarocks_dev_controls))]
+                quota_observer: Arc::default(),
                 state: Mutex::new(State::default()),
             }),
         })
@@ -246,34 +292,66 @@ impl QueryAdmission {
         result
     }
 
-    fn advance(&self, queue: &mut Queue, pending: &mut Notifications) {
-        while !queue.open || queue.running < self.0.config.query_concurrency_limit {
-            let Some(request) = queue.waiting.pop_front() else {
+    // Design: ADR-0422 (docs/adr/ADR-0422-admit-statements-through-hierarchical-resource-groups.md)
+    fn advance(
+        queue: &mut Queue,
+        root: GroupId,
+        pending: &mut Notifications,
+        mut draw: impl FnMut(u128) -> u128,
+        mut now: impl FnMut(&Queue) -> Instant,
+    ) {
+        while queue.open {
+            let Some(request) = queue.select_waiter(root, &mut draw) else {
                 break;
             };
-            let mut state = request.state.lock().unwrap();
-            let Phase::Queued(window) = std::mem::take(&mut state.phase) else {
-                unreachable!()
-            };
-            let now = Instant::now();
-            state.record.refresh(now);
-            if !queue.open || state.record.outcome != DecisionOutcome::Open {
-                request.reject(&mut state, AdmissionError::Closed, now);
-            } else {
-                request.grant(&mut state, queue, window, now);
-            }
-            pending.wake.extend(state.waiter.take());
+            request.review(queue, pending, &mut now);
         }
     }
 }
 
 impl Request {
+    fn source(&self) -> &Arc<dyn UsageSource> {
+        self.usage.get().expect("submitted statement usage")
+    }
+
+    fn bind_usage(&self, usage: &Arc<dyn UsageSource>) {
+        assert!(
+            self.usage.set(usage.clone()).is_ok(),
+            "one usage source per request"
+        );
+    }
+
+    fn review(
+        &self,
+        queue: &mut Queue,
+        pending: &mut Notifications,
+        now: impl FnOnce(&Queue) -> Instant,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        let Phase::Queued(id, window) = std::mem::take(&mut state.phase) else {
+            unreachable!("only queued requests can be selected")
+        };
+        let at = now(queue);
+        state.record.refresh(at);
+        if !queue.open || state.record.outcome != DecisionOutcome::Open {
+            queue.withdraw(id);
+            self.reject(&mut state, AdmissionError::Closed, at);
+        } else {
+            self.grant(&mut state, queue, id, None, window, at);
+        }
+        pending.wake.extend(state.waiter.take());
+    }
+
     fn reject(&self, state: &mut State, error: AdmissionError, at: Instant) -> AdmissionError {
         state.record.decide(DecisionOutcome::Failed(error, at), at);
-        let DecisionOutcome::Failed(reason, _) = &state.record.outcome else {
+        let DecisionOutcome::Failed(reason, decided_at) = &state.record.outcome else {
             unreachable!("sealed statement entered admission")
         };
-        self.observation.decide(Decision::Rejected(at));
+        self.observation.decide(Decision::Rejected {
+            reason: reason.clone(),
+            decided_at: *decided_at,
+            removed_at: self.observation.queued_at().map(|_| at),
+        });
         state.phase = Phase::Rejected;
         reason.clone()
     }
@@ -282,11 +360,13 @@ impl Request {
         &self,
         state: &mut State,
         queue: &mut Queue,
+        id: RequestId,
+        direct: Option<GroupId>,
         window: Option<PositionCount>,
         at: Instant,
     ) {
-        queue.running += 1;
-        state.phase = Phase::Granted(window.map(|slot| slot.acquire()));
+        queue.grant(id, direct, self, at);
+        state.phase = Phase::Granted(id, window.map(|slot| slot.acquire()));
         self.observation.decide(Decision::Granted(at));
     }
 }
@@ -311,7 +391,10 @@ impl StatementPlace {
         self: &Arc<Self>,
         StatementScheduling { group, priority }: StatementScheduling,
         window: Option<PositionCount>,
+        usage: Arc<dyn UsageSource>,
     ) -> Result<StatementClaim, AdmissionError> {
+        // Release all temporary configuration contexts after both locks.
+        let mut parents = Vec::new();
         self.scheduler.update(|queue, _| {
             let mut state = self.request.state.lock().unwrap();
             if !matches!(state.phase, Phase::Unsubmitted) {
@@ -323,30 +406,64 @@ impl StatementPlace {
                 return Err(self.request.reject(&mut state, AdmissionError::Closed, now));
             }
             // Design: ADR-0410 (docs/adr/ADR-0410-select-statement-groups-before-applying-session-overrides.md)
-            if queue.running < self.scheduler.0.config.query_concurrency_limit {
-                self.request.grant(&mut state, queue, window, now);
-            } else if queue.waiting.len() >= self.scheduler.0.config.waiting_limit {
-                return Err(self.request.reject(
-                    &mut state,
-                    AdmissionError::QueryQueueFull(group),
-                    now,
-                ));
-            } else if priority.value <= 0 {
-                return Err(self.request.reject(
-                    &mut state,
-                    AdmissionError::NonPositiveQueryPriority,
-                    now,
-                ));
-            } else {
-                self.request
-                    .observation
-                    .events
-                    .queued_at
-                    .set(now)
-                    .expect("one enqueue");
-                state.phase = Phase::Queued(window);
-                queue.waiting.push_back(self.request.clone());
-                queue.peak = queue.peak.max(queue.waiting.len());
+            let manager = &self.scheduler.0.manager;
+            let selected = manager
+                .binding(&group)
+                .map_err(|error| self.request.reject(&mut state, error, Instant::now()))?;
+            let path = selected.path();
+            self.request
+                .observation
+                .events
+                .path
+                .set(path.clone())
+                .expect("one group per statement");
+            let placement = queue
+                .place(&path, selected, &mut parents)
+                .map_err(|error| self.request.reject(&mut state, error, Instant::now()))?;
+            let at = Instant::now();
+            match placement {
+                Placement::Full(blocked_depth) => {
+                    let limit = match manager {
+                        Manager::Default(_) => QueueLimit::Default,
+                        Manager::File(_) => QueueLimit::File { blocked_depth },
+                    };
+                    return Err(self.request.reject(
+                        &mut state,
+                        AdmissionError::QueryQueueFull(limit),
+                        at,
+                    ));
+                }
+                Placement::Wait(_) if priority.value <= 0 => {
+                    return Err(self.request.reject(
+                        &mut state,
+                        AdmissionError::NonPositiveQueryPriority,
+                        at,
+                    ));
+                }
+                Placement::Wait(target) => {
+                    self.request.bind_usage(&usage);
+                    let id = queue.request_id();
+                    self.request
+                        .observation
+                        .events
+                        .queued_at
+                        .set(at)
+                        .expect("one enqueue");
+                    state.phase = Phase::Queued(id, window);
+                    queue.enqueue(id, target, priority.value as u32, self.request.clone());
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_enqueue(id, target, at, &self.request.observation);
+                }
+                Placement::Run(target) => {
+                    state.record.refresh(at);
+                    if let DecisionOutcome::Failed(reason, _) = state.record.outcome.clone() {
+                        return Err(self.request.reject(&mut state, reason, at));
+                    }
+                    self.request.bind_usage(&usage);
+                    let id = queue.request_id();
+                    self.request
+                        .grant(&mut state, queue, id, Some(target), window, at);
+                }
             }
             Ok(StatementClaim {
                 place: self.clone(),
@@ -362,7 +479,7 @@ impl StatementPlace {
     pub fn is_granted(&self) -> bool {
         matches!(
             self.request.state.lock().unwrap().phase,
-            Phase::Granted(_) | Phase::Claimed
+            Phase::Granted(..) | Phase::Claimed(_)
         )
     }
 
@@ -416,7 +533,7 @@ impl StatementPlace {
     /// Protocol disconnect may withdraw only before grant.
     pub fn record_if_waiting(&self, reason: CancellationReason) -> bool {
         let mut state = self.request.state.lock().unwrap();
-        if !matches!(state.phase, Phase::Queued(_) | Phase::Unsubmitted) {
+        if !matches!(state.phase, Phase::Queued(..) | Phase::Unsubmitted) {
             return false;
         }
         let at = Instant::now();
@@ -427,46 +544,104 @@ impl StatementPlace {
     }
 
     pub fn withdraw_failed(&self) {
-        self.scheduler.update(|queue, pending| {
-            let mut state = self.request.state.lock().unwrap();
+        let (original, granted) = {
+            let state = self.request.state.lock().unwrap();
             if !matches!(state.record.outcome, DecisionOutcome::Failed(..)) {
                 return;
             }
             match state.phase {
-                Phase::Queued(_) => {
-                    queue.waiting.retain(|r| !Arc::ptr_eq(r, &self.request));
-                    self.request
-                        .observation
-                        .decide(Decision::Rejected(Instant::now()));
-                    state.phase = Phase::Rejected;
-                    pending.wake.extend(state.waiter.take());
-                }
-                Phase::Granted(_) => {
-                    state.phase = Phase::Returned;
-                    self.request.observation.record_release();
-                    queue.running -= 1;
-                    drop(state);
-                    self.scheduler.advance(queue, pending);
-                }
-                _ => {}
+                Phase::Queued(id, _) => (id, false),
+                Phase::Granted(id, _) => (id, true),
+                _ => return,
             }
+        };
+        // A failed waiter cannot be granted. A granted request may have
+        // already returned by the time its final sample is available.
+        let sample = granted.then(|| self.request.source().read_usage());
+        self.scheduler.update(|queue, pending| {
+            let mut state = self.request.state.lock().unwrap();
+            let DecisionOutcome::Failed(reason, _) = state.record.outcome.clone() else {
+                return;
+            };
+            let root = match (&state.phase, sample) {
+                (Phase::Queued(id, _), None) if *id == original => {
+                    let at = Instant::now();
+                    let root = queue.withdraw(original);
+                    self.request.reject(&mut state, reason, at);
+                    pending.wake.extend(state.waiter.take());
+                    root
+                }
+                (Phase::Granted(id, _), Some(usage)) if *id == original => {
+                    self.return_running(queue, pending, &mut state, original, usage)
+                }
+                _ => return,
+            };
+            drop(state);
+            QueryAdmission::advance(queue, root, pending, uniform_draw, |_| Instant::now());
         });
     }
 
     /// Called only on accepted delivery cut or completed publication.
     pub fn settle(&self) -> bool {
+        self.settle_with_draw(uniform_draw)
+    }
+
+    /// Exercise a single return through the real group and statement indexes.
+    /// The draw runs under the admission lock and must not reenter admission.
+    #[cfg(novarocks_dev_controls)]
+    pub fn settle_with_draw_for_test(&self, draw: impl FnMut(u128) -> u128) -> bool {
+        self.settle_with_draw(draw)
+    }
+
+    fn settle_with_draw(&self, mut draw: impl FnMut(u128) -> u128) -> bool {
+        let Some(sample) = self.claimed_sample() else {
+            return false;
+        };
         self.scheduler.update(|queue, pending| {
-            let mut state = self.request.state.lock().unwrap();
-            if !matches!(state.phase, Phase::Claimed) {
+            let Some(root) = self.return_claimed(queue, pending, sample) else {
                 return false;
-            }
-            state.phase = Phase::Returned;
-            self.request.observation.record_release();
-            queue.running -= 1;
-            drop(state);
-            self.scheduler.advance(queue, pending);
+            };
+            QueryAdmission::advance(queue, root, pending, &mut draw, |_| Instant::now());
             true
         })
+    }
+
+    fn claimed_sample(&self) -> Option<(RequestId, Usage)> {
+        let original = {
+            let state = self.request.state.lock().unwrap();
+            let Phase::Claimed(id) = state.phase else {
+                return None;
+            };
+            id
+        };
+        Some((original, self.request.source().read_usage()))
+    }
+
+    fn return_claimed(
+        &self,
+        queue: &mut Queue,
+        pending: &mut Notifications,
+        (original, usage): (RequestId, Usage),
+    ) -> Option<GroupId> {
+        let mut state = self.request.state.lock().unwrap();
+        if !matches!(state.phase, Phase::Claimed(id) if id == original) {
+            return None;
+        }
+        Some(self.return_running(queue, pending, &mut state, original, usage))
+    }
+
+    fn return_running(
+        &self,
+        queue: &mut Queue,
+        pending: &mut Notifications,
+        state: &mut State,
+        id: RequestId,
+        usage: Usage,
+    ) -> GroupId {
+        let (root, at) = queue.release(id, usage, pending);
+        state.phase = Phase::Returned;
+        self.request.observation.record_release(at);
+        root
     }
 }
 
@@ -496,13 +671,13 @@ impl Future for StatementClaim {
             return Poll::Ready(Err(reason));
         }
         match &mut state.phase {
-            Phase::Queued(_) => {
+            Phase::Queued(..) => {
                 std::mem::swap(&mut state.waiter, &mut waiter);
                 Poll::Pending
             }
-            Phase::Granted(position) => {
+            Phase::Granted(id, position) => {
                 let position = position.take();
-                state.phase = Phase::Claimed;
+                state.phase = Phase::Claimed(*id);
                 drop(state);
                 self.finished = true;
                 Poll::Ready(Ok(position))

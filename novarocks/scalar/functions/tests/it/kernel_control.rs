@@ -162,7 +162,11 @@ fn evaluation_checkpoints_finish_can_refuse_its_remainder() {
 
 #[test]
 fn regexp_progress_flushes_the_original_work_even_with_the_default_callback() {
-    for phase in [RegexpPhase::Search, RegexpPhase::Compile] {
+    for phase in [
+        RegexpPhase::Search,
+        RegexpPhase::Compile,
+        RegexpPhase::Backtrack,
+    ] {
         for refuse in [false, true] {
             let control = if refuse {
                 RecordingControl::refusing(0, KernelFailure::Cancelled)
@@ -211,7 +215,11 @@ fn regexp_callback_only_refusal_does_not_report_a_flush_failure() {
             Err(KernelFailure::Cancelled)
         }
     }
-    for phase in [RegexpPhase::Search, RegexpPhase::Compile] {
+    for phase in [
+        RegexpPhase::Search,
+        RegexpPhase::Compile,
+        RegexpPhase::Backtrack,
+    ] {
         let control = Boundary(Mutex::default());
         let observer = novarocks_functions::kernel_control::KernelControlObservation::new(&control);
         let mut work = EvaluationCheckpoints::new(&observer);

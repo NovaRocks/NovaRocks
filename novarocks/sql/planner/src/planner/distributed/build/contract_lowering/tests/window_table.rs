@@ -445,6 +445,7 @@ pub(in crate::planner::distributed::build) fn window_fixture(
             nulls_first: false,
         }],
         window_frame: Some(WindowFrame {
+            source: None,
             frame_type: WindowFrameType::Rows,
             exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
             start: WindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(
@@ -460,6 +461,7 @@ pub(in crate::planner::distributed::build) fn window_fixture(
     (
         PhysicalPlanNode {
             kind: PhysicalPlanKind::Window(PlanWindowNode {
+                owns_sort: false,
                 window_exprs: vec![window],
                 output_columns: vec![input.clone(), output.clone()],
             }),

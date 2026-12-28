@@ -8,12 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::isolated_iceberg_rest::oss::OssConfig;
 use novarocks_cluster_harness::mv_snapshot_oracle::{REFRESH_STATE, RefreshState, SourceState};
-use novarocks_fs::FileCancellation;
 use serde_json::Value;
 
-use crate::fixture_object_store::FixtureObjectStore;
+use crate::config::FixtureStorageKind;
+use crate::fixture_object_store::verify_empty_staging;
 mod view;
 mod wire;
 
@@ -52,7 +51,13 @@ pub(crate) struct GraphReport {
 /// Read the product's own REST metadata while the runner-owned isolated
 /// catalog and the cluster are still alive. SQL result rows alone cannot
 /// prove the retained P -> B document graph or the current V -> S pointer or the absence of document files.
-pub(crate) fn assert_graph(rest: &str, directive: &str) -> Result<GraphReport> {
+pub(crate) fn assert_graph(
+    rest: &str,
+    directive: &str,
+    storage: FixtureStorageKind,
+    environment: &std::collections::HashMap<String, String>,
+    deadline: Instant,
+) -> Result<GraphReport> {
     let expectation = parse_expectation(directive)?;
     let (namespace, table) = (expectation.namespace, expectation.table);
     let client = reqwest::blocking::Client::builder()
@@ -96,6 +101,9 @@ pub(crate) fn assert_graph(rest: &str, directive: &str) -> Result<GraphReport> {
     verify_no_staging_files(
         &value["metadata"],
         expectation.publications == 0 && expectation.slot_changes == 0,
+        storage,
+        environment,
+        deadline,
     )?;
     Ok(GraphReport {
         summary,
@@ -1238,16 +1246,23 @@ fn document_prefixes<'a>(
         ),
     ])
 }
-fn verify_no_staging_files(metadata: &Value, verify_managed_create: bool) -> Result<()> {
-    let warehouse = std::env::var("NOVAROCKS_ICEBERG_REST_WAREHOUSE")
+fn verify_no_staging_files(
+    metadata: &Value,
+    verify_managed_create: bool,
+    storage: FixtureStorageKind,
+    environment: &std::collections::HashMap<String, String>,
+    deadline: Instant,
+) -> Result<()> {
+    let warehouse = environment
+        .get("NOVAROCKS_ICEBERG_REST_WAREHOUSE")
         .context("isolated warehouse URI unavailable")?;
-    let mut prefixes = document_prefixes(metadata, &warehouse)?.to_vec();
+    let mut prefixes = document_prefixes(metadata, warehouse)?.to_vec();
     if verify_managed_create {
         let location = metadata["location"]
             .as_str()
             .context("REST metadata lacks table location")?;
         let (bucket, key) = s3_bucket_and_key(location)?;
-        let (warehouse_bucket, warehouse_key) = s3_bucket_and_key(&warehouse)?;
+        let (warehouse_bucket, warehouse_key) = s3_bucket_and_key(warehouse)?;
         prefixes.extend([
             (
                 bucket,
@@ -1262,38 +1277,8 @@ fn verify_no_staging_files(metadata: &Value, verify_managed_create: bool) -> Res
             ),
         ]);
     }
-    if OssConfig::selected()? {
-        for (bucket, prefix) in prefixes {
-            let location = format!("s3://{bucket}/{prefix}");
-            ensure!(
-                !OssConfig::has_files(&warehouse, &location)?,
-                "unexpected object below staging prefix {location}"
-            );
-        }
-        return Ok(());
-    }
-    let endpoint = std::env::var("AWS_S3_ENDPOINT").context("S3 fixture endpoint unavailable")?;
-    let access =
-        std::env::var("AWS_S3_ACCESS_KEY_ID").context("S3 fixture access key unavailable")?;
-    let secret =
-        std::env::var("AWS_S3_SECRET_ACCESS_KEY").context("S3 fixture secret unavailable")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let storage = FixtureObjectStore::new(endpoint, access, secret)?;
-    for (bucket, prefix) in prefixes {
-        let location = format!("s3://{bucket}/{prefix}");
-        let has_files = runtime
-            .block_on(async {
-                let cancellation = FileCancellation::new();
-                let access = storage.resolve(&location, &cancellation).await?;
-                storage.has_files(&access, &location, &cancellation).await
-            })
-            .with_context(|| format!("LIST staging prefix s3://{bucket}/{prefix}"))?;
-        ensure!(
-            !has_files,
-            "unexpected object below staging prefix s3://{bucket}/{prefix}"
-        );
-    }
-    Ok(())
+    let locations = prefixes
+        .into_iter()
+        .map(|(bucket, prefix)| format!("s3://{bucket}/{prefix}"));
+    verify_empty_staging(storage, environment, locations, deadline)
 }

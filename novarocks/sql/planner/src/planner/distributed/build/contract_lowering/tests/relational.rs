@@ -99,7 +99,7 @@ fn completed_plan_freezes_costs_as_node_annotations() {
     let output = column(1, "number", DataType::Int64, false);
     let mut plan = values(vec![output], vec![vec![literal_int(7)]]);
     plan.stats.output_row_count = 3.0;
-    plan.stats.output_size_bytes = 27.0;
+    plan.stats.output_size_bytes = Some(27.0);
     plan.stats.rows_known = true;
     plan.stats.cost_estimate = Some(PlannerCostEstimate {
         cpu_cost: 1.0,
@@ -446,6 +446,7 @@ fn window_preserves_exact_function_order_and_frame() {
     );
     let plan = PhysicalPlanNode {
         kind: PhysicalPlanKind::Window(PlanWindowNode {
+            owns_sort: false,
             window_exprs: vec![WindowExpr {
                 name: "row_number".to_string(),
                 args: Vec::new(),
@@ -457,6 +458,7 @@ fn window_preserves_exact_function_order_and_frame() {
                 order_by: vec![sort_item(&input, false, true)],
                 window_frame: Some(crate::analysis::WindowFrame {
                     exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+                    source: None,
                     frame_type: crate::analysis::WindowFrameType::Rows,
                     start: crate::analysis::WindowBound::UnboundedPreceding,
                     end: crate::analysis::WindowBound::CurrentRow,
@@ -587,6 +589,7 @@ fn relational_nodes_reject_inexact_identity_and_mapping_facts() {
     let window_result = column(4, "rn", DataType::Int64, false);
     let window = PhysicalPlanNode {
         kind: PhysicalPlanKind::Window(PlanWindowNode {
+            owns_sort: false,
             window_exprs: vec![WindowExpr {
                 name: "not_a_window_function".to_string(),
                 args: Vec::new(),

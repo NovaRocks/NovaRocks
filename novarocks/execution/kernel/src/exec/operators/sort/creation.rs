@@ -346,101 +346,6 @@ impl<'a> SortCreation<'a> {
             .map_err(|source| failure::arrow(Operation::Batch, source))
     }
 
-    /// The original array concat entry uses the same neutral constructor body
-    /// as payload concat. Its temporary source/index structures exit with this
-    /// call; only the supplied result scope is retained by the caller.
-    pub(crate) fn concat_array(
-        &self,
-        parts: &[&arrow::array::ArrayRef],
-        source: &Chunk,
-        retained: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<arrow::array::ArrayRef> {
-        let temporary = self.begin(source)?;
-        let mut temporary_request = |layout| temporary.request(layout);
-        let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
-        let mut retained_request = |layout| retained.request(layout);
-        let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            temporary.storage_lifetime(),
-            &mut temporary_request,
-            &mut temporary_opaque,
-        );
-        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            retained.storage_lifetime(),
-            &mut retained_request,
-            &mut retained_opaque,
-        );
-        novarocks_functions::selected_copy::preflight_concat_structure_construction(
-            parts,
-            &mut temporary_creation,
-            &mut retained_creation,
-            &mut |boundary| self.factory.observe_input_work(usize::from(!boundary)),
-        )
-        .map_err(concat_failure)?;
-        let mut sources =
-            self.vector::<&dyn arrow::array::Array>(parts.len(), temporary.as_ref())?;
-        sources.extend(parts.iter().map(|array| array.as_ref()));
-        self.factory.observe_input_work(0)?;
-        let result = arrow::compute::concat(&sources)
-            .map_err(|source| failure::arrow(Operation::Concat, source))?;
-        self.factory.observe_input_work(0)?;
-        Ok(result)
-    }
-
-    /// Raw internal sort keys keep their already declared value semantics;
-    /// this operation only describes and executes the original Arrow take.
-    pub(crate) fn take_array(
-        &self,
-        array: &arrow::array::ArrayRef,
-        indices: &dyn arrow::array::Array,
-        source: &Chunk,
-        retained: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<arrow::array::ArrayRef> {
-        use novarocks_functions::selected_copy::{
-            CopyIndexView, preflight_take_structure_construction,
-        };
-        let selection = if let Some(indices) =
-            indices.as_any().downcast_ref::<arrow::array::UInt32Array>()
-        {
-            CopyIndexView::UInt32(indices)
-        } else if let Some(indices) = indices.as_any().downcast_ref::<arrow::array::UInt64Array>() {
-            CopyIndexView::UInt64(indices)
-        } else {
-            return Err(ConstructionFailure::InvalidSource(
-                "sort original selection has an unsupported index carrier".into(),
-            )
-            .into());
-        };
-        let temporary = self.begin(source)?;
-        let mut temporary_request = |layout| temporary.request(layout);
-        let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
-        let mut retained_request = |layout| retained.request(layout);
-        let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            temporary.storage_lifetime(),
-            &mut temporary_request,
-            &mut temporary_opaque,
-        );
-        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            retained.storage_lifetime(),
-            &mut retained_request,
-            &mut retained_opaque,
-        );
-        preflight_take_structure_construction(
-            array.as_ref(),
-            selection,
-            &mut temporary_creation,
-            &mut retained_creation,
-            &mut |boundary| self.factory.observe_input_work(usize::from(!boundary)),
-        )
-        .map_err(copy_failure)?;
-        self.factory.observe_input_work(0)?;
-        let result = arrow::compute::take(array.as_ref(), indices, None)
-            .map_err(|source| failure::arrow(Operation::Take, source))?;
-        self.factory.observe_input_work(0)?;
-        Ok(result)
-    }
-
     pub(crate) fn concat(
         &self,
         chunks: &[Chunk],
@@ -661,25 +566,6 @@ impl<'a> SortCreation<'a> {
             )?);
         }
         Ok(project_schema_owned(slots, owner.storage_lifetime(), owner)?.arrow_schema_ref())
-    }
-
-    pub(crate) fn source_type_storage(
-        &self,
-        source: &Chunk,
-        types: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<novarocks_scalar_types::ValueTypeStorageLifetime> {
-        let mut storage = types.storage_lifetime();
-        for slot in source.chunk_schema().slots() {
-            self.factory.observe_input_work(1)?;
-            storage = storage.retaining_observed::<ConstructionFailure>(
-                &slot
-                    .typed_binding()
-                    .layout()
-                    .arrow_backing_storage_lifetime(),
-                |layout| types.request(layout),
-            )?;
-        }
-        Ok(storage)
     }
 
     pub(crate) fn begin(&self, source: &Chunk) -> ExecutionResult<Box<dyn InputConstructionOwner>> {

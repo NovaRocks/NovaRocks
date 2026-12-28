@@ -56,25 +56,20 @@ const MISSING_BASE_ROW_COUNT_FALLBACK: f64 = 100_000.0;
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Remap a CTE producer group's column statistics onto a consume's output
-/// columns. Producer and consume output columns line up positionally (the
-/// consume re-exposes the producer's projection under fresh column ids), so a
-/// producer stat at position `i` is rekeyed to the consume column at the same
-/// position. Without this, join keys on a CTE consume carry no NDV and a
-/// self-join of the same CTE (tpc-ds q4/q11/q31/q74) degrades to a
-/// cross-product, exploding the row-count estimate.
+/// Each consumer can prune a different subset of the shared producer's columns.
+/// Its retained producer IDs identify which statistics to rekey to its outputs.
 fn remap_cte_consume_column_statistics(
     props: &super::memo::LogicalProperties,
-    consume_output_columns: &[OutputColumn],
+    consume: &super::operator::CTEConsumeOp,
 ) -> HashMap<ColumnId, ColumnStatistic> {
-    let mut remapped = HashMap::with_capacity(consume_output_columns.len());
-    for (producer_col, consume_col) in props
-        .output_columns
+    let mut remapped = HashMap::with_capacity(consume.output_columns.len());
+    for (producer_id, output) in consume
+        .producer_column_ids
         .iter()
-        .zip(consume_output_columns.iter())
+        .zip(&consume.output_columns)
     {
-        if let Some(stat) = props.column_statistics.get(&producer_col.column_id) {
-            remapped.insert(consume_col.column_id, stat.clone());
+        if let Some(stat) = props.column_statistics.get(producer_id) {
+            remapped.insert(output.column_id, stat.clone());
         }
     }
     remapped
@@ -151,10 +146,7 @@ pub(crate) fn derive_statistics(
                         output_row_count: props.row_count,
                         grounded_rows: props.grounded_rows,
                         row_count_confidence: Confidence::Estimated,
-                        column_statistics: remap_cte_consume_column_statistics(
-                            props,
-                            &cte.output_columns,
-                        ),
+                        column_statistics: remap_cte_consume_column_statistics(props, cte),
                         ..Default::default()
                     }
                 } else {
@@ -402,8 +394,7 @@ impl Statistics {
 fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
     child.filter = None;
     if let Some(n) = bound {
-        child.output_row_count = child.output_row_count.min(n).max(0.);
-        child.grounded_rows = child.grounded_rows.limited(n.max(0.));
+        child.apply_row_bound(n.max(0.));
     }
     child.row_count_confidence = Confidence::Estimated;
     child
@@ -1586,6 +1577,9 @@ fn derive_table_function_stats(is_left_join: bool, expr: &MExpr, memo: &Memo) ->
     };
     Statistics {
         output_row_count,
+        // The expansion factor models cost only. Even a bounded input can
+        // yield arbitrarily many elements per row and loses its input bound.
+        grounded_rows: GroundedRows::without_bound(&[child.grounded_rows]),
         row_count_confidence: Confidence::Estimated,
         column_statistics: child.column_statistics,
         row_layout: child.row_layout,
@@ -1637,8 +1631,9 @@ fn derive_set_op_statistics(
         SetOpKind::Except => inputs.next().unwrap_or_default(),
         SetOpKind::Intersect => inputs
             .reduce(|l, r| match (l.value(), r.value()) {
-                (Some(n), _) => r.limited(n),
-                (_, Some(n)) => l.limited(n),
+                (Some(n), None) | (None, Some(n)) => {
+                    GroundedRows::without_bound(&[l, r]).limited(n)
+                }
                 _ => l.combine(r, f64::min),
             })
             .unwrap_or_default(),

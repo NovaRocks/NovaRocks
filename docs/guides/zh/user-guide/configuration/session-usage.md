@@ -23,6 +23,8 @@ under the License.
 
 每个属性的公开基准来自默认构建。使用 `SHOW SESSION LIKE '属性名'` 对照本连接的 Value 和 Default，随后逐项设置、运行观察语句、重置并再查。下方 SET 和 RESET 是两个操作，两者之间请执行所需查询。主机参数、会话设置和某个计划能否采用优化分别判断。以 `lake.` 开头的项只作用于这个 Iceberg Catalog。
 
+使用文件授权时，先确认[系统和目录的设置权限](../security/access.md#系统规则和目录规则)。同一属性从 SQL、请求头或单句覆盖传入，都要检查设置权限。
+
 ## 修改前后都查一次
 
 在同一连接使用默认部署做对照。第二个连接在第一条 SET 后单独运行 SHOW，仍应看到本连接自己的值。HTTP 调用方要[处理响应头](../clients/http.md)，否则下一句看不到本次设置。
@@ -107,7 +109,7 @@ DROP TABLE sales;
 
 <!-- doc:session 系统 -->
 
-`varchar`，非负时长文本。公开基准为 `100.00d`，来源为部署 `query.max-run-time。限制整条语句从排队到结束的总时间。0s 可以设置，但不会为下一句留下正常执行时间。
+`varchar`，非负时长文本。公开基准为 `100.00d`，来源为部署 `query.max-run-time`。限制整条语句从排队到结束的总时间。`0s` 可以设置，但不会为下一句留下正常执行时间。
 
 `SET SESSION query_max_run_time = '10m'` · `RESET SESSION query_max_run_time`
 
@@ -123,7 +125,7 @@ DROP TABLE sales;
 
 `SET SESSION query_priority = 3` · `WITH SESSION query_priority = 7 SELECT 1` · `RESET SESSION query_priority`
 
-提交时还可用 `X-Trino-Resource-Estimate` 提供独立的 `EXECUTION_TIME`、`CPU_TIME` 和 `PEAK_MEMORY`，例如 `CPU_TIME=1s,PEAK_MEMORY=1GB`。时间换算为毫秒，内存换算为字节。完全同名时取最后一个已解码值。大小写不同的同一资源须换算后相等，例如 `CPU_TIME=1s,cpu_time=1000ms`。编码错误、名称未知、值无效、值冲突或换算结果超出有符号 64 位整数范围都会在登记查询前返回 HTTP 400。默认组不按估计值排序，资源组文件仍不能启用。
+提交时还可用 `X-Trino-Resource-Estimate` 提供独立的 `EXECUTION_TIME`、`CPU_TIME` 和 `PEAK_MEMORY`，例如 `CPU_TIME=1s,PEAK_MEMORY=1GB`。时间换算为毫秒，内存换算为字节。完全同名时取最后一个已解码值。大小写不同的同一资源须换算后相等，例如 `CPU_TIME=1s,cpu_time=1000ms`。编码错误、名称未知、值无效、值冲突或换算结果超出有符号 64 位整数范围都会在登记查询前返回 HTTP 400。默认组不按估计值排序。[文件资源组](../administration/resources.md#启用文件资源组)可按估计值选组，排队后的顺序取决于各级调度策略。
 
 ### `novarocks_explain_detail`
 

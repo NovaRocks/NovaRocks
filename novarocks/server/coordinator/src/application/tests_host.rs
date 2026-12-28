@@ -384,3 +384,204 @@ fn local_view_service_does_not_restore_state_across_process_instances() {
     );
     assert!(snapshot.get(&identity).is_some());
 }
+
+/// Exercises the private progress joins of the real role graph in both
+/// manager modes. File parsing belongs to the server's deployment tests.
+mod quota_refresh {
+    use super::{execution_config, test_rpc_trust, worker_config};
+    use crate::application::{
+        CoordinatorApplicationErrorKind, CoordinatorApplicationHost, CoordinatorExecutionConfig,
+        quota_refresh::Step,
+    };
+    use crate::fixtures::recipe::HoldGate;
+    use novarocks_coordination_runtime::CoordinationExecutor;
+    use novarocks_query_admission::{
+        CancellationReason, ConfigurationManager, ExpansionFailure, SelectedGroup,
+        SelectionCriteria,
+    };
+    use novarocks_rpc_trust::RpcClientTransport;
+    use std::sync::Arc;
+    use std::task::{Context, Wake, Waker};
+    use std::time::{Duration, Instant};
+    use tokio::runtime::Handle;
+    use tokio::sync::{Notify, mpsc, oneshot};
+
+    struct FileMode;
+    impl ConfigurationManager for FileMode {
+        fn select(
+            &self,
+            _: SelectionCriteria<'_>,
+        ) -> Result<Option<Box<dyn SelectedGroup>>, ExpansionFailure> {
+            unreachable!("role startup must not select a statement group")
+        }
+    }
+
+    fn config(file: bool) -> CoordinatorExecutionConfig {
+        let mut config = execution_config();
+        if file {
+            config.logical_runtime.resource_groups = Some(Arc::new(FileMode));
+        }
+        config
+    }
+
+    fn prepare(
+        config: CoordinatorExecutionConfig,
+        executor: CoordinationExecutor,
+    ) -> CoordinatorApplicationHost {
+        CoordinatorApplicationHost::prepare_with_role_factories(
+            config,
+            worker_config(),
+            Vec::new(),
+            Handle::current(),
+            executor,
+            test_rpc_trust(),
+            RpcClientTransport::plaintext(),
+        )
+        .unwrap()
+    }
+
+    async fn open(file: bool) -> (CoordinatorApplicationHost, oneshot::Sender<Step>) {
+        let mut config = config(file);
+        let (gate, mut rounds) = mpsc::unbounded_channel();
+        config.logical_runtime.refresh_gate = Some(gate);
+        let mut host = prepare(config, CoordinationExecutor::for_test(Handle::current()));
+        host.open_prepared().await.unwrap();
+        host.install_statement_control_for_test();
+        let first = rounds.recv().await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(rounds.is_empty(), "only one refresh per coordinator");
+        assert!(!host.workload_progress_has_failed());
+        (host, first)
+    }
+
+    fn assert_collected(host: &CoordinatorApplicationHost) {
+        let owner = &host.execution_runtime_owner;
+        assert!(owner.supervision_joined && owner.shutdown_complete);
+        assert!(!owner.quota_refresh.join_pending());
+        assert!(!owner.deadline_supervisor.join_pending());
+        assert!(host.executions.is_none());
+        assert!(host.topology.is_none());
+        assert!(host.catalog_role_runtime.is_none());
+        assert!(host.data_runtime.original_apply_joined());
+    }
+
+    #[tokio::test]
+    async fn closed_executor_rolls_back_both_installed_jobs_before_readiness() {
+        for file in [false, true] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let executor = CoordinationExecutor::for_test(runtime.handle().clone());
+            runtime.shutdown_background();
+            let mut host = prepare(config(file), executor);
+            let result = host.open_prepared().await.unwrap_err();
+            assert_eq!(
+                result.kind(),
+                CoordinatorApplicationErrorKind::WorkloadControlOpen
+            );
+            assert!(host.mark_workload_ready().is_err());
+            assert_collected(&host);
+            let owner = &host.execution_runtime_owner;
+            for job in [&owner.quota_refresh, &owner.deadline_supervisor] {
+                assert!(job.original_failure().unwrap().is_cancelled());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn early_return_prevents_readiness_and_is_reported_after_cleanup() {
+        for file in [false, true] {
+            let (mut host, first) = open(file).await;
+            drop(first);
+            while !host.execution_runtime_owner.quota_refresh.has_exited() {
+                tokio::task::yield_now().await;
+            }
+            assert!(host.mark_workload_ready().is_err());
+            assert!(host.workload_progress_has_failed());
+            assert!(
+                !host
+                    .execution_runtime_owner
+                    .deadline_supervisor
+                    .has_exited()
+            );
+            let error = host.shutdown().await.unwrap_err();
+            assert!(error.to_string().contains("quota refresh"));
+            assert!(host.original_workload_progress_failure().is_none());
+            assert_collected(&host);
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_refresh_keeps_the_receiver_live_until_the_same_round_exits() {
+        for file in [false, true] {
+            let (mut host, first) = open(file).await;
+            host.mark_ready().unwrap();
+            host.begin_serving_drain(Duration::from_secs(1));
+            let owner = &mut host.execution_runtime_owner;
+            let first_pass = owner.drain_workload_until(Instant::now()).await;
+            assert!(first_pass.unwrap_err().contains("deadline"));
+            assert!(owner.quota_refresh.join_pending());
+            assert!(!owner.deadline_supervisor.has_exited());
+            first.send(Step::Resume).unwrap();
+            host.shutdown().await.unwrap();
+            assert_collected(&host);
+        }
+    }
+
+    struct HeldNotification {
+        entered: Notify,
+        gate: Arc<HoldGate>,
+    }
+
+    impl Wake for HeldNotification {
+        fn wake(self: Arc<Self>) {
+            self.entered.notify_one();
+            self.gate.wait();
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_is_collected_once_while_notifications_remain_pending() {
+        for file in [false, true] {
+            let (mut host, first) = open(file).await;
+            host.mark_ready().unwrap();
+            first.send(Step::Panic).unwrap();
+            while !host.execution_runtime_owner.quota_refresh.has_exited() {
+                tokio::task::yield_now().await;
+            }
+            assert!(host.workload_progress_has_failed());
+            let owner = &mut host.execution_runtime_owner;
+            assert!(!owner.deadline_supervisor.has_exited());
+
+            let callback = Arc::new(HeldNotification {
+                entered: Notify::new(),
+                gate: Arc::default(),
+            });
+            let release = callback.gate.release_guard();
+            let wake = Waker::from(callback.clone());
+            let statement = owner.statements.statement(None);
+            let view = statement.cancellation();
+            let mut waiting = Box::pin(view.cancelled());
+            assert!(
+                waiting
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&wake))
+                    .is_pending()
+            );
+            statement.cancel(CancellationReason::Requested);
+            callback.entered.notified().await;
+            let first_pass = owner.drain_workload_until(Instant::now()).await;
+            assert!(first_pass.unwrap_err().contains("deadline"));
+            assert!(owner.deadline_supervisor.join_pending());
+            assert!(!owner.quota_refresh.join_pending());
+            let original = owner.quota_refresh.original_failure().unwrap();
+            assert!(original.is_panic());
+            let id = original.id();
+            drop(release);
+            let error = host.shutdown().await.unwrap_err();
+            assert_eq!(error.to_string().matches("quota refresh").count(), 1);
+            assert_eq!(host.original_workload_progress_failure().unwrap().id(), id);
+            assert_collected(&host);
+        }
+    }
+}

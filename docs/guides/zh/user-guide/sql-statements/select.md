@@ -45,7 +45,30 @@ SELECT [ ALL | DISTINCT ] item [, ...]
 
 - `WITH SESSION enable_dynamic_filtering=false SELECT 1` 只给本条查询指定会话值。跨语句修改用 [SET SESSION](metadata.md)。
 - WITH 关系只在当前查询内有名字。列别名按输出位置对应，可引用前面已定义的关系。不要假定多次引用只执行一次。递归关系需要起始项和终止条件，见[递归与分页](query-forms.md#控制递归与分页)。
-- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)。逗号分隔的多个输入会产生组合。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
+- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)和[表函数](../functions/table.md)。逗号分隔的多个输入会产生组合。直接生成整数行可写 `FROM TABLE(sequence(stop => 3))`。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
+
+### 按名称排除输入列
+
+在 FROM 中使用 `TABLE(exclude_columns(...))` 可以去掉指定列，保留其余列的顺序、类型和全部输入行。下面的查询去掉 `note`，返回两行相同的 `(1, 100)`，列名为 `id` 和 `amount`。
+
+```sql
+WITH sales(id, note, amount) AS (VALUES (1, 'first', 100), (1, 'second', 100))
+SELECT *
+FROM TABLE(exclude_columns(TABLE(sales), DESCRIPTOR(note)));
+```
+
+也可以直接传入子查询。两个参数都按名传递时可以换序。
+
+```sql
+SELECT *
+FROM TABLE(system.builtin.exclude_columns(
+    columns => DESCRIPTOR(note),
+    input => TABLE(SELECT 1 AS id, 'first' AS note, 100 AS amount)));
+```
+
+`DESCRIPTOR` 只写可见列名，不写类型。输入带列别名时使用别名。匹配忽略大小写，所有同名列都会排除。列名不存在或全部列都被排除时返回 `INVALID_FUNCTION_ARGUMENT`。匿名列可以先用 `TABLE(SELECT 1, 2) AS t(a, b)` 命名。
+
+表函数的外层关系别名不能与输入关系同名。给结果列重新命名时，`SELECT *` 会将未加引号的别名显示为大写。例如在结果后写 `AS s("Id", amount)`，星号展开后的列名为 `Id` 和 `AMOUNT`。
 
 ### 输出列、分组与窗口
 

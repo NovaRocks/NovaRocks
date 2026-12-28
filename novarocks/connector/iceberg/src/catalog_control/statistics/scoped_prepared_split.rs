@@ -95,8 +95,7 @@ enum Phase {
     Finish,
 }
 
-/// One endpoint's completed original pure projection. The From stage must
-/// finish every hard data check before any To endpoint proof can begin.
+/// A complete table projection, including an exact slice when requested.
 pub(crate) struct PreparedSplitEndpoint {
     pub(crate) files: Vec<IcebergPlannedDataFile>,
     pub(crate) retention: ConnectorPayloadRetentionGuard,
@@ -114,8 +113,8 @@ pub(crate) struct Work {
     fresh: FreshObservation,
     phase: Phase,
     snapshot: Option<Arc<IcebergMetadataCpuOriginal>>,
-    endpoints: [Option<super::scoped_snapshot::ScopedReadSnapshot>; 2],
-    planned: [Option<PreparedSplitEndpoint>; 2],
+    endpoint: Option<super::scoped_snapshot::ScopedReadSnapshot>,
+    planned: Option<PreparedSplitEndpoint>,
     result: Option<Result<SplitSource, ConnectorError>>,
 }
 impl Work {
@@ -147,31 +146,22 @@ impl Work {
                     self.integer_domains.take(),
                     &self.context,
                 )?);
-                if self.receipt.projection == ConnectorReadSourceProjection::Delta
-                    && let Some(append) = &self.receipt.source.append
-                {
-                    let inventory = append.referenced_specs.as_ref().ok_or_else(|| {
-                        invalid("prepared additions have no original spec inventory")
-                    })?;
+                if self.receipt.projection == ConnectorReadSourceProjection::Delta {
+                    let window = self
+                        .receipt
+                        .source
+                        .window
+                        .as_ref()
+                        .ok_or_else(|| invalid("prepared Delta has no frozen changes"))?;
                     validate_referenced_specs(
                         self.receipt.source.access.metadata(),
                         observed.table.metadata(),
                         domain,
-                        inventory.ids(),
+                        &window.specs[index],
                         &self.context,
                     )?;
-                    self.planned[index] = Some(
-                        self.boundary.plan_prepared_additions(
-                            domain,
-                            &self
-                                .integer_domains
-                                .as_ref()
-                                .expect("proved To domain")
-                                .frozen,
-                            append,
-                        )?,
-                    );
-                } else if index == 1
+                }
+                if index == 1
                     && let Some(from) = &self.domains[0]
                 {
                     validate_window_lineage(
@@ -183,7 +173,8 @@ impl Work {
                 }
             }
             Phase::ReferencedSpecs(index) => {
-                let endpoint = self.endpoints[index]
+                let endpoint = self
+                    .endpoint
                     .as_ref()
                     .ok_or_else(|| invalid("original prepared discovery has not completed"))?;
                 let inventory = endpoint.referenced_specs.as_ref().ok_or_else(|| {
@@ -196,45 +187,41 @@ impl Work {
                     inventory.ids(),
                     &self.context,
                 )?;
-                // Finish the SAME endpoint's original manifest facts/data-file
-                // projection now. Its Data failure must precede To proof, not
-                // be deferred to final two-endpoint split assembly.
-                let snapshot = self.endpoints[index]
+                // Full endpoint and exact slice projections discover their own files.
+                let snapshot = self
+                    .endpoint
                     .take()
                     .ok_or_else(|| invalid("original prepared endpoint was already consumed"))?;
-                self.planned[index] = Some(
-                    self.boundary.plan_prepared_source_endpoint(
+                self.planned =
+                    Some(self.boundary.plan_prepared_source_endpoint(
                         self.request.as_ref().ok_or_else(|| {
                             invalid("prepared split inputs were already consumed")
                         })?,
                         self.domains[index].as_ref().unwrap(),
-                        &self
-                            .integer_domains
-                            .as_ref()
-                            .expect("completed prepared endpoint proof")
-                            .frozen,
                         snapshot,
-                    )?,
-                );
+                    )?);
             }
             Phase::Finish => {
                 let request = self
                     .request
                     .take()
                     .ok_or_else(|| invalid("prepared split inputs were already consumed"))?;
-                let selected = self.planned[1]
-                    .take()
-                    .ok_or_else(|| invalid("selected prepared discovery is absent"))?;
-                // The pure mapper receives complete observations, including
-                // their original guards; it transfers custody to the actual
-                // split source. No old get_splits or domain mint is invoked.
-                let result = self.boundary.finish_prepared_source_splits(
-                    request,
-                    self.planned[0].take(),
-                    selected,
-                    self.receipt.projection == ConnectorReadSourceProjection::Delta
-                        && self.receipt.source.append.is_some(),
-                );
+                let result = if self.receipt.projection == ConnectorReadSourceProjection::Delta {
+                    let window = self
+                        .receipt
+                        .source
+                        .window
+                        .as_ref()
+                        .ok_or_else(|| invalid("prepared Delta has no frozen changes"))?;
+                    self.boundary.open_prepared_delta(Arc::clone(window))
+                } else {
+                    let selected = self
+                        .planned
+                        .take()
+                        .ok_or_else(|| invalid("selected prepared discovery is absent"))?;
+                    self.boundary
+                        .finish_prepared_source_splits(request, selected)
+                };
                 self.result = Some(result);
             }
         }
@@ -321,11 +308,7 @@ impl IcebergMetadataCpuOriginal {
                     .as_ref()
                     .ok_or_else(|| invalid("prepared decision has no Delta relation"))?;
                 [
-                    receipt
-                        .source
-                        .append
-                        .is_none()
-                        .then(|| Arc::clone(delta.from_read_domain())),
+                    (!receipt.source.append_only).then(|| Arc::clone(delta.from_read_domain())),
                     Some(Arc::clone(delta.to_read_domain())),
                 ]
             }
@@ -372,8 +355,8 @@ impl IcebergMetadataCpuOriginal {
                 fresh,
                 phase: Phase::Proof(0),
                 snapshot: None,
-                endpoints: [None, None],
-                planned: [None, None],
+                endpoint: None,
+                planned: None,
                 result: None,
             })),
         ))
@@ -461,8 +444,7 @@ impl IcebergMetadataCpuOriginal {
                 let CpuBody::PreparedSplit(body) = &mut loan.body.as_mut().unwrap().body else {
                     return Err(invalid("foreign prepared split source"));
                 };
-                if body.planned[index].is_some() {
-                    // The append proof already projected its original files.
+                if body.receipt.projection == ConnectorReadSourceProjection::Delta {
                     continue;
                 }
                 let domain = Arc::clone(body.domains[index].as_ref().unwrap());
@@ -501,7 +483,7 @@ impl IcebergMetadataCpuOriginal {
                 match received.ok_or_else(|| {
                     invalid("prepared endpoint did not return its original observation")
                 })? {
-                    Ok(endpoint) => body.endpoints[index] = Some(endpoint),
+                    Ok(endpoint) => body.endpoint = Some(endpoint),
                     Err(error) => {
                         body.result = Some(Err(error));
                         return Ok(());

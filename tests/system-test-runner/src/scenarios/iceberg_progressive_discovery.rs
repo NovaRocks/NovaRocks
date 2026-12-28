@@ -16,12 +16,16 @@
 // under the License.
 //! Splits handed out while later Iceberg manifests are still being read.
 //!
-//! Planning statistics read every manifest too, so each statement stops at the
-//! split-open barrier first. Every hold is armed after planning has ended.
+//! These post-planning checks use the split-open barrier to exclude any reads
+//! made for statistics. The cold projection scenario starts before submission.
+
+mod cold_projection;
+pub(super) use cold_projection::IcebergColdProjection;
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
-use super::iceberg_delete_applicability::{CATALOG, delete_launch_config, with_cleanup};
+use super::iceberg_delete_applicability::{CATALOG, set_page_cache, with_cleanup};
 use super::iceberg_manifest_pruning::{SPLIT_OPEN_TRIGGER, await_split_open, event_rows};
+use super::mv_uea7::ManagedMvRestFixture;
 use super::paimon::scan_statement_actor::ScanActor;
 use super::sql_execution_controls::{
     ManifestSplitOpenTarget, SelectedStatement, SqlIntentOwner, StatementSpec,
@@ -35,11 +39,11 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::LaunchProfile;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::delayed_s3::{
-    DelayedS3Config, DelayedS3Event, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy,
-    DelayedS3ReadHold, DelayedS3ReadMatch,
+    DelayedS3Event, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy, DelayedS3ReadHold,
+    DelayedS3ReadMatch,
 };
-use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::Method;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +54,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const NAMESPACE: &str = "progressive";
+const PAIRS: &[&str] = &["(1), (2), (3)", "(4), (5), (6)"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Check {
@@ -180,7 +185,7 @@ const CASES: &[Case] = &[
 ];
 
 struct Fixture {
-    rest: IsolatedIcebergRestFixture,
+    rest: ManagedMvRestFixture,
     proxy: Option<DelayedS3Proxy>,
     targets: Vec<ManifestSplitOpenTarget>,
 }
@@ -200,14 +205,19 @@ impl Scenario for IcebergProgressiveDiscovery {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(super::declarations::DOCKER_ENVIRONMENT)
             .with_heavy(super::declarations::PRIVATE_REST)
             .with_observation(ScenarioObservation::DuringExecution(
                 "worker reads of data files while one manifest of the same statement is held",
-            ))
+            ));
+        declaration.owned_inputs.push(OwnedInput {
+            path: "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs".into(),
+            kind: InputKind::Container,
+        });
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -226,14 +236,11 @@ impl Scenario for IcebergProgressiveDiscovery {
         let mut slot = self.lock()?;
         ensure!(slot.is_none(), "progressive fixture launched twice");
         let fixture = slot.insert(Fixture {
-            rest: IsolatedIcebergRestFixture::start_until(root, deadline)?,
+            rest: ManagedMvRestFixture::start_with_selected_storage(root, deadline)?,
             proxy: None,
             targets: Vec::new(),
         });
-        let proxy = fixture.proxy.insert(DelayedS3Proxy::start(DelayedS3Config {
-            downstream: fixture.rest.endpoints().minio_endpoint.clone(),
-            delay: Duration::ZERO,
-        })?);
+        let proxy = fixture.proxy.insert(fixture.rest.delayed_object_proxy()?);
         fixture.targets = CASES
             .iter()
             .map(|case| {
@@ -247,7 +254,14 @@ impl Scenario for IcebergProgressiveDiscovery {
                 })
             })
             .collect::<Result<_>>()?;
-        delete_launch_config(root, &fixture.rest, false, proxy.endpoint())
+        let mut launch = fixture.rest.static_launch_with_s3(
+            &root.join("reader-catalog"),
+            CATALOG,
+            fixture.rest.rest_uri(),
+            proxy.endpoint(),
+        )?;
+        set_page_cache(&mut launch.config_overlay, false);
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -331,9 +345,8 @@ fn create_tables(
 ) -> Result<BTreeMap<String, String>> {
     session.execute(format!("CREATE SCHEMA {CATALOG}.{NAMESPACE}"))?;
     let mut objects = BTreeMap::new();
-    let pairs: &[&str] = &["(1), (2), (3)", "(4), (5), (6)"];
     let tables: &[(&str, &str, &[&str])] = &[
-        ("deleted_rows", "(id BIGINT)", pairs),
+        ("deleted_rows", "(id BIGINT)", PAIRS),
         ("other", "(id BIGINT)", &["(71), (72)"]),
         (
             "facts",
@@ -341,35 +354,20 @@ fn create_tables(
             &["(1, 1), (2, 1), (3, 1)", "(4, 2), (5, 2), (6, 2)"],
         ),
         ("choices", "(p INTEGER, k INTEGER)", &["(1, 1), (2, 2)"]),
-        ("lost_select", "(id BIGINT)", pairs),
-        ("lost_insert", "(id BIGINT)", pairs),
-        ("lost_delete", "(id BIGINT)", pairs),
+        ("lost_select", "(id BIGINT)", PAIRS),
+        ("lost_insert", "(id BIGINT)", PAIRS),
+        ("lost_delete", "(id BIGINT)", PAIRS),
         ("sink", "(id BIGINT)", &["(100)"]),
     ];
     for (table, columns, inserts) in tables {
-        session.execute(format!(
-            "CREATE TABLE {CATALOG}.{NAMESPACE}.{table} {columns}"
-        ))?;
-        let mut known = BTreeSet::new();
-        for (index, values) in inserts.iter().enumerate() {
-            session.execute(format!(
-                "INSERT INTO {CATALOG}.{NAMESPACE}.{table} VALUES {values}"
-            ))?;
-            for (kind, relation, column) in [
-                ("manifest", "manifests", "path"),
-                ("data", "files", "file_path"),
-            ] {
-                let path = one_new_path(session, table, relation, column, &mut known)?;
-                objects.insert(format!("{table}-{kind}-{index}"), path);
-            }
-        }
-        if *table == "deleted_rows" {
-            session.execute(format!(
-                "DELETE FROM {CATALOG}.{NAMESPACE}.{table} WHERE id = 2"
-            ))?;
-            let path = one_new_path(session, table, "manifests", "path", &mut known)?;
-            objects.insert(format!("{table}-delete-manifest"), path);
-        }
+        objects.extend(populate_table(
+            session,
+            table,
+            columns,
+            inserts,
+            1,
+            *table == "deleted_rows",
+        )?);
     }
     for (label, location) in &objects {
         proxy.label_object(&object_path(location)?, label)?;
@@ -377,13 +375,71 @@ fn create_tables(
     Ok(objects)
 }
 
-fn one_new_path(
+// Identify each insert by set difference, independent of manifest list order.
+fn populate_table(
+    session: &mut SqlSession,
+    table: &str,
+    columns: &str,
+    inserts: &[&str],
+    first_files: usize,
+    delete: bool,
+) -> Result<BTreeMap<String, String>> {
+    session.execute(format!(
+        "CREATE TABLE {CATALOG}.{NAMESPACE}.{table} {columns}"
+    ))?;
+    let mut objects = BTreeMap::new();
+    let mut known = BTreeSet::new();
+    for (index, values) in inserts.iter().enumerate() {
+        session.execute(format!(
+            "INSERT INTO {CATALOG}.{NAMESPACE}.{table} VALUES {values}"
+        ))?;
+        let path = one_new_manifest(session, table, &mut known)?;
+        objects.insert(format!("{table}-manifest-{index}"), path);
+        let files = added_paths(session, table, "files", "file_path", &mut known)?;
+        let count = if index == 0 { first_files } else { 1 };
+        ensure!(
+            files.len() == count,
+            "expected {count} new files for {table} insert {index}, got {files:?}"
+        );
+        for (ordinal, file) in files.into_iter().enumerate() {
+            let suffix = if count == 1 {
+                String::new()
+            } else {
+                format!("-{ordinal}")
+            };
+            objects.insert(format!("{table}-data-{index}{suffix}"), file);
+        }
+    }
+    if delete {
+        session.execute(format!(
+            "DELETE FROM {CATALOG}.{NAMESPACE}.{table} WHERE id = 2"
+        ))?;
+        let path = one_new_manifest(session, table, &mut known)?;
+        objects.insert(format!("{table}-delete-manifest"), path);
+    }
+    Ok(objects)
+}
+
+fn one_new_manifest(
+    session: &mut SqlSession,
+    table: &str,
+    known: &mut BTreeSet<String>,
+) -> Result<String> {
+    let mut added = added_paths(session, table, "manifests", "path", known)?;
+    ensure!(
+        added.len() == 1,
+        "expected one new manifest for {table}, got {added:?}"
+    );
+    Ok(added.remove(0))
+}
+
+fn added_paths(
     session: &mut SqlSession,
     table: &str,
     relation: &str,
     column: &str,
     known: &mut BTreeSet<String>,
-) -> Result<String> {
+) -> Result<Vec<String>> {
     let rows = session
         .execute(format!(
             "SELECT {column} FROM {CATALOG}.{NAMESPACE}.\"{table}${relation}\""
@@ -398,11 +454,8 @@ fn one_new_path(
             added.push(path.clone());
         }
     }
-    ensure!(
-        added.len() == 1,
-        "expected one new entry in {table}${relation}, got {added:?}"
-    );
-    Ok(added.remove(0))
+    added.sort();
+    Ok(added)
 }
 
 fn object_path(location: &str) -> Result<String> {
@@ -520,7 +573,7 @@ impl Run<'_> {
         let outcome = (|| {
             hold.wait_until_entered(bounded(context, "hold the manifest read")?)?;
             self.await_read(context, actor, &read)?;
-            // Planning read the manifest as well, before it was held.
+            // Exclude any manifest reads made during planning.
             ensure!(
                 !self.proxy.event_log()[planned..].iter().any(|event| {
                     event.object_id.as_deref() == Some(held.as_str())
@@ -564,7 +617,7 @@ impl Run<'_> {
             Check::LateFailure { .. } => {
                 self.fixture
                     .rest
-                    .object_store()
+                    .mv_object_store()
                     .delete(&self.objects[held])?;
                 hold.release();
                 let terminal = receive(context, actor)?;

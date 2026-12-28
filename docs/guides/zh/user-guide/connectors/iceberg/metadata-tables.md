@@ -30,13 +30,15 @@ under the License.
 | `<tbl>$snapshots` | ✅ | snapshot 元信息 |
 | `<tbl>$history` | ✅ | snapshot 历史 |
 | `<tbl>$refs`（branches + tags） | ✅ | 引用及保留策略 |
-| `<tbl>$manifests` | ✅ | 所选 snapshot 的 manifest 列表 |
+| `<tbl>$manifests` | 有条件 | 所选 snapshot 的 manifest 列表。V1 表不支持 |
 | `<tbl>$files` | ✅ | 所选 snapshot 的有效 data/delete 文件；用 `content` 区分 |
 | `<tbl>$entries`（manifest entries） | ✅ | 所选 snapshot 的 manifest entries，包含 entry 状态 |
 | `<tbl>$partitions` | ✅ | 同一 `$files` 冻结绑定上的数据文件聚合视图 |
 | `<tbl>$all_data_files` | ❌ | 跨 snapshot 文件视图 |
 | `<tbl>$delete_files` / `<tbl>$all_delete_files` | ❌ | 可通过 `$files.content` 筛选当前 delete 文件 |
-| `<tbl>$metadata_log_entries` | ❌ | |
+| `<tbl>$metadata_log_entries` | ❌ | 快照历史无法替代元数据日志 |
+| `<tbl>$all_entries` / `<tbl>$all_manifests` | ❌ | 当前快照的条目和清单不能替代完整历史 |
+| `<tbl>$changes` | ❌ | 查看[按快照读取增量事件](table-changes.md)，先确认作业可读原始事件 |
 | `<tbl>$position_deletes` | ❌ | |
 | `<tbl>$all_files`（V3 统一视图） | ❌ | |
 

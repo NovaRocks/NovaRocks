@@ -556,6 +556,60 @@ WHERE part_id = 2 AND subpart IN (1365, 1366)
 ORDER BY subpart, seq;
 
 -- query 93
+-- @explain_contains=WINDOW
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+WITH counted AS (
+    SELECT reduce_agg(CAST(seq AS BIGINT),BIGINT '0',(s,x)->s+x,(a,b)->a+b)
+           OVER (ORDER BY part_id,subpart,seq ROWS UNBOUNDED PRECEDING) AS running
+    FROM ${case_db}.b9_mixed
+)
+SELECT count(*) AS num_rows, min(running) AS first_sum, max(running) AS last_sum FROM counted;
+
+-- query 94
+-- @explain_contains=WINDOW
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+WITH v AS (
+    SELECT part_id,subpart,seq,
+           count(*) OVER (PARTITION BY part_id) AS by_part,
+           sum(seq+1) OVER (PARTITION BY subpart) AS by_subpart
+    FROM ${case_db}.b9_mixed
+)
+SELECT count(*) AS num_rows, bool_and(by_part=4098 AND by_subpart=54) AS verified FROM v;
+
+-- query 95
+WITH positions AS (
+    SELECT id, row_number() OVER (ORDER BY k) AS rn,
+           row_number() OVER (ORDER BY id DESC) AS backwards,
+           lag(id) OVER (ORDER BY k) AS prior
+    FROM (VALUES (1,2),(2,2),(3,1),(4,NULL),(5,1)) t(id,k)
+), verified AS (
+    SELECT *, lag(id) OVER (ORDER BY rn) AS previous_id FROM positions
+)
+SELECT count(*) AS num_rows,
+       bool_and((prior IS NOT DISTINCT FROM previous_id) AND
+                (prior IS NULL)=(rn=1) AND backwards=6-id AND (id<>4 OR rn=5)) AS valid_order
+FROM verified;
+
+-- query 96
+SELECT i, reduce_agg(i,0,(s,x)->10*s+x,(a,b)->a) OVER w AS forward_digits,
+       reduce_agg(i,0,(s,x)->s+x,(a,b)->a+b) OVER w AS running_sum
+FROM (VALUES 1,2,3) t(i)
+WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING)
+ORDER BY i;
+
+-- query 97
+SELECT i,
+       sum(x) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP) AS without_group,
+       sum(x) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) AS without_ties
+FROM (VALUES (1,1,BIGINT '2'),(2,1,BIGINT '4'),(3,2,BIGINT '8')) t(i,k,x)
+ORDER BY i;
+
+-- query 98
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT sum(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW)
+FROM (VALUES (1,BIGINT '9223372036854775807'),(2,BIGINT '1'),(3,BIGINT '-1')) t(i,x);
+
+-- query 99
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

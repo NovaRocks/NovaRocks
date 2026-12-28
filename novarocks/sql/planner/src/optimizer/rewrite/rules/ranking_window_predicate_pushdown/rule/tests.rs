@@ -263,6 +263,7 @@ fn window_opt(
 ) -> OptExpr {
     OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            owns_sort: false,
             window_exprs,
             output_columns,
         }),

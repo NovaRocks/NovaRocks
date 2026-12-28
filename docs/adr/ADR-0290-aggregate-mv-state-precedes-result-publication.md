@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0422
+  - id: ADR-0428
     scope: "State is optional and can be paused. Keep the order of state and result publication."
-    link: "ADR-0422-choose-materialized-view-refreshes-from-current-inputs.md"
+    link: "ADR-0428-choose-materialized-view-refreshes-from-current-inputs.md"
   - id: ADR-0333
     scope: "Leading-window deltas, prefix verification and explicit rebuild. Private layouts and state-before-result publication remain in force."
     link: "ADR-0333-verify-materialized-view-refreshes-within-the-statement.md"

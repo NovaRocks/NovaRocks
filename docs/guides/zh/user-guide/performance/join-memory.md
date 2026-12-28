@@ -23,6 +23,8 @@ under the License.
 
 先查[内存拒绝定位表](../administration/resources.md#按拒绝原因复核内存)，再在独占的 1 FE + 3 BE 上重做。这里采用[同机预算](../deployment/sizing.md)而非默认缓存设置。每个 BE 分配 512 MiB 文件缓存，正常单查询单节点上限 1 GiB。别在忙碌的共享集群制造内存压力。
 
+示例用[序列表函数](../functions/table.md#sequence-表函数)生成整数行。
+
 ## 建立可核对的构建输入
 
 沿用[两表等值 Join](join-order.md)，放大维表行数，保持每键唯一。

@@ -101,7 +101,7 @@ impl Scenario for ManualMaintenance {
     }
 
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_aggregate(root, deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
         let catalog =
             TwoStagePublicationProxy::start(fixture.rest_uri(), root, "manual-maintenance")?;
         let objects = fixture.object_proxy()?;

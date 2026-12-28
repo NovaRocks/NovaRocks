@@ -53,11 +53,12 @@ use novarocks_physical_plan::{
     WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
-    ArgumentControl, CallEffects, CallProofScope, CompilePhase, DecimalOverflowPolicy,
-    EvaluationDemand, ExpressionEffects, FunctionFailureBehavior, FunctionInstanceState,
-    FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType, FunctionVolatility,
-    ObservableEffects, OperatorFunction, RelationCallId, RelationEffectContext, SemanticParameters,
-    WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
+    AggregateStateInterpretation, AggregateStateOrderKeys, ArgumentControl, CallEffects,
+    CallProofScope, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, ExpressionEffects,
+    FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
+    FunctionNullBehavior, FunctionValueType, FunctionVolatility, ObservableEffects,
+    OperatorFunction, RelationCallId, RelationEffectContext, SemanticParameters, WindowBound,
+    WindowFrame, WindowFrameExclusion, WindowFrameUnits,
 };
 
 use super::family_fixture::{FixtureControl, constant_policy};
@@ -129,6 +130,7 @@ pub(super) fn installed_catalog() -> PureEngineFunctionCatalog {
         ("lead", FunctionKind::Window),
         ("lag", FunctionKind::Window),
         ("count", FunctionKind::Aggregate),
+        ("array_agg", FunctionKind::Aggregate),
         ("sum", FunctionKind::Aggregate),
         ("min", FunctionKind::Aggregate),
         ("max", FunctionKind::Aggregate),
@@ -448,7 +450,74 @@ fn build_window(
             FragmentId::new(43),
             &fixture_sources,
         );
-    let columns = typed_literal_values(&mut builder, types, literal_rows);
+    let mut columns = typed_literal_values(&mut builder, types, literal_rows);
+    // Each argument occurrence gets its own Project output before this group's sort.
+    let projected = shape
+        .calls
+        .iter()
+        .flat_map(|call| &call.args)
+        .filter_map(|arg| match arg {
+            Arg::Overflowing(i) => Some(*i),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut input_types = types.to_vec();
+    let mut next_projected = types.len();
+    let source = if projected.is_empty() {
+        VALUES
+    } else {
+        let project = NodeId::new(3);
+        let mut items = Vec::new();
+        for (&value, ty) in columns.iter().zip(types) {
+            let unit = builder.unit(project).unwrap();
+            let expr = unit.add(None, ty.clone(), ExprKind::input(value)).unwrap();
+            let root = unit
+                .root(expr, EvaluationDemand::Value, RootScope::Port(0))
+                .unwrap();
+            items.push((root, value));
+        }
+        for i in projected {
+            assert_eq!(types[i], int64(true));
+            let value = builder
+                .unit(project)
+                .unwrap()
+                .add(None, types[i].clone(), ExprKind::input(columns[i]))
+                .unwrap();
+            let max = builder.constant(
+                project,
+                int64(false),
+                crate::exec::operators::family_fixture::constant_sources::i64(i64::MAX),
+            );
+            let expr = builder.operator(project, OperatorFunction::Multiply, [value, max]);
+            let root = builder
+                .unit(project)
+                .unwrap()
+                .root(expr, EvaluationDemand::Value, RootScope::Port(0))
+                .unwrap();
+            let result = builder
+                .add_value(
+                    int64(true),
+                    ValueOrigin::Expr {
+                        node: project,
+                        root,
+                    },
+                )
+                .unwrap();
+            items.push((root, result));
+            columns.push(result);
+            input_types.push(int64(true));
+        }
+        builder
+            .add_project(
+                project,
+                VALUES,
+                items.into_boxed_slice(),
+                columns.clone().into_boxed_slice(),
+            )
+            .unwrap();
+        project
+    };
+    let types = input_types.as_slice();
     let pool_value = |ordinal: u32| {
         pool.as_ref()
             .expect("a constant argument has its pool")
@@ -457,7 +526,7 @@ fn build_window(
     };
     // The sort the FE places below a window that partitions or orders.
     let input = if shape.partition.is_empty() && shape.order.is_empty() {
-        VALUES
+        source
     } else {
         let order = shape
             .order
@@ -513,7 +582,7 @@ fn build_window(
                     .collect(),
             }
         };
-        builder.add_sort(SORT, VALUES, order, mode).unwrap();
+        builder.add_sort(SORT, source, order, mode).unwrap();
         SORT
     };
     let partition_by = shape
@@ -592,31 +661,14 @@ fn build_window(
                     });
                     static_request.push(None);
                 }
-                Arg::Overflowing(column) => {
-                    assert_eq!(
-                        types[*column],
-                        int64(true),
-                        "existing overflow fixture requires its actual BIGINT source"
-                    );
+                Arg::Overflowing(_) => {
                     let value = builder
                         .unit(WINDOW)
                         .unwrap()
-                        .add(
-                            None,
-                            types[*column].clone(),
-                            ExprKind::input(columns[*column]),
-                        )
+                        .add(None, int64(true), ExprKind::input(columns[next_projected]))
                         .unwrap();
-                    let max = builder.constant(
-                        WINDOW,
-                        int64(false),
-                        crate::exec::operators::family_fixture::constant_sources::i64(i64::MAX),
-                    );
-                    arguments.push(builder.operator(
-                        WINDOW,
-                        OperatorFunction::Multiply,
-                        [value, max],
-                    ));
+                    next_projected += 1;
+                    arguments.push(value);
                     request.push(FunctionArgument::Value {
                         value_type: int64(true),
                         constant: None,
@@ -689,7 +741,12 @@ fn build_window(
                 phase: AggregatePhase::Single,
                 logical_argument_count: u32::try_from(call.args.len()).unwrap(),
                 merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
-                    state_interpretation: None,
+                    // This fixture has no function-local ORDER BY. The OVER
+                    // keys determine the frame, not the aggregate state.
+                    state_interpretation: Some(AggregateStateInterpretation {
+                        distinct: call.distinct,
+                        order_keys: AggregateStateOrderKeys::from_pure_boxed(Box::default()),
+                    }),
                     state_argument_contract: aggregate.state_argument_contract,
                     intermediate_type: aggregate.intermediate_type.clone(),
                     state_format: aggregate.state_format.clone(),
@@ -800,7 +857,7 @@ fn build_window(
         )
         .unwrap();
     let root = if let Some(count) = limit {
-        let root = NodeId::new(3);
+        let root = NodeId::new(4);
         builder
             .add_limit(
                 root,
@@ -968,7 +1025,7 @@ fn build_window(
             continue;
         }
         // The actual unit compiler authors primitive own-effects and child
-        // composition, including the arithmetic overflow. Only empty argument
+        // composition, with ordinary expressions already projected. Only empty argument
         // lists start and finish at the neutral pure-value join identity.
         let mut children = ExpressionEffects::PURE_VALUE;
         for root in source
@@ -985,14 +1042,15 @@ fn build_window(
             children = children.join(effects);
         }
         let arguments = ScopedRelationalEffects::primitive(context, children);
-        // A call's frozen effects do not depend on its frame or DISTINCT.
-        let options = if source.aggregate_binding.is_some() {
+        // Prepare effects from the same state facts the local compiler reads.
+        // Aggregate-only owners still reach the window ABI check at compile time.
+        let options = if let Some(binding) = &source.aggregate_binding {
             PureCallPreparation::Aggregate {
                 arguments,
                 options: AggregatePreparationOptions {
-                    state_interpretation: None,
+                    state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
                     phase: AggregateKernelPhase::Single,
-                    distinct: false,
+                    distinct: source.distinct,
                     order_keys: Arc::from([]),
                     state_input_type: None,
                 },

@@ -1267,8 +1267,6 @@ impl CoordinatorQueryService {
 
             identity: statement,
             selection_inputs,
-            #[cfg(test)]
-            selected_queries: Mutex::default(),
             admission: Mutex::new(admission),
             output_shape: Mutex::new(None),
         }))
@@ -1318,8 +1316,6 @@ pub(crate) struct CoordinatorQuerySession {
 
     identity: Arc<novarocks_query::identity::StatementIdentity>,
     selection_inputs: Arc<novarocks_query::session::StatementSelectionInputs>,
-    #[cfg(test)]
-    selected_queries: Mutex<Vec<(String, Option<novarocks_resource_group_types::QueryType>)>>,
     admission: Mutex<novarocks_query::session::StatementAdmissionPublisher>,
     output_shape: Mutex<Option<novarocks_query::session::StatementOutputShape>>,
 }

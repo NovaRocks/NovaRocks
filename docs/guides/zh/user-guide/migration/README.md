@@ -21,11 +21,22 @@ under the License.
 
 [按源端名称找差异](compatibility.md) · [排序、重复行、时间与 JSON](results.md) · [迁移一张 Iceberg 表](cutover.md)
 
-[语句索引](../sql-statements/README.md) · [客户端](../clients/README.md)
+[产品功能与支持范围](../overview/README.md#产品功能全景与支持范围) · [语句索引](../sql-statements/README.md) · [客户端](../clients/README.md)
 
-本文以 Trino 484 方言为参照，其余迁移条目的核对基线为 NovaRocks `8a8a46725f`，排序行为见下文。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
+本文对照 [Trino 484](https://github.com/trinodb/trino/tree/484/docs/src/main/sphinx) 和本手册同版的 NovaRocks。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
 
-迁移含 `sorted_by` 的 DDL 时先查[普通表受限项](../connectors/iceberg/table-properties.md#sorted_by)，不要套用物化视图的存储属性。
+## 按原作业查差异
+
+| 要迁移的内容 | 先做哪项检查 |
+|---|---|
+| [查询与分析 SQL](queries.md) | 用空集、NULL、重复键和并列分数核对集合、连接、分组、窗口和分页 |
+| [函数与类型](expressions.md) | 以原参数类型检查正则模式、JSON 路径、日期精度、金额和摘要恢复 |
+| [数据源、存储与运维](lake.md) | 分开检查 Catalog、文件格式、表版本、快照读取和维护命令 |
+| [建表、变更和事务](writes.md) | 检查目标表能否写、重复来源如何处理，以及中途失败会保留哪几步 |
+| [客户端与协议](clients.md) | 核实驱动、会话、预编译、翻页和取消，逐项比较结果类型 |
+| [权限、配置与资源管理](governance.md) | 用应用的真实身份验证可见行、访问权限、会话设置和排队行为 |
+
+例如迁移含 `sorted_by` 的 DDL，先查[普通表受限项](../connectors/iceberg/table-properties.md#sorted_by)，不要套用物化视图的存储属性。
 
 ## 用三行核对空值位置
 
@@ -34,9 +45,11 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x;
 SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 ```
 
-两条都按 1、3、NULL 的顺序返回，与 [Trino 484 的排序规则](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md#order-by-clause)一致。升序和降序省略空值位置时都将 NULL 放在最后。若要保留旧版升序将空值放在最前的行为，写成 `ORDER BY x NULLS FIRST`。检查分页时比较[实际入选行](results.md#先确定哪几行会入选)，并在并列时增加能唯一定位行的排序键。
+两条都按 1、3、NULL 的顺序返回，与 [Trino 484 的排序规则](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md#order-by-clause)一致。升序和降序省略空值位置时都将 NULL 放在最后。检查分页时比较[实际入选行](results.md#先确定哪几行会入选)，并在并列时增加能唯一定位行的排序键。
 
 ### 升级后核对依赖排序的结果
+
+[NovaRocks 92caece3c8 的分页示例](https://github.com/NovaRocks/NovaRocks/blob/92caece3c8e65a3155d7b51a9af4e1f71f4008b4/docs/guides/zh/user-guide/migration/results.md#先确定哪几行会入选)中，普通 `ORDER BY x LIMIT 2` 取到 NULL、1。当前取到 1、3。业务若确实需要旧结果，请显式写 `ORDER BY x NULLS FIRST LIMIT 2`。不要一并改写原先就把 NULL 放在最后的窗口。
 
 - 普通查询、窗口和聚合调用内的排序都采用上述缺省位置。检查 `LIMIT`、排名、`first_value`、`last_value`、`array_agg`、`listagg` 和 `multimap_agg`。含 NaN 或并列键时，首尾值和聚合成员顺序可能变化。需要固定列名时显式写别名。
 - MAP 不能直接用作排序键或窗口分区键，包括函数内的 `ORDER BY`。可以按其他可排序列排序并输出 MAP，普通 `GROUP BY` 仍可按 MAP 分组。
@@ -54,13 +67,13 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | `FETCH FIRST`、`WITH TIES` | FETCH FIRST 当前返回 NOT_SUPPORTED | 需要固定行数时用 ORDER BY 和 LIMIT。保留并列边界用 [rank](../functions/window.md) |
 | `INTERSECT ALL`、`EXCEPT ALL` | 当前只支持去重形式 | 重复次数影响结果时，先按键计数核对。不能直接删掉 ALL |
 | `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 先核实 [IN 的单列投影和空值](results.md#量词与空值)。相关子查询另验 |
-| 窗口聚合 FILTER | 返回 NOT_SUPPORTED | 条件求和用 [CASE](../functions/window.md) |
+| 窗口聚合 FILTER | 两端共同限制 | 需要条件求和时将 [CASE 放入 sum](results.md#窗口与数组序号)。窗口 DISTINCT 按函数另查 |
 | 单独的 UNNEST、WITH ORDINALITY、直接展开 MAP | 当前有输入关系、参数和序号限制 | 将数组放在左侧关系，映射先转 `map_entries`。依赖位置时先显式提供序号，见[集合示例](../functions/collections.md) |
-| `json_extract_scalar` | 当前返回 FUNCTION_NOT_FOUND | 先查 [JSON 的五类输入](results.md#json-路径与空值)，再决定是否采用 JSON_VALUE |
+| `json_extract_scalar`、`json_extract` | 前者可用，后者不支持 | 按[路径与结果类型](results.md#json_extract-和-json_extract_scalar)选择标量提取或子文档，需整数时再看 JSON_VALUE |
 | `EXPLAIN (TYPE IO)`、`TYPE VALIDATE`、`FORMAT JSON` | 对 SELECT 的这些选项返回 NOT_SUPPORTED | 先看文本计划和实际扫描指标，依赖 JSON 结构的工具需要单独适配 |
 | 用 CREATE OR REPLACE TABLE 替换表 | 返回 NOT_SUPPORTED，CTAS 也一样 | 建新表，校验内容与依赖后再安排切换。分步操作不提供原子替换。 |
 | 在 HMS 连接中写数据 | HMS 仅提供只读兼容访问 | 使用可写的 REST Catalog，按节点部署凭据。 |
-| 在 V2 上 UPDATE、MERGE | 需要 V3 目标表 | 先评估表格式迁移，再验证行级变更。不能直接修改格式版本字段。 |
+| 在 V2 上 UPDATE、MERGE | 需要 V3 目标表 | 先评估其他读写端能否使用 V3，再查 [Iceberg 表格式](../connectors/iceberg/README.md)的升级条件。不要直接编辑元数据文件 |
 | UPDATE … FROM | 在 FROM 处报语法错误 | 使用已支持的 [MERGE 来源](../connectors/iceberg/dml.md#-merge-into)，保证同一目标行只有一个匹配。 |
 | 在 Iceberg optimize 中指定 sorted_by | 返回 NOT_SUPPORTED | 无排序需求时使用[支持的压缩参数](../connectors/iceberg/README.md#用三行数据核对维护参数)。指定排序没有等价替换。 |
 | SHOW BRANCHES | 返回 NOT_SUPPORTED | 在已有表查询 `"sales$refs"`，对照分支和标签。 |
@@ -69,7 +82,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 
 ### `regexp_like`
 
-本版可用它检查是否包含匹配。计数量词和行尾锚点 `$` 暂不支持。沿[模式与错误分类](../functions/strings.md#先分清函数名模式和参数错误)区分查找与整串校验。涉及前后查找或反向引用时先核对被消费的字符，无法证明等价时保留在源端。
+本版可直接用 `regexp_like(code,'^[a-z]+[0-9]{3}$')` 检查不含换行的订单号。需要在分隔处保留字符时，可以用 `regexp_split('ab','(?=b)')` 得到两段 a 和 b。迁移提取、替换、计数和定位时，另行核对[各函数的模式与错误分类](../functions/strings.md#先分清函数名模式和参数错误)。
 
 用[销售月报的两端对照](monthly-report.md)从第 5 笔坏金额和第 6 笔跨月订单定位差异。
 
@@ -91,5 +104,5 @@ FROM t;
 
 ## 切换和回退
 
-保留原表和原连接配置。新应用先做只读核对，再验证专用表的[追加、变更和快照](../connectors/iceberg/changes.md)。核对下游依赖和结果后再切换流量。回退前停止新写入，查明最后一次已发布的版本，避免两个系统重复提交同一批数据。
+按[上线和回退检查](../deployment/cutover.md)核对服务、驱动和写入交接。保留原表和原连接配置。新应用先做只读核对，再验证专用表的[追加、变更和快照](../connectors/iceberg/changes.md)。核对下游依赖和结果后再切换流量。回退前停止新写入，查明最后一次已发布的版本，避免两个系统重复提交同一批数据。
 出现提交结果未知时先[核对外部状态](../connectors/iceberg/lake-publication.md)。

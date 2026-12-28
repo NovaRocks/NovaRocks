@@ -19,6 +19,7 @@
 //! retained after each update and the allocation shared by readers and writers.
 
 use super::StatementUsageWriter;
+use novarocks_query_admission::{Usage, UsageSource};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier};
 
@@ -90,13 +91,28 @@ fn last_reader_releases_the_shared_totals() {
     let reader = writer.reader();
     let auxiliary = writer.clone();
     writer.add(600_000, 8);
+    assert_eq!(
+        reader.read_usage(),
+        Usage {
+            cpu_ms: 1,
+            physical_bytes: 8
+        }
+    );
     drop(writer);
-    auxiliary.add(600_000, 4);
+    auxiliary.add(600_000, i64::MAX as u64 + 1);
     drop(auxiliary);
     let totals = allocation.upgrade().unwrap();
     assert_eq!(totals.cpu_time_nanos.load(Ordering::Relaxed), 1_200_000);
     assert_eq!(reader.read().cpu_time_millis, 1);
-    assert_eq!(reader.read().physical_input_bytes, 12);
+    let bytes = i64::MAX as u64 + 9;
+    assert_eq!(reader.read().physical_input_bytes, bytes);
+    assert_eq!(
+        reader.read_usage(),
+        Usage {
+            cpu_ms: 1,
+            physical_bytes: bytes
+        }
+    );
     drop(totals);
     drop(reader);
     assert!(allocation.upgrade().is_none());

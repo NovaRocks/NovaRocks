@@ -117,6 +117,12 @@ pub const EXCHANGE_QUERY_MEMORY_REFUSED: &str = "unit_query_memory_refused";
 pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
 pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
 
+// Queue decisions and committed samples for the nominated statement.
+pub const QUOTA_QUEUED: &str = "queued";
+pub const QUOTA_GRANTED: &str = "granted";
+pub const QUOTA_APPLIED: &str = "applied";
+pub const QUOTA_RETURNED: &str = "returned";
+
 marker_registry! {
     DETACHED_WORK => ("NOVAROCKS_DETACHED_WORK", Process, Unconditional, ["query_id", "kind", "reason", "waited_ms", "effects"]),
     DETACHED_WORK_EXITED => ("NOVAROCKS_DETACHED_WORK_EXITED", Process, Unconditional, ["query_id", "kind", "outcome"]),
@@ -205,6 +211,10 @@ marker_registry! {
     REGEXP_SEARCH_FLUSH_REFUSED => ("NOVAROCKS_REGEXP_SEARCH_FLUSH_REFUSED", Task, Observation(TaskProtocol), ["execution_id", "offset", "pending", "task_key"]),
     REGEXP_SEARCH_PROGRESS => ("NOVAROCKS_REGEXP_SEARCH_PROGRESS", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
     REGEXP_SEARCH_STOPPED => ("NOVAROCKS_REGEXP_SEARCH_STOPPED", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
+    REGEXP_BACKTRACK_BEFORE_FLUSH => ("NOVAROCKS_REGEXP_BACKTRACK_BEFORE_FLUSH", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
+    REGEXP_BACKTRACK_FLUSH_REFUSED => ("NOVAROCKS_REGEXP_BACKTRACK_FLUSH_REFUSED", Task, Observation(TaskProtocol), ["execution_id", "offset", "pending", "task_key"]),
+    REGEXP_BACKTRACK_PROGRESS => ("NOVAROCKS_REGEXP_BACKTRACK_PROGRESS", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
+    REGEXP_BACKTRACK_STOPPED => ("NOVAROCKS_REGEXP_BACKTRACK_STOPPED", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
     QUERY_PROCESS_NAMESPACE => ("NOVAROCKS_QUERY_PROCESS_NAMESPACE", Coordinator, Unconditional, ["query_process_namespace"]),
     READY => ("NOVAROCKS_READY", Process, Unconditional, ["advertise_host", "control_endpoint", "control_grpc_port", "environment", "grpc_port", "http_port", "node_id", "pid", "process_id", "role", "trino_port"]),
     CONTROL_RPC_ATTEMPT_PANIC => ("NOVAROCKS_CONTROL_RPC_ATTEMPT_PANIC", Coordinator, FaultInjection, ["token", "execution_id", "coordinator", "backend", "operation", "stage", "task"]),
@@ -214,8 +224,10 @@ marker_registry! {
     CONTROL_RPC_SHORT_READ => ("NOVAROCKS_CONTROL_RPC_SHORT_READ", Coordinator, FaultInjection, ["token", "execution_id", "backend", "method", "records"]),
     ICEBERG_MANIFEST_SPLIT_OPEN => ("NOVAROCKS_ICEBERG_MANIFEST_SPLIT_OPEN", Coordinator, FaultInjection, ["token", "execution", "fragment_id", "plan_node_id"]),
     RESULT_HANDOFF_TERMINAL_OBSERVED => ("NOVAROCKS_RESULT_HANDOFF_TERMINAL_OBSERVED", Coordinator, Unconditional, ["statement", "token"]),
+    RF_MEMBERSHIP_HELD => ("NOVAROCKS_RF_MEMBERSHIP_HELD", Task, FaultInjection, ["execution_id","channel","task","participant","publisher","maximum","action"]),
+    RF_MEMBERSHIP_RECEIVED => ("NOVAROCKS_RF_MEMBERSHIP_RECEIVED", Task, FaultInjection, ["execution_id","channel","source","kind"]),
     RF_FEEDBACK_SELECTED => ("NOVAROCKS_RF_FEEDBACK_SELECTED", Coordinator, Unconditional, ["execution_id", "worker", "stage", "task", "channel"]),
-    RF_FEEDBACK_ADMITTED => ("NOVAROCKS_RF_FEEDBACK_ADMITTED", Coordinator, Unconditional, ["execution_id", "worker", "stage", "task", "channel", "version"]),
+    RF_FEEDBACK_ADMITTED => ("NOVAROCKS_RF_FEEDBACK_ADMITTED", Coordinator, Unconditional, ["execution_id", "worker", "stage", "task", "channel", "version", "predicate"]),
     RF_SPLIT_INITIAL_WAIT_RESOLVED => ("NOVAROCKS_RF_SPLIT_INITIAL_WAIT_RESOLVED", Coordinator, Unconditional, ["execution_id", "outcome", "scan"]),
     RUNTIME_FILTER_ROW_GROUP_PRUNED => ("NOVAROCKS_RUNTIME_FILTER_ROW_GROUP_PRUNED", Reader, Observation(ReaderMarker), ["checkpoint", "row_group_ordinal", "scheduled_split_sequence_id"]),
     NODE_EXECUTION_ABORT_APPLIED => ("NOVAROCKS_NODE_EXECUTION_ABORT_APPLIED", NodeExecution, Observation(TaskProtocol), ["backend", "execution_id", "coordinator"]),
@@ -264,6 +276,7 @@ marker_registry! {
     TASK_USAGE_SAMPLED => ("NOVAROCKS_TASK_USAGE_SAMPLED", Task, Observation(TaskProtocol), ["backend", "execution_id", "stage", "task", "source", "version", "cpu_ns", "input_bytes", "written_bytes"]),
     TASK_USAGE_ACCEPTED => ("NOVAROCKS_TASK_USAGE_ACCEPTED", Coordinator, Observation(TaskProtocol), ["backend", "execution_id", "stage", "task", "source", "version", "cpu_ns", "input_bytes", "written_bytes", "token", "session_key", "statement_generation", "cpu_ms", "total_bytes", "batch", "selected"]),
     STATEMENT_USAGE_RETURNED => ("NOVAROCKS_STATEMENT_USAGE_RETURNED", Coordinator, Observation(TaskProtocol), ["token", "session_key", "statement_generation", "cpu_ms", "total_bytes"]),
+    ADMISSION_QUOTA => ("NOVAROCKS_ADMISSION_QUOTA", Coordinator, Observation(TaskProtocol), ["token", "session_key", "statement_generation", "request_id", "sequence", "event", "at_ns", "boundary_seconds", "depth", "running", "queued", "hard_concurrency", "effective_concurrency", "cpu_blocked", "scan_blocked", "concurrency_full", "spent_cpu_ms", "spent_bytes", "soft_cpu_ms", "hard_cpu_ms", "hard_bytes", "cpu_rate", "scan_rate", "cpu_ms", "total_bytes", "previous_cpu_ms", "previous_bytes", "delta_cpu_ms", "delta_bytes"]),
     TASK_FINAL_COUNTERS_OBSERVED => ("NOVAROCKS_TASK_FINAL_COUNTERS_OBSERVED", Task, Unconditional, ["backend", "execution_id", "stage", "task", "version"]),
     TASK_PREPARED_CLIENT_ROOT => ("NOVAROCKS_TASK_PREPARED_CLIENT_ROOT", Task, Observation(TaskProtocol), ["backend", "execution_id", "stage", "task"]),
     TASK_RPC_INTERVAL => ("NOVAROCKS_TASK_RPC_INTERVAL", Task, Observation(TaskProtocol), ["backend", "execution_id", "method", "start_ns", "end_ns"]),

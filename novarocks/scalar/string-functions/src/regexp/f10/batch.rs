@@ -39,7 +39,8 @@ use novarocks_functions::{
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{panic::AssertUnwindSafe, ptr::NonNull};
 
-use super::rows::RegexpValueFailure;
+use super::rows::{RegexpValueFailure, SpanSearch};
+use super::search::joni::JoniRegexpSearch;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RegexpOperation {
@@ -53,6 +54,15 @@ pub(crate) enum RegexpOperation {
 }
 
 impl RegexpOperation {
+    fn domain(self) -> PatternDomain {
+        match self {
+            Self::Like | Self::Split => PatternDomain::Joni484,
+            Self::Count | Self::Position | Self::Extract | Self::ExtractAll | Self::Replace => {
+                PatternDomain::F10
+            }
+        }
+    }
+
     pub(crate) const fn accepts_arity(self, arity: usize) -> bool {
         match self {
             Self::Like | Self::Split | Self::Count => arity == 2,
@@ -169,9 +179,10 @@ impl<'p> RegexpBatchImplementation<'p> for RegexpBatch<'p> {
         let mut work = EvaluationCheckpoints::new(control);
         let programs = match &mut self.programs {
             Some(programs) => programs,
-            slot @ None => slot.insert(PatternPrograms::with_width(
+            slot @ None => slot.insert(PatternPrograms::new(
                 Arc::clone(&self.allocator),
                 self.pattern_width,
+                self.operation.domain(),
             )?),
         };
         match programs.get(text, &mut work)? {
@@ -227,18 +238,25 @@ impl<'p> RegexpBatchImplementation<'p> for RegexpBatch<'p> {
     ) -> Result<Option<RowDataError>, KernelFailure> {
         let mut work = EvaluationCheckpoints::new(control);
         let result = (|| {
-            let mut search = RegexpSearch::try_new(
-                self.programs
-                    .as_ref()
-                    .and_then(|p| p.memo.current())
-                    .ok_or_else(|| invalid("no selected regexp program"))?,
-                Arc::clone(&self.allocator),
-                &mut work,
-            )?;
-            match self
-                .output
-                .append(self.operation, source, late, &mut search, &mut work)
-            {
+            let program = self
+                .programs
+                .as_ref()
+                .and_then(|p| p.memo.current())
+                .ok_or_else(|| invalid("no selected regexp program"))?;
+            let host = Arc::clone(&self.allocator);
+            let result = match program {
+                CompiledPattern::Linear(program) => {
+                    let mut search = RegexpSearch::try_new(program, host, &mut work)?;
+                    self.output
+                        .append(self.operation, source, late, &mut search, &mut work)
+                }
+                CompiledPattern::Joni(program) => {
+                    let mut search = JoniRegexpSearch::try_new(program, host, &mut work)?;
+                    self.output
+                        .append_spans(self.operation, source, late, &mut search, &mut work)
+                }
+            };
+            match result {
                 Ok(()) => Ok(None),
                 Err(RegexpValueFailure::Data(message)) => {
                     self.output.null(&mut work)?;
@@ -567,6 +585,48 @@ impl Output {
         })
     }
 
+    fn append_spans(
+        &mut self,
+        operation: RegexpOperation,
+        cell: RegexpText<'_>,
+        late: &[RegexpArgument<'_>],
+        search: &mut impl SpanSearch,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), RegexpValueFailure> {
+        let source = cell.text();
+        match (operation, self, late) {
+            (RegexpOperation::Like, Self::Boolean(values, validity), []) => {
+                values.append(search.find_span(source, 0, work)?.is_some(), work)?;
+                validity.append(true, work)?;
+            }
+            (
+                RegexpOperation::Split,
+                Self::List {
+                    strings,
+                    offsets,
+                    validity,
+                    ..
+                },
+                [],
+            ) => {
+                strings.begin()?;
+                let result = search.split(source, work, |range, work| {
+                    strings.borrow(cell, range, work)
+                });
+                if matches!(result, Err(RegexpValueFailure::Data(_))) {
+                    strings.rollback(work)?;
+                }
+                result?;
+                let end = strings.end_offset()?;
+                strings.commit()?;
+                push_observed(offsets, end, work)?;
+                validity.append(true, work)?;
+            }
+            _ => return Err(invalid("invalid arguments for regexp span output").into()),
+        }
+        Ok(())
+    }
+
     fn append(
         &mut self,
         operation: RegexpOperation,
@@ -578,9 +638,8 @@ impl Output {
         use RegexpArgument::{Bigint, Integer, Text};
         let source = cell.text();
         match (operation, self, late) {
-            (RegexpOperation::Like, Self::Boolean(values, validity), []) => {
-                values.append(search.find(source, 0, work)?.is_some(), work)?;
-                validity.append(true, work)?;
+            (RegexpOperation::Like | RegexpOperation::Split, output, late) => {
+                return output.append_spans(operation, cell, late, search, work);
             }
             (RegexpOperation::Count, Self::Bigint(values, validity), []) => {
                 let count = search.count(source, work)?;
@@ -607,7 +666,7 @@ impl Output {
                 strings.append(found, work)?;
             }
             (
-                RegexpOperation::ExtractAll | RegexpOperation::Split,
+                RegexpOperation::ExtractAll,
                 Self::List {
                     strings,
                     offsets,
@@ -617,21 +676,13 @@ impl Output {
                 [] | [Bigint(_)],
             ) => {
                 strings.begin()?;
-                let result = if operation == RegexpOperation::Split {
-                    search
-                        .split(source, work, |range, work| {
-                            strings.borrow(cell, range, work)
-                        })
-                        .map_err(RegexpValueFailure::from)
-                } else {
-                    let group = match late {
-                        [Bigint(group)] => *group,
-                        _ => 0,
-                    };
-                    search.extract_all(source, group, work, |found, work| {
-                        strings.append(found, work)
-                    })
+                let group = match late {
+                    [Bigint(group)] => *group,
+                    _ => 0,
                 };
+                let result = search.extract_all(source, group, work, |found, work| {
+                    strings.append(found, work)
+                });
                 // Kernel failures discard the entire unpublished batch. A
                 // recoverable row failure must leave the next row writable.
                 if matches!(result, Err(RegexpValueFailure::Data(_))) {
@@ -740,7 +791,10 @@ mod view_tests {
         let control = super::super::tests::Control::default();
         let mut work = EvaluationCheckpoints::new(&control);
         let mut programs = PatternPrograms::try_new(allocation.clone()).unwrap();
-        let program = programs.get("(a)?b", &mut work).unwrap().unwrap();
+        let CompiledPattern::Linear(program) = programs.get("(a)?b", &mut work).unwrap().unwrap()
+        else {
+            panic!("expected F10 program")
+        };
         let mut search = RegexpSearch::try_new(program, allocation.clone(), &mut work).unwrap();
         let stock = Arc::new(OpaqueRetainedCharge::try_new(allocation.clone()).unwrap());
 
@@ -878,7 +932,10 @@ mod view_tests {
             let cell = RegexpText::try_new(&input, 1).unwrap();
             let mut work = EvaluationCheckpoints::new(&control);
             for i in 0..2 {
-                batch.pattern(",", i, &control).unwrap().unwrap();
+                batch
+                    .pattern(if i == 0 { "," } else { ",(?=第)" }, i, &control)
+                    .unwrap()
+                    .unwrap();
                 assert!(batch.evaluate(i, cell, &[], &control).unwrap().is_none());
                 if i == 0 {
                     let Output::List { strings, .. } = &mut batch.output else {
@@ -906,6 +963,35 @@ mod view_tests {
         assert_eq!(views.value(1), "第二段足够长");
         assert!(host.live_blocks() > 0);
         drop(child);
+        host.released();
+    }
+
+    #[test]
+    fn regexp_split_discards_a_partial_row_if_a_byte_escape_splits_a_code_point() {
+        let host = Host::with_limit(1 << 20);
+        let control = super::super::tests::Control::default();
+        let ty = DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true)));
+        let mut batch = Box::new(
+            RegexpBatch::start(RegexpOperation::Split, &ty, None, host.clone(), &control).unwrap(),
+        );
+        let source: ArrayRef = Arc::new(StringArray::from(vec!["first-long-field,éx"]));
+        let cell = RegexpText::try_new(&source, 0).unwrap();
+        batch.pattern(r",|\xC3", 0, &control).unwrap().unwrap();
+        assert!(batch.evaluate(0, cell, &[], &control).unwrap().is_some());
+        batch.pattern(r"\xC3.", 1, &control).unwrap().unwrap();
+        assert!(batch.evaluate(1, cell, &[], &control).unwrap().is_none());
+        let result = batch.finish(&control).unwrap();
+        let list = result.as_any().downcast_ref::<ListArray>().unwrap();
+        assert!(list.is_null(0));
+        assert_eq!(list.value_offsets(), &[0, 0, 2]);
+        let fields = list
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(fields.value(0), "first-long-field,");
+        assert_eq!(fields.value(1), "x");
+        drop(result);
         host.released();
     }
 }

@@ -24,6 +24,7 @@ use novarocks_functions::KernelFailure;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 
+pub(super) mod joni;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -92,25 +93,10 @@ pub(super) fn parse_with_width<'p>(
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Result<Parsed<'p>, PatternRejection>, KernelFailure> {
     work.flush()?;
-    // Supply CHAR padding to the lexer, including after a trailing escape.
-    // No padded copy is needed and capture names still borrow the actual cell.
-    let padding = if let Some(width) = pattern_width {
-        let mut count = 0;
-        for _ in pattern.chars() {
-            work.step()?;
-            count += 1;
-        }
-        novarocks_functions::character_value::fixed_char_padding(width, count)?
-    } else {
-        0
-    };
     let mut names = HostVec::new_in(allocator.clone());
     push_observed(&mut names, None, work)?;
     let parser = Parser {
-        input: Cursor {
-            remaining: pattern,
-            padding,
-        },
+        input: Cursor::new(pattern, pattern_width, work)?,
         parsed: Parsed {
             nodes: HostVec::new_in(allocator.clone()),
             terms: HostVec::new_in(allocator.clone()),
@@ -152,6 +138,29 @@ struct Cursor<'p> {
 }
 
 impl<'p> Cursor<'p> {
+    fn new(
+        pattern: &'p str,
+        pattern_width: Option<usize>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Self, KernelFailure> {
+        // Supply CHAR padding to the lexer, including after a trailing escape.
+        // No padded copy is needed and capture names still borrow the actual cell.
+        let padding = if let Some(width) = pattern_width {
+            let mut count = 0;
+            for _ in pattern.chars() {
+                work.step()?;
+                count += 1;
+            }
+            novarocks_functions::character_value::fixed_char_padding(width, count)?
+        } else {
+            0
+        };
+        Ok(Self {
+            remaining: pattern,
+            padding,
+        })
+    }
+
     fn peek(self) -> Option<char> {
         self.remaining
             .chars()

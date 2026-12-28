@@ -84,6 +84,8 @@ pub(crate) struct RuntimeKernelControl {
     regexp_compile_observed: std::sync::OnceLock<()>,
     #[cfg(novarocks_dev_controls)]
     regexp_search_observed: std::sync::OnceLock<()>,
+    #[cfg(novarocks_dev_controls)]
+    regexp_backtrack_observed: std::sync::OnceLock<()>,
     #[cfg(test)]
     input_adapter_observer: Option<Arc<InputAdapterObserver>>,
 }
@@ -104,6 +106,8 @@ impl RuntimeKernelControl {
             regexp_compile_observed: std::sync::OnceLock::new(),
             #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
+            regexp_backtrack_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: None,
         }
@@ -132,6 +136,8 @@ impl RuntimeKernelControl {
             regexp_compile_observed: std::sync::OnceLock::new(),
             #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
+            regexp_backtrack_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: self.input_adapter_observer.clone(),
         }
@@ -286,6 +292,7 @@ impl KernelEvaluationControl for RuntimeKernelControl {
                     match phase {
                         RegexpPhase::Compile => markers::REGEXP_COMPILE_BEFORE_FLUSH,
                         RegexpPhase::Search => markers::REGEXP_SEARCH_BEFORE_FLUSH,
+                        RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_BEFORE_FLUSH,
                     },
                     offset,
                 );
@@ -301,6 +308,7 @@ impl KernelEvaluationControl for RuntimeKernelControl {
             match phase {
                 RegexpPhase::Compile => markers::REGEXP_COMPILE_FLUSH_REFUSED,
                 RegexpPhase::Search => markers::REGEXP_SEARCH_FLUSH_REFUSED,
+                RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_FLUSH_REFUSED,
             },
             offset,
             &format!(" pending={pending}"),
@@ -317,6 +325,10 @@ impl KernelEvaluationControl for RuntimeKernelControl {
             RegexpPhase::Search => (
                 &self.regexp_search_observed,
                 markers::REGEXP_SEARCH_PROGRESS,
+            ),
+            RegexpPhase::Backtrack => (
+                &self.regexp_backtrack_observed,
+                markers::REGEXP_BACKTRACK_PROGRESS,
             ),
         };
         if observed.get().is_none()
@@ -336,6 +348,7 @@ impl KernelEvaluationControl for RuntimeKernelControl {
         let marker = match phase {
             RegexpPhase::Compile => markers::REGEXP_COMPILE_STOPPED,
             RegexpPhase::Search => markers::REGEXP_SEARCH_STOPPED,
+            RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_STOPPED,
         };
         self.observe_regexp(marker, offset);
     }

@@ -124,3 +124,70 @@ java --class-path trino-jdbc-484.jar CheckParameters.java
 ```
 
 预期输出 `42 NULL`。`wasNull()` 检查最近一次读取的列，在第二次 `getInt` 后立即判断，避免把 SQL NULL 计为 0。
+
+## 协商类型和实际值
+
+客户端在最初的 POST 用 `X-Trino-Client-Capabilities` 发送逗号分隔的能力名。只声明能解码的能力。保持同一时区，分别省略该头、逐项开启和组合开启。用上文的 `request` 执行下面这段，检查每次新查询的 `columns[].type`、`typeSignature` 和实际的 `data`，不要仅看 SQL 的 `typeof`。
+
+```python
+probe = """SELECT TIME '12:00:00.123456 +05:30' AS clock,
+  INTERVAL '1 00:00:00.123' DAY TO SECOND AS elapsed,
+  NUMBER '1.5' AS n, CAST(7 AS VARIANT) AS v"""
+cap = "X-Trino-Client-Capabilities"
+for mode in ["", "PARAMETRIC_DATETIME", "PARAMETRIC_INTERVAL", "NUMBER",
+             "VARIANT", "VARIANT_BINARY", "VARIANT,VARIANT_BINARY"]:
+    if mode:
+        headers[cap] = mode
+    else:
+        headers.pop(cap, None)
+    page = request("POST", fe + "/v1/statement", probe)
+    while True:
+        if page.get("error"):
+            raise RuntimeError(page["error"]["errorName"])
+        if page.get("data"):
+            print(mode, [c["type"] for c in page["columns"]], page["data"][0])
+        if not page.get("nextUri"):
+            break
+        page = request("GET", page["nextUri"])
+headers.pop(cap, None)
+```
+
+| 能力 | 省略时 | 声明后 |
+|---|---|---|
+| PARAMETRIC_DATETIME | `time with time zone`，`12:00:00.123+05:30` | `time(6) with time zone`，`12:00:00.123456+05:30`。同样注意 TIMESTAMP 的精度 |
+| PARAMETRIC_INTERVAL | `interval day to second`，`1 00:00:00.123` | `INTERVAL DAY(1) TO SECOND(6)`，`1 00:00:00.123000`。时间和间隔分别协商 |
+| NUMBER | `varchar`，JSON 字符串 `"1.5"` | `number`，载荷仍为字符串，按所需精度解析 |
+| VARIANT | 两种 VARIANT 能力均省略时类型为 `json`，值为 JSON 文本字符串 `"7"` | 只声明这一项时类型为 `variant`，值是数字 `7` |
+| VARIANT_BINARY | 未声明时按上一行处理 | 类型为 `variant`，值为含 `metadata` 与 `value` 的对象，两字段都是 Base64 字符串。本例为 `{"metadata":"EQAA","value":"FAcAAAA="}`。两项同时声明时优先二进制 |
+
+类型签名中的参数也会改变，例如上例 clock 的精度参数从空列表变为 6。数组、ROW 等容器还要检查内部元素。若间隔作为 MAP 的键，降为毫秒后不同键可能重合，此时会收到错误，不能直接覆盖其中一项。摘要在 HTTP 上以 Base64 传输，不能用传输形式推断可直接建同名列。参见[摘要、颜色和路径](../sql-language/types.md#摘要颜色和路径)。
+
+## 同一个 204 两种终态
+
+在前面的 `pages.py` 中，保留最初响应的 `id` 和 `infoUri`。只对自己本次创建的查询发送请求。以下两个样本分别观察取消与正常完成。
+
+| 发送 DELETE 的时点 | 可能的回执 | 再用原身份 GET 原 `infoUri` |
+|---|---|---|
+| [Python 长查询](python.md#只取消自己仍在运行的查询)仍在执行，向当前 `nextUri` 请求取消 | 204 | 若取消先发生，状态为 `FAILED`，错误名为 `USER_CANCELED`。继续确认后端活动已退出 |
+| 只读查询已经完成，保留的续页地址仍有效 | 204 | 详情仍为 `FINISHED`。收到回执不能改变已经发生的结果 |
+
+在本机做第二个对照时，可以用下面的代码接在 `pages.py` 后。只保存这个只读样本最后使用的续页地址。若地址已失效或历史已清退，就没有取得这个对照，不能按一次 404 或 410 判断写入。
+
+```python
+page = request("POST", fe + "/v1/statement", "SELECT 1")
+info, original, last = page["infoUri"], page["id"], None
+while page.get("nextUri"):
+    last = page["nextUri"]
+    page = request("GET", last)
+    if page.get("error"):
+        raise RuntimeError(page["error"]["errorName"])
+if last and request("GET", info)["state"] == "FINISHED":
+    print(original, request("DELETE", last), request("GET", info)["state"])
+```
+
+### 分开看请求错误、语句错误和查询详情
+
+- 请求自身被拒时先查 HTTP 状态。例如只设置 `X-Trino-Schema` 而缺 Catalog 可以在 POST 收到 400。此时未必有查询 ID。
+- 对 `SELECT 7 / 0`，HTTP 请求可以返回 200，语句页里的 `error.errorCode` 为数字 8，`error.errorName` 是 `DIVISION_BY_ZERO`。处理完每一页的错误再消费数据。取消对应数字 3。查询详情里的 `errorCode` 则是含 `code`、`name` 和 `type` 的对象。只有记录了失败消息，详情才给出 `failureInfo`。缺少它不能判定成功。
+- 有明细时，沿阶段找到同一任务的 `nova.taskCounters` 和 `nova.exitCounters`。前者来自任务状态，后者来自退出时的最终统计，各有版本。两份可能描述同一批处理量，不能相加。未收到退出统计或记录已裁剪时保留未知。
+- 按[多页请求状态](pages.md#保存请求状态)保存会话设置、释放和预编译变化。用同一 ID 查[查询详情与历史](../administration/queries.md#查询详情与历史)。取消、丢失响应、取数中断均无法单独证明写入被撤销，先[核对原提交](../connectors/iceberg/lake-publication.md#不确定提交)。

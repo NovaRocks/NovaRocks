@@ -30,8 +30,8 @@ use crate::launch::{
 
 use super::declarations::{DeclarationRegistry, SERVER};
 use super::report::{
-    ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, PluginState, PropertyReport,
-    PropertyStatus, ReferenceUse, RuntimeState,
+    DefaultSource, Diagnostic, DiagnosticKind, PluginState, PropertyReport, PropertyStatus,
+    ReferenceUse, RuntimeState,
 };
 use super::resource::{ProtectionConstraint, ProtectionStatus};
 use super::{FilePurpose, Impact};
@@ -555,9 +555,21 @@ fn failure_report(
     let recovery = failure
         .content
         .as_ref()
-        .map(ContentOrigin::location)
-        .filter(|location| !location.is_empty())
-        .map(|location| format!("Correct {location}"))
+        .and_then(|content| {
+            let location = content.location();
+            if location.is_empty() {
+                None
+            } else if content.path.is_some()
+                && matches!(
+                    failure.kind,
+                    DiagnosticKind::Unsupported(Impact::ResourceProtection)
+                )
+            {
+                Some(format!("{location}: {}", content.reason))
+            } else {
+                Some(format!("Correct {location}"))
+            }
+        })
         .or_else(|| {
             declaration
                 .and_then(|declaration| declaration.recovery)

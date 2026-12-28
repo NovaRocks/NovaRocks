@@ -45,11 +45,13 @@ pub(crate) mod scalar;
 pub(crate) mod scalar_expr;
 pub(crate) mod search;
 pub(crate) mod statistics;
+pub(crate) mod statistics_demand;
 pub(crate) mod stats;
 pub(crate) mod stats_input;
 #[cfg(test)]
 mod tests;
 pub(crate) mod topn_proof;
+mod window_inputs;
 
 pub(crate) use memo::Memo;
 pub(crate) use operator::Operator;
@@ -456,13 +458,21 @@ fn optimize_recorded(
          a rewrite rule stored an extra clone of the context — check column_ref_factory() call sites"
     );
     drop(rewrite_ctx);
-    let factory = Rc::try_unwrap(factory)
+    let mut factory = Rc::try_unwrap(factory)
         .expect(
             "ColumnRefFactory Rc must be uniquely owned after rewrite; \
              a rule cloned the context and did not drop the clone",
         )
         .into_inner();
     control.checkpoint(CompilePhase::Validate, 0)?;
+    // Create the input layers after rewrites so that expression inlining
+    // cannot move an endpoint check across a preceding boundary calculation.
+    let rewritten_expr = window_inputs::prepare(
+        rewritten_expr,
+        &mut arena.borrow_mut(),
+        &mut factory,
+        control,
+    )?;
     let mut memo = Memo::with_scalar_arena(arena.borrow().clone());
     memo.hash_join_enabled = options.is_enabled("JoinToHashJoin");
     memo.function_catalog = Some(function_catalog);
@@ -899,13 +909,16 @@ fn should_skip_single_dedup_implementation(
             .any(|expr| is_split_global_aggregate(&expr.op))
 }
 
+fn pure_group_dedup(keys: usize, calls: usize) -> bool {
+    keys != 0 && calls == 0
+}
+
 fn is_single_pure_group_dedup(op: &Operator) -> bool {
     matches!(
         op,
         Operator::LogicalAggregate(agg)
             if agg.stage == operator::AggStage::Single
-                && !agg.group_by.is_empty()
-                && agg.aggregates.is_empty()
+                && pure_group_dedup(agg.group_by.len(), agg.aggregates.len())
     )
 }
 

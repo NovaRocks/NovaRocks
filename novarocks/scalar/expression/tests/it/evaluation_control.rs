@@ -1291,7 +1291,11 @@ fn callback_control_reexport_preserves_limits_refusal_and_wait_diagnostics() {
 
     let refusing = CallbackControl::new(KernelFailure::DeadlineExceeded, 2);
     refusing.checkpoint(0).unwrap();
-    for phase in [RegexpPhase::Search, RegexpPhase::Compile] {
+    for phase in [
+        RegexpPhase::Search,
+        RegexpPhase::Compile,
+        RegexpPhase::Backtrack,
+    ] {
         refusing.regexp_progress(phase, 128).unwrap();
         refusing.regexp_stopped(phase, 128);
     }

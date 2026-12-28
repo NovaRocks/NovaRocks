@@ -145,7 +145,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     /// Return the actual call which produces a payload or reaches a data/wait
     /// boundary. Each runnable continuation takes one work page as needed.
     /// Fixtures that check a page drive it directly and observe each call.
-    pub(crate) fn advance_to_boundary(&mut self) -> ExecutionResult<StepResult> {
+    pub fn advance_to_boundary(&mut self) -> ExecutionResult<StepResult> {
         for _ in 0..100_000 {
             let step = self.drive()?;
             if step.output.is_some() || !matches!(step.next, NextStep::Runnable) {

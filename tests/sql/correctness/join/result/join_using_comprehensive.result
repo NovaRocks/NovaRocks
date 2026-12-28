@@ -1,17 +1,15 @@
 -- query 25
 -- types	integer	varchar
 id	v1
-NULL	t1_null
 1	t1_1
 2	t1_2
 3	t1_3
 10	t1_10
+NULL	t1_null
 
 -- query 26
 -- types	integer	varchar	varchar
 id	v1	v2
-NULL	NULL	t2_null
-NULL	t1_null	NULL
 1	t1_1	t2_1
 2	t1_2	t2_2
 3	t1_3	NULL
@@ -19,6 +17,8 @@ NULL	t1_null	NULL
 9	NULL	NULL
 10	t1_10	NULL
 20	NULL	t2_20
+NULL	t1_null	NULL
+NULL	NULL	t2_null
 
 -- query 27
 -- types	bigint	varchar	varchar	varchar	varchar	varchar	varchar
@@ -303,19 +303,17 @@ id	combined_1_2	combined_3_4	first_available
 -- query 55
 -- types	integer	varchar(4)	varchar	varchar
 id	val	v1	v2
-NULL	valN	NULL	NULL
 1	val1	t1_1	t2_1
 2	val2	t1_2	t2_2
 3	val3	t1_3	NULL
 4	NULL	NULL	t2_4
 10	NULL	t1_10	NULL
 20	NULL	NULL	t2_20
+NULL	valN	NULL	NULL
 
 -- query 56
 -- types	integer	varchar(2)	varchar(2)	varchar	varchar	varchar
 id	val1	val2	v1	v2	v3
-NULL	N1	NULL	NULL	NULL	NULL
-NULL	NULL	N2	NULL	NULL	NULL
 1	A	X	t1_1	t2_1	t3_1
 2	B	NULL	t1_2	t2_2	NULL
 3	NULL	Y	t1_3	NULL	t3_3
@@ -324,6 +322,8 @@ NULL	NULL	N2	NULL	NULL	NULL
 10	NULL	NULL	t1_10	NULL	NULL
 20	NULL	NULL	NULL	t2_20	NULL
 30	NULL	NULL	NULL	NULL	t3_30
+NULL	N1	NULL	NULL	NULL	NULL
+NULL	NULL	N2	NULL	NULL	NULL
 
 -- query 57
 -- types	integer	varchar	varchar	varchar	varchar	varchar(10)

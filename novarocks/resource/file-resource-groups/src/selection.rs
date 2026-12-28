@@ -67,6 +67,13 @@ pub struct FileSelection {
 }
 
 impl FileSelection {
+    pub fn shared_path(&self) -> novarocks_resource_group_types::ResourceGroupPath {
+        novarocks_resource_group_types::ResourceGroupPath::new(
+            self.segments.clone(),
+            self.context.depth,
+        )
+    }
+
     pub fn path(&self) -> &[String] {
         &self.segments[..self.context.depth]
     }
@@ -82,6 +89,13 @@ impl FileSelection {
                 depth: depth - 1,
             },
         })
+    }
+
+    /// Location of the bound template, independent of expanded user segments.
+    pub fn template_path(&self) -> String {
+        let Context { rule_index, depth } = self.context;
+        self.configuration
+            .group_path(self.configuration.selectors()[rule_index].target[depth - 1].group)
     }
 
     /// Read the bound template directly. Different templates can yield the same path.

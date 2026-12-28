@@ -70,16 +70,27 @@ pub struct OperatorFailureSite {
     pub operation: PipelineOperation,
 }
 
+/// Local coordinates of a failed row. The selected ordinal inside the
+/// lambda body belongs to its one-row parameter batch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowFailureSite {
+    pub context: novarocks_functions::WindowInvocationContext,
+    pub row: novarocks_functions::WindowRow,
+    pub contribution: Option<novarocks_functions::WindowSourceRow>,
+}
+
 /// One shared Execution occurrence. Value-owned causes retain custody here;
 /// a shared domain cause retains it in its canonical source node instead, so
 /// an independently retained inner handle cannot leave its source unguarded.
 struct FailureOccurrence {
+    window: std::sync::OnceLock<WindowFailureSite>,
     cause: ExecutionFailureCause,
     retention: Mutex<Vec<Box<dyn novarocks_failure_types::SourceRetentionCapability>>>,
 }
 impl FailureOccurrence {
     fn new(cause: ExecutionFailureCause) -> Arc<Self> {
         Arc::new(Self {
+            window: std::sync::OnceLock::new(),
             cause,
             retention: Mutex::new(Vec::new()),
         })
@@ -354,6 +365,29 @@ impl ExecutionFailure {
             && matches!(self.cause(), ExecutionFailureCause::RequiredRow(_))
         {
             self.expression_node = Some(node);
+        }
+        self
+    }
+    pub fn window_site(&self) -> Option<&WindowFailureSite> {
+        self.cause.window.get()
+    }
+    pub(crate) fn at_window_row(
+        self,
+        context: novarocks_functions::WindowInvocationContext,
+        row: novarocks_functions::WindowRow,
+        contribution: Option<novarocks_functions::WindowSourceRow>,
+    ) -> Self {
+        if matches!(
+            self.cause(),
+            ExecutionFailureCause::RequiredRow(_)
+                | ExecutionFailureCause::WindowInvocationData(_)
+                | ExecutionFailureCause::Kernel(_)
+        ) {
+            self.cause.window.get_or_init(|| WindowFailureSite {
+                context,
+                row,
+                contribution,
+            });
         }
         self
     }
@@ -687,6 +721,19 @@ impl fmt::Display for ExecutionFailure {
         }
         if let Some(node) = self.expression_node {
             write!(f, "expression node[{}]: ", node.index())?;
+        }
+        if let Some(site) = self.window_site() {
+            write!(
+                f,
+                "window call[{}] partition[{}] row[{}] frame {:?} ",
+                site.context.call_ordinal(),
+                site.context.partition_ordinal(),
+                site.row.position,
+                site.row.frame.raw()
+            )?;
+            if let Some(source) = site.contribution {
+                write!(f, "input batch[{}] row[{}] ", source.batch, source.row)?;
+            }
         }
         match &self.cause.cause {
             ExecutionFailureCause::Domain(error) => error.fmt(f),
@@ -1062,7 +1109,17 @@ mod tests {
 
 impl novarocks_failure_types::FailureProjection for ExecutionFailure {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        self.cause.cause.failure_fact()
+        let fact = self.cause.cause.failure_fact();
+        if let Some(source) = self.window_site().and_then(|site| site.contribution)
+            && fact.row_position().is_some()
+        {
+            let row = source.row as u64;
+            return fact.with_row_position(novarocks_failure_types::FailureRowPosition {
+                selected_ordinal: row,
+                batch_row: row,
+            });
+        }
+        fact
     }
 }
 impl novarocks_failure_types::FailureProjection for ExecutionFailureCause {

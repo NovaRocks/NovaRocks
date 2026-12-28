@@ -26,9 +26,8 @@ use novarocks_execution::runtime_filter::{
     CanonicalContributionBytes, LiveTerminal, PartitionId, ProducerSequence,
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContribution,
     RuntimeFilterContributionKind, RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema,
-    RuntimeFilterNullSemantics, RuntimeFilterProducerFailure, RuntimeFilterProducerKind,
-    RuntimeFilterProducerOpenRequest, RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome,
-    SnapshotAcquireOutcome, UnavailableReason,
+    RuntimeFilterNullSemantics, RuntimeFilterProducerKind, RuntimeFilterProducerOpenRequest,
+    RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome, SnapshotAcquireOutcome, UnavailableReason,
 };
 use sha2::{Digest, Sha256};
 
@@ -529,6 +528,42 @@ pub fn record_contribution_outcome(
     });
 }
 
+pub(super) fn dispatch_membership(
+    install: &BackendParticipantInstall,
+    sessions: &BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+    channel: RuntimeFilterChannelId,
+    binding: RuntimeFilterBindingId,
+    task: UniqueId,
+    digest: [u8; 32],
+    payload: &[u8],
+) -> BackendIngressResult {
+    if !install
+        .routing()
+        .authorize_contribution(channel, binding, task, BackendEnvelopeKind::TaskMembership)
+        .is_ok_and(|edge| matches!(edge.peer(), super::domain::BackendRoutePeer::Remote { .. }))
+    {
+        return rejected(
+            "runtime filter ingress rejected [route-authority]: membership task is not installed",
+        );
+    }
+    let Some(session) = sessions
+        .get(&binding)
+        .filter(|s| s.channel().channel_id() == channel)
+    else {
+        return rejected(
+            "runtime filter ingress rejected [producer-binding]: unknown membership binding",
+        );
+    };
+    match session.receive_membership(binding, task, digest, payload) {
+        Ok(RuntimeFilterSubmitOutcome::Duplicate) => BackendIngressResult::duplicate(),
+        Ok(_) => BackendIngressResult::accepted(),
+        Err(error) => BackendIngressResult::rejected(format!(
+            "runtime filter ingress rejected [task-membership]: {error}"
+        ))
+        .expect("membership rejection is nonempty"),
+    }
+}
+
 /// Applies a decoded producer-failure frame against one installed participant.
 ///
 /// Runtime decoding deliberately remains outside this function. Once the
@@ -540,8 +575,9 @@ pub fn dispatch_producer_failure(
     channel_id: RuntimeFilterChannelId,
     binding_id: RuntimeFilterBindingId,
     task_key: UniqueId,
+    payload: &[u8],
 ) -> BackendIngressResult {
-    if install
+    if !install
         .routing()
         .authorize_contribution(
             channel_id,
@@ -549,7 +585,7 @@ pub fn dispatch_producer_failure(
             task_key,
             BackendEnvelopeKind::ProducerUnavailable,
         )
-        .is_err()
+        .is_ok_and(|edge| matches!(edge.peer(), super::domain::BackendRoutePeer::Remote { .. }))
     {
         return rejected(
             "runtime filter ingress rejected [route-authority]: producer failure route is not installed",
@@ -565,12 +601,13 @@ pub fn dispatch_producer_failure(
             "runtime filter ingress rejected [producer-binding]: producer binding is installed for a different channel",
         );
     }
-    match session.fail(
-        binding_id,
-        task_key,
-        RuntimeFilterProducerFailure::UpstreamUnavailable,
-    ) {
-        Ok(RuntimeFilterSubmitOutcome::TerminalNoop) => BackendIngressResult::duplicate(),
+    let Ok(reason) = producer_codec::decode_producer_failure(payload) else {
+        return rejected("runtime filter ingress rejected [producer-failure]: invalid reason");
+    };
+    match session.fail(binding_id, task_key, reason) {
+        Ok(RuntimeFilterSubmitOutcome::TerminalNoop | RuntimeFilterSubmitOutcome::Duplicate) => {
+            BackendIngressResult::duplicate()
+        }
         Ok(_) => BackendIngressResult::accepted(),
         Err(_) => rejected(
             "runtime filter ingress rejected [producer-failure]: failure violates the installed producer route",
@@ -611,6 +648,7 @@ fn delivery_kind_tag(kind: BackendEnvelopeKind) -> u8 {
         BackendEnvelopeKind::Contribution => 6,
         BackendEnvelopeKind::ProducerClosed => 7,
         BackendEnvelopeKind::ProducerUnavailable => 8,
+        BackendEnvelopeKind::TaskMembership => 9,
         BackendEnvelopeKind::Ack => 9,
     }
 }

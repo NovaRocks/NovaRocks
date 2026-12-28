@@ -4087,6 +4087,26 @@ mod plan_splits_pruning_tests {
         pub(in crate::metadata) struct IoFixture {
             pub(in crate::metadata) in_cpu: Arc<AtomicBool>,
             pub(in crate::metadata) owned_reads: AtomicUsize,
+            pub(in crate::metadata) retained: Arc<AtomicUsize>,
+            pub(in crate::metadata) reads: crate::read_snapshot::change_window::ReadTrace,
+        }
+
+        struct WindowStorage(Arc<AtomicUsize>, usize);
+        impl Drop for WindowStorage {
+            fn drop(&mut self) {
+                self.0.fetch_sub(self.1, Ordering::SeqCst);
+            }
+        }
+        impl novarocks_connector_api::connector::ConnectorMetadataBacking for WindowStorage {
+            fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
+                self.0.fetch_add(additional as usize, Ordering::SeqCst);
+                self.1 += additional as usize;
+                Ok(())
+            }
+            fn release_destroyed(&mut self, bytes: u64) {
+                self.0.fetch_sub(bytes as usize, Ordering::SeqCst);
+                self.1 -= bytes as usize;
+            }
         }
         struct IoCell;
         impl ConnectorIoRequestSource for IoCell {
@@ -4132,6 +4152,19 @@ mod plan_splits_pruning_tests {
             }
         }
         impl ConnectorIoAdmissionPort for IoFixture {
+            fn reserve_metadata_backing(
+                &self,
+                bytes: u64,
+            ) -> Result<
+                Box<dyn novarocks_connector_api::connector::ConnectorMetadataBacking>,
+                ConnectorError,
+            > {
+                self.retained.fetch_add(bytes as usize, Ordering::SeqCst);
+                Ok(Box::new(WindowStorage(
+                    self.retained.clone(),
+                    bytes as usize,
+                )))
+            }
             fn request_owned(
                 &self,
                 _: std::num::NonZeroU64,
@@ -4549,183 +4582,6 @@ mod plan_splits_pruning_tests {
                 );
             });
         }
-    }
-    #[test]
-    fn original_async_change_window_reads_both_manifest_endpoints_across_a_rename() {
-        use crate::catalog::{
-            CatalogNamespaceName, catalog_request::CatalogPublicationRequest, error::CatalogOutcome,
-        };
-        use novarocks_connector_api::connector::{
-            ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
-            ConnectorCatalogMutationRequest, ConnectorChangeWindowFacts,
-            ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowPartitionImpact,
-            ConnectorChangeWindowVolume, ConnectorMetadataCpuPort, ConnectorOriginalResultScope,
-            ExternalMutationEffect, ExternalMutationOutcome,
-        };
-        use novarocks_connector_types::{ConnectorColumnPath, ConnectorSchemaChange};
-        use prepared_source_phase_support::{IoFixture, OriginalScope, PhasePort, written};
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        let (executor, _warehouse, connector) = connector();
-        let from = executor.block_on(async {
-            let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                connector.runtime(),
-                connector.incarnation,
-                CatalogPublicationRequest::CreateNamespace {
-                    namespace: CatalogNamespaceName::new("endpoint_window"),
-                    properties: HashMap::new(),
-                    no_op_if_exists: false,
-                },
-            )
-            .await;
-            assert!(
-                matches!(outcome, CatalogOutcome::KnownCommitted { .. }),
-                "{outcome:?}"
-            );
-            let schema = Schema::builder()
-                .with_fields(vec![Arc::new(NestedField::required(
-                    1,
-                    "id",
-                    Type::Primitive(PrimitiveType::Long),
-                ))])
-                .build()
-                .unwrap();
-            let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                connector.runtime(),
-                connector.incarnation,
-                CatalogPublicationRequest::CreateTable {
-                    namespace: CatalogNamespaceName::new("endpoint_window"),
-                    creation: crate::iceberg::TableCreation::builder()
-                        .name("t".into())
-                        .schema(schema)
-                        .format_version(FormatVersion::V2)
-                        .build(),
-                    no_op_if_exists: false,
-                },
-            )
-            .await;
-            assert!(
-                matches!(outcome, CatalogOutcome::KnownCommitted { .. }),
-                "{outcome:?}"
-            );
-            let loaded = connector
-                .runtime()
-                .load_table_for_request_async("endpoint_window", "t", &context())
-                .await
-                .unwrap();
-            let file = written(&loaded.table, "a");
-            crate::commit::run::append_snapshot_for_test(
-                connector.clone(),
-                loaded.table,
-                vec![file],
-                "main".into(),
-                std::collections::BTreeMap::new(),
-            )
-            .await
-            .unwrap()
-        });
-        // Seed the rename through the existing catalog mutation author outside
-        // the async driver. The scan below never calls this legacy sync route.
-        let outcome = connector
-            .execute(ConnectorCatalogMutationRequest {
-                operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: LocalConnectorBindingKey {
-                    catalog_name: connector.descriptor.catalog_name.clone(),
-                    incarnation: connector.incarnation,
-                },
-                operation: ConnectorCatalogMutationOperation::AlterSchema {
-                    table: ConnectorTableIdentity {
-                        catalog_name: connector.descriptor.catalog_name.clone(),
-                        namespace: "endpoint_window".into(),
-                        table: "t".into(),
-                    },
-                    changes: vec![ConnectorSchemaChange::RenameColumn {
-                        path: ConnectorColumnPath {
-                            segments: vec!["id".into()],
-                        },
-                        to: "renamed".into(),
-                    }],
-                },
-                context: context(),
-            })
-            .unwrap();
-        assert!(
-            matches!(
-                outcome,
-                ExternalMutationOutcome::KnownCommitted {
-                    effect: ExternalMutationEffect::Applied,
-                    ..
-                }
-            ),
-            "{outcome:?}"
-        );
-        executor.block_on(async {
-                    connector.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
-                    let loaded = connector.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
-                    let file = written(&loaded.table, "b");
-                    let to = crate::commit::run::append_snapshot_for_test(connector.clone(), loaded.table, vec![file], "main".into(), std::collections::BTreeMap::new()).await.unwrap();
-                    connector.runtime().control_state().invalidate_table_cache("endpoint_window", "t");
-                    let physical = connector.runtime().load_table_for_request_async("endpoint_window", "t", &context()).await.unwrap();
-                    let from_schema = physical.table.metadata().snapshot_by_id(from).unwrap().schema(physical.table.metadata()).unwrap();
-                    let to_schema = physical.table.metadata().snapshot_by_id(to).unwrap().schema(physical.table.metadata()).unwrap();
-                    assert_eq!(from_schema.field_by_id(1).unwrap().name, "id");
-                    assert_eq!(to_schema.field_by_id(1).unwrap().name, "renamed");
-                    assert_ne!(from_schema.schema_id(), to_schema.schema_id());
-                    let active = Arc::new(AtomicBool::new(false));
-                    let io = Arc::new(IoFixture { in_cpu: active.clone(), owned_reads: AtomicUsize::new(0) });
-                    let phase = Arc::new(PhasePort { in_cpu: active, descriptor: connector.descriptor.clone(), incarnation: connector.incarnation, calls: AtomicUsize::new(0) });
-                    let cpu: Arc<dyn ConnectorMetadataCpuPort> = phase.clone();
-                    let request_context = context().with_io_admission(io.clone());
-                    let original = ConnectorOriginalResultScope::from_original(Arc::new(OriginalScope(request_context.deadline())));
-                    let table = prepared_source_fixture_metadata(&connector, "endpoint_window", &request_context).await;
-                    let initial_owned_reads = io.owned_reads.load(Ordering::SeqCst);
-                    let request = prepared_source_fixture_window(&connector, &table, "endpoint_window", from, to);
-                    let read = prepared_source_fixture_control(&connector, &request_context);
-                    let metadata = read.metadata();
-                    let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
-                        "q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH,
-                    ).unwrap();
-                    // An unpolled typed borrower dispatches no work and installs
-                    // no opaque Source. The caller's original gate owns its inputs;
-                    // first poll installs Source custody before any worker/foreign poll.
-                    let mut unpolled_owner = None;
-                    let borrower = metadata.prepare_source_read(&session, &request, &cpu, &original, &mut unpolled_owner);
-                    drop(borrower);
-                    assert!(unpolled_owner.is_none());
-                    assert_eq!(phase.calls.load(Ordering::SeqCst), 0);
-                    drop(unpolled_owner);
-                    let mut owner = None;
-                    let scan = metadata.prepare_source_read(&session, &request, &cpu, &original, &mut owner).await.unwrap();
-                    assert_eq!(scan.to_metadata().schema().field(0).name(), "renamed");
-                    owner.as_ref().unwrap().validate_owner(&LocalConnectorBindingKey { catalog_name: connector.descriptor.catalog_name.clone(), incarnation: connector.incarnation }).unwrap();
-                    assert_eq!(scan.window_facts(), Some(&ConnectorChangeWindowFacts::Difference {
-                        negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
-                        partition_impact: ConnectorChangeWindowPartitionImpact::Unpartitioned,
-                        volume: ConnectorChangeWindowVolume { source_event_rows_upper_bound: 3, source_data_file_bytes: 128 },
-                    }));
-                    assert!(phase.calls.load(Ordering::SeqCst) > 3, "both endpoint readers suspend and resume before the common Finish phase");
-                    assert!(io.owned_reads.load(Ordering::SeqCst) - initial_owned_reads >= 4, "both nonempty manifest lists and their data manifests were actually read");
-                    let weak = Arc::downgrade(owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(connector.descriptor.catalog_name.as_str()).unwrap());
-                    assert!(weak.upgrade().is_some());
-                    let endpoints = owner.as_ref().unwrap().value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(connector.descriptor.catalog_name.as_str()).unwrap().prepared_source_endpoint_facts_for_test();
-                    assert_eq!(endpoints[0].len(), 1);
-                    assert_eq!(endpoints[1].len(), 2);
-                    assert!(endpoints[0][0].path.ends_with("/a.parquet"));
-                    let mut to_names = endpoints[1].iter().map(|file| file.path.rsplit('/').next().unwrap()).collect::<Vec<_>>();
-                    to_names.sort_unstable();
-                    assert_eq!(to_names, ["a.parquet", "b.parquet"]);
-                    for (index, files) in endpoints.iter().enumerate() {
-                        for file in files {
-                            assert_eq!(file.record_count, Some(3));
-                            let endpoint = file.read_domain().endpoint();
-                            assert_eq!(endpoint.snapshot_id(), [from, to][index]);
-                            assert_eq!(endpoint.schema().unwrap().field_by_id(1).unwrap().name, "renamed", "both real readers use the original To schema");
-                        }
-                    }
-                    drop(endpoints);
-                    std::future::poll_fn(|cx| cpu.poll_closed(cx)).await.unwrap();
-                    drop(owner);
-                    assert!(weak.upgrade().is_none(), "the received value does not hide a runtime Source alias");
-                });
     }
     #[derive(Debug)]
     struct OriginalCaptureCatalogFailure {

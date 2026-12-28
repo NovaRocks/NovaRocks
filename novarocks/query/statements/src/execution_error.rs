@@ -146,6 +146,36 @@ pub trait ExecutionFailurePresentation {
     fn row_match_violation_message(&self) -> Option<&'static str>;
 }
 
+/// Only the coordinator's original admission decision identifies the group failure.
+fn admission_kind(input: &ExecutionFailureInput) -> Option<SqlExecutionErrorKind> {
+    use SqlExecutionErrorKind as K;
+    use novarocks_query_admission as admission;
+    let fact = input.fact();
+    if fact.evidence() != novarocks_execution_types::failure::FailureEvidence::Originating
+        || !matches!(input.site(), ExecutionFailureSite::Coordinator)
+    {
+        return None;
+    }
+    Some(match (fact.class(), fact.reason()) {
+        (FailureClass::Data, admission::NO_MATCHING_GROUP) => K::NoMatchingGroup,
+        (FailureClass::Invariant, admission::MISSING_CAPTURE) => K::MissingGroupCapture,
+        (FailureClass::Invariant, admission::EMPTY_SEGMENT) => K::EmptyGroupSegment,
+        (FailureClass::Invariant, admission::PARENT_HAS_WAITERS) => K::GroupParentHasWaiters,
+        (FailureClass::Invariant, admission::POLICY_CONFLICT) => K::GroupPolicyConflict,
+        (FailureClass::Invariant, admission::NON_LEAF) => K::InvalidResourceGroup,
+        (FailureClass::Invariant, admission::INVALID_GROUP_CONTEXT) => K::InvalidGroupContext,
+        (FailureClass::Resource, admission::QUERY_QUEUE_FULL) => K::QueryQueueFull,
+        (FailureClass::Data, admission::NON_POSITIVE_QUERY_PRIORITY) => K::NonPositiveQueryPriority,
+        _ => return None,
+    })
+}
+
+/// Admission renders its public detail before the statement boundary. Group paths
+/// are separate, authorized query observations and never part of this message.
+pub fn admission_detail(input: &ExecutionFailureInput) -> Option<&str> {
+    admission_kind(input).map(|_| input.detail().as_str())
+}
+
 impl ExecutionFailurePresentation for ExecutionFailureInput {
     fn descriptor(&self) -> SqlExecutionErrorDescriptor {
         use SqlExecutionErrorKind as K;
@@ -168,16 +198,8 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             && self.fact().reason() == QueryFailureReason::DeadlineExceeded.failure_fact().reason()
         {
             K::DeadlineExceeded
-        } else if self.fact().class() == FailureClass::Resource
-            && self.fact().reason() == novarocks_query_admission::QUERY_QUEUE_FULL
-            && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
-            && matches!(self.site(), ExecutionFailureSite::Coordinator) {
-            K::QueryQueueFull
-        } else if self.fact().class() == FailureClass::Data
-            && self.fact().reason() == novarocks_query_admission::NON_POSITIVE_QUERY_PRIORITY
-            && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
-            && matches!(self.site(), ExecutionFailureSite::Coordinator) {
-            K::NonPositiveQueryPriority
+        } else if let Some(kind) = admission_kind(self) {
+            kind
         } else if self.fact().evidence()
             == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
@@ -521,6 +543,13 @@ pub enum SqlExecutionErrorKind {
     UnsupportedCompiledShape,
     Unsupported,
     ResourceExhausted,
+    NoMatchingGroup,
+    MissingGroupCapture,
+    EmptyGroupSegment,
+    GroupParentHasWaiters,
+    GroupPolicyConflict,
+    InvalidResourceGroup,
+    InvalidGroupContext,
     QueryQueueFull,
     NonPositiveQueryPriority,
     ExceededGlobalMemoryLimit,
@@ -560,6 +589,33 @@ impl SqlExecutionErrorDescriptor {
             UnsupportedCompiledShape => ("UnsupportedCompiledShape", 1105, "HY000"),
             Unsupported => ("query.execution.unsupported", 1105, "HY000"),
             ResourceExhausted => ("query.execution.resource_exhausted", 1041, "HY000"),
+            NoMatchingGroup => ("query.execution.no_matching_resource_group", 1105, "HY000"),
+            MissingGroupCapture => (
+                "query.execution.missing_resource_group_capture",
+                1105,
+                "HY000",
+            ),
+            EmptyGroupSegment => (
+                "query.execution.empty_resource_group_segment",
+                1105,
+                "HY000",
+            ),
+            GroupParentHasWaiters => (
+                "query.execution.resource_group_parent_has_waiters",
+                1105,
+                "HY000",
+            ),
+            GroupPolicyConflict => (
+                "query.execution.resource_group_policy_conflict",
+                1105,
+                "HY000",
+            ),
+            InvalidResourceGroup => ("query.execution.invalid_resource_group", 1105, "HY000"),
+            InvalidGroupContext => (
+                "query.execution.invalid_resource_group_context",
+                1105,
+                "HY000",
+            ),
             NonPositiveQueryPriority => {
                 ("query.execution.non_positive_query_priority", 1105, "HY000")
             }
@@ -628,6 +684,13 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Unsupported).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NoMatchingGroup).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::MissingGroupCapture).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::EmptyGroupSegment).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::GroupParentHasWaiters).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::GroupPolicyConflict).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidResourceGroup).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidGroupContext).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::QueryQueueFull).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NonPositiveQueryPriority)
         .descriptor,
@@ -672,6 +735,13 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         UnsupportedCompiledShape,
         Unsupported,
         ResourceExhausted,
+        NoMatchingGroup,
+        MissingGroupCapture,
+        EmptyGroupSegment,
+        GroupParentHasWaiters,
+        GroupPolicyConflict,
+        InvalidResourceGroup,
+        InvalidGroupContext,
         QueryQueueFull,
         NonPositiveQueryPriority,
         ExceededGlobalMemoryLimit,

@@ -28,18 +28,14 @@
 //! the previous inline state. Exact SUM can also remove rows from either
 //! edge when that costs less than rebuilding. With monotone bounds and no
 //! exclusions, it needs at most two row updates per partition row in total.
-//! Actual exclusions break reuse on both sides and require an ordered fold
-//! over the retained segments. Empty raw frames leave the last state intact.
+//! The row cursor restores actual exclusions before moving the raw bounds
+//! and excludes again before finalization. Intermediate values stay wide.
+//! Non-invertible owners fold retained segments in original encounter order.
 //!
-//! Required work belongs to the partition begin: every frame is folded and
-//! every frame's final value is built there once, so a result failure fails
-//! the partition even when no output row is demanded. Only a frame whose own
-//! result fails fails: an exact running state that passes through a prefix
-//! outside the result range raises nothing unless a frame ends there.
-//!
-//! The partition retains one inline state per row. The adapter admits only
-//! kernels whose state owns no memory beyond its inline body, so that bound is
-//! exact and copying a state is a plain value copy.
+//! Closed, single-segment consumers can also request a complete partition.
+//! That contract checks every result before selection and retains one copy
+//! of each inline state. A streaming cursor owns only its current state,
+//! unfinished changes and one checked result.
 
 use novarocks_functions::kernel_control::{
     KernelControlObservation, compile_failure, internal, invalid,
@@ -54,6 +50,7 @@ use novarocks_functions::{
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::{alloc::Layout, fmt, sync::Arc};
 
+pub(crate) mod stream;
 #[path = "aggregate_window_adapter_tracked.rs"]
 pub(super) mod tracked;
 pub(super) use tracked::{TrackedWindowOwner, admit_frame_modifiers, admit_known_frame_modifiers};
@@ -345,6 +342,28 @@ impl<K: InlineAggregateWindowKernel> PreparedAggregateWindow<K> {
 }
 
 impl<K: InlineAggregateWindowKernel> PreparedWindowKernel for PreparedAggregateWindow<K> {
+    fn start_stream(
+        self: Arc<Self>,
+        _: novarocks_functions::WindowInvocationContext,
+        class: novarocks_functions::WindowClass,
+        host: Arc<dyn novarocks_functions::AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<
+        Box<dyn novarocks_functions::WindowRowCursor>,
+        novarocks_functions::WindowEvaluationFailure,
+    > {
+        stream::start(&self, class, host, control)
+    }
+
+    fn access(&self) -> novarocks_functions::WindowAccess {
+        use novarocks_functions::WindowAccess;
+        WindowAccess::Frame
+    }
+
+    fn finalization(&self) -> novarocks_functions::WindowFinalization {
+        novarocks_functions::WindowFinalization::Reusable
+    }
+
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
@@ -458,5 +477,4 @@ impl<K: InlineAggregateWindowKernel> WindowKernelPartition for AggregateWindowPa
 }
 
 #[cfg(test)]
-#[path = "aggregate_window_adapter_tests.rs"]
 mod tests;

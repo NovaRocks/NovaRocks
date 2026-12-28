@@ -277,9 +277,18 @@ impl StaticRetainedOutput {
     }
 }
 
+/// Local sender batching is independent of the wire delivery requirement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StreamBatching {
+    Coalesce,
+    /// Each driver seals its own nonempty input before accepting more.
+    PromptGather,
+}
+
 #[derive(Clone, Debug)]
 pub struct StaticStreamBranch {
     contract: StaticStreamContract,
+    batching: StreamBatching,
     edge: ExchangeEdgeId,
     multicast: Option<StaticMulticastInput>,
     dest_node_id: i32,
@@ -331,6 +340,7 @@ impl StaticStreamBranch {
         }
         Ok(Self {
             contract,
+            batching: StreamBatching::Coalesce,
             edge,
             multicast: None,
             dest_node_id,
@@ -342,6 +352,15 @@ impl StaticStreamBranch {
 
     pub const fn edge(&self) -> ExchangeEdgeId {
         self.edge
+    }
+
+    pub fn with_batching(mut self, batching: StreamBatching) -> Self {
+        self.batching = batching;
+        self
+    }
+
+    pub const fn batching(&self) -> StreamBatching {
+        self.batching
     }
 
     pub fn with_multicast(mut self, input: StaticMulticastInput) -> Self {

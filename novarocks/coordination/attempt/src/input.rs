@@ -301,6 +301,8 @@ pub enum AttemptInput {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateAdmission {
     Queued,
+    /// Sending has stopped, but the original Task still owes its outcome.
+    AwaitingTerminalStatus,
     DiscardedNoLongerNeeded,
     DiscardedTerminal,
 }

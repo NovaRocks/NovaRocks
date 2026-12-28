@@ -119,6 +119,11 @@ async fn regexp_holds_are_claimed_only_for_the_selected_phase() {
             RegexpPhase::Search,
             RegexpPhase::Compile,
         ),
+        (
+            MemoryPoint::BeforeSearchFlush,
+            RegexpPhase::Backtrack,
+            RegexpPhase::Compile,
+        ),
     ] {
         assert!(
             TaskHold {
