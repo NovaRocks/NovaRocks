@@ -8,3 +8,61 @@ b	2
 -- types	integer	array(integer)	array(varchar)	array(row(integer, varchar))
 id	ks	vs	pairs
 1	[1,2]	[null,"b"]	[[2,"b"],[1,null]]
+
+-- query 4
+-- types	integer	integer	varchar	bigint
+id	k	v	copies
+1	1	NULL	1
+1	2	b	1
+
+-- query 5
+-- types	integer	varchar	varchar(5)	bigint
+k	v	label	pos
+7	NULL	first	1
+NULL	NULL	extra	2
+
+-- query 6
+-- types	integer
+k
+7
+NULL
+
+-- query 7
+-- types	integer
+v
+10
+NULL
+
+-- query 8
+-- types	bigint
+pos
+1
+2
+
+-- query 9
+-- types	bigint
+rows_out
+2
+
+-- query 10
+-- types	integer	varchar(1)	integer	integer	bigint
+k1	v1	k2	v2	pos
+7	a	4	40	1
+NULL	NULL	2	20	2
+
+-- query 11
+-- types	integer	integer	integer	bigint
+id	k	v	pos
+1	9	90	1
+2	NULL	NULL	NULL
+3	NULL	NULL	NULL
+
+-- query 12
+-- types	integer	array(integer)
+k	v
+1	[2,3]
+
+-- query 13
+-- types	bigint
+rows_out
+0

@@ -262,7 +262,36 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
     );
     let source =
         FunctionValueType::from_legacy_declared_projection(DataType::List(items.clone()), true);
-    let fixture = Fixture::new(std::slice::from_ref(&source));
+    let row = FunctionValueType::from_legacy_declared_projection(items.data_type().clone(), true);
+    let fields = vec![
+        Field::new("key", DataType::Int64, false),
+        Field::new("value", items.data_type().clone(), true),
+    ];
+    let map = FunctionValueType::from_legacy_declared_projection(
+        DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(fields.into()),
+                false,
+            )),
+            false,
+        ),
+        true,
+    );
+    let key = FunctionValueType::new(DataType::Int64, true);
+    verify_selection(std::slice::from_ref(&source), std::slice::from_ref(&row));
+    verify_selection(
+        &[map.clone(), map.clone()],
+        &[key.clone(), row.clone(), key.clone(), row.clone()],
+    );
+    verify_selection(
+        &[source.clone(), map, source],
+        &[row.clone(), key, row.clone(), row],
+    );
+}
+
+fn verify_selection(inputs: &[FunctionValueType], outputs: &[FunctionValueType]) {
+    let fixture = Fixture::new(inputs);
     let installed = fixture
         .catalog
         .installed_overload_observed(
@@ -275,7 +304,7 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
     let installed = installed.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.overload.as_str(),
-        "builtin.table/unnest/(array(T)...)->relation(T...)"
+        "builtin.table/unnest/((array(T) or map(K,V))...)->relation((T or (K,V))...)"
     );
     assert_eq!(
         installed.implementation.implementation.as_str(),
@@ -310,17 +339,11 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
         assert_eq!(effects.argument_control, ArgumentControl::Table);
         assert_eq!(effects.instance_state, FunctionInstanceState::TableInstance);
         assert!(effects.environment.is_empty());
-        assert_eq!(
-            prepared.call_contract().selected().argument_types[0],
-            FunctionArgumentType::Value(source.clone())
-        );
         let PreparedPureKernel::Table(kernel) = prepared.prepared() else {
             panic!("table ABI required");
         };
-        assert_eq!(
-            kernel.contract().result_types()[0],
-            FunctionValueType::from_legacy_declared_projection(items.data_type().clone(), true)
-        );
+        assert!(kernel.contract().argument_types().eq(inputs));
+        assert_eq!(kernel.contract().result_types(), outputs);
     }
     assert_eq!(fresh.source(), PurePreparationSource::Fresh);
     assert_eq!(frozen.source(), PurePreparationSource::Frozen);
@@ -329,7 +352,8 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
         unreachable!()
     };
     let mut revised = results.to_vec();
-    revised[0] = revised[0]
+    let last = revised.last_mut().unwrap();
+    *last = last
         .with_nullable(false)
         .expect("valid function nullability declaration");
     *results =
@@ -858,4 +882,100 @@ fn standalone_unnest_reuses_one_argument_across_output_pages() {
     drop(expansion);
     assert_eq!(kernel.lengths.load(Ordering::Relaxed), 1);
     assert_eq!(kernel.emitted.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn unnest_sliced_maps_share_positions_across_pages_and_pad_both_fields() {
+    let map = super::map::maps(
+        Arc::new(Int32Array::from(vec![99, 7, 3, 8, 2])),
+        Arc::new(Int32Array::from(vec![
+            Some(99),
+            None,
+            Some(30),
+            Some(80),
+            Some(20),
+        ])),
+        &[0, 1, 3, 3, 4, 5],
+        Some(vec![true, true, true, false, true]),
+        false,
+    )
+    .slice(1, 4);
+    let array = lists(
+        vec![0, 3, 3, 4, 4],
+        vec![Some(1), Some(2), Some(3), Some(4)],
+        None,
+    );
+    let kernel = Fixture::new(&[ty(&map, true), ty(&array, true), ty(&map, true)]).kernel();
+    let control = RuntimeControl::default();
+    let mut expansion =
+        TableExpansion::begin(kernel, 4, vec![map.clone(), array, map], &control).unwrap();
+    assert_eq!(expansion.lengths(), [3, 0, 1, 1]);
+    for field in [0, 1, 3, 4] {
+        assert_eq!(expansion.source(field, 0, 0).unwrap().unwrap().1, 1);
+        assert!(expansion.source(field, 0, 2).unwrap().is_none());
+        assert!(expansion.source(field, 2, 0).unwrap().is_none());
+    }
+    assert_eq!(expansion.source(2, 0, 2).unwrap().unwrap().1, 2);
+    let first = expansion.expand(&[range(0, 0, 1)], &control).unwrap();
+    assert_eq!(ints(&first[0]), [Some(7)]);
+    assert_eq!(ints(&first[1]), [None]);
+    let rest = expansion
+        .expand(
+            &[
+                range(0, 1, 2),
+                range(2, 0, 1),
+                range(3, 0, 1),
+                range(0, 0, 1),
+            ],
+            &control,
+        )
+        .unwrap();
+    for start in [0, 3] {
+        assert_eq!(ints(&rest[start]), [Some(3), None, None, Some(2), Some(7)]);
+        assert_eq!(
+            ints(&rest[start + 1]),
+            [Some(30), None, None, Some(20), None]
+        );
+    }
+    assert_eq!(ints(&rest[2]), [Some(2), Some(3), Some(4), None, Some(1)]);
+}
+
+#[test]
+fn unnest_map_copies_only_page_values_even_when_the_consumer_keeps_only_keys() {
+    for width in [1, 256] {
+        let text = "v".repeat(width);
+        let map = super::map::maps(
+            Arc::new(Int32Array::from_iter_values(0..1024)),
+            Arc::new(StringArray::from(vec![text.as_str(); 1024])),
+            &[0, 1024],
+            None,
+            false,
+        );
+        let kernel = Fixture::new(&[ty(&map, true)]).kernel();
+        let control = RuntimeControl::default();
+        let mut expansion = TableExpansion::begin(kernel, 1, vec![map], &control).unwrap();
+        assert_eq!(expansion.lengths(), [1024]);
+        let page = [range(0, 1021, 3)];
+        for keep_values in [true, false] {
+            let columns = expansion.expand(&page, &control).unwrap();
+            assert_eq!(ints(&columns[0]), [Some(1021), Some(1022), Some(1023)]);
+            let values = columns[1].as_any().downcast_ref::<StringArray>().unwrap();
+            assert_eq!(values.value_data().len(), 3 * width);
+            if keep_values {
+                assert_eq!(values.value(2), text);
+            }
+        }
+        let stop = RuntimeControl {
+            refusal: Some((3, KernelFailure::Cancelled)),
+            ..Default::default()
+        };
+        assert!(matches!(
+            expansion.expand(&page, &stop),
+            Err(KernelFailure::Cancelled)
+        ));
+        assert!(matches!(
+            expansion.expand(&page, &control),
+            Err(KernelFailure::Cancelled)
+        ));
+    }
 }

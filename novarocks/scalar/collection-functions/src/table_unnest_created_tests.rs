@@ -334,3 +334,66 @@ fn unnest_created_validation_rejects_foreign_identity_arity_and_same_carrier_dom
         )
     ));
 }
+
+#[test]
+fn unnest_created_map_preserves_the_logical_value_after_the_key() {
+    let storage = ValueTypeStorageLifetime::pure();
+    let key =
+        ValueTypeRef::try_new(ValueKind::Scalar(DataType::Int32), false, storage.clone()).unwrap();
+    let value = ValueTypeRef::try_new(
+        ValueKind::Nominal(ValueLogicalType::Json),
+        true,
+        storage.clone(),
+    )
+    .unwrap();
+    let semantic =
+        ValueTypeRef::try_new(ValueKind::Map { key, value }, true, storage.clone()).unwrap();
+    let fields = vec![
+        Field::new("key", DataType::Int32, false),
+        Field::new("value", DataType::LargeBinary, true),
+    ];
+    let layout = ValueLayout::try_new(
+        &DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(fields.into()),
+                false,
+            )),
+            false,
+        ),
+        storage,
+    )
+    .unwrap();
+    let [array] = arguments();
+    let args = [
+        FunctionArgument::Value {
+            value_type: FunctionValueType::try_from_value(semantic, layout).unwrap(),
+            constant: None,
+        },
+        array,
+    ];
+    let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::CollectionFunctions]);
+    let control = Control::default();
+    let bound = catalog
+        .resolve_bound_user("unnest", FunctionKind::Table, request(&args), &control)
+        .unwrap();
+    let FunctionResultType::Relation(columns) = &bound.selected.result_type else {
+        panic!("relation")
+    };
+    assert_eq!(columns.len(), 3);
+    assert_eq!(columns[0].data_type(), &DataType::Int32);
+    assert_eq!(columns[1].logical_type(), ValueLogicalType::Json);
+    assert_eq!(columns[2].logical_type(), ValueLogicalType::Json);
+    assert!(columns.iter().all(|column| column.nullable()));
+    let (_, mut scope) = Scope::new(None);
+    catalog
+        .validate_frozen_selection_with_creator_in(
+            &bound.function_id,
+            bound.kind,
+            &bound.selected,
+            request(&args),
+            &mut scope,
+            &control,
+        )
+        .unwrap();
+}

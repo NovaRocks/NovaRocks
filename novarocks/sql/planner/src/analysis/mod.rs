@@ -205,7 +205,7 @@ pub(crate) enum Relation {
     Join(AstBox<JoinRelation>),
     /// A normalized `TABLE(sequence(...))` range.
     GenerateSeries(GenerateSeriesRelation),
-    /// `LATERAL UNNEST(array_expr[, ...])`.
+    /// `LATERAL UNNEST(collection[, ...])`.
     Unnest(UnnestRelation),
     /// Reference to an analyzed non-recursive CTE definition.
     /// Inline vs reuse is decided later by Cascades.

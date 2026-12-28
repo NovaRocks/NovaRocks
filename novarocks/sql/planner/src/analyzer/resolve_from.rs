@@ -1068,15 +1068,15 @@ impl<'a> super::AnalyzerContext<'a> {
 
     fn analyze_unnest(
         &self,
-        array_exprs: &[ast::Expr],
+        expressions: &[ast::Expr],
         alias: Option<RelationAlias<'_>>,
         with_ordinality: bool,
         span: novarocks_sql_parser::Span,
         outer_scope: Option<&AnalyzerScope>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        if array_exprs.is_empty() {
+        if expressions.is_empty() {
             return Err(AnalyzeError::invalid_query_shape(
-                "UNNEST requires at least one ARRAY expression",
+                "UNNEST requires at least one ARRAY or MAP expression",
                 span,
             ));
         }
@@ -1090,14 +1090,17 @@ impl<'a> super::AnalyzerContext<'a> {
         };
         let mut input_applies = Vec::new();
 
-        let mut args = Vec::with_capacity(array_exprs.len());
-        for (idx, expr) in array_exprs.iter().enumerate() {
+        let mut args = Vec::with_capacity(expressions.len());
+        for (idx, expr) in expressions.iter().enumerate() {
             self.check_control()?;
             let typed = self.bind_unnest_argument(expr, input_scope, &mut input_applies)?;
-            if !matches!(&typed.value_type.data_type(), DataType::List(_)) {
+            if !matches!(
+                &typed.value_type.data_type(),
+                DataType::List(_) | DataType::Map(_, _)
+            ) {
                 return Err(AnalyzeError::invalid_argument(
                     format!(
-                        "UNNEST argument {} must be ARRAY, got {:?}",
+                        "UNNEST argument {} must be ARRAY or MAP, got {:?}",
                         idx + 1,
                         typed.value_type.data_type()
                     ),

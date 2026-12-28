@@ -44,33 +44,40 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
 pub(super) fn element_columns(
     source: &FunctionValueType,
 ) -> Result<&'static [ProjectedColumn], FunctionBindingError> {
-    if source.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
-        || !matches!(source.data_type(), arrow_schema::DataType::List(_))
-    {
+    if source.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return Err(FunctionBindingError::NoMatchingOverload);
     }
     // The longest zip and lateral LEFT join can both extend an input with NULL.
-    Ok(&[ProjectedColumn {
+    const FIRST: ProjectedColumn = ProjectedColumn {
         child: 0,
         nullable: true,
-    }])
+    };
+    match source.data_type() {
+        arrow_schema::DataType::List(_) => Ok(&[FIRST]),
+        arrow_schema::DataType::Map(_, _) => Ok(&[
+            FIRST,
+            ProjectedColumn {
+                child: 1,
+                nullable: true,
+            },
+        ]),
+        _ => Err(FunctionBindingError::NoMatchingOverload),
+    }
 }
 pub(super) fn definition() -> Result<FunctionDefinition, FunctionCatalogError> {
-    let signature = "(array(T)...)->relation(T...)";
+    let arguments = "(array(T) or map(K,V))...";
+    let result = "relation((T or (K,V))...)";
+    let signature = format!("({arguments})->{result}");
     let registered = register_overloads(
         "unnest",
         FunctionKind::Table,
         FunctionVisibility::Public,
         [ProtocolOverload {
-            signature: signature.into(),
+            signature: signature.clone().into(),
             result_pattern: signature.into(),
             aggregate: None,
             variant: element_columns,
-            display: vec![FunctionPublicSignature::new(
-                "array(T)...",
-                "relation(T...)",
-                "",
-            )],
+            display: vec![FunctionPublicSignature::new(arguments, result, "")],
             implementation: Implementation::Installed {
                 effects: effects(),
                 implementation: PureImplementationId::try_new("builtin.table/unnest/selected-v1")?,
@@ -83,7 +90,7 @@ pub(super) fn definition() -> Result<FunctionDefinition, FunctionCatalogError> {
         .variants
         .into_iter()
         .next()
-        .expect("one array projection");
+        .expect("one collection projection");
     let resolver = Arc::new(TableProjection { overload, project });
     let declaration = registered.declaration;
     let implementations = registered.implementations.into();

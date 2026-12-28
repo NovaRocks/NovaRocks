@@ -644,6 +644,14 @@ fn standalone_unnest_preserves_unit_input_and_argument_occurrences() {
             "SELECT count(*) FROM UNNEST(ARRAY[7,7,9],ARRAY[1,2]) AS u(x,y)",
             1,
         ),
+        (
+            "SELECT k FROM UNNEST(MAP(ARRAY[1],ARRAY[random()])) AS u(k,v)",
+            1,
+        ),
+        (
+            "SELECT k,v FROM UNNEST(MAP(ARRAY[1],ARRAY[random()])) AS u(k,v)",
+            1,
+        ),
         ("SELECT * FROM UNNEST(ARRAY[random()]) AS u(x)", 1),
         (
             "SELECT * FROM UNNEST(ARRAY[1,2]) u(x) CROSS JOIN (SELECT * FROM UNNEST(ARRAY[3,4]) v(y)) t",
@@ -676,8 +684,14 @@ fn standalone_unnest_preserves_unit_input_and_argument_occurrences() {
                         );
                         units += 1;
                     }
-                    NodeKind::TableFunction { arguments, .. } => {
+                    NodeKind::TableFunction {
+                        arguments, outputs, ..
+                    } => {
                         calls += 1;
+                        if sql.contains("UNNEST(MAP(") {
+                            assert_eq!(arguments.len(), 1);
+                            assert_eq!(outputs.len(), 2);
+                        }
                         if sql.contains("7,7,9") {
                             assert_eq!(arguments.len(), 2);
                         }

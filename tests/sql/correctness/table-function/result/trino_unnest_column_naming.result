@@ -40,3 +40,8 @@ rows_out
 x	y	p
 NULL	8	1
 NULL	9	2
+
+-- query 13
+-- types	integer	varchar(1)	bigint
+_col0	_col1	_col2
+7	a	1

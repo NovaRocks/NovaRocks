@@ -112,11 +112,11 @@ CROSS JOIN UNNEST(a,b) AS u(x,y) ORDER BY x;
 SELECT id, count(x) AS items, count(*) AS out_rows
 FROM (VALUES (1,ARRAY[7,9]),(2,ARRAY[])) AS t(id,a)
 LEFT JOIN UNNEST(a) AS u(x) ON TRUE GROUP BY id ORDER BY id;
-SELECT entry FROM (VALUES (map(ARRAY['a'],ARRAY[7]))) t(m)
-CROSS JOIN UNNEST(map_entries(m)) AS u(entry);
+SELECT k,v FROM (VALUES (map(ARRAY['a'],ARRAY[7]))) t(m)
+CROSS JOIN UNNEST(m) AS u(k,v);
 ```
 
-第一条得到 (1,a) 和 (2,NULL)。第二条订单 1 的两个计数都为 2。订单 2 的空数组在左连接中保留一行，`count(x)` 是 0，`count(*)` 是 1。直接传 MAP 会报错，先用 `map_entries` 转成数组，展开后每个键值对占一列 ROW。
+第一条得到 (1,a) 和 (2,NULL)。第二条订单 1 的两个计数都为 2。订单 2 的空数组在左连接中保留一行，`count(x)` 是 0，`count(*)` 是 1。第三条从一条 MAP 记录中取出两列，键为 a，值为 7。
 
 需要保留每个元素的位置时，加上 `WITH ORDINALITY`，并给最后一列起名。序号是 BIGINT，从每条左行的 1 开始。按父行和序号排序即可看清重复值的位置。
 
@@ -842,17 +842,31 @@ MAP 的键唯一且非空，值可为空。下面的例子按键或按总数检�
 
 空整数数组 `CAST(ARRAY[] AS ARRAY(INTEGER))` 产生零个元素。`ARRAY[1,2]` 与 `ARRAY['a']` 配对时第二个位置的文本为空值。`ARRAY[CAST(ROW(7) AS ROW(id INTEGER))]` 则有一个 ROW 元素，展开时先确认返回列结构，再按名字读 id。参照[按位置展开](#按位置展开和保留空订单)选择保留空订单的连接形式。
 
-## 在 FROM 中展开数组
+## 在 FROM 中展开数组和 MAP
 
-不引用其他表时可以直接写 `FROM UNNEST(ARRAY[1,2]) AS u(x)`。引用左表字段时写 `CROSS JOIN UNNEST(t.items) AS u(x)`。普通交叉展开会丢掉只有空数组的左行，要保留左行用 `LEFT JOIN UNNEST(...) AS u(...) ON TRUE`。用 `UNNEST(a,b) WITH ORDINALITY AS u(x,y,pos)` 同时取得两个数组的元素及位置。当前不能直接展开 MAP，可以先取 `map_entries`。见[连接语句](../sql-statements/join.md)。
+不引用其他表时可以直接写 `FROM UNNEST(ARRAY[1,2]) AS u(x)`。引用左表字段时写 `CROSS JOIN UNNEST(t.items) AS u(x)`。普通交叉展开会丢掉只有空数组的左行，要保留左行用 `LEFT JOIN UNNEST(...) AS u(...) ON TRUE`。用 `UNNEST(a,b) WITH ORDINALITY AS u(x,y,pos)` 同时取得两个数组的元素及位置。用 `UNNEST(m) AS u(k,v)` 直接取得 MAP 的键和值。见[连接语句](../sql-statements/join.md)。
 
 ### `unnest`
 
 <!-- doc:function -->
 
-`unnest(array(T)...) → relation(T...)`
+`unnest((array(T) or map(K,V))...) → relation((T or (K,V))...)`
 
-同一个调用按位置对齐多个数组，每个参数产生一列，较短输入补 NULL。ROW 数组保留为一列 ROW，可继续取字段。两次独立的 CROSS JOIN 则形成组合。
+同一个调用按位置对齐数组元素和 MAP 条目，行数取最长输入的长度。数组占一列，MAP 依次占键、值两列。ROW 数组保留为一列 ROW，可继续取字段。两次独立的 CROSS JOIN 则形成组合。
+
+```sql
+SELECT k, v, label, pos
+FROM UNNEST(MAP(ARRAY[7], ARRAY[CAST(NULL AS VARCHAR)]), ARRAY['first','extra'])
+WITH ORDINALITY AS u(k,v,label,pos)
+ORDER BY pos;
+```
+
+| k | v | label | pos |
+|---|---|---|---|
+| 7 | NULL | first | 1 |
+| NULL | NULL | extra | 2 |
+
+第一行的键 7 有一个真实的 NULL 值。第二行只有数组元素，键和值一起补 NULL。每个 MAP 条目只占一个位置，所有输入共用末列序号。序号反映本次读取的条目位置，不保证按键排序。空 MAP 和 NULL MAP 长度都是零。若所有输入长度都为零，CROSS JOIN 没有输出，LEFT JOIN … ON TRUE 保留父行，序号为 NULL。
 
 `SELECT u.r.id FROM (VALUES ARRAY[CAST(ROW(7) AS ROW(id INTEGER))]) t(a) CROSS JOIN UNNEST(a) u(r)` 得到 `7`。
 
