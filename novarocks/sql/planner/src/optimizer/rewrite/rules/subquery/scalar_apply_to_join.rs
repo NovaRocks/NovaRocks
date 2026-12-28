@@ -19,8 +19,8 @@
 //!
 //! Matches a scalar `Apply` and lowers it to joins:
 //!
-//! - **Uncorrelated** → `CROSS JOIN(left, inner)` (inner wrapped in
-//!   `AssertOneRow` unless it is provably ≤1 row), then a `Project`.
+//! - **Uncorrelated** → cross join a guaranteed single row. Otherwise
+//!   left join the checked inner so that no rows yield a typed NULL.
 //!
 //! - **Correlated, `need_check_max_rows=false`** (PushDownApplyAggFilter already
 //!   ran; inner is a vector aggregate): `LEFT OUTER JOIN(left, right) ON
@@ -125,19 +125,25 @@ fn apply_opt(
 
     // --- Uncorrelated arm ---
     if a.correlation_column_ids.is_empty() {
-        let provably_le_one_row = inner_is_provably_le_one_row(&right);
+        // The row-count assertion rejects multiple rows but never creates
+        // a row. Preserve every input occurrence when the scalar is absent.
+        let join_type = if inner_is_single_row(&right) {
+            JoinKind::Cross
+        } else {
+            JoinKind::LeftOuter
+        };
         let project_items = build_output_project_items(
             ctx.function_catalog(),
             arena,
             &left,
             &right,
-            a.inner_output_column_id,
-            &a.output_column,
+            &a,
+            join_type,
             ctx.decimal_overflow_policy(),
             &ctx.control_view(),
         )?;
 
-        let inner_plan = if provably_le_one_row {
+        let inner_plan = if join_type == JoinKind::Cross {
             right
         } else {
             OptExpr::new(
@@ -154,7 +160,7 @@ fn apply_opt(
                 vec![right],
             )
         };
-        let join = scalar_utils::join(left, inner_plan, JoinKind::Cross, None);
+        let join = scalar_utils::join(left, inner_plan, join_type, None);
         let project = scalar_utils::simple_project(join, project_items);
         return Ok(Some(project));
     }
@@ -175,8 +181,8 @@ fn apply_opt(
             arena,
             &left,
             &right,
-            a.inner_output_column_id,
-            &a.output_column,
+            &a,
+            JoinKind::LeftOuter,
             ctx.decimal_overflow_policy(),
             &ctx.control_view(),
         )?;
@@ -422,14 +428,12 @@ fn apply_opt(
     Ok(Some(project))
 }
 
-/// Returns true iff the plan is provably at most 1 row:
-/// - A global aggregate (empty group_by), possibly under a leading Project.
-/// - A Values node with at most 1 row.
-fn inner_is_provably_le_one_row(plan: &OptExpr) -> bool {
+/// Only an exact cardinality of one is sufficient for a scalar cross join.
+fn inner_is_single_row(plan: &OptExpr) -> bool {
     match &plan.op {
         Operator::LogicalAggregate(agg) => agg.group_by.is_empty(),
-        Operator::LogicalProject(_) => inner_is_provably_le_one_row(plan.unary_input()),
-        Operator::LogicalValues(v) => v.rows.len() <= 1,
+        Operator::LogicalProject(_) => inner_is_single_row(plan.unary_input()),
+        Operator::LogicalValues(v) => v.rows.len() == 1,
         _ => false,
     }
 }
@@ -439,11 +443,13 @@ fn build_output_project_items(
     arena: &mut ScalarArena,
     left: &OptExpr,
     right: &OptExpr,
-    inner_output_column_id: ColumnId,
-    output_col: &OutputColumn,
+    apply: &ApplyOp,
+    join_type: JoinKind,
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarProjectItem>, SqlCompileError> {
+    let inner_output_column_id = apply.inner_output_column_id;
+    let output_col = &apply.output_column;
     let mut items = scalar_utils::left_project_items(left, arena, control)?;
     let inner_value_type = scalar_utils::opt_output_columns(right, arena)
         .map_err(SqlCompileError::Compilation)?
@@ -453,25 +459,27 @@ fn build_output_project_items(
         .ok_or_else(|| {
             SqlCompileError::Compilation("missing scalar subquery output column".into())
         })?;
+    let inner_value_type = if join_type == JoinKind::LeftOuter {
+        inner_value_type
+            .with_nullable(true)
+            .expect("validated root NULL contract")
+    } else {
+        inner_value_type
+    };
     let inner_col_ref = arena.intern_observed(
         ScalarNode::ColumnRef(inner_output_column_id),
         inner_value_type,
         control,
     )?;
 
-    let scalar_expr =
-        if scalar_utils::is_count_aggregate_result(right, arena, inner_output_column_id) {
-            // A missing outer-join match represents an empty COUNT group.
-            scalar_utils::coalesce_count_zero(
-                function_catalog,
-                arena,
-                inner_col_ref,
-                policy,
-                control,
-            )?
-        } else {
-            inner_col_ref
-        };
+    let scalar_expr = if !apply.correlation_column_ids.is_empty()
+        && scalar_utils::is_count_aggregate_result(right, arena, inner_output_column_id)
+    {
+        // Only a group introduced by decorrelation needs the empty COUNT value.
+        scalar_utils::coalesce_count_zero(function_catalog, arena, inner_col_ref, policy, control)?
+    } else {
+        inner_col_ref
+    };
 
     items.push(ScalarProjectItem {
         expr: scalar_expr,

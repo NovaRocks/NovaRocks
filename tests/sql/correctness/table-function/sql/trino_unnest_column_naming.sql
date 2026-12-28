@@ -41,17 +41,21 @@ LEFT JOIN UNNEST((SELECT ARRAY[1,2] WHERE false)) WITH ORDINALITY AS u(x,p) ON T
 SELECT count(*) AS rows_out FROM UNNEST((SELECT CAST(NULL AS ARRAY(INTEGER)))) AS u(x);
 
 -- query 8
+SELECT x,y,p FROM UNNEST((SELECT ARRAY[1] WHERE false), ARRAY[8,9])
+WITH ORDINALITY AS u(x,y,p) ORDER BY p;
+
+-- query 9
 -- @expect_error=[query.execution.invalid_data] Data failure (reason 7:316)
 SELECT * FROM UNNEST((SELECT a FROM (VALUES (ARRAY[1]),(ARRAY[2])) AS t(a))) AS u(x);
 
--- query 9
+-- query 10
 -- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 SELECT * FROM UNNEST(missing_array) AS u(x);
 
--- query 10
+-- query 11
 -- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 SELECT (SELECT x FROM UNNEST(t.a) AS u(x)) FROM (VALUES (ARRAY[1])) AS t(a);
 
--- query 11
+-- query 12
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 SELECT * FROM UNNEST(42) AS u(x);

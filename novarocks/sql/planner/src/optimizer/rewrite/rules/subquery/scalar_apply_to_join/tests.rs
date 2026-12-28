@@ -291,10 +291,10 @@ fn scalar_apply_to_join_uncorrelated_agg_no_assert_one_row() {
     );
 }
 
-// ---- Test (b): uncorrelated non-agg → CrossJoin + AssertOneRow -----------
+// ---- Test (b): uncorrelated non-agg → LeftOuterJoin + AssertOneRow -----------
 
 /// An uncorrelated non-aggregate inner should be wrapped in AssertOneRow
-/// before the CROSS JOIN.
+/// before the left join supplies NULL when no row matches.
 #[test]
 fn scalar_apply_to_join_uncorrelated_nonagg_wraps_assert_one_row() {
     let rule = ScalarApplyToJoin;
@@ -359,7 +359,9 @@ fn scalar_apply_to_join_uncorrelated_nonagg_wraps_assert_one_row() {
     let LogicalPlanKind::Join(join) = &join_plan.kind else {
         panic!("expected Join, got: {:?}", join_plan);
     };
-    assert_eq!(join.join_type, JoinKind::Cross, "must be CROSS JOIN");
+    assert_eq!(join.join_type, JoinKind::LeftOuter);
+    assert!(join.condition.is_none());
+    assert!(proj.items[1].expr.value_type.nullable());
 
     // The right side must be AssertOneRow wrapping the Project.
     let assert_plan = join_plan.right();
