@@ -18,6 +18,7 @@
 //! Contract checks for one ordinary ScalarV1 call.
 
 mod compare;
+mod non_null;
 mod runs;
 
 use std::fmt;
@@ -33,6 +34,7 @@ use crate::{
     PreparedScalarKernel, PurePreparationSource, RowDataError,
 };
 
+use super::output_contract::OutputViolation;
 use super::{
     CallCase, CompileCheckFailure, CompileRefusal, ControlEvent, ControlTrace, ControlViolation,
     CountingAllocator, Injection, PreparedCallMismatch, PreparedCallPair, check_compile_baseline,
@@ -226,6 +228,7 @@ pub enum CheckIssue {
         expected: Vec<RowErrorReport>,
         actual: Vec<RowErrorReport>,
     },
+    Output(OutputViolation),
 }
 
 #[derive(Debug)]
@@ -328,12 +331,36 @@ pub enum DifferentialExemption {
     ControlledWait,
 }
 
+/// Whether this case was also evaluated with every argument declared non-NULL.
+/// Many functions promise a non-NULL result only under such a declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NonNullArguments {
+    /// The case itself declares them, so its own runs were checked.
+    Declared,
+    /// `runs` holds the additional evaluation with this coverage.
+    Checked,
+    NotRun(NonNullRefusal),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NonNullRefusal {
+    /// The case gives a compact argument whose rows are already selected.
+    CompactArgument,
+    /// Every row has a NULL argument.
+    NoRow,
+    /// The non-NULL declaration selects no overload.
+    Binding(FunctionBindingError),
+    /// The non-NULL declaration selects another function or overload.
+    OtherOverload,
+}
+
 #[derive(Debug)]
 pub struct ScalarReport {
     pub pair: PreparedCallPair,
     pub compile: Vec<CompileReport>,
     pub runs: Vec<RunReport>,
     pub evaluation_replays: Vec<ReplayReport<KernelFailure>>,
+    pub non_null_arguments: NonNullArguments,
     pub skipped: Vec<SkippedCheck>,
 }
 
@@ -398,20 +425,30 @@ pub fn check_scalar(case: &ScalarCase<'_>) -> Result<ScalarReport, CheckFailure>
         ));
     }
 
-    let output = runs::check(
+    let repeat_results = skipped.is_empty();
+    let mut output = runs::check(
         case,
         fresh,
         frozen,
         &context,
         effects.observable_effects.controlled_wait,
-        skipped.is_empty(),
+        repeat_results,
         &mut skipped,
+    )?;
+    let non_null_arguments = non_null::check(
+        case,
+        pair.bound(),
+        &context,
+        effects.observable_effects.controlled_wait,
+        repeat_results,
+        &mut output.runs,
     )?;
     Ok(ScalarReport {
         pair,
         compile: vec![bind_report, fresh_report, frozen_report],
         runs: output.runs,
         evaluation_replays: output.replays,
+        non_null_arguments,
         skipped,
     })
 }

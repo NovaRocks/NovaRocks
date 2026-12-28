@@ -20,6 +20,7 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, UInt64Array};
 use arrow_select::take::{TakeOptions, take};
 
+use crate::testkit::output_contract::{DeliveredOutput, check_output};
 use crate::testkit::{EvaluationRecorder, Injection, callback_causes};
 use crate::{
     EvaluatedArgument, KernelFailure, PreparedScalarKernel, PurePreparationSource,
@@ -76,6 +77,7 @@ pub enum Coverage {
     AdditionalSelection,
     Empty,
     Broadcast,
+    NonNullArguments,
 }
 
 struct Shape<'a> {
@@ -310,6 +312,20 @@ impl Runner<'_, '_> {
     ) -> Result<RunReport, CheckFailure> {
         let (result, trace) = self.evaluate(prepared, shape, ctx, None)?;
         let (values, errors) = result.map_err(|error| ctx.fail(CheckIssue::Kernel(error)))?;
+        let output_ctx = ctx.at(CheckOperation::Compare);
+        in_operation(&output_ctx, || {
+            let contract = prepared.contract();
+            check_output(
+                DeliveredOutput {
+                    values: &values,
+                    errors: &errors,
+                    original_rows: Some(&ctx.selected_rows),
+                },
+                contract.result_type(),
+                contract.effects().own_row_error,
+            )
+            .map_err(|violation| output_ctx.fail(CheckIssue::Output(violation)))
+        })?;
         Ok(RunReport {
             context: ctx.clone(),
             coverage: vec![coverage],
@@ -590,6 +606,28 @@ impl From<&ExpectedRow<'_>> for RowCategory {
             ExpectedRow::RowError { .. } => Self::RowError,
         }
     }
+}
+
+/// Evaluate these rows of the original arguments once, with a new instance.
+pub(super) fn evaluate_rows(
+    case: &ScalarCase<'_>,
+    prepared: &Arc<dyn PreparedScalarKernel>,
+    context: &CheckContext,
+    allows_wait: bool,
+    rows: &[usize],
+) -> Result<RunReport, CheckFailure> {
+    let runner = Runner {
+        case,
+        context,
+        allows_wait,
+    };
+    let shape = Shape {
+        selection: runner.selection(Some(rows))?,
+        arguments: case.arguments,
+        kind: RunShape::Original,
+    };
+    let ctx = shape.context(context, PurePreparationSource::Fresh)?;
+    runner.run(prepared, &shape, &ctx, Coverage::NonNullArguments)
 }
 
 fn default_sparse(rows: &[ExpectedRow<'_>]) -> Result<Vec<usize>, String> {
