@@ -17,7 +17,11 @@
 
 //! A single role-local decision for preflight, effective settings and listener startup.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use novarocks_cluster_types::{ClusterRole, ReferenceHost};
 use novarocks_config_value::{parse_boolean, parse_duration, parse_list};
@@ -30,10 +34,11 @@ use novarocks_http_security::{
 };
 use novarocks_rpc_trust::{AutomaticTlsMaterial, DeploymentId, ValidatedSharedSecret};
 use novarocks_secret::SecretValue;
+use novarocks_web_ui::PreparedWebUi;
 
 use super::{
     ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, Impact, RoleDirectory,
-    RuntimeState, Source, plugins::security_plugins, public_declaration,
+    RuntimeState, Source, plugins::security_plugins, public_declaration, web_ui,
 };
 use crate::app_config::role_settings::{
     invalid, public_bool, public_default, public_record, scalar,
@@ -49,6 +54,7 @@ const INSECURE: &str = "http-server.authentication.allow-insecure-over-http";
 pub(crate) struct HttpPolicy {
     pub forwarded: ForwardedPolicy,
     pub authentication: PreparedAuthentication,
+    pub web_ui: Option<Arc<PreparedWebUi>>,
     pub http_port: Option<u16>,
     pub https_port: Option<u16>,
     pub internal_https: bool,
@@ -112,7 +118,12 @@ fn source(input: &RoleDirectory, key: &str) -> Source {
         .unwrap_or_else(|| input.source(FilePurpose::Server, key))
 }
 
-pub(crate) fn http_policy(input: &mut RoleDirectory) -> Result<HttpPolicy, Diagnostic> {
+/// Without `web_ui_root`, the installation holding the UI files, every UI key
+/// remains an unsupported role property.
+pub(crate) fn http_policy(
+    input: &mut RoleDirectory,
+    web_ui_root: Option<&Path>,
+) -> Result<HttpPolicy, Diagnostic> {
     let http = public_bool(
         input,
         "http-server.http.enabled",
@@ -261,10 +272,11 @@ pub(crate) fn http_policy(input: &mut RoleDirectory) -> Result<HttpPolicy, Diagn
         }
     };
     let forwarded = forwarded_policy(input)?;
-    let authentication = authentication(input, http, https, forwarded)?;
+    let (authentication, web_ui) = authentication(input, http, https, forwarded, web_ui_root)?;
     Ok(HttpPolicy {
         forwarded,
         authentication,
+        web_ui,
         http_port,
         https_port,
         internal_https,
@@ -333,7 +345,8 @@ fn authentication(
     http: bool,
     https: bool,
     forwarded: ForwardedPolicy,
-) -> Result<PreparedAuthentication, Diagnostic> {
+    web_ui_root: Option<&Path>,
+) -> Result<(PreparedAuthentication, Option<Arc<PreparedWebUi>>), Diagnostic> {
     let value = input.take_public(public_declaration(METHODS))?;
     let raw = value
         .as_ref()
@@ -455,7 +468,16 @@ fn authentication(
         false,
         "Apply fixed management identity to HTTPS",
     )?;
-    let password = methods.contains(&Method::Password);
+    let web_ui = web_ui_root
+        .map(|root| web_ui::prepare(input, root, &methods))
+        .transpose()?
+        .flatten();
+    // Either entry may need the password sources. Only SQL's own list decides
+    // which credentials an SQL request can use.
+    let password = methods.contains(&Method::Password)
+        || web_ui
+            .as_ref()
+            .is_some_and(|ui| ui.requires_password_sources());
     let (insecure_mapping, insecure_source) = mapping(input, "insecure", true)?;
     let (password_mapping, password_source) = mapping(input, "password", password)?;
     let selected = methods.contains(&Method::Jwt);
@@ -472,7 +494,9 @@ fn authentication(
         jwt,
         passwords: plugins.passwords,
         groups: plugins.groups,
-    }).map_err(|(failure, _)| {
+    })
+    .map(|authentication| (authentication, web_ui))
+    .map_err(|(failure, _)| {
         let mapping_error = |source: &Option<Source>, basis, error: MappingError| {
             input.content_error(
                 source.as_ref().unwrap_or(&methods_source),

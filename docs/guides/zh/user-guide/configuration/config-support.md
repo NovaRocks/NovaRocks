@@ -1351,6 +1351,7 @@
 | `web-ui.preview.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `web-ui.session-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `web-ui.shared-secret` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `web-ui.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `worker-info.http-client.authentication.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `worker-info.http-client.authentication.krb5.name-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `worker-info.http-client.authentication.krb5.principal` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |

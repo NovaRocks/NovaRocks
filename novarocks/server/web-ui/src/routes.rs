@@ -1,0 +1,149 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Composition of the page, static files, login and protected business routes.
+
+use crate::{
+    AssetTable, PreparedWebUi, access::QueryAuthorization, config::LoginMode, login::login_routes,
+};
+use axum::{
+    Extension, Router,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    middleware::map_response,
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+};
+use novarocks_access_control::UserGroups;
+use novarocks_http_access::{AccessLevel, Authenticator, HttpAccess, PublicOrigin, WebUiViewers};
+use novarocks_http_security::RoleAuthentication;
+use std::sync::Arc;
+
+const DISABLED_PATH: &str = "/ui/static/disabled.html";
+
+#[derive(Clone)]
+pub(crate) struct WebUi {
+    pub(crate) prepared: Arc<PreparedWebUi>,
+    pub(crate) authentication: Arc<RoleAuthentication>,
+}
+
+/// The routes of an enabled UI on one primary listener. Merge them before the
+/// listener's fallback and [`HttpAccess::finish`].
+///
+/// `business` registers its handlers relative to `/ui/api` under
+/// [`AccessLevel::WebUi`]. Unregistered paths below the login and business
+/// prefixes answer 404 here and never reach the listener's fallback.
+// Design: ADR-0432 (docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)
+pub fn ui_routes(
+    access: HttpAccess,
+    prepared: Arc<PreparedWebUi>,
+    authentication: Arc<RoleAuthentication>,
+    groups: Arc<dyn UserGroups>,
+    business: Router,
+) -> Router {
+    let viewers: Arc<dyn WebUiViewers> = prepared.clone();
+    let authorization = QueryAuthorization {
+        groups,
+        policy: authentication.access_control(),
+    };
+    let ui = WebUi {
+        prepared,
+        authentication,
+    };
+    let auth = login_routes(access, ui.clone())
+        .fallback(not_found)
+        .layer(map_response(no_store));
+    let api = business
+        .fallback(not_found)
+        .layer(Extension(authorization))
+        .layer(Extension(viewers))
+        .layer(map_response(no_store));
+
+    let mut pages = Router::new();
+    for (path, methods) in [
+        ("/", get(to_entry)),
+        ("/ui", get(to_entry)),
+        (AssetTable::ENTRY_PATH, get(entry)),
+        ("/ui/assets/*path", get(asset)),
+        ("/ui/static/*path", get(asset)),
+    ] {
+        pages = access.route(pages, path, AccessLevel::Public, methods);
+    }
+    pages
+        .with_state(ui)
+        .nest_service("/ui/auth", auth)
+        .nest_service("/ui/api", api)
+}
+
+async fn not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
+}
+
+async fn no_store(response: Response) -> Response {
+    with_cache_control(response, "no-store")
+}
+
+fn with_cache_control(mut response: Response, policy: &'static str) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(policy));
+    response
+}
+
+/// The public base keeps a prefix that a trusted proxy removed.
+fn see_other(origin: &PublicOrigin, path: &str) -> Response {
+    Redirect::to(&format!("{}{path}", origin.base)).into_response()
+}
+
+async fn to_entry(Extension(origin): Extension<PublicOrigin>) -> Response {
+    see_other(&origin, AssetTable::ENTRY_PATH)
+}
+
+async fn entry(
+    State(ui): State<WebUi>,
+    Extension(origin): Extension<PublicOrigin>,
+    headers: HeaderMap,
+) -> Response {
+    let usable = matches!(ui.prepared.mode, LoginMode::Fixed(_))
+        || ui.login_enabled(origin.secure)
+        || ui.prepared.viewer(&headers).is_some();
+    if !usable {
+        return see_other(&origin, DISABLED_PATH);
+    }
+    with_cache_control(serve(&ui, AssetTable::ENTRY_PATH), "no-cache")
+}
+
+async fn asset(State(ui): State<WebUi>, Path(path): Path<String>, uri: Uri) -> Response {
+    // The table holds decoded names. The matched prefix contains no escapes.
+    let tree = if uri.path().starts_with("/ui/assets/") {
+        "assets"
+    } else {
+        "static"
+    };
+    serve(&ui, &format!("/ui/{tree}/{path}"))
+}
+
+fn serve(ui: &WebUi, public_path: &str) -> Response {
+    match ui.prepared.assets.get(public_path) {
+        Some(asset) => (
+            [(header::CONTENT_TYPE, asset.media_type.clone())],
+            asset.body.clone(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}

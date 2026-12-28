@@ -28,6 +28,7 @@ import ssl
 import subprocess
 import sys
 import time
+import traceback
 from urllib.parse import urlsplit
 
 from https_client import Client, SQL, check, connect, login, pages, seed
@@ -158,7 +159,10 @@ def settings(client, forced):
         ("America/Los_Angeles", {"X-Trino-Time-Zone": "Europe/Paris",
                                  "X-Trino-Session": "time_zone_id=America%2FLos_Angeles"})]:
         expected = "Asia/Shanghai" if forced else zone
-        rows = client.sql("SELECT TIMESTAMP '2024-01-01 00:00:00' AT LOCAL", headers)
+        # Without this capability Trino 484 delivers every timestamp with
+        # exactly three fractional digits instead of its declared precision.
+        rows = client.sql("SELECT TIMESTAMP '2024-01-01 00:00:00' AT LOCAL",
+                          {**headers, "X-Trino-Client-Capabilities": "PARAMETRIC_DATETIME"})
         check(rows == [[f"2024-01-01 00:00:00 {expected}"]], "effective time zone")
 
 
@@ -322,9 +326,23 @@ def probe(private, root, stage, network):
     (root / f"{stage}-clients.json").write_text(json.dumps(result, indent=2))
 
 
+def failure(root, stage, error):
+    # The caller discards both streams. Name the failed check and its position
+    # only: other exception text may quote client arguments or responses.
+    frames = [f"{Path(f.filename).name}:{f.lineno} {f.name}"
+              for f in traceback.extract_tb(error.__traceback__)]
+    label = str(error) if type(error) is AssertionError else None
+    (root / f"{stage}-failure.json").write_text(json.dumps(
+        {"error": type(error).__name__, "check": label, "frames": frames}, indent=2))
+
+
 if __name__ == "__main__":
     private, root = Path(sys.argv[1]), Path(sys.argv[2])
     if sys.argv[3] == "cleanup":
         cleanup(sys.argv[4])
     else:
-        probe(private, root, sys.argv[3], sys.argv[4])
+        try:
+            probe(private, root, sys.argv[3], sys.argv[4])
+        except Exception as error:
+            failure(root, sys.argv[3], error)
+            raise

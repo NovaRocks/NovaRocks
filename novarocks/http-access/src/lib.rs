@@ -65,6 +65,8 @@ pub enum AccessLevel {
     Statement,
     Continuation,
     ManagementWrite,
+    /// A browser viewer named by the web UI's own login method.
+    WebUi,
 }
 
 #[derive(Clone)]
@@ -110,8 +112,10 @@ impl HttpAccess {
         S: Clone + Send + Sync + 'static,
     {
         if self.purpose == ListenerPurpose::Diagnostics
-            || matches!(level, AccessLevel::Statement | AccessLevel::Continuation)
-                && self.purpose == ListenerPurpose::Primary(HttpRole::Worker)
+            || matches!(
+                level,
+                AccessLevel::Statement | AccessLevel::Continuation | AccessLevel::WebUi
+            ) && self.purpose == ListenerPurpose::Primary(HttpRole::Worker)
         {
             return router;
         }
@@ -119,11 +123,16 @@ impl HttpAccess {
             path,
             methods.route_layer(middleware::from_fn(
                 move |mut request: Request, next: Next| async move {
+                    if level == AccessLevel::WebUi {
+                        return web_ui(request, next).await;
+                    }
                     let purpose = match level {
                         AccessLevel::Statement => Some(IdentityUse::Statement),
                         AccessLevel::ManagementRead => Some(IdentityUse::ManagementRead),
                         AccessLevel::ManagementWrite => Some(IdentityUse::ManagementWrite),
-                        AccessLevel::Public | AccessLevel::Continuation => None,
+                        AccessLevel::Public | AccessLevel::Continuation | AccessLevel::WebUi => {
+                            None
+                        }
                     };
                     if let Some(purpose) = purpose {
                         let Some(auth) = request
@@ -253,6 +262,24 @@ impl HttpAccess {
 /// The SQL protocol reports this failure as an unregistered QueryResults.
 #[derive(Clone, Copy)]
 pub struct ImpersonationDenied;
+
+/// Neither SQL credentials nor management identities select the viewer.
+async fn web_ui(mut request: Request, next: Next) -> Response {
+    let Some(viewers) = request.extensions().get::<Arc<dyn WebUiViewers>>().cloned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(viewer) = viewers.viewer(request.headers()) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
+        )
+            .into_response();
+    };
+    request.headers_mut().remove(header::AUTHORIZATION);
+    request.headers_mut().remove(header::COOKIE);
+    request.extensions_mut().insert(viewer);
+    next.run(request).await
+}
 
 fn is_forwarding_header(name: &header::HeaderName) -> bool {
     name.as_str().starts_with("x-forwarded-")

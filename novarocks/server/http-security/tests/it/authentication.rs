@@ -22,7 +22,8 @@ use novarocks_http_access::{
     IdentityUse::{ManagementRead, Statement},
     Method,
 };
-use novarocks_http_security::{PreparedAuthentication, config::*};
+use novarocks_http_security::{PasswordFailure, PreparedAuthentication, config::*};
+use novarocks_secret::SecretValue;
 use std::{fs::write, time::Duration};
 
 // Trino 484 TestPasswordStore vectors.
@@ -694,18 +695,92 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
             role.authenticate(&login, true, Statement)
         );
         assert_eq!(id.unwrap().method, Method::Password);
+        // The direct entry shares the sources but reports no SQL challenge.
+        let secret = SecretValue::new("password");
+        let ((), user) = tokio::join!(
+            bind_once(&listener, 49),
+            role.password_user("alice", &secret)
+        );
+        assert_eq!(user, Ok(Some("alice".into())));
         drop(listener);
         assert_eq!(
             role.authenticate(&login, true, Statement).await,
             Err(Error::Unauthorized(attempted))
+        );
+        assert_eq!(
+            role.password_user("alice", &secret).await,
+            Err(PasswordFailure::Directory)
         );
         role.stop();
         assert_eq!(
             role.authenticate(&login, true, Statement).await,
             Err(Error::Unavailable)
         );
+        assert_eq!(
+            role.password_user("alice", &secret).await,
+            Err(PasswordFailure::Unavailable)
+        );
         role.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn password_sources_supplied_for_another_entry_leave_sql_methods_unchanged() {
+    use novarocks_http_access::Challenges;
+    let dir = tempfile::tempdir().unwrap();
+    let (jwt, bearer) = jwt_config(&dir.path().join("key"));
+    let path = dir.path().join("passwords");
+    write(&path, format!("alice@corp:{PBKDF}\n")).unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::Jwt];
+    cfg.allow_insecure_http = false;
+    cfg.jwt = Some(jwt);
+    cfg.insecure_mapping = Mapping::Pattern("(.*)@asserted".into());
+    cfg.password_mapping = Mapping::Pattern("(.*)@corp".into());
+    cfg.passwords = vec![
+        PasswordFile {
+            path,
+            refresh: Duration::from_secs(30),
+            cache_size: 1,
+        }
+        .into(),
+    ];
+    let role = PreparedAuthentication::prepare(cfg.clone())
+        .unwrap()
+        .start(1)
+        .unwrap();
+    let verify = async |user: &str, password: &str| {
+        role.password_user(user, &SecretValue::new(password)).await
+    };
+    assert_eq!(
+        verify("alice@corp", "password").await,
+        Ok(Some("alice".into()))
+    );
+    assert_eq!(verify("alice@corp", "wrong").await, Ok(None));
+    assert_eq!(verify("alice", "password").await, Ok(None));
+    assert_eq!(
+        role.map_insecure_user("bob@asserted").as_deref(),
+        Some("bob")
+    );
+    assert_eq!(role.map_insecure_user("bob@corp"), None);
+    assert!(!role.allows_insecure_http());
+    assert_eq!(
+        role.authenticate(&basic(b"alice@corp:password"), true, Statement)
+            .await,
+        Err(Error::Unauthorized(Challenges::Bearer))
+    );
+    assert_eq!(
+        role.authenticate(&bearer, true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Jwt
+    );
+    role.shutdown().await;
+
+    cfg.https_methods = vec![Method::Jwt, Method::Password];
+    cfg.passwords.clear();
+    assert!(PreparedAuthentication::prepare(cfg).is_err());
 }
 
 #[tokio::test]

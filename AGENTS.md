@@ -215,6 +215,12 @@ SQL client
   `QueryTableBindingStore` 按目录名核对同一句各轮的代次，已绑定的读者保留原代，见 [ADR-0412](docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md)。
   FE 不开本地数据库。进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
 
+- `novarocks/server/web-ui/src/{assets,login,session,access,routes}.rs`
+  提供浏览器页面、界面登录与会话，业务处理器用 `QueryAccess` 取得本次请求的组和策略。
+  `novarocks/server/process/src/deployment_config/web_ui.rs` 准备唯一的 `PreparedWebUi`，
+  `novarocks/server/coordinator/src/server.rs::start_management_with_web_ui_business` 把它接到两个主监听。
+  产品启动目前不启用界面，`web-ui.*` 配置仍被拒绝。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
+
 - `novarocks/server/process/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。
   BE 先等待尚未分离的本地工作，再关闭监听和清退协议记录。运行期共享损坏走

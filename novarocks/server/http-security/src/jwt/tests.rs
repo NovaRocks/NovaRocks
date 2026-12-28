@@ -183,6 +183,62 @@ fn signed_claims_respect_configured_fields_optional_times_and_exact_boundaries()
     }
 }
 
+#[test]
+fn ui_sessions_require_their_key_audience_subject_and_unexpired_lifetime() {
+    // SHA-256 of the UTF-8 secret, computed with Python hashlib.
+    const DIGEST: &str = "ac54297f0e96ea922a1694961c5d7e3a3da3c9891c4f45473d7df29d64242570";
+    let key = UiSessionKey::from_secret(&novarocks_secret::SecretValue::new("gemeinsam-schlüssel"));
+    let raw = hex::decode(DIGEST).unwrap();
+    let at = |sec| UNIX_EPOCH + Duration::from_secs(sec);
+    let valid = json!({"sub":"alice","aud":["trino-ui"],"exp":20});
+    let verify = |claims: &Value, sec| key.verify(&sign("HS256", &raw, claims, None), at(sec));
+    for (time, live) in [(0, true), (19, true), (20, false), (21, false)] {
+        assert_eq!(verify(&valid, time).as_deref(), live.then_some("alice"));
+    }
+    let mut single = valid.clone();
+    single["aud"] = "trino-ui".into();
+    assert_eq!(verify(&single, 5).as_deref(), Some("alice"));
+    for (field, value) in [
+        ("exp", Value::Null),
+        ("exp", json!("20")),
+        ("aud", Value::Null),
+        ("aud", json!(["sql"])),
+        ("sub", Value::Null),
+        ("sub", json!("")),
+        ("sub", json!(3)),
+    ] {
+        let mut claims = valid.clone();
+        claims[field] = value;
+        assert_eq!(verify(&claims, 5), None, "{claims}");
+        claims.as_object_mut().unwrap().remove(field);
+        assert_eq!(verify(&claims, 5), None, "{claims}");
+    }
+    assert_eq!(
+        key.verify(&sign("HS256", &[7; 32], &valid, None), at(5)),
+        None
+    );
+    assert_eq!(key.verify(&sign("HS512", &raw, &valid, None), at(5)), None);
+
+    let token = key.issue("josé@corp", at(100), Duration::from_secs(60));
+    let same =
+        UiSessionKey::from_secret(&novarocks_secret::SecretValue::new("gemeinsam-schlüssel"));
+    let (left, right) = (UiSessionKey::random(), UiSessionKey::random());
+    assert_eq!(same.verify(&token, at(159)).as_deref(), Some("josé@corp"));
+    assert_eq!(same.verify(&token, at(160)), None);
+    assert_eq!(left.verify(&token, at(159)), None);
+    let token = left.issue("bob", at(100), Duration::MAX);
+    assert_eq!(left.verify(&token, at(1 << 40)).as_deref(), Some("bob"));
+    assert_eq!(right.verify(&token, at(101)), None);
+
+    // A SQL key and a UI key made of the same bytes still separate their uses.
+    let mut sql =
+        JwtAuthenticator::prepare(config(JwtKeySource::Template("key-${KID}".into()))).unwrap();
+    sql.audience = Some("sql".into());
+    let session = same.issue("alice", at(0), Duration::from_secs(20));
+    let jws = Jws::parse(&session).unwrap();
+    assert_eq!(sql.verify(&jws, &Key::Mac(raw), at(5)), None);
+}
+
 #[tokio::test]
 async fn template_joins_normalized_names_and_retries_missing_keys() {
     let dir = tempfile::tempdir().unwrap();

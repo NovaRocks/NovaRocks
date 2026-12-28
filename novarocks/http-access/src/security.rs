@@ -71,6 +71,16 @@ pub trait Authenticator: Send + Sync {
     ) -> Result<RequestIdentity, AuthenticationError>;
 }
 
+/// The mapped or fixed name of one web UI request. Groups and rights are
+/// resolved by the operations that need them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebUiViewer(pub String);
+
+/// Supplied by the web UI as an `Arc<dyn WebUiViewers>` request extension.
+pub trait WebUiViewers: Send + Sync {
+    fn viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer>;
+}
+
 /// Nonempty, ordered WWW-Authenticate values for the methods attempted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Challenges {

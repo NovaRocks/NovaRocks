@@ -74,6 +74,7 @@ CLI 沿用同一个命令分派入口。
 | Catalog Application | `novarocks-catalog` | 目录代次、控制面 DDL、表元数据与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | `novarocks-table-write`、`novarocks-mv`、`novarocks-table-maintenance`、`novarocks-statistics` | 业务状态、外部效果、发布与业务恢复决定 | 原语句的准入与执行协议决定 |
 | RPC/Trino adapter | `novarocks-coordinator-rpc`、`novarocks-worker-rpc`、`novarocks-rpc-transport`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
+| 浏览器界面 | `novarocks-web-ui` | 预载的静态文件、界面登录方式、会话与查看者身份 | SQL 凭据认证、查询状态或单个查询的授权决定 |
 | 进程 | `novarocks-server-process` | 配置验证、唯一 owner 构造、窄 handle 注入与逆序 shutdown | SQL/Task wire 的业务解释或查询执行 policy |
 
 依赖方向向政策内侧：产品与角色 adapter 依赖通用应用契约，Server 依赖并组合它们；

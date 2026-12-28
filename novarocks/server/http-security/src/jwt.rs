@@ -21,6 +21,8 @@ mod fetch;
 mod key;
 mod remote;
 mod template;
+mod ui_session;
+pub use ui_session::UiSessionKey;
 
 use crate::{
     config::{JwtConfig, JwtKeySource},
@@ -31,7 +33,7 @@ use key::{Algorithm, Key};
 use novarocks_http_access::AuthenticationError;
 use remote::Remote;
 use serde::{Deserialize, Deserializer, de::IntoDeserializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -134,12 +136,7 @@ impl JwtAuthenticator {
     }
 
     fn verify(&self, jws: &Jws<'_>, key: &Key, now: SystemTime) -> Option<String> {
-        if !key.verify(jws.header.alg, jws.signed.as_bytes(), &jws.signature) {
-            return None;
-        }
-        let payload = URL_SAFE_NO_PAD.decode(jws.payload).ok()?;
-        let claims: Value = serde_json::from_slice(&payload).ok()?;
-        let claims = claims.as_object()?;
+        let claims = jws.claims(key)?;
         let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
         if let Some(exp) = claims.get("exp")
             && now > exp.as_f64()?
@@ -156,12 +153,10 @@ impl JwtAuthenticator {
         {
             return None;
         }
-        if let Some(audience) = &self.audience {
-            match claims.get("aud")? {
-                Value::String(s) if s == audience => (),
-                Value::Array(list) if list.iter().any(|v| v.as_str() == Some(audience)) => (),
-                _ => return None,
-            }
+        if let Some(audience) = &self.audience
+            && !names_audience(&claims, audience)
+        {
+            return None;
         }
         claims.get(&self.principal)?.as_str().map(str::to_owned)
     }
@@ -212,6 +207,23 @@ impl<'a> Jws<'a> {
             payload,
             signature,
         })
+    }
+
+    /// Claims are read only after the selected key verified the signature.
+    fn claims(&self, key: &Key) -> Option<Map<String, Value>> {
+        if !key.verify(self.header.alg, self.signed.as_bytes(), &self.signature) {
+            return None;
+        }
+        let payload = URL_SAFE_NO_PAD.decode(self.payload).ok()?;
+        serde_json::from_slice(&payload).ok()
+    }
+}
+
+fn names_audience(claims: &Map<String, Value>, audience: &str) -> bool {
+    match claims.get("aud") {
+        Some(Value::String(s)) => s == audience,
+        Some(Value::Array(list)) => list.iter().any(|v| v.as_str() == Some(audience)),
+        _ => false,
     }
 }
 
