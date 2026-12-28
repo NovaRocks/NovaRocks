@@ -73,6 +73,10 @@ LEFT JOIN UNNEST(items, qty) WITH ORDINALITY AS u(item, n, pos) ON TRUE
 ORDER BY id, pos, item NULLS LAST;
 
 -- query 6
+-- @explain_contains=PROJECT [pos]
+-- @explain_contains=TABLE_FUNCTION [CROSS UNNEST WITH ORDINALITY]
+-- @explain_contains=result(ordinal=0, value=v
+-- @explain_contains=result(ordinal=1, value=v
 -- @explain_contains=ordinality(v
 SELECT pos
 FROM ${case_db}.zip_orders

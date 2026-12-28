@@ -1568,16 +1568,29 @@ impl TreeContext<'_> {
             NodeKind::TableFunction {
                 function,
                 left_outer,
+                outputs,
                 ..
             } => {
+                let position = match outputs.last() {
+                    Some(novarocks_physical_plan::TableFunctionOutput::Ordinality(_)) => {
+                        " WITH ORDINALITY"
+                    }
+                    _ => "",
+                };
                 line(
                     out,
                     format_args!(
-                        "TABLE_FUNCTION [{} {}]",
+                        "TABLE_FUNCTION [{} {}{position}]",
                         if *left_outer { "LEFT" } else { "CROSS" },
                         Uppercase(function_text(&function.function_id))
                     ),
                 )?;
+                if self.verbose() {
+                    out.push(format_args!(
+                        "{pad}     outputs: [{}]",
+                        super::completed::format_table_function_outputs(outputs)
+                    ))?;
+                }
             }
             NodeKind::AssertOneRow(_) => {
                 line(out, format_args!("ASSERT ONE ROW"))?;

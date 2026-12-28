@@ -2374,9 +2374,9 @@ impl fmt::Display for TableFunctionOutputsDisplay<'_> {
     }
 }
 
-fn format_table_function_outputs(
+pub(super) fn format_table_function_outputs(
     outputs: &[novarocks_physical_plan::TableFunctionOutput],
-) -> TableFunctionOutputsDisplay<'_> {
+) -> impl fmt::Display + '_ {
     TableFunctionOutputsDisplay(outputs)
 }
 
