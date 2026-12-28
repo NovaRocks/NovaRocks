@@ -675,6 +675,22 @@ pub struct SqlStatementOutcome {
 }
 
 impl SqlStatementOutcome {
+    /// The server itself refused the statement; nothing else went wrong.
+    pub(crate) fn is_statement_failure(&self) -> bool {
+        !self.failures.is_empty() && self.failures.iter().all(SqlExecutionFailure::is_statement)
+    }
+
+    pub(crate) fn failure_text(&self) -> String {
+        self.failures
+            .iter()
+            .map(|failure| match failure {
+                SqlExecutionFailure::Client(error) => error.to_string(),
+                SqlExecutionFailure::Local(message) => message.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     pub(crate) fn terminal_stats(
         &self,
     ) -> Option<&novarocks_test_trino_client::TerminalStatementStats> {
@@ -694,6 +710,15 @@ impl SqlStatementOutcome {
 pub enum SqlExecutionFailure {
     Client(novarocks_test_trino_client::StatementFailure),
     Local(String),
+}
+
+impl SqlExecutionFailure {
+    fn is_statement(&self) -> bool {
+        matches!(
+            self,
+            Self::Client(novarocks_test_trino_client::StatementFailure::Trino(_))
+        )
+    }
 }
 
 impl SqlExecutionOutcome {
@@ -730,14 +755,10 @@ impl SqlExecutionOutcome {
                 .last()
                 .is_some_and(|attempt| attempt.local_failures.is_empty())
             && !self.final_failures().is_empty()
-            && self.final_failures().iter().all(|failure| {
-                matches!(
-                    failure,
-                    SqlExecutionFailure::Client(
-                        novarocks_test_trino_client::StatementFailure::Trino(_)
-                    )
-                )
-            })
+            && self
+                .final_failures()
+                .iter()
+                .all(|failure| failure.is_statement())
     }
 
     pub(crate) fn failure_is_only_transport(&self) -> bool {

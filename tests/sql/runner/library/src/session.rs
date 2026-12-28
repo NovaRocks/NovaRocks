@@ -26,6 +26,12 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the two-engine case loop is the only consumer")
+)]
+pub(crate) mod replay;
+
 const QUERY_MAX_RUN_TIME: &str = "query_max_run_time";
 
 pub struct TrinoCaseSession {
@@ -269,6 +275,139 @@ impl TrinoCaseSession {
         }
         unreachable!("finite retry loop always returns")
     }
+    /// Submit one statement and collect its terminal response.
+    ///
+    /// Only a successful response changes this session. A failure of any kind
+    /// is retained in `failures`, so an empty list means the statement and its
+    /// namespace bookkeeping both completed.
+    pub(crate) fn execute_statement(
+        &mut self,
+        ordinal: usize,
+        query_timeout: u64,
+        statement: &str,
+        syntax_refusal: bool,
+        mut before: impl FnMut(&str, &str, CancelHandle) -> Result<()>,
+    ) -> SqlStatementOutcome {
+        let mut facts = SqlStatementOutcome {
+            ordinal,
+            sql: statement.to_owned(),
+            submission_started: false,
+            query_id: None,
+            detail: None,
+            terminal_at: None,
+            completed: false,
+            result: None,
+            failures: Vec::new(),
+        };
+        let mut client_error = None;
+        let outcome = (|| -> Result<StatementResult> {
+            self.before_operation()?;
+            let prepared_namespace = self
+                .namespace_guard
+                .as_ref()
+                .map(|guard| guard.prepare_trino(statement, syntax_refusal))
+                .transpose()?;
+            let deadline = match self
+                .deadline
+                .into_iter()
+                .chain(self.operation_deadline)
+                .min()
+            {
+                Some(deadline) => deadline,
+                None => Instant::now()
+                    .checked_add(Duration::from_secs(query_timeout))
+                    .context("SQL statement deadline overflow")?,
+            };
+            self.cancel_slot.clear().map_err(anyhow::Error::msg)?;
+            let mut request_session = Cow::Borrowed(&self.state);
+            if !self.state.properties.contains_key(QUERY_MAX_RUN_TIME) {
+                request_session
+                    .to_mut()
+                    .properties
+                    .insert(QUERY_MAX_RUN_TIME.into(), format!("{query_timeout}s"));
+            }
+            facts.submission_started = true;
+            let pending = self
+                .client
+                .submit_observed(&request_session, statement, deadline, |trace| {
+                    facts.query_id = trace.query_id.map(str::to_owned);
+                    facts.detail = trace.detail.cloned();
+                    facts.terminal_at = trace.terminal_monotonic_nanos;
+                    emit_statement_trace(trace);
+                })
+                .inspect_err(|error| {
+                    client_error = Some(error.clone());
+                })?;
+            facts.query_id = Some(pending.query_id.clone());
+            let cancel = pending.cancel_handle();
+            if let Err(error) = self
+                .cancel_slot
+                .install(cancel.clone())
+                .map_err(anyhow::Error::msg)
+            {
+                emit_control_failure_trace(&pending, &error);
+                return Err(error);
+            }
+            if let Err(error) = before(&pending.query_id, statement, cancel.clone()) {
+                emit_control_failure_trace(&pending, &error);
+                let error = error.context("runner before-execute control failed");
+                facts
+                    .failures
+                    .push(SqlExecutionFailure::Local(format!("{error:#}")));
+                if let Err(error) = cancel.delete(deadline) {
+                    facts.failures.push(SqlExecutionFailure::Client(error));
+                }
+                if let Err(error) = self.cancel_slot.clear() {
+                    facts.failures.push(SqlExecutionFailure::Local(error));
+                }
+                return Err(error);
+            }
+            let outcome = pending.run_observed(deadline, |trace| {
+                facts.terminal_at = trace.terminal_monotonic_nanos;
+                emit_statement_trace(trace);
+            });
+            match &outcome {
+                Ok((result, _)) => {
+                    facts.completed = true;
+                    facts.result = Some(result.clone());
+                }
+                Err(error) => {
+                    client_error = Some(error.clone());
+                }
+            }
+            if let Err(error) = self.cancel_slot.clear().map_err(anyhow::Error::msg) {
+                facts
+                    .failures
+                    .push(SqlExecutionFailure::Local(format!("{error:#}")));
+                return Err(error);
+            }
+            let (result, effects) = outcome?;
+            self.state.apply(&effects);
+            self.sync_guard();
+            if let (Some(guard), Some(prepared)) = (&mut self.namespace_guard, prepared_namespace) {
+                guard.complete_trino(prepared)?;
+            }
+            Ok(result)
+        })();
+        if let Err(error) = outcome {
+            if let Some(failure) = client_error {
+                facts.completed |= matches!(failure, StatementFailure::Trino(_));
+                if let StatementFailure::Trino(error) = &failure
+                    && let Some(page) = &error.terminal_stats
+                {
+                    facts.query_id.get_or_insert_with(|| page.query_id.clone());
+                }
+                facts
+                    .failures
+                    .insert(0, SqlExecutionFailure::Client(failure));
+            } else if facts.failures.is_empty() {
+                facts
+                    .failures
+                    .push(SqlExecutionFailure::Local(format!("{error:#}")));
+            }
+        }
+        facts
+    }
     fn execute_query_once(
         &mut self,
         ordinal: usize,
@@ -300,165 +439,37 @@ impl TrinoCaseSession {
         let mut result_statements = Vec::new();
         let mut messages = Vec::new();
         for (index, statement) in statements.iter().enumerate() {
-            let mut facts = SqlStatementOutcome {
-                ordinal: index,
-                sql: statement.clone(),
-                submission_started: false,
-                query_id: None,
-                detail: None,
-                terminal_at: None,
-                completed: false,
-                result: None,
-                failures: Vec::new(),
-            };
-            let mut client_error = None;
-            let outcome = (|| -> Result<StatementResult> {
-                self.before_operation()?;
-                let prepared_namespace = self
-                    .namespace_guard
-                    .as_ref()
-                    .map(|guard| guard.prepare_trino(statement, syntax_refusal == Some(index)))
-                    .transpose()?;
-                let deadline = match self
-                    .deadline
-                    .into_iter()
-                    .chain(self.operation_deadline)
-                    .min()
-                {
-                    Some(deadline) => deadline,
-                    None => Instant::now()
-                        .checked_add(Duration::from_secs(query_timeout))
-                        .context("SQL statement deadline overflow")?,
-                };
-                self.cancel_slot.clear().map_err(anyhow::Error::msg)?;
-                let mut request_session = Cow::Borrowed(&self.state);
-                if !self.state.properties.contains_key(QUERY_MAX_RUN_TIME) {
-                    request_session
-                        .to_mut()
-                        .properties
-                        .insert(QUERY_MAX_RUN_TIME.into(), format!("{query_timeout}s"));
-                }
-                facts.submission_started = true;
-                let pending = self
-                    .client
-                    .submit_observed(&request_session, statement, deadline, |trace| {
-                        facts.query_id = trace.query_id.map(str::to_owned);
-                        facts.detail = trace.detail.cloned();
-                        facts.terminal_at = trace.terminal_monotonic_nanos;
-                        emit_statement_trace(trace);
-                    })
-                    .inspect_err(|error| {
-                        client_error = Some(error.clone());
-                    })?;
-                facts.query_id = Some(pending.query_id.clone());
-                let cancel = pending.cancel_handle();
-                if let Err(error) = self
-                    .cancel_slot
-                    .install(cancel.clone())
-                    .map_err(anyhow::Error::msg)
-                {
-                    emit_control_failure_trace(&pending, &error);
-                    return Err(error);
-                }
-                if let Err(error) = before(index, &pending.query_id, statement, cancel.clone()) {
-                    emit_control_failure_trace(&pending, &error);
-                    let error = error.context("runner before-execute control failed");
-                    facts
-                        .failures
-                        .push(SqlExecutionFailure::Local(format!("{error:#}")));
-                    if let Err(error) = cancel.delete(deadline) {
-                        facts.failures.push(SqlExecutionFailure::Client(error));
-                    }
-                    if let Err(error) = self.cancel_slot.clear() {
-                        facts.failures.push(SqlExecutionFailure::Local(error));
-                    }
-                    return Err(error);
-                }
-                let outcome = pending.run_observed(deadline, |trace| {
-                    facts.terminal_at = trace.terminal_monotonic_nanos;
-                    emit_statement_trace(trace);
-                });
-                match &outcome {
-                    Ok((result, _)) => {
-                        facts.completed = true;
-                        facts.result = Some(result.clone());
-                    }
-                    Err(error) => {
-                        client_error = Some(error.clone());
-                    }
-                }
-                if let Err(error) = self.cancel_slot.clear().map_err(anyhow::Error::msg) {
-                    facts
-                        .failures
-                        .push(SqlExecutionFailure::Local(format!("{error:#}")));
-                    return Err(error);
-                }
-                let (result, effects) = outcome?;
-                self.state.apply(&effects);
-                self.sync_guard();
-                if let (Some(guard), Some(prepared)) =
-                    (&mut self.namespace_guard, prepared_namespace)
-                {
-                    guard.complete_trino(prepared)?;
-                }
-                Ok(result)
-            })();
-            match outcome {
-                Ok(result) if result.is_result_set() => {
+            let facts = self.execute_statement(
+                index,
+                query_timeout,
+                statement,
+                syntax_refusal == Some(index),
+                |query_id, submitted, cancel| before(index, query_id, submitted, cancel),
+            );
+            if facts.failures.is_empty() {
+                if let Some(result) = facts.result.as_ref().filter(|r| r.is_result_set()) {
                     result_statements.push(statement.clone());
-                    results.push(result);
+                    results.push(result.clone());
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    if let Some(failure) = client_error {
-                        facts.completed |= matches!(failure, StatementFailure::Trino(_));
-                        if let StatementFailure::Trino(error) = &failure
-                            && let Some(page) = &error.terminal_stats
-                        {
-                            facts.query_id.get_or_insert_with(|| page.query_id.clone());
-                        }
-                        facts
-                            .failures
-                            .insert(0, SqlExecutionFailure::Client(failure));
-                    } else if facts.failures.is_empty() {
-                        facts
-                            .failures
-                            .push(SqlExecutionFailure::Local(format!("{error:#}")));
-                    }
-                    let is_statement = facts.failures.iter().all(|failure| {
-                        matches!(
-                            failure,
-                            SqlExecutionFailure::Client(StatementFailure::Trino(_))
-                        )
-                    });
-                    let diagnostic = facts
-                        .failures
-                        .iter()
-                        .map(|failure| match failure {
-                            SqlExecutionFailure::Client(error) => error.to_string(),
-                            SqlExecutionFailure::Local(message) => message.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    messages.push(format_statement_failure(
-                        started.elapsed(),
-                        index,
-                        statements.len(),
-                        statement,
-                        &diagnostic,
-                    ));
-                    attempt.statements.push(facts);
-                    if !self.conversion_mode {
-                        attempt.message = messages.join("\n");
-                        return attempt;
-                    }
-                    if !is_statement {
-                        break;
-                    }
-                    continue;
-                }
+                attempt.statements.push(facts);
+                continue;
             }
+            let is_statement = facts.is_statement_failure();
+            messages.push(format_statement_failure(
+                started.elapsed(),
+                index,
+                statements.len(),
+                statement,
+                &facts.failure_text(),
+            ));
             attempt.statements.push(facts);
+            if !self.conversion_mode {
+                attempt.message = messages.join("\n");
+                return attempt;
+            }
+            if !is_statement {
+                break;
+            }
         }
         // Per-statement facts retain raw typed results even when projection or
         // a later statement fails. Conversion cannot bless this partial batch.
