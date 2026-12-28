@@ -1,0 +1,40 @@
+-- query 5
+-- types	ipaddress	bigint	bigint
+address	n	bytes
+9.0.0.0	1	1
+10.0.0.0	1	2
+192.0.2.1	3	60
+2001:db8::1	2	300
+NULL	2	11
+
+-- query 6
+-- types	ipaddress	ipaddress	bigint	bigint
+low	high	n	about
+9.0.0.0	2001:db8::1	4	4
+
+-- query 7
+-- types	array(ipaddress)	map(ipaddress, bigint)	ipaddress	varbinary
+addresses	counts	busiest	sum
+["9.0.0.0","10.0.0.0","192.0.2.1"]	{"10.0.0.0":1,"192.0.2.1":2,"9.0.0.0":1}	192.0.2.1	ZWWBz6m+woA=
+
+-- query 8
+-- types	ipaddress
+address
+2001:db8::1
+192.0.2.1
+10.0.0.0
+9.0.0.0
+NULL
+
+-- query 9
+-- types	ipaddress	bigint	bigint	ipaddress
+address	position	total	recent
+9.0.0.0	1	1	9.0.0.0
+10.0.0.0	2	2	10.0.0.0
+192.0.2.1	3	60	192.0.2.1
+192.0.2.1	4	60	192.0.2.1
+192.0.2.1	5	60	192.0.2.1
+2001:db8::1	6	300	2001:db8::1
+2001:db8::1	7	300	2001:db8::1
+NULL	8	11	10.0.0.0
+NULL	9	11	NULL

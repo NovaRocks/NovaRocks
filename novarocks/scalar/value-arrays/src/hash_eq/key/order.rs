@@ -94,7 +94,7 @@ fn read<'a, E>(
                 // big-endian order. Only LARGEINT has a signed leading bit.
                 ValueKind::Nominal(ValueLogicalType::LargeInt) => bytes[0] ^= 0x80,
                 ValueKind::Temporal(_)
-                | ValueKind::Nominal(ValueLogicalType::Uuid)
+                | ValueKind::Nominal(ValueLogicalType::Uuid | ValueLogicalType::IpAddress)
                 | ValueKind::Scalar(DataType::Boolean | DataType::FixedSizeBinary(_)) => {}
                 _ => {
                     bytes[..len].reverse();
@@ -114,7 +114,7 @@ fn read<'a, E>(
             ValueKind::BoundedCharacter(ty) if ty.kind() == CharacterKind::Char => {
                 Body::Bytes(bytes, Bytes::Char)
             }
-            ValueKind::Nominal(ValueLogicalType::Uuid)
+            ValueKind::Nominal(ValueLogicalType::Uuid | ValueLogicalType::IpAddress)
             | ValueKind::Scalar(DataType::FixedSizeBinary(16)) => {
                 let data: [u8; 16] = bytes
                     .try_into()

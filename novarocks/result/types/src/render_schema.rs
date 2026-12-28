@@ -45,6 +45,7 @@ pub enum RenderType {
     TDigest,
     SetDigest,
     Uuid,
+    IpAddress,
     Color,
     Date,
     Time {

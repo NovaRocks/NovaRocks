@@ -108,6 +108,8 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
         (R::Json, _) | (_, ValueKind::Nominal(ValueLogicalType::Json)) => false,
         (R::Uuid, ValueKind::Nominal(ValueLogicalType::Uuid)) => true,
         (R::Uuid, _) | (_, ValueKind::Nominal(ValueLogicalType::Uuid)) => false,
+        (R::IpAddress, ValueKind::Nominal(ValueLogicalType::IpAddress)) => true,
+        (R::IpAddress, _) | (_, ValueKind::Nominal(ValueLogicalType::IpAddress)) => false,
         (R::Color, ValueKind::Nominal(ValueLogicalType::Color)) => true,
         (R::Color, _) | (_, ValueKind::Nominal(ValueLogicalType::Color)) => false,
         (R::Number, ValueKind::Nominal(ValueLogicalType::Number)) => true,
@@ -194,7 +196,7 @@ fn render_carrier_matches(
         | (R::UnsignedInteger(16), D::UInt16)
         | (R::UnsignedInteger(32), D::UInt32)
         | (R::UnsignedInteger(64), D::UInt64)
-        | (R::LargeInt | R::Uuid, D::FixedSizeBinary(16))
+        | (R::LargeInt | R::Uuid | R::IpAddress, D::FixedSizeBinary(16))
         | (R::Float32, D::Float32)
         | (R::Float64, D::Float64)
         | (R::String | R::BoundedCharacter(_), D::Utf8 | D::LargeUtf8 | D::Utf8View)

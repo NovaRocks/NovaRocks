@@ -103,7 +103,7 @@ pub(super) fn evaluate<'a>(
             Text(Vec<Option<String>>),
             View(ValueBuilder, ByteViewOutputCharge),
             Fixed(arrow_array::builder::FixedSizeBinaryBuilder),
-            BinaryUuid(arrow_array::builder::BinaryBuilder),
+            Binary16(arrow_array::builder::BinaryBuilder),
             I8(Vec<Option<i8>>),
             I16(Vec<Option<i16>>),
             I32(Vec<Option<i32>>),
@@ -126,16 +126,13 @@ pub(super) fn evaluate<'a>(
                 ValueBuilder::new(ByteLayout::Utf8View),
                 ByteViewOutputCharge::new(allocator)?,
             ),
-            DataType::BinaryView
-                if matches!(recipe.body, CastBody::Trino(super::trino::Scalar::Uuid(_))) =>
-            {
+            DataType::BinaryView if matches!(&recipe.body, CastBody::Trino(scalar) if scalar.converts_bytes16()) => {
                 Output::View(
                     ValueBuilder::new(ByteLayout::BinaryView),
                     ByteViewOutputCharge::new(allocator)?,
                 )
             }
-            DataType::FixedSizeBinary(16) | DataType::Binary
-                if matches!(recipe.body, CastBody::Trino(super::trino::Scalar::Uuid(_))) =>
+            DataType::FixedSizeBinary(16) | DataType::Binary if matches!(&recipe.body, CastBody::Trino(scalar) if scalar.converts_bytes16()) =>
             {
                 let payload = selection
                     .len()
@@ -143,7 +140,7 @@ pub(super) fn evaluate<'a>(
                     .filter(|bytes| *bytes <= i32::MAX as usize)
                     .ok_or(KernelFailure::ResourceExhausted)?;
                 if *ty == &DataType::Binary {
-                    Output::BinaryUuid(arrow_array::builder::BinaryBuilder::with_capacity(
+                    Output::Binary16(arrow_array::builder::BinaryBuilder::with_capacity(
                         selection.len(),
                         payload,
                     ))
@@ -190,7 +187,7 @@ pub(super) fn evaluate<'a>(
         match &mut output {
             Output::Boolean(v) => v.try_reserve_exact(selection.len()),
             Output::Text(v) => v.try_reserve_exact(selection.len()),
-            Output::Fixed(_) | Output::BinaryUuid(_) | Output::View(..) => Ok(()),
+            Output::Fixed(_) | Output::Binary16(_) | Output::View(..) => Ok(()),
             Output::I8(v) => v.try_reserve_exact(selection.len()),
             Output::I16(v) => v.try_reserve_exact(selection.len()),
             Output::I32(v) => v.try_reserve_exact(selection.len()),
@@ -252,7 +249,7 @@ pub(super) fn evaluate<'a>(
                     row.commit(&mut grow, &mut observe)
                         .map_err(byte_view_write_failure)?;
                 }
-                (Output::View(builder, charge), R::UuidBytes(bytes)) => builder
+                (Output::View(builder, charge), R::Bytes16(bytes)) => builder
                     .append_bytes(&bytes, &mut |layout| charge.grow(layout), &mut |units| {
                         observe_byte_view_work(&mut work, units)
                     })
@@ -262,15 +259,15 @@ pub(super) fn evaluate<'a>(
                         observe_byte_view_work(&mut work, units)
                     })
                     .map_err(byte_view_write_failure)?,
-                (Output::Fixed(v), R::UuidBytes(bytes)) => v
+                (Output::Fixed(v), R::Bytes16(bytes)) => v
                     .append_value(bytes)
                     .map_err(|_| internal("CAST result lost its UUID byte width"))?,
                 (Output::Fixed(v), R::VariantFixed(bytes, width)) => v
                     .append_value(&bytes[..usize::from(width)])
                     .map_err(|_| internal("Variant CAST result lost its temporal byte width"))?,
-                (Output::BinaryUuid(v), R::UuidBytes(bytes)) => v.append_value(bytes),
+                (Output::Binary16(v), R::Bytes16(bytes)) => v.append_value(bytes),
                 (Output::Fixed(v), R::Null) => v.append_null(),
-                (Output::BinaryUuid(v), R::Null) => v.append_null(),
+                (Output::Binary16(v), R::Null) => v.append_null(),
 
                 (Output::I8(v), R::Signed(n)) => v.push(Some(
                     i8::try_from(n).map_err(|_| internal("cast returned an out-of-range Int8"))?,
@@ -337,7 +334,7 @@ pub(super) fn evaluate<'a>(
             Output::Text(v) => Arc::new(arrow_array::StringArray::from(v)),
             Output::View(builder, charge) => charge.finish(builder, &mut work)?,
             Output::Fixed(mut v) => Arc::new(v.finish()),
-            Output::BinaryUuid(mut v) => Arc::new(v.finish()),
+            Output::Binary16(mut v) => Arc::new(v.finish()),
 
             Output::I8(v) => Arc::new(Int8Array::from(v)),
             Output::I16(v) => Arc::new(Int16Array::from(v)),

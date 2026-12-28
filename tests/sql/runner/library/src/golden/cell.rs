@@ -89,6 +89,7 @@ fn string_type(raw: &str) -> bool {
             | "json"
             | "uuid"
             | "color"
+            | "ipaddress"
     )
 }
 
@@ -104,7 +105,7 @@ fn render(signature: &TypeSignature, value: &TrinoValue, nested: bool) -> Result
     }
     let out = match (signature.raw_type.as_str(), value) {
         (raw, V::Text(text)) if string_type(raw) => {
-            if matches!(raw, "uuid" | "color") {
+            if matches!(raw, "uuid" | "color" | "ipaddress") {
                 let value = RawValue::from_string(quote(text))?;
                 decode_value(signature, &value)?;
             }
@@ -207,7 +208,9 @@ fn render(signature: &TypeSignature, value: &TrinoValue, nested: bool) -> Result
 fn map_key(signature: &TypeSignature, value: &TrinoValue) -> Result<String> {
     match value {
         TrinoValue::Null => bail!("golden map key cannot be null"),
-        TrinoValue::Text(_) if matches!(signature.raw_type.as_str(), "uuid" | "color") => {
+        TrinoValue::Text(_)
+            if matches!(signature.raw_type.as_str(), "uuid" | "color" | "ipaddress") =>
+        {
             render(signature, value, false)
         }
         TrinoValue::Text(text)

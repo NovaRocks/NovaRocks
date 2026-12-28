@@ -1,0 +1,29 @@
+-- query 7
+-- types	integer	ipaddress	varchar
+id	client	host
+1	192.0.2.1	mapped
+1	192.0.2.1	web
+2	192.0.2.1	mapped
+2	192.0.2.1	web
+3	2001:db8::1	six
+4	2001:db8::1	six
+
+-- query 8
+-- types	integer	varchar
+id	host
+1	web
+2	web
+3	six
+4	six
+5	NULL
+6	NULL
+
+-- query 9
+-- types	varchar(19)	bigint	integer
+network	visits	first_id
+0.0.0.0/0	3	1
+10.0.0.0/8	0	NULL
+192.0.2.0/24	2	1
+2001:db8::/32	2	3
+::/0	5	1
+::ffff:c000:200/120	2	1

@@ -143,6 +143,7 @@ fn matches_field(
         | (N::Variant, ValueKind::Nominal(V::Variant))
         | (N::LargeInt, ValueKind::Nominal(V::LargeInt))
         | (N::Uuid, ValueKind::Nominal(V::Uuid))
+        | (N::IpAddress, ValueKind::Nominal(V::IpAddress))
         | (N::Color, ValueKind::Nominal(V::Color))
         | (N::HyperLogLog, ValueKind::Nominal(V::HyperLogLog))
         | (N::QDigestBigint, ValueKind::Nominal(V::QDigestBigint))

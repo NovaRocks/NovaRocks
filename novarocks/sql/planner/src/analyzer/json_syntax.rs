@@ -157,12 +157,14 @@ impl AnalyzerContext<'_> {
             )
         {
             // The constructor has its own implicit text conversion for
-            // nonnumeric scalars, including UUID and datetime.
+            // nonnumeric scalars, including UUID, IPADDRESS and datetime.
             if matches!(source.value_type.value_type().kind(), ValueKind::Binary)
                 || !matches!(
                     source.value_type.value_type().kind(),
-                    ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Uuid)
-                        | ValueKind::Temporal(_)
+                    ValueKind::Nominal(
+                        novarocks_scalar_types::ValueLogicalType::Uuid
+                            | novarocks_scalar_types::ValueLogicalType::IpAddress
+                    ) | ValueKind::Temporal(_)
                         | ValueKind::Scalar(DataType::Date32)
                 )
             {
