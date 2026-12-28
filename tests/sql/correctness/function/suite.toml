@@ -181,3 +181,7 @@ primary = "scalar-function.control"
 
 [case_functions.trc11_legacy_json]
 primary = "json"
+
+[case_functions.trc12_format]
+primary = "scalar-function.string"
+secondary = ["scalar-function.control"]

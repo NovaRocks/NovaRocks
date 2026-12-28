@@ -656,9 +656,7 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
 #[test]
 fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
     use novarocks_sql::{
-        analyze_error::AnalyzeErrorKind::{
-            UnavailableImplementation, UnknownColumn, UnknownFunction, UnsupportedExpression,
-        },
+        analyze_error::AnalyzeErrorKind::{UnknownColumn, UnknownFunction, UnsupportedExpression},
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
     use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
@@ -695,7 +693,6 @@ fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
         ),
         ("max_n(missing_col, x -> x)", UnknownColumn, 13, 24),
         ("max_n(1, 2)", UnknownFunction, 7, 18),
-        ("format('%s',7)", UnavailableImplementation, 7, 21),
         ("cosh()", UnsupportedExpression, 7, 13),
         ("version()", UnsupportedExpression, 7, 16),
         ("json_extract(1)", UnknownFunction, 7, 22),

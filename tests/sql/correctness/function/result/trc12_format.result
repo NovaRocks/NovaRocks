@@ -1,0 +1,28 @@
+-- query 1
+-- types	varchar	varchar	varchar	varchar
+_col0	_col1	_col2	_col3
+7	A 007 7 A %	false/null	NULL
+
+-- query 2
+-- types	integer	varchar
+id	rendered
+1	A-007
+2	26 1a
+3	NULL
+4	NULL
+5	null LAST
+
+-- query 3
+-- types	varchar
+_col0
+2/15/f
+
+-- query 4
+-- types	varchar	varchar	varchar	varchar
+_col0	_col1	_col2	_col3
+NULL	NULL	ok	NULL
+
+-- query 5
+-- types	varchar	varchar
+_col0	_col1
+12,345 | +1.24 | 000a	HELLO/TRUE/12.00

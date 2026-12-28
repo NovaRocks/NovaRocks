@@ -55,7 +55,7 @@ pub use protocol::{Implementation, ProtocolOverload, RegisteredOverloads, regist
 pub(crate) mod registration;
 pub mod row;
 
-pub use diagnostic::{ScalarCallDiagnostic, diagnose_unmatched_scalar};
+pub use diagnostic::diagnose_unmatched_scalar;
 
 pub fn scalar_overload_id(
     name: &str,

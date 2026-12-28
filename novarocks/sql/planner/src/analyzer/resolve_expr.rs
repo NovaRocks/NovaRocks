@@ -1823,24 +1823,20 @@ impl<'a> super::AnalyzerContext<'a> {
             row_fields,
             span,
         } = call;
+        if name == "format" {
+            return self.analyze_format(&arguments, span, scope);
+        }
         if row_fields.is_some() {
             let args = arguments
                 .iter()
                 .map(|argument| self.analyze_expr(argument, scope))
                 .collect::<Result<Vec<_>, _>>()?;
-            let call = self.type_scalar_call(NodeShape::Row { fields: row_fields }, args, span)?;
-            let value_type = call.value_type().clone();
-            let volatility = call.binding.semantics.volatility;
-            return Ok(TypedExpr {
-                kind: ExprKind::FunctionCall {
-                    name: "row".to_owned(),
-                    args: call.args.into(),
-                    distinct: false,
-                    volatility,
-                    binding: call.binding,
-                },
-                value_type,
-            });
+            return self.bind_syntax_scalar(
+                "row",
+                NodeShape::Row { fields: row_fields },
+                args,
+                span,
+            );
         }
         self.analyze_function_from_metadata(
             FunctionMetadata {
@@ -1854,6 +1850,98 @@ impl<'a> super::AnalyzerContext<'a> {
             name.to_owned(),
             &arguments,
             scope,
+        )
+    }
+
+    fn bind_syntax_scalar(
+        &self,
+        name: &str,
+        shape: NodeShape<'_>,
+        args: Vec<TypedExpr>,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let call = self.type_scalar_call(shape, args, span)?;
+        Ok(TypedExpr {
+            value_type: call.value_type().clone(),
+            kind: ExprKind::FunctionCall {
+                name: name.to_owned(),
+                args: call.args.into(),
+                distinct: false,
+                volatility: call.binding.semantics.volatility,
+                binding: call.binding,
+            },
+        })
+    }
+
+    fn analyze_format(
+        &self,
+        arguments: &[&ast::Expr],
+        span: Span,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        use novarocks_scalar_types::{CharacterKind, ValueKind};
+        let varchar = |kind: &ValueKind| {
+            matches!(kind, ValueKind::String)
+                || matches!(kind, ValueKind::BoundedCharacter(c) if c.kind() == CharacterKind::Varchar)
+        };
+        if !self
+            .function_catalog
+            .recognizes_scalar_name("__format", &[], self.control)
+            .map_err(AnalyzeError::function_resolution)?
+        {
+            return Err(AnalyzeError::unknown_function(
+                "Unknown function: format",
+                span,
+            ));
+        }
+        // Keep the original syntax occurrences for aggregate and parameter analysis.
+        let template = self.analyze_expr(arguments[0], scope)?;
+        let values = arguments[1..]
+            .iter()
+            .map(|arg| self.analyze_expr(arg, scope))
+            .collect::<Result<Vec<_>, _>>()?;
+        let first = template.value_type.value_type().kind();
+        if !varchar(first) {
+            return Err(AnalyzeError::type_mismatch(
+                format!("Type of first argument to format() must be VARCHAR (actual: {first:?})"),
+                arguments[0].span(),
+            ));
+        }
+        for (value, source) in values.iter().zip(&arguments[1..]) {
+            self.check_control()?;
+            let kind = value.value_type.value_type().kind();
+            if !varchar(kind)
+                && !matches!(
+                    kind,
+                    ValueKind::Scalar(
+                        DataType::Null
+                            | DataType::Boolean
+                            | DataType::Int8
+                            | DataType::Int16
+                            | DataType::Int32
+                            | DataType::Int64
+                            | DataType::Float32
+                            | DataType::Float64
+                            | DataType::Decimal128(..)
+                    )
+                )
+            {
+                return Err(AnalyzeError::unsupported_expression(
+                    format!("Type not supported for formatting: {kind:?}"),
+                    source.span(),
+                ));
+            }
+        }
+        let row = self.bind_syntax_scalar("row", NodeShape::Row { fields: None }, values, span)?;
+        let function = novarocks_functions::FunctionId::try_new("builtin.scalar/__format/v1")
+            .expect("valid format function identity");
+        self.bind_syntax_scalar(
+            "__format",
+            NodeShape::TrustedCall {
+                function: &function,
+            },
+            vec![template, row],
+            span,
         )
     }
 

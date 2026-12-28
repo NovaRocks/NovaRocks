@@ -252,7 +252,8 @@ pub fn java_double_decimal(value: f64) -> Option<(i64, i32)> {
     Some((coefficient, scale))
 }
 
-pub(crate) fn java_real_decimal(value: f32) -> (i64, i32) {
+/// Java decimal coefficient and scale for a finite REAL.
+pub fn java_real_decimal(value: f32) -> (i64, i32) {
     let mut buffer = ryu::Buffer::new();
     let (coefficient, scale) = decimal_components(buffer.format_finite(value));
     if coefficient != 0 && coefficient.unsigned_abs() < 10 {

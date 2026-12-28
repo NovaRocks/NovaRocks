@@ -16,15 +16,11 @@
 // under the License.
 
 use super::{ChildTyping, TypingError};
-use novarocks_functions::{
-    FunctionBindingError,
-    authoring::{ScalarCallDiagnostic, diagnose_unmatched_scalar},
-};
+use novarocks_functions::{FunctionBindingError, authoring::diagnose_unmatched_scalar};
 
 /// Project existing unavailable declarations after actual catalogue selection.
 pub(super) fn selection_error(
     name: &str,
-    diagnostic: Option<&novarocks_functions::NameDiagnostic>,
     children: &[ChildTyping],
     error: FunctionBindingError,
 ) -> TypingError {
@@ -37,11 +33,9 @@ pub(super) fn selection_error(
     let arguments = children
         .iter()
         .map(|child| child.value_type.value_type().kind());
-    match diagnose_unmatched_scalar(name, diagnostic, arguments) {
-        Some(ScalarCallDiagnostic::Binding(error)) => error.into(),
-        Some(ScalarCallDiagnostic::TypeMismatch(message)) => TypingError::TypeMismatch(message),
-        None => error.into(),
-    }
+    diagnose_unmatched_scalar(name, arguments)
+        .unwrap_or(error)
+        .into()
 }
 
 #[cfg(test)]
@@ -64,14 +58,13 @@ mod tests {
             FunctionBindingError::InvalidBinding("selected binding".into()),
         ] {
             assert!(matches!(
-                selection_error("format", None, &children, error.clone()),
+                selection_error("$overlay", &children, error.clone()),
                 TypingError::Binding(actual) if actual == error
             ));
         }
         assert!(matches!(
             selection_error(
-                "format",
-                None,
+                "$overlay",
                 &children,
                 FunctionBindingError::Control(CompileControlError::Cancelled)
             ),

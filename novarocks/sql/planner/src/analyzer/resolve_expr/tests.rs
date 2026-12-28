@@ -1217,8 +1217,11 @@ use std::sync::Arc;
 
 #[test]
 fn format_without_a_diagnostic_keeps_the_original_selection_failure() {
-    let error = analyze_projection_expr_with_function_catalog("SELECT format('%s', 7)", &Variadic)
-        .unwrap_err();
+    let error = analyze_projection_expr_with_function_catalog(
+        "SELECT format('%s', 7)",
+        sql_catalog![Value],
+    )
+    .unwrap_err();
     assert!(error.contains("Unknown function: format"), "{error}");
 }
 
