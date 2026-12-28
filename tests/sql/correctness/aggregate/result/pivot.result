@@ -1,0 +1,117 @@
+-- query 2
+-- types	varchar	bigint	bigint
+REGION	'x'	'y'
+A	5	7
+B	4	NULL
+NULL	NULL	NULL
+
+-- query 3
+-- types	varchar(1)	bigint	bigint	bigint
+r	jan_total	feb_total	miss_total
+A	5	NULL	NULL
+B	NULL	NULL	NULL
+
+-- query 4
+-- types	varchar(1)	bigint	bigint	bigint
+R	JAN	FEB	MISS
+A	1	0	0
+B	0	0	0
+
+-- query 5
+-- types	bigint	bigint
+X	Y
+3	1
+
+-- query 6
+-- types	bigint
+X
+0
+
+-- query 7
+-- types	bigint
+_col0
+0
+
+-- query 8
+-- types	integer	varchar	bigint	bigint
+odd	region	x	y
+0	-	NULL	NULL
+0	A	3	NULL
+1	A	2	7
+1	B	4	NULL
+
+-- query 9
+-- types	varchar	decimal(10, 2)	decimal(10, 2)	decimal(10, 2)
+REGION	ONE	AGAIN	TWO
+A	4.00	4.00	2.50
+B	9.00	9.00	NULL
+NULL	NULL	NULL	5.00
+
+-- query 10
+-- types	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
+1	-2	(1 + 1)	CAST('2' AS INTEGER)	abs(-1)	DECIMAL '1.5'	1E0	null
+22	NULL	3	3	22	NULL	22	NULL
+
+-- query 11
+-- types	bigint	bigint	bigint	bigint	bigint
+'x'	upper('x')	concat('a', 'b')	IF(true, 'y')	(CASE WHEN (1 = 2) THEN 'x' ELSE 'y' END)
+3	0	0	2	2
+
+-- query 12
+-- types	bigint	bigint
+DATE '2024-01-01'	(DATE '2024-01-01' + INTERVAL '1' MONTH)
+1	2
+
+-- query 13
+-- types	bigint	bigint	bigint
+true_S	false_S	(NOT true)_S
+1	2	2
+
+-- query 14
+-- types	bigint	bigint
+ARRAY[1,2]	ARRAY[3]
+1	2
+
+-- query 15
+-- types	varchar	bigint
+k	_col1
+A	6
+B	5
+NULL	NULL
+
+-- query 16
+-- types	varchar	bigint	integer
+region	x	n
+A	5	2
+A	5	3
+A	5	7
+B	4	4
+B	4	9
+
+-- query 17
+-- types	bigint	bigint
+A	B
+5	4
+
+-- query 18
+-- types	array(integer)	array(integer)
+X	Y
+[2,1]	[2,1]
+
+-- query 19
+-- types	integer
+x
+2
+4
+
+-- query 20
+-- types	varchar	varchar	bigint
+REGION	REGION	X
+A	A	5
+B	B	4
+NULL	NULL	NULL
+
+-- query 21
+-- types	boolean
+_col0
+true

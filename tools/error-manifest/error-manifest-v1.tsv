@@ -125,6 +125,7 @@ sql.analyze.invalid_window_reference	Analyze
 sql.analyze.json_path_syntax	Analyze
 sql.analyze.mismatched_column_aliases	Analyze
 sql.analyze.missing_argument	Analyze
+sql.analyze.missing_column_aliases	Analyze
 sql.analyze.missing_column_name	Analyze
 sql.analyze.missing_order_by	Analyze
 sql.analyze.missing_over	Analyze

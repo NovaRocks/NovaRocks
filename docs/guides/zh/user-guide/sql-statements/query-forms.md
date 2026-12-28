@@ -101,6 +101,30 @@ GROUP BY 可以并列写多个元素，结果取各元素分组集合的所有�
 
 ROLLUP、CUBE 和 GROUPING SETS 里只能写列名，表达式先放进派生表，否则报 `INVALID_COLUMN_REFERENCE`。并列的普通元素可以写表达式和序号。一条 GROUP BY 最多组合出 2048 个集合，超过时报 `TOO_MANY_GROUPING_SETS`。数量按书写的内容计算，DISTINCT 去重之前就检查。
 
+## 把取值转成列
+
+`PIVOT` 把一列中的几个取值各变成一列。下面按地区汇总，x、y 两种商品各占一列。
+
+```sql
+SELECT *
+FROM (VALUES ('A','x',2), ('A','y',3), ('B','x',4)) AS t(region, item, n)
+PIVOT (sum(n) FOR item IN ('x' AS x, 'y' AS y) GROUP BY region)
+ORDER BY region;
+```
+
+| REGION | X | Y |
+|---|---:|---:|
+| A | 2 | 3 |
+| B | 4 | NULL |
+
+B 没有 y 商品，`sum` 得 NULL，换成 `count(*)` 则得 0。结果只包含分组键和取值列，输入中的其他列不会自动成为分组键。省略 GROUP BY 时总是返回一行。
+
+- 取值要在 IN 中逐个写出，可以用算式或 `?` 参数，不能读列、包含子查询或调用 `random()` 这类函数，否则返回 `EXPRESSION_NOT_CONSTANT`。没有列出的取值不出现在结果中。
+- 取值为 NULL 的列总是空的，因为 `item = NULL` 不成立。要统计 NULL，先用 `coalesce` 换成普通值。
+- 列名优先用取值的别名，未加引号的别名显示为大写。没有别名时用取值的文本，`'x'` 的列名包含引号，引用时写 `"'x'"`。聚合有别名时接在后面，例如 `sum(n) AS total` 得到 `X_TOTAL`。
+- GROUP BY 可以写列或表达式，不能写序号。含算式的键没有列名，可以在 PIVOT 后写 `AS p(列名, ...)` 命名。
+- 一次只能透视一列并写一个聚合调用。多个聚合、元组取值、PIVOT 内的 FILTER 与 GROUPING SETS 返回 `NOT_SUPPORTED`。
+
 ## 让分组键跟随输出列
 
 ```sql

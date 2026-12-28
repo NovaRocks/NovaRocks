@@ -86,6 +86,7 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.unsupported_query_shape",
             "sql.analyze.missing_column_name",
             "sql.analyze.duplicate_column_name",
+            "sql.analyze.missing_column_aliases",
             "sql.analyze.mismatched_column_aliases",
             "sql.analyze.invalid_view",
             "sql.analyze.view_is_stale",

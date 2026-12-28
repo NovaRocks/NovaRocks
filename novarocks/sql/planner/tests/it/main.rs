@@ -46,6 +46,7 @@ mod mv_aggregate_state_identity;
 mod mv_definition_effects;
 mod numeric_negation;
 mod numeric_operators;
+mod pivot;
 mod prepared_binding;
 mod prepared_description;
 mod public_contract;
