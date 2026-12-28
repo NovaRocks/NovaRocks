@@ -20,14 +20,16 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field};
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_scalar_types::DecimalOverflowPolicy;
-use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
     CheckSubject, SqlCompileControl, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
     analyze_mv_refresh_input,
 };
-use novarocks_sql::planning::catalog::{PlannerMemoryCatalog, register_test_connector_read_table};
+use novarocks_sql::planning::catalog::{PlannerMemoryCatalog, register_test_iceberg_data_table};
 use novarocks_sql::planning::mv::{SqlMvFieldSources, SqlMvUseLocation, SqlResolvedMvRefreshInput};
 use novarocks_sql_testkit::{parse_query, sql_fixture_constant_policy};
+
+/// Joined and unioned inputs keep private state only when named in full.
+const TABLE: &str = "default_catalog.sales.t";
 
 fn column(name: &str, data_type: DataType, nullable: bool) -> ColumnDef {
     ColumnDef {
@@ -49,9 +51,11 @@ fn columns() -> Vec<ColumnDef> {
 fn analyze(columns: Vec<ColumnDef>, source: &str, group: &str) -> SqlResolvedMvRefreshInput {
     let mut tables = PlannerMemoryCatalog::default();
     tables.create_database("sales").unwrap();
-    register_test_connector_read_table(&mut tables, "sales", "t", columns).unwrap();
-    let functions = installed![Numeric, Collection, Value, Conversion, Aggregate];
-    let sql = format!("SELECT count(*) AS n FROM {source} GROUP BY {group}");
+    register_test_iceberg_data_table(&mut tables, "sales", "t", columns).unwrap();
+    let functions = installed![
+        Numeric, Collection, Value, Conversion, Aggregate, Window, Mv
+    ];
+    let sql = format!("SELECT {group} AS k, count(*) AS n FROM {source} GROUP BY {group}");
     analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
         query: parse_query(&sql),
         current_database: "sales".into(),
@@ -73,6 +77,7 @@ struct GroupKey {
 
 fn group_key(columns: Vec<ColumnDef>, source: &str, group: &str) -> GroupKey {
     let input = analyze(columns, source, group);
+    assert!(!input.full_only(), "{source} GROUP BY {group}");
     let layout = input
         .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
         .unwrap()
@@ -148,21 +153,23 @@ fn repeated_fields_share_a_slot_only_within_the_same_occurrence() {
     let repeated = key("a + a");
     let distinct = key("a + b");
     assert_ne!(repeated.identity, distinct.identity);
-    let source = "t l CROSS JOIN t r";
+    let source = format!("{TABLE} l CROSS JOIN {TABLE} r");
     assert_eq!(
         repeated.identity,
-        group_key(columns(), source, "r.a + r.a").identity
+        group_key(columns(), &source, "r.a + r.a").identity
     );
     assert_eq!(
         distinct.identity,
-        group_key(columns(), source, "l.a + r.a").identity
+        group_key(columns(), &source, "l.a + r.a").identity
     );
 }
 
 #[test]
 fn union_inputs_keep_their_ordered_sources_outside_the_group_identity() {
     let fan_in = |left, right| {
-        let source = format!("(SELECT {left} AS k FROM t UNION ALL SELECT {right} AS k FROM t) u");
+        let source = format!(
+            "(SELECT {left} AS k FROM {TABLE} UNION ALL SELECT {right} AS k FROM {TABLE}) u"
+        );
         group_key(columns(), &source, "k")
     };
     let first = fan_in("a", "b");
@@ -197,11 +204,18 @@ fn expression_identity_preserves_leaf_type_and_nullability() {
 }
 
 #[test]
-fn full_join_using_has_no_single_source_for_the_merged_key() {
-    let input = analyze(columns(), "t l FULL JOIN t r USING (a)", "a");
-    let error = input
-        .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
-        .unwrap_err();
-    assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedQueryShape);
-    assert!(error.message().contains("no exact source lineage"));
+fn a_full_join_refreshes_in_full_without_private_state() {
+    // The merged key reads both inputs, so no single source field identifies it.
+    let input = analyze(
+        columns(),
+        &format!("{TABLE} l FULL JOIN {TABLE} r USING (a)"),
+        "a",
+    );
+    assert!(input.full_only());
+    assert!(
+        input
+            .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
+            .unwrap()
+            .is_none()
+    );
 }

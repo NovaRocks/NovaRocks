@@ -410,8 +410,9 @@ impl CatalogCompletionState {
         let fact = CatalogRelationFact::policies(&need, target.facts.clone());
         Arc::make_mut(&mut self.discovery.bindings).caller = Some(target.caller.clone());
         let original = std::mem::replace(&mut self.needs, Box::from([need]));
+        let reserved = original.len();
         self.record_policies(Box::from([fact]), control, original.into_vec())?;
-        self.finish_round(control)
+        self.finish_round(reserved, control)
     }
     pub(super) fn accept_policies(
         &mut self,
@@ -419,7 +420,7 @@ impl CatalogCompletionState {
         control: &super::super::SqlCompileControl,
     ) -> Result<(), SqlCompileError> {
         self.record_policies(facts, control, Vec::new())?;
-        self.finish_round(control)
+        self.finish_round(0, control)
     }
     fn record_policies(
         &mut self,
