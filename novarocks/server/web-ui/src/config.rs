@@ -37,7 +37,10 @@ pub enum FormKind {
 
 pub(crate) enum LoginMode {
     Fixed(String),
-    Form { kind: FormKind, sessions: Sessions },
+    Form {
+        kind: FormKind,
+        sessions: Box<Sessions>,
+    },
 }
 
 /// Built once per enabled coordinator, before its listeners start.
@@ -68,7 +71,7 @@ impl PreparedWebUi {
             assets,
             mode: LoginMode::Form {
                 kind,
-                sessions: Sessions::new(key, timeout),
+                sessions: Box::new(Sessions::new(key, timeout)),
             },
         }
     }
