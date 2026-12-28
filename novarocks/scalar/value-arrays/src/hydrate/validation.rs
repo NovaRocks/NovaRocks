@@ -195,47 +195,6 @@ pub(super) fn validate_with_options<E>(
     Ok(())
 }
 
-/// Validate selected physical rows against the original complete value promise.
-/// Only the explicitly selected physical NULL flags may widen; all names,
-/// metadata, scalar parameters and encoding tags remain exact. The original
-/// active-ancestor/offset row author checks logical requiredness without a mask,
-/// wrapper, type projection or value conversion.
-pub fn validate_required_rows_observed<E>(
-    source: &ArrayRef,
-    binding: &TypedValueBinding,
-    nullability: novarocks_scalar_types::CarrierNullabilityPolicy,
-    rows: impl IntoIterator<Item = usize>,
-    work: &mut Work<'_, E>,
-    observe: &mut HydrateObserver<'_, E>,
-) -> Result<(), ValueFailure<E>> {
-    enum MatchError<E> {
-        Caller(E),
-        Contract,
-    }
-    impl<E> From<novarocks_scalar_types::ValueTypeError> for MatchError<E> {
-        fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
-            Self::Contract
-        }
-    }
-    let matches =
-        novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed(
-            binding.layout().data_type(),
-            source.data_type(),
-            novarocks_scalar_types::ArrowTypeProfile::Value,
-            nullability,
-            || work(1).map_err(MatchError::Caller),
-        )
-        .map_err(|error| match error {
-            MatchError::Caller(error) => ValueFailure::Caller(error),
-            MatchError::Contract => ValueError::Invariant(ValueViolation::Layout).into(),
-        })?;
-    if !matches {
-        return Err(ValueError::Invariant(ValueViolation::Layout).into());
-    }
-    inspect(source, work, observe, ArrowTypeDepth::ROOT)?;
-    validate_required_rows_in_proven_carrier_observed(source, binding, rows, work)
-}
-
 /// Visit required values after the caller checked the exact physical layout,
 /// including any permitted string dictionary, for this same Arrow column.
 pub fn validate_required_rows_in_proven_carrier_observed<E>(
