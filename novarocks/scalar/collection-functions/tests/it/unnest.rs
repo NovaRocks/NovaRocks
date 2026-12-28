@@ -279,14 +279,30 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
         true,
     );
     let key = FunctionValueType::new(DataType::Int64, true);
-    verify_selection(std::slice::from_ref(&source), std::slice::from_ref(&row));
+    let integer = FunctionValueType::new(DataType::Int32, true);
+    verify_selection(
+        std::slice::from_ref(&source),
+        std::slice::from_ref(&integer),
+    );
+    let nested = DataType::Struct(
+        vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("payload", items.data_type().clone(), true),
+        ]
+        .into(),
+    );
+    let rows = FunctionValueType::from_legacy_declared_projection(
+        DataType::List(Arc::new(Field::new("item", nested, true))),
+        true,
+    );
+    verify_selection(&[rows], &[key.clone(), row.clone()]);
     verify_selection(
         &[map.clone(), map.clone()],
         &[key.clone(), row.clone(), key.clone(), row.clone()],
     );
     verify_selection(
         &[source.clone(), map, source],
-        &[row.clone(), key, row.clone(), row],
+        &[integer.clone(), key, row, integer],
     );
 }
 
@@ -304,7 +320,7 @@ fn verify_selection(inputs: &[FunctionValueType], outputs: &[FunctionValueType])
     let installed = installed.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.overload.as_str(),
-        "builtin.table/unnest/((array(T) or map(K,V))...)->relation((T or (K,V))...)"
+        "builtin.table/unnest/((array(T) or array(row(F...)) or map(K,V))...)->relation((T or F... or (K,V))...)"
     );
     assert_eq!(
         installed.implementation.implementation.as_str(),
@@ -514,10 +530,7 @@ fn explicit_dictionary_plain_ingress_and_nested_values_keep_padding_semantics() 
         result[1].data_type(),
         kernel.contract().result_types()[1].data_type()
     ));
-    let structs = result[1].as_any().downcast_ref::<StructArray>().unwrap();
-    assert_eq!(structs.len(), 3);
-    assert!(structs.is_null(1) && structs.is_null(2));
-    assert_eq!(ints(structs.column(0))[0], Some(7));
+    assert_eq!(ints(&result[1]), [Some(7), None, None]);
 }
 
 #[test]
@@ -975,6 +988,58 @@ fn unnest_map_copies_only_page_values_even_when_the_consumer_keeps_only_keys() {
         ));
         assert!(matches!(
             expansion.expand(&page, &control),
+            Err(KernelFailure::Cancelled)
+        ));
+    }
+}
+
+#[test]
+fn row_unnest_masks_hidden_values_on_sliced_pages_at_every_width() {
+    for width in [1, 32] {
+        let fields: Vec<_> = (0..width)
+            .map(|i| Field::new(format!("f{i}"), DataType::Int32, true))
+            .collect();
+        let children: Vec<ArrayRef> = (0..width)
+            .map(|i| {
+                Arc::new(Int32Array::from(vec![
+                    Some(0),
+                    Some(7 + i),
+                    Some(91 + i),
+                    None,
+                    Some(8 + i),
+                ])) as ArrayRef
+            })
+            .collect();
+        let rows = StructArray::new(
+            fields.into(),
+            children,
+            Some(NullBuffer::from(vec![true, true, false, true, true])),
+        );
+        let input = super::map::list(Arc::new(rows), &[0, 1, 5], None).slice(1, 1);
+        let kernel = Fixture::new(&[ty(&input, true)]).kernel();
+        let control = RuntimeControl::default();
+        let mut expansion = TableExpansion::begin(kernel, 1, vec![input], &control).unwrap();
+        assert_eq!(expansion.lengths(), [4]);
+        let last = (width - 1) as usize;
+        assert!(expansion.source(last, 0, 1).unwrap().is_none());
+        assert_eq!(expansion.source(last, 0, 2).unwrap().unwrap().1, 3);
+        let first = expansion.expand(&[range(0, 0, 2)], &control).unwrap();
+        assert_eq!(first.len(), width as usize);
+        assert_eq!(ints(&first[last]), [Some(7 + width - 1), None]);
+        let second = expansion.expand(&[range(0, 2, 2)], &control).unwrap();
+        for (i, column) in second.iter().enumerate() {
+            assert_eq!(ints(column), [None, Some(8 + i as i32)]);
+        }
+        let repeated = expansion
+            .expand(&[range(0, 1, 3), range(0, 0, 1)], &control)
+            .unwrap();
+        assert_eq!(ints(&repeated[0]), [None, None, Some(8), Some(7)]);
+        let stop = RuntimeControl {
+            refusal: Some((3, KernelFailure::Cancelled)),
+            ..Default::default()
+        };
+        assert!(matches!(
+            expansion.expand(&[range(0, 0, 4)], &stop),
             Err(KernelFailure::Cancelled)
         ));
     }

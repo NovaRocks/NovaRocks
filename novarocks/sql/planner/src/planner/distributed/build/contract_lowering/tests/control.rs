@@ -162,7 +162,14 @@ fn actual_literal_table_and_window_limits_precede_late_lowering_control() {
     let wide_type = ValueType::new(
         DataType::List(Arc::new(arrow::datatypes::Field::new(
             "item",
-            DataType::Struct(fields.into()),
+            DataType::Struct(
+                vec![Arc::new(arrow::datatypes::Field::new(
+                    "payload",
+                    DataType::Struct(fields.into()),
+                    true,
+                ))]
+                .into(),
+            ),
             true,
         ))),
         true,

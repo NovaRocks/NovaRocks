@@ -3175,7 +3175,7 @@ impl<'a> AnalyzerContext<'a> {
 
         // Merged scope: inner tables first (higher priority), then outer scope lookup.
         let mut merged_scope = inner_scope.clone();
-        merged_scope.merge(outer_scope);
+        merged_scope.include_outer(outer_scope);
 
         // --- WHERE clause ---
         let filter = match &select.selection {
@@ -3404,7 +3404,7 @@ impl<'a> AnalyzerContext<'a> {
             if let Some(ref from_rel) = sel.from {
                 self.collect_relation_scope(from_rel, &mut scope)?;
             }
-            scope.merge(outer_scope);
+            scope.include_outer(outer_scope);
 
             for sq_info in nested_sqs {
                 self.check_control()?;

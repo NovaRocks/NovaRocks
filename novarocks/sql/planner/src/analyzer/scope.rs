@@ -52,10 +52,18 @@ pub(super) struct AnalyzerScope {
     /// Ordered columns for SELECT * expansion:
     /// (qualifier, internal label, value ID, complete type, optional SQL name)
     ordered: Vec<ScopedField>,
-    /// Unqualified names that read a query output, in an ORDER BY scope.
-    output_names: HashSet<String>,
+    /// Keep ambiguity with the binding at the nearest query level. A name
+    /// can be ambiguous without a qualifier and unique with one.
+    ambiguous_names: HashSet<String>,
+    ambiguous_qualified: HashSet<(String, String)>,
     lambda_frames: RefCell<Vec<Vec<LambdaParam>>>,
     next_lambda_slot: Rc<Cell<i32>>,
+}
+
+#[derive(Clone, Copy)]
+enum ScopeSource {
+    Join,
+    Outer,
 }
 
 impl AnalyzerScope {
@@ -65,7 +73,8 @@ impl AnalyzerScope {
             qualified: HashMap::new(),
             unqualified: HashMap::new(),
             ordered: Vec::new(),
-            output_names: HashSet::new(),
+            ambiguous_names: HashSet::new(),
+            ambiguous_qualified: HashSet::new(),
             lambda_frames: RefCell::default(),
             next_lambda_slot: Rc::default(),
         }
@@ -330,9 +339,8 @@ impl AnalyzerScope {
         value_type: FunctionValueType,
     ) {
         let name = name.to_lowercase();
-        self.unqualified
-            .insert(name.clone(), (column_id, value_type));
-        self.output_names.insert(name);
+        self.ambiguous_names.remove(&name);
+        self.unqualified.insert(name, (column_id, value_type));
     }
 
     /// Bind a field for explicit lookup without contributing to star expansion.
@@ -355,13 +363,22 @@ impl AnalyzerScope {
     ) {
         let name = name.to_lowercase();
         if let Some(qualifier) = qualifier {
-            self.qualified.insert(
-                (qualifier.to_lowercase(), name.clone()),
-                (column_id, value_type.clone()),
-            );
+            let key = (qualifier.to_lowercase(), name.clone());
+            if self
+                .qualified
+                .insert(key.clone(), (column_id, value_type.clone()))
+                .is_some()
+            {
+                self.ambiguous_qualified.insert(key);
+            }
         }
-        self.unqualified
-            .insert(name, (column_id, value_type.clone()));
+        if self
+            .unqualified
+            .insert(name.clone(), (column_id, value_type.clone()))
+            .is_some()
+        {
+            self.ambiguous_names.insert(name);
+        }
     }
 
     /// A system table column list names only the visible fields. Policies
@@ -404,15 +421,14 @@ impl AnalyzerScope {
             .collect::<std::collections::HashSet<_>>();
         self.unqualified.retain(|_, (id, _)| !ids.contains(id));
         self.qualified.retain(|_, (id, _)| !ids.contains(id));
-        for ((qualifier, _, id, ty, field_name), alias) in self.ordered.iter_mut().zip(aliases) {
+        self.ambiguous_names.clear();
+        self.ambiguous_qualified.clear();
+        let mut ordered = std::mem::take(&mut self.ordered);
+        for ((qualifier, _, id, ty, field_name), alias) in ordered.iter_mut().zip(aliases) {
             *field_name = Some(alias.value.clone());
-            let name = alias.value.to_lowercase();
-            self.unqualified.insert(name.clone(), (*id, ty.clone()));
-            if let Some(qualifier) = qualifier {
-                self.qualified
-                    .insert((qualifier.clone(), name), (*id, ty.clone()));
-            }
+            self.add_name_binding(qualifier.as_deref(), &alias.value, *id, ty);
         }
+        self.ordered = ordered;
         Ok(())
     }
 
@@ -462,7 +478,7 @@ impl AnalyzerScope {
         name: &str,
         span: Span,
     ) -> Result<(ColumnId, FunctionValueType), AnalyzeError> {
-        self.check_table_function_name_collision(qualifier, name, span)?;
+        self.check_name_collision(qualifier, name, span)?;
         let resolved = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
@@ -470,51 +486,27 @@ impl AnalyzerScope {
         Ok(resolved)
     }
 
-    /// A table function can return same-name result occurrences. Bind the
-    /// occurrences for star and aliases, and reject singular references to a
-    /// name that still denotes two columns.
-    pub(super) fn mark_table_function_name_collisions(&self) {
-        let mut first = HashMap::new();
-        let mut collisions = Vec::new();
-        for (_, _, id, _, name) in &self.ordered {
-            if let Some(name) = name
-                && let Some(previous) = first.insert(name.to_lowercase(), *id)
-            {
-                collisions.extend([previous, *id]);
-            }
-        }
-        self.factory
-            .borrow_mut()
-            .mark_ambiguous_table_function_columns(collisions);
-    }
-
-    pub(super) fn check_table_function_name_collision(
+    /// Star expansion retains every occurrence. Only singular lookup must
+    /// disambiguate, after applying the qualifier and ORDER BY visibility.
+    pub(super) fn check_name_collision(
         &self,
         qualifier: Option<&str>,
         name: &str,
         span: Span,
     ) -> Result<(), AnalyzeError> {
-        let factory = self.factory.borrow();
-        let marked = factory.ambiguous_table_function_columns();
-        if marked.is_empty() {
-            return Ok(());
-        }
-        let name_lower = name.to_lowercase();
-        if qualifier.is_none() && self.output_names.contains(&name_lower) {
-            return Ok(());
-        }
-        let qualifier = qualifier.map(str::to_lowercase);
-        let mut matches = self.ordered.iter().filter_map(|(owner, _, id, _, field)| {
-            (marked.contains(id)
-                && qualifier
-                    .as_ref()
-                    .is_none_or(|qualifier| owner.as_ref() == Some(qualifier))
-                && field
-                    .as_ref()
-                    .is_some_and(|field| field.to_lowercase() == name_lower))
-            .then_some(*id)
-        });
-        if matches.nth(1).is_some() {
+        let ambiguous = match qualifier {
+            Some(q) => {
+                !self.ambiguous_qualified.is_empty()
+                    && self
+                        .ambiguous_qualified
+                        .contains(&(q.to_lowercase(), name.to_lowercase()))
+            }
+            None => {
+                !self.ambiguous_names.is_empty()
+                    && self.ambiguous_names.contains(&name.to_lowercase())
+            }
+        };
+        if ambiguous {
             return Err(AnalyzeError::ambiguous_name(
                 format!("Column '{name}' is ambiguous"),
                 span,
@@ -580,7 +572,6 @@ impl AnalyzerScope {
         Ok(())
     }
 
-    /// Merge another scope into this one (for JOINs).
     /// Mark every column this scope exposes as nullable.
     ///
     /// This is what an outer join does to the side it pads: a row that found
@@ -606,21 +597,50 @@ impl AnalyzerScope {
         }
     }
 
+    /// A join exposes both sides at the same query level.
     pub(super) fn merge(&mut self, other: &AnalyzerScope) {
-        for ((qualifier, name), (id, dt)) in &other.qualified {
-            // Preserve a qualified binding already selected by this scope.
-            self.qualified
-                .entry((qualifier.clone(), name.clone()))
-                .or_insert_with(|| (*id, dt.clone()));
+        self.extend_bindings(other, ScopeSource::Join);
+    }
+
+    /// An inner query shadows outer bindings independently for each lookup key.
+    pub(super) fn include_outer(&mut self, outer: &AnalyzerScope) {
+        self.extend_bindings(outer, ScopeSource::Outer);
+    }
+
+    fn extend_bindings(&mut self, other: &AnalyzerScope, source: ScopeSource) {
+        fn extend<K: Clone + Eq + std::hash::Hash>(
+            local: &mut HashMap<K, (ColumnId, FunctionValueType)>,
+            ambiguous: &mut HashSet<K>,
+            incoming: &HashMap<K, (ColumnId, FunctionValueType)>,
+            incoming_ambiguous: &HashSet<K>,
+            source: ScopeSource,
+        ) {
+            for (key, binding) in incoming {
+                if let std::collections::hash_map::Entry::Vacant(slot) = local.entry(key.clone()) {
+                    slot.insert(binding.clone());
+                    if incoming_ambiguous.contains(key) {
+                        ambiguous.insert(key.clone());
+                    }
+                } else if matches!(source, ScopeSource::Join) {
+                    ambiguous.insert(key.clone());
+                }
+            }
         }
-        for (name, (id, dt)) in &other.unqualified {
-            self.unqualified
-                .entry(name.clone())
-                .or_insert_with(|| (*id, dt.clone()));
-        }
-        for entry in &other.ordered {
-            self.ordered.push(entry.clone());
-        }
+        extend(
+            &mut self.qualified,
+            &mut self.ambiguous_qualified,
+            &other.qualified,
+            &other.ambiguous_qualified,
+            source,
+        );
+        extend(
+            &mut self.unqualified,
+            &mut self.ambiguous_names,
+            &other.unqualified,
+            &other.ambiguous_names,
+            source,
+        );
+        self.ordered.extend_from_slice(&other.ordered);
     }
 
     /// Iterate columns in declaration order (for SELECT * expansion).
@@ -749,6 +769,9 @@ impl AnalyzerScope {
             self.qualified.retain(|(_, qualified), (id, _)| {
                 *qualified != name || (*id != column.left && *id != column.right)
             });
+            self.ambiguous_names.remove(&name);
+            self.ambiguous_qualified
+                .retain(|key| self.qualified.contains_key(key));
             let value_type = &column.value.value_type;
             self.unqualified
                 .insert(name, (column.column_id, value_type.clone()));

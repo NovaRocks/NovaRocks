@@ -28,6 +28,7 @@ under the License.
 | 原写法 | 在 NovaRocks 上怎么处理 | 容易丢失的结果 |
 |---|---|---|
 | `FROM UNNEST(ARRAY[1,2])` | 支持独立输入。用 `FROM UNNEST(ARRAY[1,2]) AS u(x)` 得到两行 | 空数组展开后没有行。要保留订单，用 [LEFT JOIN … ON TRUE](../functions/collections.md#按位置展开和保留空订单) |
+| `UNNEST(a)`，a 是行数组 | 每个顶层字段占一列。原先的 `u.r.id` 改为 `UNNEST(a) AS u(id)` 后读 `u.id` | 需要完整 ROW 时用 `UNNEST(transform(a, e -> ROW(e))) AS u(r)`。先[复核存量视图](../connectors/iceberg/row-unnest-upgrade.md) |
 | `UNNEST(m)`，m 是 MAP | 用 `UNNEST(m) AS u(k,v)` 依次取得键和值 | [和数组混用](../functions/collections.md#unnest)时，每个 MAP 占两列，一个条目只占一个位置。短 MAP 的键和值一起补 NULL。需要按键排序时写 ORDER BY |
 | `UNNEST(a,b) WITH ORDINALITY` | 独立或关联调用都按最长输入展开，短输入补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
 | `CROSS JOIN LATERAL (SELECT t.x AS y)` | 这个相关引用不可用。只计算一列就直接投影 `t.x AS y`。[不引用左边的子查询](../sql-statements/join.md#选择连接形式)可独立验证 | 如果子查询可能返回零行或多行，改成投影会改变行数 |

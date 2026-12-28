@@ -204,3 +204,46 @@ fn identical_field_types_use_frozen_ordinals_and_parent_nulls_mask_hidden_childr
         assert!(trusted("__row_field", &[argument(parent.clone()), invalid], None).is_err());
     }
 }
+
+#[test]
+fn row_unnest_binds_anonymous_and_repeated_fields_by_ordinal() {
+    use novarocks_functions::{FunctionBindingRequest, FunctionKind};
+    let fields = vec![
+        field("x", false),
+        field("", true),
+        Field::new("x", DataType::Int64, false),
+    ];
+    let ty = FunctionValueType::new(
+        DataType::List(Arc::new(Field::new(
+            "item",
+            DataType::Struct(fields.into()),
+            true,
+        ))),
+        true,
+    );
+    let args = [FunctionArgument::Value {
+        value_type: ty,
+        constant: None,
+    }];
+    let bound = catalogue()
+        .metadata()
+        .resolve_bound_user(
+            "unnest",
+            FunctionKind::Table,
+            FunctionBindingRequest {
+                arguments: &args,
+                logical_argument_count: 1,
+                expected_result_type: None,
+            },
+            &CompileRecorder::new(None),
+        )
+        .unwrap();
+    let FunctionResultType::Relation(outputs) = bound.selected.result_type else {
+        panic!("relation")
+    };
+    assert_eq!(outputs.len(), 3);
+    assert_eq!(outputs[0].data_type(), &DataType::Int32);
+    assert_eq!(outputs[1].data_type(), &DataType::Int32);
+    assert_eq!(outputs[2].data_type(), &DataType::Int64);
+    assert!(outputs.iter().all(|ty| ty.nullable()));
+}

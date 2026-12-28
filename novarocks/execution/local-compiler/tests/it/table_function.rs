@@ -323,3 +323,31 @@ fn standalone_table_function_without_an_outer_input_is_refused_by_name() {
         "{error}"
     );
 }
+
+#[test]
+fn row_unnest_compiles_one_argument_and_two_fields_without_ordinality() {
+    let catalog = unnest_catalog();
+    let shape = Shape::inner(vec![Out::Result(1), Out::Result(0)]);
+    let fixture = row_fixture(&shape, &catalog);
+    let program = try_compile(fixture.package, &catalog).unwrap();
+    let ProgramNodeKind::TableFunction {
+        param_slots,
+        fn_result_slots,
+        ret_types,
+        output_slot_sources,
+        ..
+    } = lowered(&program).table_kind
+    else {
+        panic!("table function")
+    };
+    assert_eq!(param_slots.len(), 1);
+    assert_eq!(fn_result_slots.len(), 2);
+    assert_eq!(ret_types, &[DataType::Int64, DataType::Int64]);
+    assert_eq!(
+        output_slot_sources,
+        &[
+            TableFunctionOutputSlot::Result { index: 1 },
+            TableFunctionOutputSlot::Result { index: 0 }
+        ]
+    );
+}

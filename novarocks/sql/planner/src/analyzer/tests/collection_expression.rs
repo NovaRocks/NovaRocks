@@ -1231,3 +1231,84 @@ fn standalone_unnest_binds_subqueries_on_its_own_input() {
         assert_eq!(error.kind(), kind, "{sql}: {error:?}");
     }
 }
+
+#[test]
+fn row_unnest_names_and_ambiguity_survive_scope_reconstruction() {
+    use crate::analysis::QueryBody;
+    use crate::analyze_error::AnalyzeErrorKind;
+    let control = SqlCompileControl::unbounded();
+    let authors = sql_catalog![Collection, Numeric, Value, Conversion];
+    let rows = "CAST(ARRAY[ROW(1),ROW(2)] AS ARRAY(ROW(x INTEGER)))";
+    let span = novarocks_sql_parser::Span::new(0, 1);
+    for name in ["x", "u.x"] {
+        let sql = format!("SELECT {name} FROM UNNEST({rows}) u");
+        let sql = format!("SELECT ({sql}) FROM UNNEST({rows},{rows}) u");
+        context(authors, &control)
+            .analyze_query(&query(&sql))
+            .unwrap();
+    }
+    for (from, qualifier, name, expected) in [
+        (format!("UNNEST({rows})"), None, "x", None),
+        (
+            format!("UNNEST({rows})"),
+            Some("unnest"),
+            "x",
+            Some(AnalyzeErrorKind::UnknownColumn),
+        ),
+        (
+            format!("UNNEST({rows}) u(y)"),
+            Some("u"),
+            "x",
+            Some(AnalyzeErrorKind::UnknownColumn),
+        ),
+        (format!("UNNEST({rows}) u(y)"), Some("u"), "y", None),
+        (
+            format!("(VALUES 3) t(x) CROSS JOIN UNNEST({rows}) u"),
+            None,
+            "x",
+            Some(AnalyzeErrorKind::AmbiguousName),
+        ),
+        (
+            format!("(VALUES 3) t(x) CROSS JOIN UNNEST({rows}) u"),
+            Some("u"),
+            "x",
+            None,
+        ),
+        (
+            format!("UNNEST({rows},{rows}) u"),
+            Some("u"),
+            "x",
+            Some(AnalyzeErrorKind::AmbiguousName),
+        ),
+        (
+            format!("UNNEST({rows},{rows}) u(x,y)"),
+            Some("u"),
+            "y",
+            None,
+        ),
+    ] {
+        let ctx = context(authors, &control);
+        let reference = qualifier.map_or_else(|| name.to_owned(), |q| format!("\"{q}\".{name}"));
+        let sql = format!("SELECT {reference} FROM {from}");
+        let actual = ctx
+            .analyze_query(&query(&sql))
+            .err()
+            .map(|error| error.kind());
+        assert_eq!(actual, expected, "{sql}");
+        let ctx = context(authors, &control);
+        let resolved = ctx
+            .analyze_query(&query(&format!("SELECT * FROM {from}")))
+            .unwrap();
+        let QueryBody::Select(select) = resolved.body else {
+            panic!("select")
+        };
+        let mut scope = ctx.new_scope();
+        ctx.collect_relation_scope(select.from.as_ref().unwrap(), &mut scope)
+            .unwrap();
+        let rebuilt = scope
+            .resolve_at(qualifier, name, span)
+            .err()
+            .map(|error| error.kind());
+        assert_eq!(rebuilt, expected, "{sql}");
+    }
+}

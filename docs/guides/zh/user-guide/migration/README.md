@@ -68,6 +68,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | `INTERSECT ALL`、`EXCEPT ALL` | 当前只支持去重形式 | 重复次数影响结果时，先按键计数核对。不能直接删掉 ALL |
 | `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 先核实 [IN 的单列投影和空值](results.md#量词与空值)。相关子查询另验 |
 | 窗口聚合 FILTER | 两端共同限制 | 需要条件求和时将 [CASE 放入 sum](results.md#窗口与数组序号)。窗口 DISTINCT 按函数另查 |
+| `UNNEST(ARRAY[ROW(1,2)])` | 按顶层字段展开，用 `AS u(a,b)` 命名 | 需要保留整行或升级已保存的视图时，按[行数组升级步骤](../connectors/iceberg/row-unnest-upgrade.md)核对 NULL 和列声明 |
 | `UNNEST … WITH ORDINALITY` | 支持独立或关联的数组和 MAP。用 [`UNNEST(m,a) AS u(k,v,x)`](../functions/collections.md#unnest) 对齐条目和元素 | [按父行获取序号](../functions/collections.md#按位置展开和保留空订单)，别名列表末尾加一个序号列名 |
 | 直接展开 MAP | 参数须为数组 | 映射先转 `map_entries`，见[集合示例](../functions/collections.md) |
 | `json_extract_scalar`、`json_extract` | 分别返回 VARCHAR 与 JSON | 按[路径与结果类型](results.md#json_extract-和-json_extract_scalar)选择标量提取或子文档，需整数时再看 JSON_VALUE |

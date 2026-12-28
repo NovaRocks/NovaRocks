@@ -16,7 +16,7 @@
 // under the License.
 
 //! Longest-zip UNNEST over host-selected ranges. The host owns outer/LEFT assembly.
-use arrow_array::{Array, ArrayRef, ListArray, MapArray, make_array};
+use arrow_array::{Array, ArrayRef, ListArray, MapArray, StructArray, make_array};
 use arrow_data::transform::MutableArrayData;
 use novarocks_functions::kernel_control::{compile_failure, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
@@ -44,8 +44,9 @@ pub(super) fn prepare(
         work.step().map_err(compile_failure)?;
         let fields = super::table_unnest_owner::element_columns(argument)
             .map_err(|_| invalid("UNNEST requires canonical List or Map channels"))?;
-        for field in fields {
-            sources.push((index, field.child));
+        for child in 0..fields.width {
+            work.step().map_err(compile_failure)?;
+            sources.push((index, child));
         }
     }
     if sources.is_empty() || sources.len() != contract.result_types().len() {
@@ -108,7 +109,14 @@ impl PreparedTableKernel for Prepared {
             .fields
             .get(child)
             .ok_or_else(|| invalid("missing UNNEST child"))?;
-        Ok((position < len).then(|| (values, start + position)))
+        if position >= len
+            || source
+                .rows
+                .is_some_and(|rows| rows.is_null(start + position))
+        {
+            return Ok(None);
+        }
+        Ok(Some((values, start + position)))
     }
     fn expand(
         &self,
@@ -160,20 +168,28 @@ struct Source<'a> {
     parent: &'a dyn Array,
     offsets: &'a [i32],
     fields: &'a [ArrayRef],
+    rows: Option<&'a StructArray>,
 }
 impl<'a> Source<'a> {
     fn new(argument: &'a ArrayRef) -> Result<Self, KernelFailure> {
         if let Some(list) = argument.as_any().downcast_ref::<ListArray>() {
+            let rows = list.values().as_any().downcast_ref::<StructArray>();
+            let fields = match rows {
+                Some(rows) => rows.columns(),
+                None => std::slice::from_ref(list.values()),
+            };
             Ok(Self {
                 parent: list,
                 offsets: list.value_offsets(),
-                fields: std::slice::from_ref(list.values()),
+                fields,
+                rows,
             })
         } else if let Some(map) = argument.as_any().downcast_ref::<MapArray>() {
             Ok(Self {
                 parent: map,
                 offsets: map.value_offsets(),
                 fields: map.entries().columns(),
+                rows: None,
             })
         } else {
             Err(invalid("UNNEST source must be a ListArray or MapArray"))
@@ -191,7 +207,12 @@ impl<'a> Source<'a> {
             usize::try_from(offsets[parent]).map_err(|_| invalid("UNNEST offset is negative"))?;
         let end = usize::try_from(offsets[parent + 1])
             .map_err(|_| invalid("UNNEST offset is negative"))?;
-        if end < start || end > self.fields[0].len() {
+        if end < start
+            || end
+                > self
+                    .rows
+                    .map_or_else(|| self.fields[0].len(), |rows| rows.len())
+        {
             return Err(invalid("UNNEST range is outside child values"));
         }
         Ok((start, end - start))
@@ -213,13 +234,40 @@ fn expand_columns(
         for range in ranges {
             let (start, length) = source.range(range.parent)?;
             let copied = length.saturating_sub(range.start).min(range.len);
-            segments.push(ExtendSegment {
+            let offset = start + range.start.min(length);
+            // Split the requested page once for all fields. A NULL row can
+            // hide non-NULL child data, so never copy through its position.
+            let mut segment = ExtendSegment {
                 source: 0,
-                start: start + range.start.min(length),
-                len: copied,
+                start: offset,
+                len: 0,
                 repeats: 1,
-                nulls: range.len - copied,
-            });
+                nulls: 0,
+            };
+            if let Some(rows) = source.rows.filter(|rows| rows.null_count() != 0) {
+                for index in offset..offset + copied {
+                    work.step()?;
+                    if rows.is_null(index) {
+                        segment.nulls += 1;
+                    } else {
+                        if segment.nulls > 0 {
+                            append_segment(&mut segments, segment, work)?;
+                            segment = ExtendSegment {
+                                source: 0,
+                                start: index,
+                                len: 0,
+                                repeats: 1,
+                                nulls: 0,
+                            };
+                        }
+                        segment.len += 1;
+                    }
+                }
+            } else {
+                segment.len = copied;
+            }
+            segment.nulls += range.len - copied;
+            append_segment(&mut segments, segment, work)?;
             rows = rows
                 .checked_add(range.len)
                 .ok_or(KernelFailure::ResourceExhausted)?;
@@ -230,6 +278,22 @@ fn expand_columns(
         }
     }
     boxed(columns, work)
+}
+
+fn append_segment(
+    segments: &mut Vec<ExtendSegment>,
+    segment: ExtendSegment,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    if segments.len() == segments.capacity() {
+        work.flush()?;
+        segments
+            .try_reserve(1)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        work.flush()?;
+    }
+    segments.push(segment);
+    Ok(())
 }
 
 fn copy_page(

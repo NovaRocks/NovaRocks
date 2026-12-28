@@ -22,8 +22,8 @@
 
 use crate::testkit::units::{PureUnitFixture, install_pure_unit};
 use crate::{FragmentCompileError, compile_fragment, validate_fragment_connectors};
-use arrow_array::ListArray;
 use arrow_array::types::Int64Type;
+use arrow_array::{Array, ListArray, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope};
@@ -108,6 +108,33 @@ pub struct Fixture {
 /// `Values(k, l0, l1, ...)` and `TableFunction(UNNEST(l0, l1, ...))` with the
 /// shape's outputs, published through a Result sink.
 pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
+    collection_fixture(shape, catalog, false)
+}
+
+pub fn row_fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
+    collection_fixture(shape, catalog, true)
+}
+
+fn collection_fixture(
+    shape: &Shape,
+    catalog: &PureEngineFunctionCatalog,
+    row_items: bool,
+) -> Fixture {
+    let ty = if row_items {
+        let row = DataType::Struct(
+            vec![
+                Field::new("a", DataType::Int64, true),
+                Field::new("b", DataType::Int64, true),
+            ]
+            .into(),
+        );
+        FunctionValueType::new(
+            DataType::List(Arc::new(Field::new("item", row, true))),
+            true,
+        )
+    } else {
+        list_type()
+    };
     let rows: [Row; 3] = [
         (1, [Some(vec![Some(10), Some(11)]), Some(vec![Some(7)])]),
         (2, [None, Some(vec![])]),
@@ -118,11 +145,31 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
         let array = ListArray::from_iter_primitive::<Int64Type, _, _>(
             rows.iter().map(|(_, lists)| lists[list].clone()),
         );
-        let ty = list_type();
+        let array = if row_items {
+            let DataType::List(item) = ty.data_type() else {
+                unreachable!()
+            };
+            let DataType::Struct(fields) = item.data_type() else {
+                unreachable!()
+            };
+            let elements = StructArray::new(
+                fields.clone(),
+                vec![array.values().clone(), array.values().clone()],
+                None,
+            );
+            ListArray::new(
+                item.clone(),
+                array.offsets().clone(),
+                Arc::new(elements),
+                array.nulls().cloned(),
+            )
+        } else {
+            array
+        };
         let pool = ConstantPool::try_new(
             Arc::new(ty.try_to_field("analyzed").unwrap()),
-            ty,
-            arrow_array::Array::to_data(&array),
+            ty.clone(),
+            array.to_data(),
             crate::testkit::options().constants,
             CompilePhase::Validate,
             &Control,
@@ -149,7 +196,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
             list_values.push(
                 builder
                     .add_value(
-                        list_type(),
+                        ty.clone(),
                         ValueOrigin::NodeOutput {
                             node: VALUES,
                             output_ordinal: u32::try_from(list + 1).unwrap(),
@@ -180,7 +227,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
                     builder
                         .scoped_value_root(
                             VALUES,
-                            list_type(),
+                            ty.clone(),
                             ExprKind::Constant(ConstantReference {
                                 pool: ConstantPoolId::new(u32::try_from(list).unwrap()),
                                 ordinal: u32::try_from(row).unwrap(),
@@ -202,7 +249,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
     // The real UNNEST binding for the actual argument types.
     let request = (0..shape.lists)
         .map(|_| FunctionArgument::Value {
-            value_type: list_type(),
+            value_type: ty.clone(),
             constant: None,
         })
         .collect::<Vec<_>>();
@@ -247,7 +294,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
             builder
                 .scoped_value_root(
                     TABLE,
-                    list_type(),
+                    ty.clone(),
                     kind,
                     if shape.standalone {
                         RootScope::AllPorts
