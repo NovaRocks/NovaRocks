@@ -24,3 +24,5 @@ pub(crate) mod functions;
 pub(crate) mod recipe;
 pub(crate) mod splits;
 pub(crate) mod statement;
+
+pub(crate) mod static_fragments;

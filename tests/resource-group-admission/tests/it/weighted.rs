@@ -19,7 +19,7 @@ use novarocks_query_admission::{
     QueryAdmission, QueryPriority, SelectionCriteria, StatementClaim, StatementPlace,
     StatementScheduling, Usage, UsageSource,
 };
-use novarocks_server_application::deployment_config::resource_group_manager_for_test;
+use novarocks_server_process::deployment_config::resource_group_manager_for_test;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};

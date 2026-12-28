@@ -702,7 +702,9 @@ pub(super) fn wait_for_drain_observation(context: &mut ScenarioContext) -> Resul
     }
 }
 
-fn assert_new_statement_is_rejected_during_drain(connection: &mut SqlSession) -> Result<()> {
+pub(super) fn assert_new_statement_is_rejected_during_drain(
+    connection: &mut SqlSession,
+) -> Result<()> {
     let failure = connection
         .execute("SELECT 1")
         .context("execute statement from pre-drain SQL session")

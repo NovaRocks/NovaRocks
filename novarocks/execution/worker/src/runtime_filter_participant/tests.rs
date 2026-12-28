@@ -863,7 +863,7 @@ pub(crate) fn inbound_install(
         .expect("aggregator install");
     let contribution = fixture.membership_contribution();
     let envelope = if membership {
-        use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
+        use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain;
         WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::TaskMembership,
             identity,
@@ -1260,9 +1260,9 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
 #[test]
 fn membership_rejects_wrong_digests_malformed_bytes_and_conflicting_task_results() {
     use crate::runtime_filter::domain::BackendAcceptStatus;
-    use novarocks_execution::runtime_filter::{
-        contribution::{MembershipValues, ValueDomainDelta},
+    use novarocks_execution_types::{
         feedback_domain::RuntimeFilterFeedbackDomain as Domain,
+        filter_domain::{MembershipValues, ValueDomainDelta},
     };
     let (participant, frame) = inbound_participant(None, true);
     let send = |digest, bytes: Vec<u8>| {
@@ -1307,11 +1307,10 @@ fn membership_rejects_wrong_digests_malformed_bytes_and_conflicting_task_results
 #[test]
 fn one_task_delivery_for_any_page_count_and_no_ack_for_a_lost_result() {
     use crate::runtime_filter::domain::BackendAcceptStatus;
-    use novarocks_execution::runtime_filter::{
-        PartitionId,
-        contribution::{MembershipValues, ValueDomainDelta},
+    use novarocks_execution::runtime_filter::{PartitionId, membership::MembershipCollector};
+    use novarocks_execution_types::{
         feedback_domain::RuntimeFilterFeedbackDomain,
-        membership::MembershipCollector,
+        filter_domain::{MembershipValues, ValueDomainDelta},
     };
     struct Buffer(std::sync::Mutex<Vec<WorkerRuntimeFilterEnvelope>>);
     impl WorkerRuntimeFilterEnvelopeSink for Buffer {

@@ -18,7 +18,6 @@
 //! Preserve RPC evidence across projection without exposing status text to clients.
 
 use super::fixtures::{Backend, id, node};
-use crate::rpc::transport::{ChannelAcquisitionError, Client};
 use novarocks_attempt::input::{ObservationEvent, ObservationFailureKind};
 use novarocks_coordination::subscription::{
     failure::{OriginalSubscriptionFailure, SubscriptionCause},
@@ -27,6 +26,7 @@ use novarocks_coordination::subscription::{
 use novarocks_coordination_types::{AttemptActionId, ExecutionFailureSite, QueryFailureReason};
 use novarocks_coordinator_rpc::subscription::SubscriptionError;
 use novarocks_coordinator_rpc::subscription::{SubscriptionFailure, SubscriptionStatus};
+use novarocks_coordinator_rpc::transport::{ChannelAcquisitionError, Client};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_rpc_codec::{TransportBudget, rpc::CoordinatorRpcLane};
 use novarocks_rpc_transport::rpc_lane::coordinator_lane_connections;
@@ -36,7 +36,7 @@ use std::error::Error;
 async fn a_foreign_responder_retires_only_the_connection_that_opened_on_it() {
     let mut b = Backend::start(node(), TransportBudget::DEFAULT).await;
     let replacement = novarocks_cluster_types::testkit::worker_process_id();
-    let other = Client::for_backend(b.peer.descriptor(replacement), b.runtime.clone());
+    let other = Client::for_backend(b.peer.descriptor(replacement), b.runtime.calls.clone());
     let (_, original) = b.client.covered_subscription_for_test().await.unwrap();
     let (_, successor) = other.covered_subscription_for_test().await.unwrap();
     for (round, foreign) in [(1, false), (2, true)] {

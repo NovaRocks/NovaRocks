@@ -596,7 +596,7 @@ impl execution::RuntimeFilterProducer for Producer {
     fn membership_limits(&self) -> Option<execution::membership::MembershipLimits> {
         Some(execution::membership::MembershipLimits::new(
             0,
-            execution::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
+            novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
             0,
             |_, _, _, _| None,
         ))
@@ -608,12 +608,14 @@ impl execution::RuntimeFilterProducer for Producer {
         members: execution::membership::MembershipCollector,
     ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
     {
-        let execution::feedback_domain::RuntimeFilterFeedbackDomain::Exact(domain) =
+        let novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact(domain) =
             members.into_domain()
         else {
             panic!("expected exact membership")
         };
-        let execution::contribution::MembershipValues::Int64(values) = domain.values() else {
+        let novarocks_execution_types::filter_domain::MembershipValues::Int64(values) =
+            domain.values()
+        else {
             panic!("expected Int64 membership")
         };
         self.values.lock().unwrap().extend(values);

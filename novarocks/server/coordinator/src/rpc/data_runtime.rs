@@ -6,8 +6,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Handle;
 
-use super::apply_send_owner::{ApplySendOwner, ApplySendPort};
-use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use novarocks_coordinator_rpc::apply_send_owner::{ApplySendOwner, ApplySendPort};
+use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_rpc_trust::RpcClientTransport;
 
 use novarocks_coordinator_rpc::data_runtime::{DialOwner, WorkerCalls};
@@ -18,10 +18,6 @@ use novarocks_coordinator_rpc::data_runtime::{DialOwner, WorkerCalls};
 /// `block_on` behavior when called both inside and outside a Tokio context.
 pub(crate) struct CoordinatorDataRuntime {
     pub(crate) calls: WorkerCalls,
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
-    #[cfg(novarocks_dev_controls)]
-    pub(super) observation_execution: Option<novarocks_execution_types::QueryExecutionId>,
     handle: Handle,
     connector_blocking_io: ConnectorBlockingIoSupervisor,
     apply_send_port: ApplySendPort,
@@ -34,10 +30,6 @@ impl Clone for CoordinatorDataRuntime {
     fn clone(&self) -> Self {
         Self {
             calls: self.calls.clone(),
-            #[cfg(novarocks_dev_controls)]
-            control_rpc: self.control_rpc.clone(),
-            #[cfg(novarocks_dev_controls)]
-            observation_execution: self.observation_execution,
             handle: self.handle.clone(),
             connector_blocking_io: self.connector_blocking_io.clone(),
             apply_send_port: self.apply_send_port.clone(),
@@ -54,10 +46,7 @@ impl CoordinatorDataRuntime {
         execution: novarocks_execution_types::QueryExecutionId,
     ) -> Self {
         self.calls.observation_execution = Some(execution);
-        self.calls.control_rpc = self.control_rpc.clone().map(|session| {
-            session as Arc<dyn novarocks_coordinator_rpc::data_runtime::ShortReadProbe>
-        });
-        self.observation_execution = Some(execution);
+
         self
     }
     /// Capture facts from the original installed owners without requiring a
@@ -105,10 +94,6 @@ impl CoordinatorDataRuntime {
             handle,
             connector_blocking_io,
             apply_send_port,
-            #[cfg(novarocks_dev_controls)]
-            control_rpc: None,
-            #[cfg(novarocks_dev_controls)]
-            observation_execution: None,
             original_apply_owner: Some(Mutex::new(original_apply_owner)),
         })
     }

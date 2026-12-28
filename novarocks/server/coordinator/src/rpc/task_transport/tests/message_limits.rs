@@ -53,7 +53,7 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
     ))
 }
 
-fn system_fragment(padding: usize) -> Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact> {
+fn system_fragment(padding: usize) -> Arc<novarocks_query::preparation::frozen::FragmentArtifact> {
     use arrow::{
         array::BinaryArray,
         datatypes::{DataType, Field, Schema},
@@ -122,10 +122,10 @@ fn system_fragment(padding: usize) -> Arc<crate::rpc::fragment_encoder::frozen::
         &control,
     )
     .unwrap();
-    crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
+    novarocks_query::preparation::frozen::FragmentArtifact::freeze_package(
         &package,
         &BTreeMap::new(),
-        &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
+        &novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
         &control,
     )
     .unwrap()

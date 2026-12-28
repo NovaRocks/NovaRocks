@@ -15,14 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub mod backend;
-pub mod data_mutation;
-pub mod metadata_maintenance;
-pub mod mutation;
-pub mod unified_statistics;
-pub mod write_target;
-
+#[cfg(test)]
 mod application;
+#[cfg(test)]
 pub(crate) mod schema_creation;
 
 #[cfg(test)]
@@ -30,24 +25,9 @@ pub mod fixture;
 #[cfg(test)]
 pub mod scan_model;
 
-pub use application::{
-    acquire_metadata_planning_pin, connector_request_context_for_execution,
-    connector_write_default_at, validate_request_context,
-};
-pub(crate) use application::{
-    background_request_context, connector_write_column, connector_write_input,
-    context_for_planning_pin, context_for_planning_pin_typed, metadata_binding_typed,
-    metadata_load_connector_table_with_planning_pin_typed, metadata_namespace_exists_async,
-    metadata_read_reference_facts_with_planning_pin_async, query_connector_request_context,
-    require_current_write_authority, sql_column_from_connector_binding,
-    sql_columns_from_connector_metadata, statement_request_context, until_stopped,
-    validate_request_context_typed,
-};
-pub use unified_statistics::UnifiedStatisticsResolver;
-
-#[cfg(test)]
-pub(crate) use application::test_statement_settings;
 #[cfg(test)]
 pub use application::{connector_request_context, test_request_context};
 #[cfg(test)]
 pub use fixture::{FixtureConnectorRegistry, FixtureControlResolver};
+#[cfg(test)]
+pub(crate) use novarocks_query::preparation::request::test_statement_settings;

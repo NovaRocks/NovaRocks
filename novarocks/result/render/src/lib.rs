@@ -20,6 +20,8 @@
 //! Hosts pre-admit input/hydration/scratch and hold their capability through
 //! actual cursor exit. This interface alone advertises no runtime support.
 
+pub mod trino_type;
+
 mod encoder;
 pub use encoder::ArrowTrinoJsonEncoder as ClientRowEncoder;
 pub use encoder::{ArrowTrinoJsonEncoder, ValidatedClientInput};

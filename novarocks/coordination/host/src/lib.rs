@@ -28,6 +28,7 @@ pub mod intent;
 pub mod manifest;
 pub mod members;
 pub mod memory;
+pub mod placement;
 mod plan_scheduling;
 mod schedule;
 pub mod send;
@@ -49,3 +50,5 @@ pub mod logical_source;
 pub mod protocol_facts;
 pub mod runtime;
 pub mod split;
+
+pub mod runtime_filter;

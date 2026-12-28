@@ -335,7 +335,7 @@
       "id": "access-control",
       "impact": "security",
       "loader_key": "access-control.name",
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": "access-control.config-files",
       "path_selection": "replace-nonempty-list",
       "roles": [
@@ -575,7 +575,7 @@
           "project": "trino"
         }
       ],
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": "event-listener.config-files",
       "path_selection": "replace-nonempty-list",
       "roles": [
@@ -629,7 +629,7 @@
           "project": "trino"
         }
       ],
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -659,7 +659,7 @@
           "project": "trino"
         }
       ],
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -683,7 +683,7 @@
       "id": "cache-manager",
       "impact": "performance",
       "loader_key": "cache-manager.name",
-      "owner": "novarocks-server-application",
+      "owner": "novarocks-server-process",
       "path_key": "cache-manager.config-files",
       "path_selection": "replace-list",
       "roles": [

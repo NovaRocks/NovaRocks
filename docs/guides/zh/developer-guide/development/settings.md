@@ -27,8 +27,8 @@ under the License.
 
 | 位置 | 查找名称 | 输入和输出 |
 |---|---|---|
-| [部署声明](../../../../../novarocks-server/library/src/deployment_config/declarations.rs) | `enable-dynamic-filtering` | FE 的 `config.properties`，布尔值，默认 true。检查文件、角色和支持状态 |
-| [角色预检](../../../../../novarocks-server/library/src/app_config/role_settings.rs) | `filter_key`、`parse_boolean` | 解析部署输入并构造 `SessionPropertyBaseline`。保留默认值的公开范围，非法输入在启动前报错 |
+| [部署声明](../../../../../novarocks/server/process/src/deployment_config/declarations.rs) | `enable-dynamic-filtering` | FE 的 `config.properties`，布尔值，默认 true。检查文件、角色和支持状态 |
+| [角色预检](../../../../../novarocks/server/process/src/app_config/role_settings.rs) | `filter_key`、`parse_boolean` | 解析部署输入并构造 `SessionPropertyBaseline`。保留默认值的公开范围，非法输入在启动前报错 |
 | [会话基准](../../../../../novarocks/query/statements/src/sql/session/registry/baseline.rs) 和 [声明](../../../../../novarocks/query/statements/src/sql/session/registry/declarations.rs) | `enable_dynamic_filtering` | 以基准作为会话缺省，类型为 Boolean。选定的值写入 `state.optimizer_settings.enable_global_runtime_filter` |
 | [优化器选项](../../../../../novarocks/sql/planner/src/optimizer/options.rs) | `SessionOptimizerSettings::global_runtime_filter_enabled` | 从语句自己的设置读取开关。不要在规则里重读配置文件或外部环境 |
 | [物理放置](../../../../../novarocks/sql/planner/src/planner/physical/runtime_filter_placement.rs) | `RuntimeFilterPlacementConfig::from_session` | 同时检查开关和禁用规则，再结合候选条件和代价决定放置。保留原 Join 的语义和输入 |

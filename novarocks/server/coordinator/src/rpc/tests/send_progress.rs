@@ -4,8 +4,8 @@
 //! worker is parked. Use a separate runtime for the role's control traffic.
 
 use super::{SendMode, run_send, run_send_on};
-use crate::rpc::transport::ApplyEvent;
 use novarocks_coordination_runtime::{CoordinationRuntime, TransportExecutor};
+use novarocks_coordinator_rpc::transport::ApplyEvent;
 use novarocks_execution_types::OperationOutcome;
 use std::{num::NonZeroUsize, sync::mpsc, time::Duration};
 use tokio::runtime::{Builder, Handle};

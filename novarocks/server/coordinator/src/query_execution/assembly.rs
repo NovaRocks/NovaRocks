@@ -17,7 +17,6 @@
 
 //! Role-neutral submission assembly helpers.
 
-use std::collections::BTreeSet;
 #[cfg(test)]
 use std::sync::Arc;
 
@@ -28,13 +27,12 @@ use arrow::datatypes::{DataType, Schema};
 #[cfg(test)]
 use arrow::record_batch::RecordBatch;
 
-use crate::query_execution::artifact::FragmentId;
-#[cfg(test)]
-use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
-use crate::query_execution::schedule::SchedulingPlan;
-use crate::query_execution::static_fragment::FragmentAttachment;
+use novarocks_coordination::placement::SchedulingPlan;
 #[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
+use novarocks_query::preparation::artifact::FragmentId;
+#[cfg(test)]
+use novarocks_query::preparation::attempt_plan_facts::PlanOutputColumn;
 
 #[cfg(test)]
 pub(crate) fn align_fetch_chunks_to_output_columns(
@@ -229,75 +227,7 @@ fn same_unit_timestamp_metadata_mismatch(expected: &DataType, actual: &DataType)
     )
 }
 
-/// Validate the submitted fragment owns a supported static sink.
-pub fn ensure_fragment_sink_supported(
-    fragment_id: FragmentId,
-    is_root: bool,
-    has_stream_edge: bool,
-) -> Result<(), String> {
-    if is_root || has_stream_edge {
-        return Ok(());
-    }
-
-    let dynamic_sink = "unowned fragment sink";
-    Err(format!(
-        "submission cannot encode {dynamic_sink} for fragment {fragment_id}; \
-         the completed plan must declare a supported static sink"
-    ))
-}
-
-pub(crate) fn validate_artifact_fragment_sets(
-    expected: &BTreeSet<FragmentId>,
-    bundle: &FragmentAttachment,
-    scheduling: &SchedulingPlan,
-) -> Result<(), String> {
-    let compiled_fragment_ids = bundle.fragment_ids().collect::<BTreeSet<_>>();
-    if &compiled_fragment_ids != expected {
-        return Err(fragment_set_mismatch(
-            "native",
-            expected,
-            &compiled_fragment_ids,
-        ));
-    }
-    let scheduled = scheduling.fragment_ids().collect::<BTreeSet<_>>();
-    if &scheduled != expected {
-        return Err(fragment_set_mismatch("scheduled", expected, &scheduled));
-    }
-    Ok(())
-}
-
-fn fragment_set_mismatch(
-    label: &str,
-    expected: &BTreeSet<FragmentId>,
-    actual: &BTreeSet<FragmentId>,
-) -> String {
-    let missing = expected.difference(actual).copied().collect::<Vec<_>>();
-    let unknown = actual.difference(expected).copied().collect::<Vec<_>>();
-    format!(
-        "{label} fragment ids mismatch: expected={expected:?} actual={actual:?} missing={missing:?} unknown={unknown:?}"
-    )
-}
-
-pub(crate) fn validate_scheduling_placements(plan: &SchedulingPlan) -> Result<(), String> {
-    for (&fragment_id, placements) in &plan.by_fragment {
-        if placements.is_empty() {
-            return Err(format!(
-                "scheduling plan fragment {fragment_id} has no placements"
-            ));
-        }
-        for (placement_index, placement) in placements.iter().enumerate() {
-            if placement.fragment_id != fragment_id {
-                return Err(format!(
-                    "scheduling plan map key {fragment_id} does not match placement \
-                     {placement_index} fragment_id {}",
-                    placement.fragment_id
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
+use novarocks_query::preparation::artifact::validate_scheduling_placements;
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -309,8 +239,8 @@ mod tests {
     use arrow::record_batch::RecordBatch;
 
     use super::*;
-    use crate::query_execution::schedule::TaskPlacement;
     use novarocks_cluster_types::UniqueId;
+    use novarocks_coordination::placement::TaskPlacement;
     use novarocks_execution::exec::chunk::ChunkSchema;
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
     use novarocks_local_program::SlotId;
@@ -324,16 +254,6 @@ mod tests {
             endpoint: RuntimeEndpoint::new("10.0.0.2", 9030).unwrap(),
             scan_nodes: Vec::new(),
         }
-    }
-
-    #[test]
-    fn validates_sink_and_output_roles() {
-        ensure_fragment_sink_supported(7, false, true).expect("stream sink is supported");
-        assert!(
-            ensure_fragment_sink_supported(10, false, false)
-                .expect_err("unowned dynamic sink must be rejected")
-                .contains("unowned fragment sink")
-        );
     }
 
     #[test]
@@ -382,7 +302,7 @@ mod tests {
             vec![chunk],
             &[PlanOutputColumn {
                 name: "col1".to_string(),
-                ty: crate::query_execution::attempt_plan_facts::declared_test_value(
+                ty: novarocks_query::preparation::attempt_plan_facts::declared_test_value(
                     DataType::Int32,
                     true,
                     novarocks_physical_plan::ResultValueDomain::Plain,
@@ -412,7 +332,7 @@ mod tests {
                 vec![chunk],
                 &[PlanOutputColumn {
                     name: "price".to_string(),
-                    ty: crate::query_execution::attempt_plan_facts::declared_test_value(
+                    ty: novarocks_query::preparation::attempt_plan_facts::declared_test_value(
                         DataType::Decimal128(20, 2),
                         false,
                         novarocks_physical_plan::ResultValueDomain::Plain
@@ -431,7 +351,7 @@ mod tests {
         use novarocks_execution::exec::chunk::ChunkSlotSchema;
         use novarocks_physical_plan::ResultValueDomain as D;
         use novarocks_scalar_types::ValueTypeStorageLifetime as S;
-        let ty = super::super::attempt_plan_facts::declared_test_value(
+        let ty = novarocks_query::preparation::attempt_plan_facts::declared_test_value(
             DataType::Binary,
             false,
             D::Percentile,
@@ -464,7 +384,7 @@ mod tests {
         for domain in [D::Object, D::Plain] {
             let output = PlanOutputColumn {
                 name: "declared".into(),
-                ty: super::super::attempt_plan_facts::declared_test_value(
+                ty: novarocks_query::preparation::attempt_plan_facts::declared_test_value(
                     DataType::Binary,
                     false,
                     domain,

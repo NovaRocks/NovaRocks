@@ -19,9 +19,7 @@
 
 use super::{Inbox, Message};
 use crate::{
-    rpc::{
-        data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
-    },
+    rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
     task_execution::{clock::ProcessMonotonicClock, tests::start},
 };
 use novarocks_attempt::{
@@ -31,6 +29,7 @@ use novarocks_attempt::{
 use novarocks_coordination::subscription::read_record::Reception;
 use novarocks_coordination::subscription::read_record::{FrameContent, SubscriptionEvent};
 use novarocks_coordination_types::AttemptActionId;
+use novarocks_coordinator_rpc::transport::Client;
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_rpc_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
@@ -81,7 +80,7 @@ async fn six_real_streams_remain_independent_with_one_outstanding_frame_each() {
             Vec::new()
         };
         peer.expect_covered_frames_then_hold(frames);
-        let client = Client::for_backend(peer.descriptor(process), data.clone());
+        let client = Client::for_backend(peer.descriptor(process), data.calls.clone());
         let reader = reception.prepare(
             AttemptActionId::new(NonZeroU64::new(i).unwrap()),
             &SubscriptionRequest {
@@ -94,7 +93,7 @@ async fn six_real_streams_remain_independent_with_one_outstanding_frame_each() {
             reader.key(),
             tokio::spawn(novarocks_coordinator_rpc::subscription::reader::run(
                 reader,
-                (*client).clone(),
+                client.clone(),
             )),
         ));
         peers.push(peer);

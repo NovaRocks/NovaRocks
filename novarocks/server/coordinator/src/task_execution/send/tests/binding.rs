@@ -464,11 +464,11 @@ fn nonempty_split_reuses_both_frozen_targets_and_their_payloads_after_unknown() 
 
 #[tokio::test]
 async fn missing_material_cannot_dispatch_and_waiting_creations_keep_their_admission_identity() {
-    use crate::rpc::apply_send_owner::ApplySendOwner;
     use novarocks_attempt::{
         failure::{HostFailureKind, HostFailureRef},
         input::LocalDispatchResult,
     };
+    use novarocks_coordinator_rpc::apply_send_owner::ApplySendOwner;
     use novarocks_query::statement_error::StatementError;
     let (_, effect, dispatch, requests, payloads) = creation();
     let node = match dispatch.header().unwrap() {

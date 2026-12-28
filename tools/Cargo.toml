@@ -34,7 +34,7 @@ futures.workspace = true
 parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
 novarocks-iceberg.workspace = true
 novarocks-fs.workspace = true
-novarocks-server-application = { workspace = true, default-features = true }
+novarocks-server-process = { workspace = true, default-features = true }
 
 [lints]
 workspace = true

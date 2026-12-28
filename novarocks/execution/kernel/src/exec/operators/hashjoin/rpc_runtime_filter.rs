@@ -608,8 +608,11 @@ impl RpcMembershipProducerStream {
         producer: &dyn execution::RuntimeFilterProducer,
     ) -> ExecutionResult<()> {
         use execution::contribution::{
-            ContributionCodecError, ContributionCodecExpectation, MembershipValues,
-            RuntimeFilterContribution, ValueDomainDelta, encode_contribution,
+            ContributionCodecExpectation, RuntimeFilterContribution, encode_contribution,
+        };
+        use novarocks_execution_types::{
+            filter_domain::ContributionCodecError, filter_domain::MembershipValues,
+            filter_domain::ValueDomainDelta,
         };
         let RuntimeFilterExecutionContract::Membership(schema) = self.binding.contract.contract()
         else {
@@ -774,7 +777,7 @@ mod tests {
         Membership {
             partition: u32,
             digest: [u8; 32],
-            domain: execution::feedback_domain::RuntimeFilterFeedbackDomain,
+            domain: novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain,
         },
 
         Submit {
@@ -804,7 +807,7 @@ mod tests {
         fn membership_limits(&self) -> Option<execution::membership::MembershipLimits> {
             Some(execution::membership::MembershipLimits::new(
                 0,
-                execution::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
+                novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
                 0,
                 |_, _, _, _| None,
             ))
@@ -953,8 +956,10 @@ mod tests {
     #[test]
     fn exact_build_presence_uses_actual_driver_eof_and_at_most_one_true() {
         use execution::contribution::{
-            ContributionCodecExpectation, MembershipValues, RuntimeFilterContribution,
-            ValueDomainDelta, decode_contribution,
+            ContributionCodecExpectation, RuntimeFilterContribution, decode_contribution,
+        };
+        use novarocks_execution_types::{
+            filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
         };
 
         let recording = Arc::new(RecordingProducer::default());
@@ -1125,8 +1130,8 @@ mod tests {
 
     #[test]
     fn membership_is_handed_off_once_at_eof_for_any_batch_shape() {
-        use execution::contribution::{MembershipValues, ValueDomainDelta};
-        use execution::feedback_domain::RuntimeFilterFeedbackDomain::Exact;
+        use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact;
+        use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
         for n in [0, 228, 229, 378, 449] {
             let keys = (1..=n).collect::<Vec<i32>>();
             let expected = Exact(ValueDomainDelta::new(
@@ -1164,7 +1169,7 @@ mod tests {
 
     #[test]
     fn stopping_one_key_keeps_other_keys_and_required_presence_active() {
-        use execution::feedback_domain::RuntimeFilterFeedbackDomain::{All, Exact};
+        use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::{All, Exact};
         let presence = Arc::new(RecordingProducer::default());
         let mut factory = exact_presence_factory(presence.clone());
         let wide = Arc::new(RecordingProducer::default());
@@ -1210,7 +1215,7 @@ mod tests {
             [Event::Membership { domain: All, .. }]
         ));
         assert!(
-            matches!(narrow.events().as_slice(),[Event::Membership{domain:Exact(values),..}] if values.values()==&execution::contribution::MembershipValues::int32([1,500]))
+            matches!(narrow.events().as_slice(),[Event::Membership{domain:Exact(values),..}] if values.values()==&novarocks_execution_types::filter_domain::MembershipValues::int32([1,500]))
         );
         assert!(matches!(
             presence.events().as_slice(),
@@ -1256,9 +1261,9 @@ mod tests {
         };
         assert_eq!(
             domain,
-            &execution::feedback_domain::RuntimeFilterFeedbackDomain::Exact(
-                execution::contribution::ValueDomainDelta::new(
-                    execution::contribution::MembershipValues::int32([2]),
+            &novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact(
+                novarocks_execution_types::filter_domain::ValueDomainDelta::new(
+                    novarocks_execution_types::filter_domain::MembershipValues::int32([2]),
                     true
                 )
             )

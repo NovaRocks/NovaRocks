@@ -1,0 +1,143 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Iceberg MV target identity and statement-name resolution.
+
+use crate::domain::refresh::target_binding::MvTargetBinding;
+use crate::persistence::keyed_documents::MvKeyedDocumentProjection;
+#[cfg(test)]
+use novarocks_catalog_types::naming::TableIdentity;
+pub use novarocks_query::sql::materialized_view::{
+    MaterializedViewTarget as IcebergMvTarget, resolve_refresh_target,
+};
+
+/// Validate the original target fence using an already observed exact Current.
+/// This pure author is shared by synchronous and asynchronous observation.
+pub(crate) fn validate_target_snapshot_observed(
+    target: &IcebergMvTarget,
+    mv_definition: &MvKeyedDocumentProjection,
+    binding: &MvTargetBinding,
+    observed: &crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+) -> Result<(), String> {
+    if observed.view.current_snapshot != binding.current_snapshot_id() {
+        return Err(format!(
+            "MV target {}.{}.{} changed during refresh planning",
+            target.catalog, target.namespace, target.table
+        ));
+    }
+    mv_definition
+        .validate_refresh_fence(&observed.view)
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
+    use crate::product::MvTarget as ProductMvTarget;
+
+    #[test]
+    fn target_snapshot_comes_only_from_the_publication_output() {
+        let mut fixture = ProjectionFixture::new(
+            ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
+            Some(11),
+        );
+        fixture.metadata_version = novarocks_connector_types::ConnectorCommittedVersion::try_new(
+            bytes::Bytes::from_static(b"later-configuration-metadata"),
+            Some(12),
+        )
+        .expect("metadata version");
+        let projection = fixture.build().expect("projection");
+
+        assert_eq!(projection.publication_snapshot(), Some(12));
+    }
+
+    #[test]
+    fn never_published_is_not_a_published_zero_row_result() {
+        let projection = ProjectionFixture::new(
+            ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
+            None,
+        )
+        .build()
+        .expect("never published projection");
+        assert_eq!(projection.publication_snapshot(), None);
+        let mut empty = ProjectionFixture::new(
+            ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
+            Some(11),
+        );
+        let publication = empty.publication.as_mut().expect("published fixture");
+        publication.logical_result_rows = Some(0);
+        let empty = empty.build().unwrap();
+        assert_eq!(empty.publication_snapshot(), Some(11));
+    }
+
+    #[test]
+    fn iceberg_mv_target_from_table_identity_preserves_exact_case() {
+        let identity = TableIdentity {
+            catalog: "TargetCase".to_string(),
+            namespace: "NameSpace".to_string(),
+            table: "MvTable".to_string(),
+        };
+
+        let target = IcebergMvTarget::from(&identity);
+
+        assert_eq!(target.catalog, identity.catalog);
+        assert_eq!(target.namespace, identity.namespace);
+        assert_eq!(target.table, identity.table);
+    }
+    #[test]
+    fn first_refresh_accepts_an_empty_slot_change_parent() {
+        let mut fixture = ProjectionFixture::new(
+            ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
+            None,
+        );
+        fixture.metadata_version = novarocks_connector_types::ConnectorCommittedVersion::try_new(
+            bytes::Bytes::from_static(b"empty-slot-11"),
+            Some(11),
+        )
+        .unwrap();
+        let projection = fixture.build().unwrap();
+        assert!(projection.never_published());
+        assert_eq!(projection.metadata_version().snapshot_id(), Some(11));
+        let (_, current, _) =
+            crate::persistence::keyed_documents::keyed_view_fixture(Some(12), false);
+        projection
+            .validate_refresh_fence(&current)
+            .expect("another known-empty slot parent remains a first refresh");
+    }
+
+    #[test]
+    fn first_refresh_rechecks_both_file_totals_and_rejects_missing_totals() {
+        let fixture = ProjectionFixture::new(
+            ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
+            None,
+        );
+        let projection = fixture.build().unwrap();
+        let (_, mut current, _) =
+            crate::persistence::keyed_documents::keyed_view_fixture(Some(12), false);
+        current.current_snapshot_file_totals.data_files = None;
+        assert!(projection.validate_refresh_fence(&current).is_err());
+        current.current_snapshot_file_totals.data_files = Some(0);
+        current.current_snapshot_file_totals.delete_files = Some(1);
+        assert!(projection.validate_refresh_fence(&current).is_err());
+        current.current_snapshot_file_totals.delete_files = Some(0);
+        current.current_snapshot_file_totals.data_files = Some(1);
+        assert!(projection.validate_refresh_fence(&current).is_err());
+    }
+}

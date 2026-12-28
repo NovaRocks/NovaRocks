@@ -20,11 +20,12 @@
 use crate::query_execution::internal_consumer::profile::{
     ReadyProfileComputation, profile_computation_consumer,
 };
-use crate::rpc::task_result_transport::{
-    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead, TaskResultTransport,
-};
 use crate::task_execution::profile_diagnostics::{
     ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileTaskDiagnostic,
+};
+use novarocks_coordination::diagnostics::TaskResultTransport;
+use novarocks_coordinator_rpc::reads::{
+    FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead,
 };
 use novarocks_execution_types::{OperationOutcome, TaskIdentity};
 use novarocks_query::api::{InternalComputationConsumer, QueryExecutionError};

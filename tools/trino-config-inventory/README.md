@@ -54,7 +54,7 @@ python3 "$cfg_tool" verify-coverage --source "$cfg_source" --observed "$cfg_atte
 python3 "$cfg_tool" generate --source "$cfg_source" --image "$cfg_image" --output "$cfg_attempt/trino-484-a.json"
 python3 "$cfg_tool" generate --source "$cfg_source" --image "$cfg_image" --output "$cfg_attempt/trino-484-b.json"
 cmp "$cfg_attempt/trino-484-a.json" "$cfg_attempt/trino-484-b.json"
-cmp "$cfg_attempt/trino-484-a.json" novarocks-server/library/src/deployment_config/trino_484_keys.json
+cmp "$cfg_attempt/trino-484-a.json" novarocks/server/process/src/deployment_config/trino_484_keys.json
 
 python3 "$cfg_tool" verify-bindings --source "$cfg_source" --image "$cfg_image" --output "$cfg_attempt/binding-differences"
 python3 "$cfg_tool" verify-readers --image "$cfg_image" --output "$cfg_attempt/readers"

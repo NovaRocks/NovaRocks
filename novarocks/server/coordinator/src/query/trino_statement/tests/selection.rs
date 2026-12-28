@@ -13,6 +13,7 @@ use novarocks_query_admission::{
     ResourceGroupPath, SchedulingPolicy, SelectedGroup, SelectionCriteria,
 };
 use novarocks_resource_group_types::QueryType;
+use std::sync::Mutex;
 
 #[derive(Default)]
 pub(super) struct Selections {
@@ -24,9 +25,9 @@ pub(super) struct Selections {
 impl Selections {
     pub(super) fn install(service: &mut CoordinatorQueryService) -> Arc<Self> {
         let manager = Arc::new(Self::default());
-        service.statement_service.admission =
-            QueryAdmission::with_manager(manager.clone(), std::task::Waker::wake);
-        service.statement_service.admission.open();
+        let admission = QueryAdmission::with_manager(manager.clone(), std::task::Waker::wake);
+        admission.open();
+        service.set_test_admission(admission);
         manager
     }
 
@@ -118,9 +119,9 @@ async fn selection_precedes_invalid_properties_and_never_replaces_an_earlier_can
         Default::default(),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, _, request| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             let manager = Selections::install(&mut service);
-            let control = &service.query_control;
+            let control = service.query_control();
             for (marker, failure) in [
                 ("no-match", Some(AdmissionError::NoMatchingGroup)),
                 (
@@ -145,7 +146,7 @@ async fn selection_precedes_invalid_properties_and_never_replaces_an_earlier_can
                     if cancel {
                         let checked = control
                             .authorize_query_cancellation(
-                                &session.access,
+                                session.access(),
                                 registration.id().as_str(),
                                 ManagementCancellationRequest::Cancel {
                                     user: "alice".into(),
@@ -169,7 +170,7 @@ async fn selection_precedes_invalid_properties_and_never_replaces_an_earlier_can
                     assert!(manager.configured().is_empty());
                     assert!(registration.admission().is_none());
                     assert_eq!(
-                        service.statement_service.admission.snapshot(),
+                        service.statement_service().admission.snapshot(),
                         Default::default()
                     );
                     let conclusion = if cancel {
@@ -232,7 +233,7 @@ async fn selection_precedes_invalid_properties_and_never_replaces_an_earlier_can
                 session.close();
                 assert_eq!(
                     service
-                        .statement_service
+                        .statement_service()
                         .admission
                         .snapshot()
                         .admitted_queries,
@@ -253,9 +254,9 @@ async fn direct_and_deferred_submissions_preserve_the_original_policy_conflict()
         Default::default(),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, _, request| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             let manager = Selections::install(&mut service);
-            let control = &service.query_control;
+            let control = service.query_control();
             for sql in [
                 "/* private-marker */ SET SESSION query_priority = 1",
                 "WITH SESSION query_priority = 7 SELECT 'private-marker'",
@@ -295,7 +296,7 @@ async fn direct_and_deferred_submissions_preserve_the_original_policy_conflict()
                     Some(failed)
                 );
                 assert_eq!(
-                    service.statement_service.admission.snapshot(),
+                    service.statement_service().admission.snapshot(),
                     Default::default()
                 );
             }

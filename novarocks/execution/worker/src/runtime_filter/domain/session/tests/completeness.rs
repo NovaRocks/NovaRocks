@@ -17,10 +17,10 @@
 
 //! Join memberships require one complete result from each partition and
 //! Task. Content demand still requires each batch named by the close.
-use novarocks_execution::runtime_filter::contribution::MembershipValues;
-use novarocks_execution::runtime_filter::contribution::ValueDomainDelta;
 use novarocks_execution::runtime_filter::{BlockingSnapshotSubscription, LivePollOutcome};
 use novarocks_execution_types::failure::FailureProjection;
+use novarocks_execution_types::filter_domain::MembershipValues;
+use novarocks_execution_types::filter_domain::ValueDomainDelta;
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, lane::CoverageError,
 };

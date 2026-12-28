@@ -27,12 +27,17 @@ use novarocks_connector_types::ConnectorError;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
 use super::*;
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
+use novarocks_query::preparation::artifact::FragmentId;
+use novarocks_query::preparation::scan_source::OwnedSource;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::fixtures::{
     recipe::HoldGate,
     splits::{CloseResult, PRIVATE_TEXT, ScriptedSource, SourceLog, Splits},
 };
-use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
 
 /// An opened source with the statement's own resources, or with none.
 fn round_source(

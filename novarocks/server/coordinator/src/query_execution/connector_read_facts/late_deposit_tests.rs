@@ -16,9 +16,6 @@
 // under the License.
 
 use super::*;
-use crate::catalog_application::query_bindings::{
-    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
-};
 use bytes::Bytes;
 use novarocks_connector_api::connector::read_stack::adapter::{
     ReadRuntimeAdapter, TypedConnectorReadColumnBinding, TypedConnectorReadFilterApplication,
@@ -26,7 +23,6 @@ use novarocks_connector_api::connector::read_stack::adapter::{
     TypedConnectorReadSystemTablePlan, TypedConnectorSplitManager, TypedConnectorSplitSource,
 };
 use novarocks_connector_api::connector::read_stack::*;
-use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint,
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload,
@@ -43,6 +39,10 @@ use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
 };
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+use novarocks_query::preparation::ConnectorReadFactPort;
+use novarocks_query::preparation::bindings::{
+    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
+};
 use novarocks_query_admission::CancellationReason;
 use novarocks_query_results::ResultWindowClass;
 use std::collections::BTreeSet;
@@ -945,11 +945,16 @@ fn original_connector_completion_fixture(
             .try_into_access()
             .unwrap_or_else(|(error, _)| panic!("actual exact read access: {error}"));
         assert_eq!(access.len(), 1);
-        let input =
-            StatisticsPlanCpuInput::fixture_with_access(binding, facts.pop().unwrap(), access);
+        let input = StatisticsPlanCpuInput::fixture_with_access(
+            crate::fixtures::functions::installed(&[&crate::fixtures::functions::Aggregate]),
+            crate::application::test_constant_policy(),
+            binding,
+            facts.pop().unwrap(),
+            access,
+        );
         let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         let wake = Arc::new(ConnectorCreatorWake(AtomicWaker::new()));
-        let mut plan = connector_cpu.runtime().submit_statistics_plan_fixture(
+        let mut plan = connector_cpu.runtime().submit_plan_fixture(
             input,
             window.retain_alias(),
             cancellation.view(),
@@ -986,8 +991,11 @@ fn original_connector_completion_fixture(
             "CPU retirement dropped Connector access"
         );
         runtime
-            .block_on(custody.close(&completion_source))
+            .block_on(completion_source.close())
             .expect("actual Connector close");
+        runtime
+            .block_on(custody.close())
+            .expect("actual statistics custody close");
         assert!(
             drop_entered.try_recv().is_err(),
             "Connector close dropped returned access"
@@ -1502,8 +1510,8 @@ impl ConnectorOriginalResultScopeCheck for RoutingMustNotRunPreparation {
 
 #[test]
 fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts() {
-    use crate::catalog_application::query_bindings::QueryPreparedSourceSelector;
     use novarocks_connector_types::ConnectorReadSourceProjection as P;
+    use novarocks_query::preparation::bindings::QueryPreparedSourceSelector;
     let selected_catalog_name = CatalogName::parse("catalog.analytics").unwrap();
     let catalog = CatalogHandle::new(
         selected_catalog_name.clone(),

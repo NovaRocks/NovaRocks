@@ -1,0 +1,204 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! write assembly for the Coordinator-owned MV refresh lifecycle.
+//!
+//! The MV application module owns refresh domain facts; this module owns the
+//! assembly vocabulary those facts are dispatched through.  Keeping the two
+//! apart lets the MV application port stay with the MV domain while the
+//! sealed encoding carrier and its connector activation port travel with the
+//! rest of query assembly.
+
+use novarocks_connector_api::connector::ConnectorWriteReceipt;
+use novarocks_execution_types::query_options::QueryOptions;
+
+use crate::publication::{MvRefreshCommittedFacts, MvRefreshPublicationIntent};
+
+/// Exact completed-plan inputs for one Coordinator-owned MV assembly.
+///
+/// The plan and its frozen read access are paired before encoding. Finishing
+/// consumes their attempt template, so another binding cannot reach dispatch.
+///
+/// Every MV data write -- first refresh and incremental alike -- commits through
+/// the write session that admitted it. The session sealed the recipes this
+/// plan's writer nodes carry, so the two travel together and no operation,
+/// cohort, or attempt identity reaches the writer data plane.
+pub struct PreparedMvWriteAssembly {
+    description: novarocks_query::preparation::FrozenExecutionDescription,
+    template: novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate,
+    query_options: Option<QueryOptions>,
+    session: std::sync::Arc<novarocks_table_write::write_session::ConnectorWriteSession>,
+}
+
+impl PreparedMvWriteAssembly {
+    /// The commit authority of this write, so a caller that fails between
+    /// assembly and dispatch can release it rather than leaving the connector
+    /// holding a session for a plan that will never run.
+    pub fn write_session(
+        &self,
+    ) -> &std::sync::Arc<novarocks_table_write::write_session::ConnectorWriteSession> {
+        &self.session
+    }
+}
+
+/// MV uses the same complete-write consumer as the other write intents. The
+/// original session and reservation are consumed once, without constructing a
+/// synchronous execution request.
+impl novarocks_query::statement_computation::StatementComputationAssembly
+    for PreparedMvWriteAssembly
+{
+    type Output = novarocks_table_write::consumer::WriteComputationOutput;
+
+    fn prepare(
+        self,
+        initial: novarocks_query::logical_execution::InitialComputationReservation,
+        runtime: novarocks_query::statement_computation::DecodedConsumerRuntime,
+    ) -> Result<
+        (
+            novarocks_query::logical_execution::PreparedLogicalComputation,
+            novarocks_query::api::ReservedExecutionIdentity,
+            Self::Output,
+        ),
+        novarocks_query::api::QueryExecutionError,
+    > {
+        novarocks_table_write::consumer::prepare_write_computation(
+            self.description,
+            self.template,
+            std::sync::Arc::new(
+                novarocks_query::preparation::contract::ResolvedQueryOptions::from_upstream(
+                    self.query_options,
+                ),
+            ),
+            self.session,
+            initial,
+            runtime,
+        )
+    }
+}
+
+/// Validate every static-plan check while the actual read capability set is
+/// still held by the original activation Source. The final bind only moves it.
+pub struct PreparedMvWriteParts {
+    encoded: novarocks_query::preparation::physical_encoding::PreparedStaticPlan,
+    description: novarocks_query::preparation::FrozenExecutionDescription,
+    version: novarocks_physical_plan::PlanVersionId,
+    query_options: Option<QueryOptions>,
+}
+impl PreparedMvWriteParts {
+    pub fn try_new(
+        encoded: novarocks_query::preparation::physical_encoding::PreparedStaticPlan,
+        version: novarocks_physical_plan::PlanVersionId,
+        query_options: Option<QueryOptions>,
+    ) -> Result<Self, String> {
+        let scheduling = encoded.scheduling_facts(version)?;
+        let description = mv_write_description(
+            encoded.candidate().clone(),
+            scheduling
+                .fragments
+                .iter()
+                .flat_map(|fragment| fragment.scans.iter().map(|scan| scan.scan))
+                .collect(),
+        )?;
+        Ok(Self {
+            encoded,
+            description,
+            version,
+            query_options,
+        })
+    }
+    pub fn bind_access(
+        self,
+        access: novarocks_query::preparation::FinalPlanRuntimeAccess<
+            novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
+        >,
+        session: std::sync::Arc<novarocks_table_write::write_session::ConnectorWriteSession>,
+    ) -> PreparedMvWriteAssembly {
+        let template =
+            novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+                self.encoded.bind_access(access),
+                self.version,
+            );
+        PreparedMvWriteAssembly {
+            description: self.description,
+            template,
+            query_options: self.query_options,
+            session,
+        }
+    }
+}
+fn mv_write_description(
+    candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
+    scan_identities: Vec<novarocks_coordination::PlanScanIdentity>,
+) -> Result<novarocks_query::preparation::FrozenExecutionDescription, String> {
+    novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
+        novarocks_query::api::QueryExecutionKind::Write,
+        candidate,
+        scan_identities,
+        novarocks_query::preparation::OutputContract::CompletionOnly,
+        novarocks_coordination_types::ExecutionEffect::External,
+        Vec::new(),
+        novarocks_query::preparation::FrozenCostEstimate::unknown(
+            novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
+        ),
+        novarocks_query::preparation::ExecutionResourceRequirements::unknown(
+            novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
+        ),
+    )
+}
+
+pub use novarocks_table_write::rewrite::encode_compile_error;
+/// Connector activation and fragment preparation for a SQL-shaped
+/// refresh artifact. The coordinator owns intent persistence, write-session
+/// admission, assembly, execution, commit, publication, and cleanup;
+/// the port returns only an exact sealed encoding carrier after the lease is
+/// retained.
+pub trait MvRefreshConnectorActivation: Send + Sync {
+    /// Install one original write-preparation source from already received
+    /// facts. Construction performs no Connector I/O, polling or execution.
+    fn prepare_write_source(
+        &self,
+        request: crate::execution::OriginalMvWritePreparationRequest,
+    ) -> crate::execution::MvWritePreparationCustody;
+
+    fn interpret_write_commit(
+        &self,
+        intent: MvRefreshPublicationIntent,
+        receipt: &ConnectorWriteReceipt,
+    ) -> Result<MvRefreshCommittedFacts, String>;
+}
+
+#[cfg(test)]
+mod capability_identity_tests {
+    #[test]
+    fn mv_encode_capability_refusal_keeps_the_client_identity() {
+        use novarocks_failure_types::{FailureClass, FailureProjection};
+        let original = novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
+            "change-stream router".into(),
+        );
+        let expected = original.failure_fact();
+        let novarocks_sql::compiler::SqlCompileError::CompilationSource(source) =
+            super::encode_compile_error(original)
+        else {
+            panic!("retain the actual encode author")
+        };
+        assert_eq!(source.failure_fact(), expected);
+        assert_eq!(expected.class(), FailureClass::Unsupported);
+        assert!(
+            matches!(source.downcast_ref::<novarocks_plan_codec::PhysicalEncodeError>(), Some(novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(detail)) if detail == "change-stream router")
+        );
+    }
+}

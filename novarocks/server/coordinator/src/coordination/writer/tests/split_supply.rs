@@ -24,10 +24,8 @@ use crate::{
         recipe::HoldGate,
         splits::{ScriptedSource, Splits, Turn},
     },
-    query_execution::split_assignment::source::OwnedSource,
     rpc::data_runtime::CoordinatorDataRuntime,
-    runtime_filter::feedback::RuntimeFilterFeedbackState,
-    task_execution::blocking_io::{ConnectorBlockingIoResponsibility, tests::admitted},
+    task_execution::blocking_io::tests::admitted,
 };
 use std::time::Duration;
 
@@ -103,3 +101,9 @@ async fn cancelling_during_a_fetch_joins_it_and_then_closes_the_source_once() {
     control.assert_idle();
     bench.shutdown().await;
 }
+
+use novarocks_query::filter::feedback::RuntimeFilterFeedbackState;
+
+use novarocks_query::preparation::scan_source::OwnedSource;
+
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;

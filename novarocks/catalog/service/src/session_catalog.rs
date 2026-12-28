@@ -1,0 +1,225 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use std::sync::Arc;
+
+use crate::CatalogApplicationPort;
+use crate::query_catalog::QueryCatalogService;
+use novarocks_connector_api::connector::ConnectorControlRegistry;
+
+use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
+use novarocks_query::sql::catalog::SessionCatalogPort;
+use novarocks_query::system_tables::SystemTableRegistry;
+/// Session catalog admission and namespace lookup.
+///
+/// This is deliberately not part of generic command dispatch: `USE` and
+/// property admission remain separate from generic command dispatch.
+#[derive(Clone)]
+pub struct SessionCatalogResolver {
+    system_relations: Arc<SystemTableRegistry>,
+    catalog_service: Arc<QueryCatalogService>,
+    catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
+    connector_control: Arc<dyn ConnectorControlRegistry>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
+}
+
+impl SessionCatalogResolver {
+    pub fn new(
+        catalog_service: Arc<QueryCatalogService>,
+        catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
+        connector_control: Arc<dyn ConnectorControlRegistry>,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
+        system_relations: Arc<SystemTableRegistry>,
+    ) -> Self {
+        Self {
+            system_relations,
+            catalog_service,
+            catalog_application,
+            connector_control,
+            session_properties,
+        }
+    }
+}
+
+impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
+    for SessionCatalogResolver
+{
+    fn session_property_catalog(
+        &self,
+        catalog: &str,
+    ) -> Result<
+        novarocks_query::sql::session::registry::SessionCatalogPropertyAdmission,
+        QueryServiceError,
+    > {
+        use crate::CatalogConfigurationAdmission;
+        use novarocks_query::sql::session::registry::{
+            CatalogPropertyIdentity, CatalogPropertyMetadata, SessionCatalogPropertyAdmission,
+        };
+        if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG
+            || catalog == novarocks_catalog_types::naming::SYSTEM_CATALOG
+        {
+            let _local = self.catalog_service.local().read().map_err(|_| {
+                QueryServiceError::new(
+                    QueryServiceErrorKind::Internal,
+                    "query catalog read lock poisoned",
+                )
+            })?;
+            return Ok(SessionCatalogPropertyAdmission::Ready(Arc::new(
+                CatalogPropertyMetadata::local(catalog),
+            )));
+        }
+        let application = self.catalog_application.as_ref().ok_or_else(|| {
+            QueryServiceError::new(
+                QueryServiceErrorKind::Unavailable,
+                "external catalog configuration admission is not installed",
+            )
+        })?;
+        let selected_catalog_name = match novarocks_connector_types::CatalogName::parse(catalog) {
+            Ok(selected_catalog_name) if selected_catalog_name.as_str() == catalog => {
+                selected_catalog_name
+            }
+            _ => return Ok(SessionCatalogPropertyAdmission::Absent),
+        };
+        match application.admit_catalog_configuration(&selected_catalog_name) {
+            CatalogConfigurationAdmission::Absent => Ok(SessionCatalogPropertyAdmission::Absent),
+            CatalogConfigurationAdmission::Unavailable { reason } => {
+                Ok(SessionCatalogPropertyAdmission::Unavailable(
+                    QueryServiceError::new(QueryServiceErrorKind::Unavailable, reason),
+                ))
+            }
+            CatalogConfigurationAdmission::Ready(facts) => {
+                let runtime = facts.runtime;
+                let identity = CatalogPropertyIdentity {
+                    source_entry_id: runtime.source_entry_id,
+                    control_runtime_id: facts.control_runtime_id,
+                    catalog_name: runtime.catalog_name,
+                    connector_name: runtime.connector_name,
+                    generation: runtime.generation,
+                    binding_key: facts.binding_key,
+                };
+                let metadata = self
+                    .session_properties
+                    .bind_catalog_with_defaults(catalog, identity, facts.session_defaults.as_ref())
+                    .map_err(novarocks_query::sql::session::session_property_error)?;
+                Ok(SessionCatalogPropertyAdmission::Ready(Arc::new(metadata)))
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SessionCatalogPort for SessionCatalogResolver {
+    fn database_exists(&self, database_name: &str) -> Result<bool, QueryServiceError> {
+        if database_name == novarocks_catalog_types::naming::INFORMATION_SCHEMA {
+            return Ok(true);
+        }
+        self.catalog_service
+            .local()
+            .read()
+            .map_err(|_| {
+                QueryServiceError::new(
+                    QueryServiceErrorKind::Internal,
+                    "query catalog read lock poisoned",
+                )
+            })?
+            .database_exists(database_name)
+            .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::Internal, error))
+    }
+
+    fn require_external_catalog_ready(&self, catalog_name: &str) -> Result<(), QueryServiceError> {
+        if catalog_name == novarocks_catalog_types::naming::SYSTEM_CATALOG {
+            return Ok(());
+        }
+        let application = self.catalog_application.as_ref().ok_or_else(|| {
+            QueryServiceError::new(
+                QueryServiceErrorKind::Unavailable,
+                "external catalogs require a configured coordinator catalog application",
+            )
+        })?;
+        let parsed_catalog =
+            novarocks_connector_types::CatalogName::parse(catalog_name).map_err(|error| {
+                QueryServiceError::new(
+                    QueryServiceErrorKind::BadDatabase,
+                    format!("invalid catalog name: {error}"),
+                )
+            })?;
+        application
+            .admit_catalog(&parsed_catalog)
+            .require_ready(&parsed_catalog)
+            .map(|_| ())
+            .map_err(|error| {
+                use crate::CatalogApplicationErrorKind;
+                match error.kind() {
+                    CatalogApplicationErrorKind::NotFound => {
+                        novarocks_query::sql::trino_admission::UseAdmitError::catalog_not_found(
+                            catalog_name,
+                        )
+                    }
+                    CatalogApplicationErrorKind::Unavailable => QueryServiceError::new(
+                        QueryServiceErrorKind::Unavailable,
+                        error.to_string(),
+                    ),
+                    _ => QueryServiceError::new(
+                        QueryServiceErrorKind::BadDatabase,
+                        error.to_string(),
+                    ),
+                }
+            })
+    }
+
+    async fn external_namespace_exists(
+        &self,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
+        _capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+        catalog_name: &str,
+        namespace_name: &str,
+    ) -> Result<bool, QueryServiceError> {
+        if catalog_name == novarocks_catalog_types::naming::SYSTEM_CATALOG {
+            return Ok(self
+                .system_relations
+                .schemas(&novarocks_sql::system_table::SystemTableBinding::System)
+                .into_iter()
+                .chain(self.system_relations.schemas(
+                    &novarocks_sql::system_table::SystemTableBinding::Catalog(catalog_name.into()),
+                ))
+                .any(|schema| schema == namespace_name));
+        }
+        if namespace_name == novarocks_catalog_types::naming::INFORMATION_SCHEMA {
+            return Ok(true);
+        }
+        crate::connector::metadata_namespace_exists_async(
+            self.connector_control.as_ref(),
+            request,
+            catalog_name,
+            namespace_name,
+        )
+        .await
+        .map_err(|error| {
+            use novarocks_failure_types::SharedFailureCause;
+            let cause = std::error::Error::source(&error)
+                .and_then(|source| source.downcast_ref::<SharedFailureCause>())
+                .cloned()
+                .unwrap_or_else(|| {
+                    SharedFailureCause::from_static_detail(
+                        error,
+                        "Connector namespace observation failed",
+                    )
+                });
+            QueryServiceError::from_failure_cause(cause)
+        })
+    }
+}

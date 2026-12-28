@@ -259,8 +259,20 @@ enum FrozenClientEndpoints {
     },
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApplyEvent {
+    Waiting,
+    Ready,
+    Materialize,
+    Encode,
+    Submitted,
+}
+
 #[derive(Clone)]
 pub struct Client {
+    #[cfg(any(test, feature = "test-support"))]
+    pub observe: Option<Arc<dyn Fn(ApplyEvent) + Send + Sync>>,
     endpoints: FrozenClientEndpoints,
     data_runtime: WorkerCalls,
 }
@@ -295,6 +307,17 @@ pub fn apply_operations_max_bytes(
 }
 
 impl Client {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn observe_apply(&self, event: ApplyEvent) {
+        if let Some(observe) = &self.observe {
+            observe(event);
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn control_rpc(&self) -> Option<&crate::control_rpc::ControlRpc> {
+        self.data_runtime.control_rpc.as_deref()
+    }
     #[cfg(novarocks_dev_controls)]
     pub fn retire_short_probe_channel(&self) -> Result<(), String> {
         let key = self
@@ -314,11 +337,8 @@ impl Client {
         self.data_runtime.rpc_ready_notified()
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_backend(
-        descriptor: FrozenBackendDescriptor,
-        data_runtime: WorkerCalls,
-    ) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_backend(descriptor: FrozenBackendDescriptor, data_runtime: WorkerCalls) -> Self {
         Self::for_backend_in(Arc::from([descriptor]), 0, data_runtime)
     }
 
@@ -331,6 +351,8 @@ impl Client {
     ) -> Self {
         assert!(index < roster.len());
         Self {
+            #[cfg(any(test, feature = "test-support"))]
+            observe: None,
             endpoints: FrozenClientEndpoints::Backend { roster, index },
             data_runtime,
         }
@@ -343,6 +365,8 @@ impl Client {
         data_runtime: WorkerCalls,
     ) -> Self {
         Self {
+            #[cfg(any(test, feature = "test-support"))]
+            observe: None,
             endpoints: FrozenClientEndpoints::Single {
                 endpoint,
                 domain,

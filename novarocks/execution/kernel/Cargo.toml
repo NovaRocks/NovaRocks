@@ -49,6 +49,7 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "syn
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-execution-types = { workspace = true, features = ["test-support"] }
 datasketches = { workspace = true, features = ["theta"] }
 novarocks-aggregate-functions.workspace = true
 novarocks-window-functions.workspace = true

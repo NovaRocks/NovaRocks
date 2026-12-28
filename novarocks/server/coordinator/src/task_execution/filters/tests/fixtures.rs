@@ -18,30 +18,21 @@
 //! Build an authorized channel and decode the same domain carrier as a Worker reply.
 
 use super::super::*;
-use crate::{
-    query_execution::artifact::FragmentId,
-    rpc::{
-        data_runtime::CoordinatorDataRuntime, task_result_transport::TaskReadGrace,
-        task_transport::tests::Loopback,
-    },
-    runtime_filter::install_encoder::{
-        CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
-        CoordinatorRuntimeFilterFeedbackPublisherOwner,
-        CoordinatorRuntimeFilterFeedbackPublisherSlot, CoordinatorRuntimeFilterFeedbackScanBinding,
-        CoordinatorRuntimeFilterFeedbackWaitEligibility,
-    },
-};
+use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
-use novarocks_execution::runtime_filter::{
-    contribution::{MembershipValues, ValueDomainDelta},
-    feedback_domain::RuntimeFilterFeedbackDomain,
-};
+use novarocks_coordinator_rpc::task_result_transport::TaskReadGrace;
+
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
+    feedback_domain::RuntimeFilterFeedbackDomain, filter_domain::MembershipValues,
+    filter_domain::ValueDomainDelta,
+};
 use novarocks_proto::{
     filter,
     novarocks::{FetchTaskDynamicFiltersResponse, TaskDynamicFilterDomain},
 };
+use novarocks_query::preparation::artifact::FragmentId;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
@@ -73,7 +64,7 @@ impl Fixture {
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let transport = RpcTaskResultTransport::new(
             Arc::from([peer.descriptor(process)]),
-            runtime.clone(),
+            runtime.calls.clone(),
             TaskReadGrace::new(Duration::from_secs(1)),
         )
         .unwrap();
@@ -142,7 +133,7 @@ impl Fixture {
     pub(super) fn waiting(&self) -> bool {
         self.filters
             .owner()
-            .feedback
+            .state()
             .initial_split_feedback_wait(ScanNodeKey::new(FragmentId::from(2u32), 17), [7])
             == InitialSplitFeedbackWait::Pending
     }
@@ -193,3 +184,11 @@ pub(super) fn exact() -> Vec<u8> {
         .unwrap()
 }
 use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
+
+use novarocks_coordination::runtime_filter::declaration::{
+    CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackDeclaration,
+    CoordinatorRuntimeFilterFeedbackPublisherOwner, CoordinatorRuntimeFilterFeedbackPublisherSlot,
+    CoordinatorRuntimeFilterFeedbackScanBinding,
+};
+
+use novarocks_coordination::runtime_filter::facts::CoordinatorRuntimeFilterFeedbackWaitEligibility;

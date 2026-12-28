@@ -19,12 +19,12 @@
 //! failures remain the original Kernel category, never a formatted RF cause.
 
 use super::contribution::{
-    ContributionCodecError, ControlledContributionCodecError, ControlledOrderedTupleError,
-    OrderedTupleError,
+    ControlledContributionCodecError, ControlledOrderedTupleError, OrderedTupleError,
 };
 use super::{AggregateTopNBoundaryError, RuntimeFilterContractViolation};
 use crate::exec::operators::OwnedTopNBoundaryError;
 use crate::runtime::task::ExecutionFailure;
+use novarocks_execution_types::filter_domain::ContributionCodecError;
 use std::{error::Error, fmt};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1,0 +1,333 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Original DROP/ALTER control steps. The enclosing command owns the original Root.
+mod source;
+pub(crate) use source::{
+    observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
+};
+
+use super::{CommandInput, MvPhaseFailure, MvWake, original_error};
+use crate::domain::application::MvAlterStatement;
+use crate::domain::application::MvDropStatement;
+use crate::ports::MvConnectorFailure;
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_query::io_admission::MetadataIoAdmission;
+use novarocks_query::{
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
+    session_control::GovernedActionContext,
+    session_error::QueryServiceError,
+};
+use novarocks_sql::{analyze_error::AnalyzeError, planning::mv::SqlMvTarget};
+use source::{ControlSource, Phase, PhaseObligation};
+use std::{
+    sync::Arc,
+    task::{Context, Poll},
+};
+
+#[derive(Clone)]
+pub enum PublicMvDdl {
+    Rename {
+        destination: SqlMvTarget,
+        if_exists: bool,
+    },
+    Comment {
+        value: Option<Arc<str>>,
+    },
+    CommentColumn {
+        column: Arc<str>,
+        value: Option<Arc<str>>,
+    },
+    SetOwner {
+        /// The requested user, or its refusal. The refusal is reported only
+        /// after the target is known to be a materialized view.
+        owner: Result<Arc<str>, Box<AnalyzeError>>,
+        span: novarocks_sql_parser::Span,
+    },
+}
+
+#[derive(Clone)]
+pub enum MvControlRequest {
+    PublicView {
+        target: SqlMvTarget,
+        action: PublicMvDdl,
+    },
+    Drop {
+        target: SqlMvTarget,
+        statement: MvDropStatement,
+    },
+    Alter {
+        target: SqlMvTarget,
+        statement: MvAlterStatement,
+    },
+    #[cfg(novarocks_dev_controls)]
+    DocumentExpiry {
+        target: SqlMvTarget,
+        keep_last: usize,
+        token: String,
+    },
+}
+impl MvControlRequest {
+    pub(super) fn target(&self) -> &SqlMvTarget {
+        match self {
+            Self::Drop { target, .. }
+            | Self::Alter { target, .. }
+            | Self::PublicView { target, .. } => target,
+            #[cfg(novarocks_dev_controls)]
+            Self::DocumentExpiry { target, .. } => target,
+        }
+    }
+}
+
+pub(super) struct MvControlStepOriginal {
+    input: Arc<CommandInput>,
+    request: MvControlRequest,
+    io: Arc<MetadataIoAdmission>,
+    root: novarocks_query::cancellation::deadlines::StatementContext,
+    window: novarocks_query_results::ResultWindowAlias,
+    context: ConnectorRequestContext,
+    wake: Arc<MvWake>,
+    source: Option<Arc<ControlSource>>,
+    phase: Option<PhaseObligation>,
+    prepared: bool,
+    published: bool,
+    selected: Option<Result<(), MvPhaseFailure>>,
+    health: Option<StatementBackendHealthFailure>,
+    progress_refusal: Option<novarocks_query::statement_error::StatementError>,
+}
+impl MvControlStepOriginal {
+    pub(super) fn new(
+        input: Arc<CommandInput>,
+        io: Arc<MetadataIoAdmission>,
+        request: MvControlRequest,
+        context: ConnectorRequestContext,
+        wake: Arc<MvWake>,
+    ) -> Result<Self, QueryServiceError> {
+        let capacity = io.root_capacity().map_err(original_error)?;
+        let root = capacity.root_scope().clone();
+        let window = capacity.try_window_alias().map_err(original_error)?;
+        let context = context.with_io_admission(io.clone());
+        Ok(Self {
+            input,
+            request,
+            io,
+            root,
+            window,
+            context,
+            wake,
+            source: None,
+            phase: None,
+            prepared: false,
+            published: false,
+            selected: None,
+            health: None,
+            progress_refusal: None,
+        })
+    }
+    pub(super) fn physical_exit_observed(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_none_or(|source| source.physical_exit_observed())
+    }
+    pub(super) fn performed_publication(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.applied())
+    }
+    pub(super) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
+        self.source
+            .as_ref()
+            .and_then(|s| s.external_effect_disposition())
+    }
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
+        self.health
+            .clone()
+            .or_else(|| self.source.as_ref().and_then(|s| s.local_health_failure()))
+    }
+    fn select(
+        &mut self,
+        mut result: Result<(), MvPhaseFailure>,
+    ) -> Poll<Result<(), MvPhaseFailure>> {
+        if result.is_ok()
+            && let Some(source) = &self.source
+            && let Some(error) = source.finalization_failure()
+        {
+            result = Err(super::step::product_failure(error.into_product_error()));
+        }
+        self.selected = Some(result.clone());
+        Poll::Ready(result)
+    }
+    pub(super) fn poll_business(
+        &mut self,
+        owner: &mut GovernedActionContext,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), MvPhaseFailure>> {
+        self.progress(cx);
+        if self.local_health_failure().is_some() {
+            return Poll::Pending;
+        }
+        let result = self.poll_business_inner(owner, cx);
+        self.progress(cx);
+        result
+    }
+    fn progress(&mut self, cx: &mut Context<'_>) {
+        if let Err(error) = self.io.poll_continuing(cx) {
+            self.progress_refusal.get_or_insert(error);
+        }
+    }
+    fn poll_business_inner(
+        &mut self,
+        owner: &mut GovernedActionContext,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), MvPhaseFailure>> {
+        if let Some(result) = &self.selected {
+            return Poll::Ready(result.clone());
+        }
+        if self.source.is_none() {
+            if let Some(error) = &self.progress_refusal {
+                return self.select(Err(original_error(error.clone()).into()));
+            }
+            let cancellation = owner.query_cancellation();
+            let source = ControlSource::new(
+                self.input.clone(),
+                self.request.clone(),
+                self.context.clone(),
+                self.root.clone(),
+                self.window.clone(),
+                cancellation,
+                self.wake.clone(),
+            )?;
+            self.source = Some(source);
+        }
+        let source = self.source.as_ref().unwrap().clone();
+        if let Some(error) = &self.progress_refusal {
+            source.receive_business_refusal(error.clone());
+        }
+        source.poll_progress(cx);
+        if source.local_health_failure().is_some() {
+            return Poll::Pending;
+        }
+        if !self.prepared {
+            let result =
+                std::task::ready!(poll_phase(&source, &mut self.phase, Phase::Prepare, cx));
+            if let Err(error) = result {
+                return self.select(Err(super::step::product_failure(
+                    error.into_product_error(),
+                )));
+            }
+            self.prepared = true;
+            if source.public_noop() {
+                return self.select(Ok(()));
+            }
+        }
+        if !self.published {
+            let result = std::task::ready!(source.poll_publication(cx));
+            if let Err(error) = result {
+                return self.select(Err(super::step::product_failure(
+                    error.into_product_error(),
+                )));
+            }
+            self.published = true;
+        }
+        if matches!(
+            self.request,
+            MvControlRequest::PublicView {
+                action: PublicMvDdl::CommentColumn { .. },
+                ..
+            }
+        ) && source.applied()
+        {
+            let result = std::task::ready!(poll_phase(
+                &source,
+                &mut self.phase,
+                Phase::CarryCommentPublication,
+                cx,
+            ));
+            if let Err(error) = result {
+                tracing::warn!(
+                    outcome = ?error.kind(),
+                    detail = %error.message(),
+                    "MV column comment committed without carrying the result publication",
+                );
+            }
+            return self.select(Ok(()));
+        }
+        // NoOp has no necessary Current authority and no false committed marker.
+        if matches!(self.request, MvControlRequest::PublicView { ref action, .. } if !matches!(action, PublicMvDdl::Rename { .. }))
+            || !source.applied()
+        {
+            return self.select(Ok(()));
+        }
+        if matches!(self.request, MvControlRequest::Drop { .. }) {
+            let result = std::task::ready!(poll_phase(
+                &source,
+                &mut self.phase,
+                Phase::RetirePublicStorage,
+                cx
+            ));
+            return self.select(
+                result.map_err(|error| super::step::product_failure(error.into_product_error())),
+            );
+        }
+        if matches!(
+            self.request,
+            MvControlRequest::PublicView {
+                action: PublicMvDdl::Rename { .. },
+                ..
+            }
+        ) {
+            let result =
+                std::task::ready!(poll_phase(&source, &mut self.phase, Phase::IndexRename, cx));
+            return self.select(
+                result.map_err(|error| super::step::product_failure(error.into_product_error())),
+            );
+        }
+        self.select(Ok(()))
+    }
+    pub(super) fn poll_closed(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        let Some(source) = &self.source else {
+            return Poll::Ready(Ok(()));
+        };
+        source.poll_progress(cx);
+        if let Some(obligation) = &mut self.phase {
+            if obligation.poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            // Receive the original result before retiring this borrowed phase.
+            let _ = source.take_response();
+            self.phase.take();
+        }
+        source.poll_closed(cx)
+    }
+}
+
+fn poll_phase(
+    source: &Arc<ControlSource>,
+    obligation: &mut Option<PhaseObligation>,
+    phase: Phase,
+    cx: &mut Context<'_>,
+) -> Poll<Result<(), MvConnectorFailure>> {
+    if obligation.is_none() {
+        *obligation = Some(source.phase(phase));
+    }
+    std::task::ready!(obligation.as_mut().unwrap().poll(cx));
+    let result = source.take_response();
+    // PhaseObligation has already received raw and dropped its real F normally.
+    obligation.take();
+    Poll::Ready(result)
+}

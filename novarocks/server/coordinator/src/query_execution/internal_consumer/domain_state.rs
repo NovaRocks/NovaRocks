@@ -15,262 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Serial Internal domain state moved between application consumers and finite CPU jobs.
-
-use std::sync::Arc;
-
-use crate::query_execution::{
-    statistics::{StatisticsArtifactList, StatisticsRootResultDecoder},
-    write_result::RootWriteResultDecoder,
-};
-use novarocks_coordination::delivery::{RetainedRootReply, RootReplyView};
-use novarocks_execution_types::root_result::RootResultEnd;
-
-/// The actual Internal domain retains typed sources through its CPU result.
-/// Legacy diagnostic-only domains keep their original projection separately.
-#[derive(Debug)]
-pub(crate) enum InternalDomainFailure {
-    Diagnostic(String),
-    Source(novarocks_failure_types::SharedFailureCause),
-}
-impl From<String> for InternalDomainFailure {
-    fn from(message: String) -> Self {
-        Self::Diagnostic(message)
-    }
-}
-impl From<&str> for InternalDomainFailure {
-    fn from(message: &str) -> Self {
-        Self::Diagnostic(message.to_owned())
-    }
-}
-impl From<novarocks_connector_types::ConnectorError> for InternalDomainFailure {
-    fn from(source: novarocks_connector_types::ConnectorError) -> Self {
-        Self::Source(novarocks_failure_types::SharedFailureCause::new(source))
-    }
-}
-impl From<crate::query_execution::write_result::RootWriteDecodeFailure> for InternalDomainFailure {
-    fn from(error: crate::query_execution::write_result::RootWriteDecodeFailure) -> Self {
-        let (message, source) = error.into_parts();
-        match source {
-            Some(source) => Self::Source(source),
-            None => Self::Diagnostic(message),
-        }
-    }
-}
-impl From<crate::query_execution::statistics::StatisticsDecodeFailure> for InternalDomainFailure {
-    fn from(error: crate::query_execution::statistics::StatisticsDecodeFailure) -> Self {
-        use crate::query_execution::root_record_assembly::RootRecordFramingError;
-        use crate::query_execution::statistics::StatisticsDecodeFailure;
-        use novarocks_failure_types::SharedFailureCause;
-        match error {
-            StatisticsDecodeFailure::Connector(source) => Self::from(source),
-            StatisticsDecodeFailure::Record(source)
-            | StatisticsDecodeFailure::Framing(RootRecordFramingError::Statistics(source)) => {
-                Self::Source(SharedFailureCause::new(source))
-            }
-            StatisticsDecodeFailure::Framing(source) => {
-                Self::Source(SharedFailureCause::new(source))
-            }
-            StatisticsDecodeFailure::Contract(detail) => Self::Diagnostic(detail),
-        }
-    }
-}
-
-impl InternalDomainFailure {
-    pub(crate) fn execution_input(
-        &self,
-    ) -> Option<novarocks_query::execution_error::ExecutionFailureInput> {
-        use novarocks_failure_types::FailureProjection;
-        let Self::Source(source) = self else {
-            return None;
-        };
-        Some(
-            novarocks_query::execution_error::ExecutionFailureInput::new(
-                source.failure_fact(),
-                novarocks_execution_types::SafeDetail::truncating(
-                    "statement execution failed in its coordinator",
-                ),
-                novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
-            ),
-        )
-    }
-}
-
-#[cfg_attr(
-    test,
-    expect(
-        clippy::large_enum_variant,
-        reason = "The collecting slot boxes the complete decoder after capacity admission. Test instrumentation does not warrant a second allocation."
-    )
-)]
-pub(crate) enum InternalDomainState {
-    Statistics(StatisticsRootResultDecoder),
-    WriteComputation {
-        decoder: RootWriteResultDecoder,
-        decode: crate::query_execution::write_session::WriteComputationDecode,
-    },
-}
-
-pub(crate) enum InternalDomainCompletion {
-    Statistics(StatisticsRootResultDecoder),
-    WriteDecoded(crate::query_execution::write_session::SessionDecodedWriteSegment),
-}
-
-pub(crate) struct InternalDomainEof {
-    completion: InternalDomainCompletion,
-    #[cfg(test)]
-    end: RootResultEnd,
-}
-
-pub(crate) enum InternalDomainSlot {
-    // Only a closed worker completion marker. Connector facts/capabilities stay
-    // in its original packet, never disguised as a result domain payload.
-    ConnectorCreatorFinished,
-    Collecting {
-        state: Box<InternalDomainState>,
-        #[cfg(test)]
-        receipt: Option<u64>,
-    },
-    Eof(Box<InternalDomainEof>),
-    StatisticsFinished(StatisticsArtifactList),
-    WriteAccepted(crate::query_execution::write_session::AcceptedWriteSegment),
-}
-impl InternalDomainSlot {
-    #[cfg(test)]
-    pub(crate) fn receipt(&self) -> Option<u64> {
-        match self {
-            Self::Collecting { receipt, .. } => *receipt,
-            _ => None,
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn end(&self) -> Option<RootResultEnd> {
-        match self {
-            Self::Eof(eof) => Some(eof.end),
-            _ => None,
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn statistics_finished(&self) -> bool {
-        matches!(self, Self::StatisticsFinished(_))
-    }
-    pub(crate) fn apply_body(
-        self,
-        reply: Arc<RetainedRootReply>,
-    ) -> Result<Self, InternalDomainFailure> {
-        let Self::Collecting { mut state, .. } = self else {
-            return Err("internal domain received data after EOF".into());
-        };
-        let RootReplyView::Data {
-            #[cfg(any(test, novarocks_dev_controls))]
-            sequence,
-            body,
-            ..
-        } = reply.outcome()
-        else {
-            return Err("internal domain data owner has no data".into());
-        };
-        let result = match &mut *state {
-            InternalDomainState::Statistics(decoder) => decoder
-                .apply_relay_body(body)
-                .map_err(InternalDomainFailure::from),
-            InternalDomainState::WriteComputation { decoder, decode } => {
-                #[cfg(novarocks_dev_controls)]
-                decode.observe_segment(decoder, sequence.get(), body.len());
-                decode
-                    .apply_body(decoder, body)
-                    .map_err(InternalDomainFailure::from)
-            }
-        };
-        // Receipt contains no body alias. Relinquish this job's original reply
-        // before CPU completion, local consumption and the remote ACK.
-        drop(reply);
-        result?;
-        Ok(Self::Collecting {
-            state,
-            #[cfg(test)]
-            receipt: Some(sequence.get() - 1),
-        })
-    }
-    pub(crate) fn finish_eof(self, end: RootResultEnd) -> Result<Self, InternalDomainFailure> {
-        let Self::Collecting { state, .. } = self else {
-            return Err("internal domain received duplicate EOF".into());
-        };
-        let completion = match *state {
-            InternalDomainState::Statistics(mut decoder) => {
-                decoder.check_relay_end(end.output_rows)?;
-                decoder.observe_root_eof()?;
-                InternalDomainCompletion::Statistics(decoder)
-            }
-            InternalDomainState::WriteComputation {
-                mut decoder,
-                decode,
-            } => {
-                decoder.check_relay_end(end.output_rows)?;
-                decoder.observe_root_eof()?;
-                let prepared = decode.complete_root(decoder.finish()?)?;
-                InternalDomainCompletion::WriteDecoded(prepared)
-            }
-        };
-        Ok(Self::Eof(Box::new(InternalDomainEof {
-            completion,
-            #[cfg(test)]
-            end,
-        })))
-    }
-    pub(crate) fn finish_statistics(self) -> Result<Self, InternalDomainFailure> {
-        let Self::Eof(eof) = self else {
-            return Err("statistics finalization requires its checked EOF".into());
-        };
-        let InternalDomainEof {
-            completion: InternalDomainCompletion::Statistics(mut decoder),
-            ..
-        } = *eof
-        else {
-            return Err("statistics finalization requires its checked EOF".into());
-        };
-        decoder.observe_execution_success()?;
-        Ok(Self::StatisticsFinished(decoder.finish()?))
-    }
-    pub(crate) fn accept_write(
-        self,
-        receiving: crate::query_execution::write_session::WriteReceivingPort,
-    ) -> Result<Self, InternalDomainFailure> {
-        let Self::Eof(eof) = self else {
-            return Err("write receiving requires its original checked End".into());
-        };
-        let InternalDomainEof {
-            completion: InternalDomainCompletion::WriteDecoded(segment),
-            ..
-        } = *eof
-        else {
-            return Err("write receiving requires its original checked End".into());
-        };
-        Ok(Self::WriteAccepted(receiving.accept(segment)?))
-    }
-    pub(crate) fn into_accepted_write(
-        self,
-    ) -> Result<crate::query_execution::write_session::AcceptedWriteSegment, String> {
-        match self {
-            Self::WriteAccepted(accepted) => Ok(accepted),
-            _ => Err("write domain has no original accepted segment".into()),
-        }
-    }
-    pub(crate) fn into_statistics(self) -> Result<StatisticsArtifactList, String> {
-        match self {
-            Self::StatisticsFinished(artifacts) => Ok(artifacts),
-            _ => Err("statistics lost its CPU-validated artifact membership".into()),
-        }
-    }
-}
-
+pub(crate) use novarocks_query::internal_consumer::domain_state::*;
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::query_execution::internal_result_cpu::{
         InternalResultCpuOwner, InternalResultValue, admitted_internal_fixture,
     };
-    use crate::rpc::data_runtime::CoordinatorDataRuntime;
+    use crate::query_execution::statistics::StatisticsRootResultDecoder;
+    use novarocks_coordination::delivery::RetainedRootReply;
+    use novarocks_execution_types::root_result::RootResultEnd;
+
     use crate::wake::TestIntakeWake;
     use novarocks_query::cancellation::QueryCancellationSource;
     use std::{
@@ -305,7 +60,7 @@ mod tests {
     async fn statistics_eof_and_all_success_finalization_are_distinct_cpu_receipts() {
         let (_control, root, binding, capacity) = admitted_internal_fixture();
         let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
-        let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+        let runtime = tokio::runtime::Handle::current();
         let cancellation = QueryCancellationSource::new();
         let end = RootResultEnd {
             sequence: NonZeroU64::new(1).unwrap(),
@@ -314,8 +69,9 @@ mod tests {
         let input =
             InternalResultValue::try_produce(binding.scope(), binding.window_alias(), |_| {
                 Ok(InternalDomainSlot::Collecting {
-                    state: Box::new(InternalDomainState::Statistics(
-                        StatisticsRootResultDecoder::for_test_with_capacity([], &binding),
+                    state: Box::new(StatisticsRootResultDecoder::for_test_with_capacity(
+                        [],
+                        &binding,
                     )),
                     receipt: None,
                 })
@@ -333,23 +89,27 @@ mod tests {
         let checked_eof = claim(&mut eof).await.unwrap();
         binding.wait_result_activities_exited();
         assert_eq!(checked_eof.value().end(), Some(end));
-        assert!(!checked_eof.value().statistics_finished());
+        assert!(!checked_eof.value().finished());
         assert!(checked_eof.value().receipt().is_none());
         let mut finalization = owner.runtime().submit(
             checked_eof.track_actual_exit(&binding).unwrap(),
             cancellation.view(),
             &runtime,
             Arc::new(TestIntakeWake::default()),
-            |slot, _| slot.finish_statistics(),
+            |slot, _| slot.finish(),
         );
         let finished = claim(&mut finalization).await.unwrap();
         binding.wait_result_activities_exited();
-        assert!(finished.value().statistics_finished());
+        assert!(finished.value().finished());
         drop(binding);
         root.statement.settle();
 
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
-        let artifacts = finished.hand_off(|slot, _| slot.into_statistics()).unwrap();
+        let artifacts = finished
+            .hand_off(|slot, _| {
+                slot.into_output::<crate::query_execution::statistics::StatisticsArtifactList>()
+            })
+            .unwrap();
         assert!(artifacts.is_empty());
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         owner
@@ -368,7 +128,7 @@ mod tests {
         use novarocks_result_types::{InternalResultDomain, RootOutputKind, RootProfileId};
         let (_control, root, binding, capacity) = admitted_internal_fixture();
         let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
-        let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+        let runtime = tokio::runtime::Handle::current();
         let cancellation = QueryCancellationSource::new();
         let kind = RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1);
         let reply = RetainedRootReply::try_new(
@@ -401,8 +161,9 @@ mod tests {
         let input =
             InternalResultValue::try_produce(binding.scope(), binding.window_alias(), |_| {
                 Ok(InternalDomainSlot::Collecting {
-                    state: Box::new(InternalDomainState::Statistics(
-                        StatisticsRootResultDecoder::for_test_with_capacity([], &binding),
+                    state: Box::new(StatisticsRootResultDecoder::for_test_with_capacity(
+                        [],
+                        &binding,
                     )),
                     receipt: None,
                 })

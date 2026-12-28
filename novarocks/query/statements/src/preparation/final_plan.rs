@@ -536,9 +536,9 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct PureSqlCompletionCpuFixture;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait]
 impl SqlCompletionCpuPort for PureSqlCompletionCpuFixture {
     async fn start(
@@ -565,9 +565,9 @@ impl SqlCompletionCpuPort for PureSqlCompletionCpuFixture {
         ))
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl<A: Send> FinalPlanCompletionDriver<A> {
-    pub(crate) async fn complete_for_test(
+    pub async fn complete_for_test(
         &self,
         request: SqlFinalPlanCompileRequest,
         scope: &StatementContext,
