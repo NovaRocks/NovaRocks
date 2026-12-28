@@ -14,10 +14,10 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use super::extract_checked_packages;
 use crate::fixtures::functions::{Aggregate, Collection, Numeric, Value};
 use crate::query_execution::tests::complete_dependency_fixture;
 use novarocks_expression_types::ExprKind;
+use novarocks_query::preparation::package_freeze::extract_checked_packages;
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::compiler::{
     SessionOptimizerSettings, SqlAuthoredPhysicalPlan, SqlCompileControl,

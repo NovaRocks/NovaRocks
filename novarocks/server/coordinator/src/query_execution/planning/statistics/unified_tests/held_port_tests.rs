@@ -116,14 +116,16 @@ fn held_statistics_binding(connector: Arc<HeldStatisticsReader>) -> QueryTableBi
         .expect("exact statistics fixture control"),
     );
     let mut binding = local_binding("ice.main", "db", "orders", 173);
-    binding.statistics_pin = Some(crate::connector::backend::ResolvedTableStatisticsPin {
-        table: ConnectorTableHandle::try_new(
-            identity.descriptor.catalog_name.clone(),
-            Bytes::from_static(b"orders"),
-        )
-        .unwrap(),
-        data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
-    });
+    binding.statistics_pin = Some(
+        novarocks_query::preparation::bindings::ResolvedTableStatisticsPin {
+            table: ConnectorTableHandle::try_new(
+                identity.descriptor.catalog_name.clone(),
+                Bytes::from_static(b"orders"),
+            )
+            .unwrap(),
+            data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
+        },
+    );
     binding.admission =
         QueryTableBindingAdmission::Exact(ConnectorControlPlanningPin::new(control, || {}));
     binding
@@ -157,7 +159,7 @@ fn empty_completion_owners(
             Arc::new(novarocks_query::view::QueryViewService::new()),
             trc_system_relations,
             Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
+                novarocks_query::preparation::required_constant_eval::test_required_constant_interpreter(
                 ),
             ),
         )
@@ -292,7 +294,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let binding = held_statistics_binding(connector.clone());
     let binding_id = bindings
         .resolve_or_insert(
-            crate::catalog_application::query_bindings::QueryTableBindingKey::strict_base(
+            novarocks_query::preparation::bindings::QueryTableBindingKey::strict_base(
                 "ice.main", "db", "orders",
             ),
             || Ok(binding),

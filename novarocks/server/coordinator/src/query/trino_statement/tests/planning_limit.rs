@@ -583,7 +583,7 @@ impl Lake<'_> {
         use novarocks_query::query_control::{
             ClientQueryColumns, ClientQueryConclusion, ClientQueryStart, ClientQueryTime,
         };
-        let control = &self.service.query_control;
+        let control = &self.service.query_control();
         let identity = novarocks_query::identity::StatementIdentity::declared("alice").unwrap();
         let id = control.mint_client_query_id();
         let registration = control
@@ -631,7 +631,7 @@ impl Lake<'_> {
             .unwrap_or_else(|_| panic!("statement did not stop: {sql}"));
         let (rows, _) = control
             .visible_client_queries(
-                &session.access,
+                session.access(),
                 Some(&[id.as_str().to_owned()].into()),
                 None,
                 1,
@@ -709,7 +709,7 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
     );
     crate::server::with_development_catalogs(host.clone(), async |mut service, workload, _| {
         let workers = novarocks_query::statement_workers::testkit::TestWorkerTopology::new(1);
-        service.topology = workers.clone();
+        service.set_test_topology(workers.clone());
         let lake = Lake {
             service: &service,
             workload: &workload,

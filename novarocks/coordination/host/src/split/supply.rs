@@ -136,6 +136,7 @@ pub trait SourceJobs: Send + Sized + 'static {
     fn fetch(
         &self,
         source: Self::Opened,
+        codec: &'static dyn super::SplitCodec,
         stop: SplitAssignmentStop,
         waker: Waker,
     ) -> impl Future<Output = SplitJobResult<Self>> + Send + 'static;
@@ -675,9 +676,12 @@ impl<P: SourceJobs> SplitSupply<P> {
                     job: id,
                     woken: false,
                 };
-                let work =
-                    self.blocking_io
-                        .fetch(source, self.stop.clone(), launcher.waker(scan, id));
+                let work = self.blocking_io.fetch(
+                    source,
+                    self.scheduler.codec(),
+                    self.stop.clone(),
+                    launcher.waker(scan, id),
+                );
                 launcher.launch(id, scan, SplitJob::Fetch, work);
             }
             _ => unreachable!("only a waiting source starts a job"),

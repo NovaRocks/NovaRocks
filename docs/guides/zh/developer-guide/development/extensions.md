@@ -42,7 +42,7 @@ under the License.
 
 | 从例子进入 | 实际接口 | 改动后怎样验证 |
 |---|---|---|
-| [Iceberg](iceberg.md) | 服务组合的 [ConnectorManifest](../../../../../novarocks-server/library/src/connector_manifest.rs) 区分 `build_iceberg_control_factory` 和 `build_iceberg_execution_factory`。分别跟到[目录管理](../../../../../novarocks/connector/iceberg/src/catalog_control.rs)、[读取工厂](../../../../../novarocks/connector/iceberg/src/page_source_provider_factory.rs)与[文件读取](../../../../../novarocks/connector/iceberg/src/file_reader.rs) | 核对角色本地定义、凭据、放置和文件读取。新增读取先测列投影、缺失列与裁剪，再读真实表。写入还要验证提交、冲突和未知结果。保留注册的 Paimon 仍暂停读取 |
+| [Iceberg](iceberg.md) | 服务组合的 [ConnectorManifest](../../../../../novarocks/server/process/src/connector_manifest.rs) 区分 `build_iceberg_control_factory` 和 `build_iceberg_execution_factory`。分别跟到[目录管理](../../../../../novarocks/connector/iceberg/src/catalog_control.rs)、[读取工厂](../../../../../novarocks/connector/iceberg/src/page_source_provider_factory.rs)与[文件读取](../../../../../novarocks/connector/iceberg/src/file_reader.rs) | 核对角色本地定义、凭据、放置和文件读取。新增读取先测列投影、缺失列与裁剪，再读真实表。写入还要验证提交、冲突和未知结果。保留注册的 Paimon 仍暂停读取 |
 | [部署与 Session](settings.md) | 部署声明、解析和默认来源归角色，Session 的选择进入语句，规则读取本次有效值 | 分开验证缺省、显式值、非法输入、角色放错和 RESET。修改名称后核对脚本、CI 输入与参考索引 |
 | [查询观测](../../user-guide/administration/observations.md) | 从[历史读数](../../../../../novarocks/server/coordinator/src/metrics/query_history.rs)和[指标组合](../../../../../novarocks/server/coordinator/src/metrics/mod.rs)定位采样者。测试消费的日志标记在[标记定义](../../../../../novarocks/observation/markers/src/lib.rs)注册，生产与 Rust 消费共用 | 写清进程、单位、采样和缺省含义。核对活动、终态和采集不可用时的输出。高基数查询标识留在详情和日志，不用作每条查询的常驻指标标签 |
 

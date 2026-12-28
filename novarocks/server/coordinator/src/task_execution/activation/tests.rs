@@ -23,12 +23,12 @@ use crate::fixtures::{
     splits::{ScriptedSource, Splits, owned_source},
 };
 use crate::query_execution::{
-    attempt_initialization::AttemptReady, lifecycle_plan::QueryCredentialLeases,
-    split_assignment_round::RoundSplitAssignmentPlan,
+    attempt_initialization::AttemptReady, split_assignment_round::RoundSplitAssignmentPlan,
 };
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::preparation::credentials::QueryCredentialLeases;
 use release::Release;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
@@ -164,23 +164,25 @@ async fn release_panic_leaves_remaining_originals_after_the_exit_error() {
 
 #[test]
 fn declining_detail_retention_preserves_the_original_usage_binding() {
-    use crate::query_execution::logical_execution::{
-        OriginalComputationStart, StatementExecutionProjection,
-    };
+    use crate::query_execution::logical_execution::OriginalComputationStart;
     use crate::task_execution::{
-        manifest_projection::ManifestAttemptInputs,
         statement::tests::fixtures::with_statement_owner, tests::unstarted_chain_graph,
     };
     use novarocks_coordination::PlanSeal;
     use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
     use novarocks_physical_plan::PlanVersionId;
+    use novarocks_query::preparation::manifest_projection::{
+        ManifestAttemptInputs, StatementExecutionProjection,
+    };
 
     let graph = unstarted_chain_graph();
     let root = graph.root_identity();
     let inputs = ManifestAttemptInputs {
         plan: PlanSeal::Version(PlanVersionId::try_new([192; 16]).unwrap()),
         graph,
-        transport: novarocks_rpc_codec::TransportBudget::DEFAULT,
+        transport: novarocks_coordinator_rpc::pricing::transport_limits(
+            novarocks_rpc_codec::TransportBudget::DEFAULT,
+        ),
         writers: Default::default(),
         summary_sources: Default::default(),
         members: Arc::from([]),

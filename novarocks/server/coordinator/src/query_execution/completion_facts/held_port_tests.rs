@@ -224,7 +224,7 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
             Arc::new(novarocks_query::view::QueryViewService::new()),
             trc_system_relations,
             Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
+                novarocks_query::preparation::required_constant_eval::test_required_constant_interpreter(
                 ),
             ),
         )

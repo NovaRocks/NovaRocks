@@ -160,8 +160,10 @@ fn inventory_merges_nested_changes_without_propagating_a_fallback_clock() {
     parent.record(Some(120));
     assert_eq!(parent.at_publication(105).last_fresh_ms(105), Some(110));
     assert_eq!(parent.at_publication(115).last_fresh_ms(115), None);
-    let mut unknown = DependencyChanges::default();
-    unknown.unknown = true;
+    let unknown = DependencyChanges {
+        unknown: true,
+        ..Default::default()
+    };
     assert_eq!(unknown.at_publication(100).last_fresh_ms(100), Some(100));
     assert_eq!(unknown.at_publication(105).last_fresh_ms(105), Some(105));
     parent.merge(unknown);

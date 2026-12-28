@@ -32,31 +32,24 @@ Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 A
 ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路径退役后的组合，
 不构成整族分布式验收或最终验证完成证明。ADR 保持 implementation pending，已记录失败仍须单独处置。
 
-当前入口可从 `novarocks/server/coordinator/src/query/statement_action.rs` 的稳定语句 custody，
-`read_action.rs`、`write_action.rs`、`mutation_action.rs` 和 `ctas_action.rs` 的实际 Action，以及
-`statement_computation.rs`、`statement_publication.rs` 的共享接缝核对。Query Application 的
-`coordination/supervisor.rs` 保管原语句监督和后台工作。[执行协调](../../../../../novarocks/coordination/host/src/)保管每段执行的登记、安装和退出。Frontend 的
-Connector rewrite session 保管在 `query_execution/distributed_rewrite.rs`，空的
-`QueryExecutionService` 及其注入链已退役。
-原 credentials、RF 与 Profile 的共享事实/作者仍由实际消费者保留。
-Statistics 的 Action 与只读入口在 Frontend 的
-`statistics/{application,attempt_executor,service,read,publication}.rs`：ANALYZE 在同一语句的 Internal Root、
-冻结会话设置与 query permit 下 capture、计算并发布；首次 capture 的完整 binding 原样交给 attempt，
-不建立后台 job 或串行 worker，不移交许可。空表无统计产物时成功完成但不发布 Puffin。`query_execution/internal_result_cpu/scoped_statistics.rs` 持封闭 scoped CPU source，
-`query_execution/statistics/preparation.rs` 保留原准备访问，`query_execution/internal_consumer/decoded.rs`
-在 Ready payload 移交前取得原 statement retention。
+[Query](../../../../../novarocks/query/statements/src/service/) 在原语句上分派命令。
+`statement_session/statement_action.rs` 受理动作，普通读通过 `read_action.rs` 把结果交给客户端。
+[公共计算](../../../../../novarocks/query/statements/src/statement_computation.rs)保管同一许可下的内部结果交接和消费。
+[语句监督](../../../../../novarocks/query/statements/src/coordination/supervisor.rs)跟踪后台工作，
+[执行协调](../../../../../novarocks/coordination/host/src/)为每段执行登记、安装并观察退出。
+原件随准备、接管和实际退出移交，协议就绪、发布和资源归还分别取证。
 
-维护 SQL 的实际 Action 选择位于 `query/maintenance_action.rs`；OPTIMIZE 复用
-`query_execution/maintenance/rewrite_job/direct.rs` 的原语句重写作者，Cleanup 原来源在
-`query_execution/maintenance/cleanup_action.rs`，共享产品算法仍在
-`novarocks/maintenance/tables/src/product.rs`。`query/mv_action.rs` 保管同 SQL Root 的多步骤 MV
-编排，数据步骤借共享分布式计算，控制/publication 由相应原 Source 推进；
-`query/mv_read_action.rs` 保只读 EXPLAIN 与原本地结果交接；MV 状态由类型化系统表 Source 提供。FE 的
-[Coordinator MV 服务](../../../../../novarocks/server/coordinator/src/mv/service.rs)组合改写、Connector 激活和[领域服务](../../../../../novarocks/maintenance/mv/src/service.rs)。
-[进程内改写索引](../../../../../novarocks/maintenance/mv/src/rewrite_index.rs)保存候选，使用时仍须按本条语句验证湖上状态。
+| 操作 | 决定与调用位置 |
+|---|---|
+| 目录与视图 | [目录服务](../../../../../novarocks/catalog/service/src/)拥有目录代次、DDL 和表元数据。Query 在原语句下绑定读取和视图，每轮核对同一代次。 |
+| INSERT、行级修改与 CTAS | [表写入](../../../../../novarocks/query/table-write/src/)按原操作发布。CTAS 只有最终 CREATE 能给出建表结果。`rewrite/distributed_rewrite.rs` 保管重写会话。 |
+| ANALYZE | [统计](../../../../../novarocks/query/statistics/src/)沿首次完整绑定计算和发布，`collection/preparation.rs` 保留准备访问，`decoded.rs` 接收原内部结果。空表无产物时不发布 Puffin。 |
+| OPTIMIZE 和清理 | [表维护](../../../../../novarocks/maintenance/tables/src/execution/)按过程选择动作，`rewrite_job/direct.rs` 使用原语句的重写能力，`cleanup_action.rs` 跟踪清理。 |
+| 物化视图 | [MV 动作](../../../../../novarocks/maintenance/mv/src/actions/)在原语句上安排控制、读取与刷新。复用[领域服务](../../../../../novarocks/maintenance/mv/src/service.rs)和[改写索引](../../../../../novarocks/maintenance/mv/src/rewrite_index.rs)，逐项回湖验证候选。 |
 
-未触及的 CALL/Host 辅助入口不在此处承诺全域异步完成；最终分布式接线、全工作区验证和
-失败处置仍须逐项取证。
+[协调端组装](../../../../../novarocks/server/coordinator/src/capabilities.rs)连接产品和角色资源。
+[进程库](../../../../../novarocks/server/process/src/)安装封存的 Provider、解析配置并监督角色。
+CLI 沿用同一个命令分派入口。
 
 ## 先判定 owner，再选 crate
 
@@ -70,7 +63,7 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
 | Query Application | `novarocks-query` | 语句观察、准备、原许可、首因和业务结算 | 运行执行写者、协议重试或直接驱动 RPC |
 | 执行协调 | `novarocks-coordination` | 每段执行的监督、写者、成员、内存、Root 交付及最终统计 | SQL、Session、具体 Connector、执行内核与 RPC 编解码 |
-| Frontend Application | `novarocks-coordinator` | FE 装配、领域就绪证明、发布和具体端口绑定 | BE Task 登记、第二套执行策略或 Connector 提交结论 |
+| Frontend Application | `novarocks-coordinator` | FE 角色装配、监听、观测接线和停机 | BE Task 登记、第二套执行策略或 Connector 提交结论 |
 | Worker 决策 | `novarocks-worker-decisions` | 按显式时间和输入决定节点执行与 Task 的接管、重放、结论和保留 | 运行时、线程、资源与 RPC 应答发送 |
 | Worker | `novarocks-worker` | BE 的路由目录、节点写者、入站围栏、准备队列、作业受理与退出监督 | FE 的恢复策略、编译或产品状态 |
 | Worker 执行 | `novarocks-worker-execution` | 安装共享材料、编译和运行 Task、按原登记保管节点数据 | Task 协议裁决、FE 调度或 RPC 监听 |
@@ -78,13 +71,13 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | 语句上下文 | `novarocks-statement-context` | 原语句期限、取消通知和累计用量 | SQL 语义、执行调度和协议交付 |
 | Query Admission | `novarocks-query-admission` | 语句排队、授予、取消与成功共用的决定 | 结果引用、业务发布和执行作业 |
 | Query Results | `novarocks-query-results` | 结果窗口和实际保留字节 | 准入策略、终页交付和后台调度 |
-| Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
-| 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | 原语句的准入与执行协议决定 |
+| Catalog Application | `novarocks-catalog` | 目录代次、控制面 DDL、表元数据与退休 | 查询局部 compiler 映射或 Connector execution instance |
+| 产品应用 | `novarocks-table-write`、`novarocks-mv`、`novarocks-table-maintenance`、`novarocks-statistics` | 业务状态、外部效果、发布与业务恢复决定 | 原语句的准入与执行协议决定 |
 | RPC/Trino adapter | `novarocks-coordinator-rpc`、`novarocks-worker-rpc`、`novarocks-rpc-transport`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
-| Server | `novarocks-server` | 配置验证、唯一 owner 构造、窄 handle 注入与逆序 shutdown | SQL/Task wire 的业务解释或查询执行 policy |
+| 进程 | `novarocks-server-process` | 配置验证、唯一 owner 构造、窄 handle 注入与逆序 shutdown | SQL/Task wire 的业务解释或查询执行 policy |
 
 依赖方向向政策内侧：产品与角色 adapter 依赖通用应用契约，Server 依赖并组合它们；
-Query Application 不反向依赖产品、Frontend、Backend、adapter、wire codec 或 Server。
+Query 只经计划编解码包冻结静态计划。Query 不直接依赖 RPC 编解码、生成消息、产品实现或角色组装。
 不要以 optional port、全局 registry、万能 `AppState`、兼容 facade 或双向 callback
 掩盖循环依赖。出现循环时，先重新核对 owner，或将 consumer port 定义在 policy owner
 一侧。

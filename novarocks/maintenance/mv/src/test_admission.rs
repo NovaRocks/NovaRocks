@@ -39,7 +39,9 @@ use novarocks_connector_types::{
 };
 use novarocks_resource_api::stop::StopSource;
 
-fn catalog_properties(catalog_name: &CatalogName) -> novarocks_connector_types::CatalogProperties {
+pub(crate) fn catalog_properties(
+    catalog_name: &CatalogName,
+) -> novarocks_connector_types::CatalogProperties {
     novarocks_connector_types::CatalogProperties::new(
         novarocks_connector_types::CatalogHandle::new(
             catalog_name.clone(),
@@ -53,9 +55,9 @@ fn catalog_properties(catalog_name: &CatalogName) -> novarocks_connector_types::
     .expect("test catalog properties")
 }
 
-struct AdmittingManagement {
-    descriptor: CatalogConnectorBinding,
-    incarnation: LocalConnectorBindingEpoch,
+pub(crate) struct AdmittingManagement {
+    pub(crate) descriptor: CatalogConnectorBinding,
+    pub(crate) incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorDocumentStorageManagement for AdmittingManagement {

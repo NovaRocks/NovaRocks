@@ -17,13 +17,13 @@
 
 //! RPC wire reconstruction of execution query options.
 
-use novarocks_execution::runtime::query_options::{QueryCacheOptions, QueryOptions};
+use novarocks_execution::runtime::query_options::QueryOptions;
+use novarocks_execution_types::query_options::{QueryCacheOptions, QueryOptions as Settings};
 use novarocks_proto::novarocks;
 
 pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
-    QueryOptions {
+    QueryOptions::from_parts(Settings {
         query_max_run_time_ms: src.query_max_run_time_ms,
-        query_deadline: None,
         enable_profile: src.enable_profile,
         runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
             .then_some(src.runtime_profile_report_interval),
@@ -51,7 +51,7 @@ pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
             datacache_sharing_work_period: (src.datacache_sharing_work_period > 0)
                 .then_some(src.datacache_sharing_work_period),
         },
-    }
+    })
 }
 
 #[cfg(test)]

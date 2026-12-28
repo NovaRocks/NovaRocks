@@ -1,7 +1,7 @@
 use novarocks_execution::runtime_filter::{
     LogicalVersion, PartitionId, ProducerSequence, RuntimeFilterChannelId,
-    contribution::{MembershipValues, ValueDomainDelta},
 };
+use novarocks_execution_types::{filter_domain::MembershipValues, filter_domain::ValueDomainDelta};
 
 use super::{
     BackendInstallPolicy, BackendInstallPolicyError, BackendLogicalSnapshot,

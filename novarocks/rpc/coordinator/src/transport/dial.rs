@@ -17,7 +17,7 @@ struct DialInputs {
     #[cfg(novarocks_dev_controls)]
     subscription_scope: Option<novarocks_dev_controls::scope::ControlCancellation>,
     #[cfg(novarocks_dev_controls)]
-    control_rpc: Option<Arc<dyn crate::data_runtime::ShortReadProbe>>,
+    control_rpc: Option<Arc<crate::control_rpc::ControlRpc>>,
     #[cfg(novarocks_dev_controls)]
     observation_execution: Option<novarocks_execution_types::QueryExecutionId>,
 }

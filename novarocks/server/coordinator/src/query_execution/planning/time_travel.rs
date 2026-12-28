@@ -15,16 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Project the held Connector snapshot references into SQL time-travel facts.
+//! Time-travel and change-operation fixtures.
 
-use novarocks_connector_types::{ConnectorReadReferenceFacts, ConnectorReadReferenceKind};
 #[cfg(test)]
 use novarocks_sql::planning::catalog::SqlTestDeltaTableFacts;
-use novarocks_sql::planning::catalog::{
-    SqlTimeTravelNamedReferenceFacts, SqlTimeTravelReferenceKind,
-    SqlTimeTravelReferenceMetadataFacts, SqlTimeTravelSnapshotLogFacts,
-};
-
 #[cfg(test)]
 #[derive(Clone, Debug)]
 #[allow(
@@ -65,41 +59,6 @@ pub(crate) fn delete_temp_iceberg_file_for_query(
         change_op,
         row_id_allow_list: None,
     }
-}
-
-/// Project connector metadata into the immutable facts required by SQL
-/// time-travel analysis.  This conversion is intentionally application-owned:
-/// the compiler never receives an Iceberg `TableMetadata` object.
-pub(crate) fn project_iceberg_ref_metadata(
-    facts: &ConnectorReadReferenceFacts,
-) -> Result<SqlTimeTravelReferenceMetadataFacts, String> {
-    let refs = facts
-        .named_references()
-        .iter()
-        .map(|reference| {
-            let kind = match reference.kind {
-                ConnectorReadReferenceKind::Branch => SqlTimeTravelReferenceKind::Branch,
-                ConnectorReadReferenceKind::Tag => SqlTimeTravelReferenceKind::Tag,
-            };
-            SqlTimeTravelNamedReferenceFacts::try_new(
-                reference.name.to_string(),
-                kind,
-                reference.snapshot_id,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    SqlTimeTravelReferenceMetadataFacts::try_new(
-        facts.snapshot_ids().to_vec(),
-        facts
-            .snapshot_log()
-            .iter()
-            .map(|entry| {
-                SqlTimeTravelSnapshotLogFacts::new(entry.snapshot_id, entry.timestamp_millis)
-            })
-            .collect(),
-        refs,
-        facts.current_snapshot_id(),
-    )
 }
 
 #[cfg(test)]

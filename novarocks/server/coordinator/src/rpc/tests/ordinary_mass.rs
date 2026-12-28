@@ -37,7 +37,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         TONIC_PENDING_PER_CONNECTION, coordinator_lane_connections,
     };
     let method = RpcMethod::ApplyTaskOperations;
-    let ordinary = Client::for_backend(peer.descriptor(backend), data.clone());
+    let ordinary = Client::for_backend(peer.descriptor(backend), data.calls.clone());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut held = Vec::new();
     for _ in 0..coordinator_lane_connections(CoordinatorRpcLane::Submission) {

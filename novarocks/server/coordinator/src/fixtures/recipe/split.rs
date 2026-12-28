@@ -19,12 +19,10 @@
 //! The gate holds its real CPU call; it is neither a protocol conclusion nor
 //! a receipt that a BE accepted a SplitAssignment update.
 use super::*;
-use crate::query_execution::{
-    split_assignment::source::OwnedSource, split_assignment_round::RoundSplitAssignmentPlan,
-};
-use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
+use crate::query_execution::split_assignment_round::RoundSplitAssignmentPlan;
 use novarocks_connector_api::connector::{self as spi, read_stack as read};
 use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
+use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
 
 /// Where the source wakes its writer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,7 +158,7 @@ pub(crate) async fn original_plan(
 ) -> RoundSplitAssignmentPlan {
     let responsibility = ConnectorBlockingIoResponsibility::admit(scope, window).unwrap();
     let scan = ScanNodeKey::new(fragment, 7);
-    let feedback = crate::runtime_filter::feedback::RuntimeFilterFeedbackState::new(
+    let feedback = novarocks_query::filter::feedback::RuntimeFilterFeedbackState::new(
         root.query_execution_id(),
         Default::default(),
     )
@@ -190,3 +188,5 @@ pub(crate) async fn original_plan(
         data.connector_blocking_io().clone(),
     )
 }
+
+use novarocks_query::preparation::scan_source::OwnedSource;

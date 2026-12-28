@@ -420,9 +420,12 @@ mod tests {
     use novarocks_execution::runtime_filter::{
         RuntimeFilterNullSemantics,
         contribution::{
-            MembershipValues, OrderedScalar, OrderedTuple, RuntimeOrderContract, RuntimeOrderKey,
-            RuntimeOrderNullOrder, RuntimeOrderSortDirection, ValueDomainDelta,
+            OrderedScalar, OrderedTuple, RuntimeOrderContract, RuntimeOrderKey,
+            RuntimeOrderNullOrder, RuntimeOrderSortDirection,
         },
+    };
+    use novarocks_execution_types::{
+        filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
     };
     use std::collections::BTreeSet;
     #[test]

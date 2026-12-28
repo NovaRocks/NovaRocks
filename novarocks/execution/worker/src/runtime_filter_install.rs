@@ -2012,7 +2012,7 @@ mod tests {
     #[test]
     fn membership_collection_distinguishes_result_size_and_feedback_authority() {
         use filter::RuntimeFilterCollection;
-        use novarocks_execution::runtime_filter::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
+        use novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
         use novarocks_proto::common;
 
         let decode = |policy: filter::RuntimeFilterPolicyRequirement| {

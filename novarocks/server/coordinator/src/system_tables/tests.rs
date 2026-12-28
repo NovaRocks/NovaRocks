@@ -120,6 +120,46 @@ impl Source {
     }
 }
 #[async_trait]
+impl novarocks_mv::system_tables::MaterializedViewSource for Source {
+    async fn materialized_views(
+        &self,
+        fresh: bool,
+        _definition: bool,
+        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
+        _context: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        self.call("inventory");
+        let mut rows = self.mvs.clone();
+        for row in &mut rows {
+            if fresh
+                && !row.unavailable
+                && keys.allows(0, &row.catalog)
+                && keys.allows(1, &row.schema)
+                && keys.allows(2, &row.name)
+            {
+                self.call("observe");
+                row.qualified_freshness = self.observed.clone()?;
+            }
+        }
+        Ok(Box::new(Inventory(rows.into_iter())))
+    }
+    async fn materialized_view_states(
+        &self,
+        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
+        context: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        self.materialized_views(false, false, keys, context).await
+    }
+    async fn upstream_materialized_views(
+        &self,
+        _: &BindingDocument,
+        _: &ConnectorRequestContext,
+    ) -> Result<Vec<String>, SystemTableError> {
+        self.call("dependencies");
+        self.upstream.clone().map_err(Into::into)
+    }
+}
+#[async_trait]
 impl StatementSystemTableSource for Source {
     fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError> {
         let novarocks_connector_types::OperationIdentity::Statement(subject) =
@@ -311,42 +351,12 @@ impl StatementSystemTableSource for Source {
     fn local_view_snapshot(&self) -> &LocalViewSnapshot {
         &self.local
     }
-    async fn materialized_views(
+    async fn project_product_rows(
         &self,
-        fresh: bool,
-        _definition: bool,
-        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
-        _context: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        self.call("inventory");
-        let mut rows = self.mvs.clone();
-        for row in &mut rows {
-            if fresh
-                && !row.unavailable
-                && keys.allows(0, &row.catalog)
-                && keys.allows(1, &row.schema)
-                && keys.allows(2, &row.name)
-            {
-                self.call("observe");
-                row.qualified_freshness = self.observed.clone()?;
-            }
-        }
-        Ok(Box::new(Inventory(rows.into_iter())))
-    }
-    async fn materialized_view_states(
-        &self,
-        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
-        context: &ConnectorRequestContext,
-    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        self.materialized_views(false, false, keys, context).await
-    }
-    async fn upstream_materialized_views(
-        &self,
-        _: &BindingDocument,
-        _: &ConnectorRequestContext,
-    ) -> Result<Vec<String>, SystemTableError> {
-        self.call("dependencies");
-        self.upstream.clone().map_err(Into::into)
+        request: &novarocks_query::system_tables::SystemTableRequest<'_>,
+        batches: &mut novarocks_query::system_tables::Batches<'_>,
+    ) -> Result<(), novarocks_query::system_tables::SystemTableError> {
+        novarocks_mv::system_tables::project_rows(self, request, batches).await
     }
     fn begin_snapshot(
         &self,
@@ -371,7 +381,9 @@ impl StatementSystemTableSource for Source {
             input
                 .columns
                 .iter()
-                .map(|ordinal| super::construction::copy_value(values[*ordinal]).unwrap())
+                .map(|ordinal| {
+                    novarocks_query::system_tables::copy_value(values[*ordinal]).unwrap()
+                })
                 .collect(),
         );
         Ok(RowStage::Staged)
@@ -1273,7 +1285,7 @@ async fn state_mv(
     let projection = fixture.build().unwrap();
     facts.name = projection.public_view().identity.view.to_string();
     facts.storage_schema = Some(projection.source_revision().target.namespace.to_string());
-    facts.state = Some(super::source::MaterializedViewStateFacts {
+    facts.state = Some(novarocks_mv::system_tables::MaterializedViewStateFacts {
         projection,
         manageability,
     });
@@ -1312,7 +1324,7 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
 }
 #[tokio::test]
 async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_reads() {
-    use arrow::array::{Int64Array, ListArray, TimestampMillisecondArray};
+    use arrow::array::{Int64Array, TimestampMillisecondArray};
     use novarocks_mv::management::MvListedManageability as R;
     let mut source = Source::new();
     source.mvs = vec![state_mv(R::Manageable, true).await];
@@ -1358,7 +1370,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
     let bases = b
         .column(7)
         .as_any()
-        .downcast_ref::<ListArray>()
+        .downcast_ref::<arrow::array::ListArray>()
         .unwrap()
         .value(0);
     let bases = bases.as_any().downcast_ref::<StringViewArray>().unwrap();
@@ -1366,7 +1378,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
     let upstream = b
         .column(8)
         .as_any()
-        .downcast_ref::<ListArray>()
+        .downcast_ref::<arrow::array::ListArray>()
         .unwrap()
         .value(0);
     assert_eq!(
@@ -1470,46 +1482,90 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
     }
 }
 #[tokio::test]
-async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are_null() {
+async fn state_dependencies_use_the_binding_even_before_publication_in_every_management_state() {
     use novarocks_mv::management::MvListedManageability as R;
     let original = ConnectorError::new(
         ConnectorErrorKind::Unavailable,
         "original dependency read failed",
     );
-    for unavailable in [false, true] {
-        let mut source = Source::new();
-        let facts = if unavailable {
-            let mut facts = mv(false);
-            facts.unavailable = true;
-            facts.manageability = Some(R::Unavailable("incompatible public definition".into()));
-            facts
-        } else {
-            state_mv(R::Manageable, false).await
-        };
-        source.mvs = vec![facts];
-        source.upstream = Err(original.clone());
-        let source = Arc::new(source);
-        let result = snapshot(
-            source.clone(),
-            SystemTableBinding::System,
-            "runtime",
-            "materialized_view_states",
-            vec![8],
-            SystemTableKeyConstraint::default(),
-            2,
-        )
-        .await;
-        if !unavailable {
-            assert_eq!(
-                result.unwrap_err(),
-                SystemTableError::Connector(original.clone())
-            );
+    for readiness in [
+        R::Manageable,
+        R::ReadOnly("foreign owner".into()),
+        R::Unavailable("catalog read failed".into()),
+    ] {
+        for upstream in [
+            Ok(vec!["ice.db.upstream".to_owned()]),
+            Ok(vec![]),
+            Err(original.clone()),
+        ] {
+            let mut source = Source::new();
+            source.mvs = vec![state_mv(readiness.clone(), false).await];
+            source.upstream = upstream.clone();
+            let source = Arc::new(source);
+            let result = snapshot(
+                source.clone(),
+                SystemTableBinding::System,
+                "runtime",
+                "materialized_view_states",
+                vec![8],
+                SystemTableKeyConstraint::default(),
+                2,
+            )
+            .await;
             assert_eq!(*source.calls.lock().unwrap(), ["inventory", "dependencies"]);
-        } else {
-            assert!(result.unwrap().batches[0].column(0).is_null(0));
-            assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+            match upstream {
+                Err(error) => assert_eq!(result.unwrap_err(), SystemTableError::Connector(error)),
+                Ok(names) => {
+                    let result = result.unwrap();
+                    let list = result.batches[0]
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<arrow::array::ListArray>()
+                        .unwrap();
+                    assert_eq!(list.len(), 1);
+                    assert!(!list.is_null(0));
+                    let row = list.value(0);
+                    let actual = row.as_any().downcast_ref::<StringViewArray>().unwrap();
+                    assert_eq!(
+                        actual.iter().collect::<Vec<_>>(),
+                        names.iter().map(|n| Some(n.as_str())).collect::<Vec<_>>()
+                    );
+                }
+            }
         }
     }
+}
+
+#[tokio::test]
+async fn state_without_binding_retains_the_public_row_with_null_dependencies() {
+    let mut facts = mv(false);
+    facts.unavailable = true;
+    facts.manageability = Some(
+        novarocks_mv::management::MvListedManageability::Unavailable(
+            "incompatible public definition".into(),
+        ),
+    );
+    let mut source = Source::new();
+    source.mvs = vec![facts];
+    source.upstream = Err(ConnectorError::new(
+        ConnectorErrorKind::Unavailable,
+        "unrequested dependencies",
+    ));
+    let source = Arc::new(source);
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "runtime",
+        "materialized_view_states",
+        vec![8],
+        SystemTableKeyConstraint::default(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.batches[0].num_rows(), 1);
+    assert!(result.batches[0].column(0).is_null(0));
+    assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
 }
 
 #[tokio::test]
@@ -1630,8 +1686,8 @@ async fn a_listed_view_keeps_original_sql_without_show_create_or_source_access()
 fn runtime_metadata(
     queries: novarocks_query::session_control::QueryControlService,
 ) -> CoordinatorRuntimeMetadata {
-    use crate::topology::CoordinatorNodeIdentity;
     use novarocks_coordination::topology::CoordinatorNodeManager;
+    use novarocks_query::worker_snapshot::CoordinatorNodeIdentity;
     CoordinatorRuntimeMetadata::new(
         Arc::new(CoordinatorNodeIdentity::new(
             "coordinator".into(),
@@ -1680,7 +1736,7 @@ async fn optimizer_rule_stats_lists_every_rule_before_its_first_execution() {
                 field.data_type().clone(),
                 field.is_nullable(),
             );
-            let name = super::metadata_type::MetadataTypeName(value.value_type());
+            let name = novarocks_query::system_tables::MetadataTypeName(value.value_type());
             (field.name().clone(), name.to_string())
         })
         .collect();

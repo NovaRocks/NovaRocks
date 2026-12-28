@@ -15,76 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Request-local fragment facts and their consuming attachment.
-//!
-//! This is intentionally a query-execution capability rather than an
-//! encoder type. It holds each fragment's static plan as the frozen bytes the
-//! encoder produced once for the whole plan; Core only verifies that those
-//! bytes still belong to the exact prepared artifact before it finalizes the
-//! distributed request.
-
+use novarocks_query::preparation::artifact::FragmentId;
+use novarocks_query::preparation::frozen::{FragmentArtifact, FragmentAttachment};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-use crate::query_execution::artifact::FragmentId;
-use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
-
-/// Static plans frozen once during encoding and shared by every placement.
-#[derive(Clone, Debug)]
-pub struct FragmentAttachment {
-    by_fragment: BTreeMap<FragmentId, Arc<FragmentArtifact>>,
-    root: FragmentId,
-}
-
-impl FragmentAttachment {
-    /// Seal the fragments one completed plan was frozen to.
-    ///
-    /// There is no second listing to cross-check against: the encoder froze
-    /// these from the plan itself, so what can be wrong is a fragment filed
-    /// under another fragment's id or a root that was never frozen, and both
-    /// are checked.
-    pub(crate) fn for_completed_plan(
-        by_fragment: BTreeMap<FragmentId, Arc<FragmentArtifact>>,
-        root: FragmentId,
-    ) -> Result<Self, String> {
-        Self::sealed(by_fragment, root)
-    }
-
-    fn sealed(
-        by_fragment: BTreeMap<FragmentId, Arc<FragmentArtifact>>,
-        root: FragmentId,
-    ) -> Result<Self, String> {
-        for (&fragment_id, fragment) in &by_fragment {
-            if fragment.facts().fragment_id() != fragment_id {
-                return Err(format!(
-                    "fragment filed under {fragment_id} encodes fragment {}",
-                    fragment.facts().fragment_id()
-                ));
-            }
-        }
-        if !by_fragment.contains_key(&root) {
-            return Err(format!(
-                "completed plan root fragment {root} has no frozen compiled plan"
-            ));
-        }
-        Ok(Self { by_fragment, root })
-    }
-
-    pub(crate) fn fragment_ids(&self) -> impl ExactSizeIterator<Item = FragmentId> + '_ {
-        self.by_fragment.keys().copied()
-    }
-
-    pub(crate) fn get(&self, fragment_id: FragmentId) -> Option<&Arc<FragmentArtifact>> {
-        self.by_fragment.get(&fragment_id)
-    }
-
-    /// The fragment frozen as the plan's root: the one whose completion is
-    /// the execution's completion, and the only one a schedule may root at.
-    pub(crate) const fn root(&self) -> FragmentId {
-        self.root
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn fragment_attachment_for_test(
     fragments: impl IntoIterator<Item = Arc<FragmentArtifact>>,
@@ -99,7 +33,7 @@ pub(crate) fn fragment_attachment_for_test(
             ));
         }
     }
-    FragmentAttachment::sealed(by_fragment, root)
+    FragmentAttachment::for_completed_plan(by_fragment, root)
 }
 
 #[cfg(test)]
@@ -109,7 +43,7 @@ mod tests {
     use super::*;
 
     fn fragment(fragment_id: FragmentId) -> Arc<FragmentArtifact> {
-        crate::rpc::fragment_encoder::frozen::tests::frozen_package(
+        crate::fixtures::static_fragments::frozen_package(
             fragment_id,
             0,
             [3; 16],

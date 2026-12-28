@@ -18,7 +18,6 @@
 //! Inspect the original generation's open timestamp, rejection source and budget.
 
 use super::fixtures::{Backend, node, policy, request};
-use crate::rpc::transport::ChannelAcquisitionError;
 use novarocks_attempt::{
     input::{ObservationEvent, ObservationFailureKind},
     observation::{
@@ -27,6 +26,7 @@ use novarocks_attempt::{
     },
 };
 use novarocks_coordination_types::MonotonicInstant;
+use novarocks_coordinator_rpc::transport::ChannelAcquisitionError;
 use novarocks_rpc_codec::TransportBudget;
 use std::{error::Error, time::Duration};
 use tokio::time::timeout;

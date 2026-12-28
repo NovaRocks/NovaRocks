@@ -28,7 +28,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 # Build both programs in one graph. Separate package selections resolve
 # different features and compile the shared crates twice.
-cargo build --locked -p novarocks-server -p novarocks-server-application \
+cargo build --locked -p novarocks-server -p novarocks-server-process \
     --bin novarocks --example documentation
 bin=${CARGO_TARGET_DIR:-target}/debug
 "$bin/novarocks" --config-support > "$tmp/config-support.md"

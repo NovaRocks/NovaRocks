@@ -121,7 +121,7 @@ cargo --config 'profile.dev.package.novarocks-iceberg.opt-level=0' build --locke
 
 | 位置 | 需要亲自核对的内容 |
 | --- | --- |
-| [静态组合](../../../../../novarocks-server/library/src/connector_manifest.rs)与[表声明](../../../../../novarocks/connector/iceberg/src/table_properties.rs) | 现有服务器组合 Iceberg 读写能力。`table_property_declarations` 给普通表声明 VARCHAR、默认 NULL、非隐藏，受限名字另取 `UNSUPPORTED_TABLE_PROPERTY_NAMES`。无需新插件接口 |
+| [静态组合](../../../../../novarocks/server/process/src/connector_manifest.rs)与[表声明](../../../../../novarocks/connector/iceberg/src/table_properties.rs) | 现有服务器组合 Iceberg 读写能力。`table_property_declarations` 给普通表声明 VARCHAR、默认 NULL、非隐藏，受限名字另取 `UNSUPPORTED_TABLE_PROPERTY_NAMES`。无需新插件接口 |
 | [FE 绑定](../../../../../novarocks/query/statements/src/sql/property_evaluation/table.rs) | `prepare_trino_create_table` 与 `prepare_trino_set_table_properties` 使用当前 Catalog 取得的声明。`evaluate_table_properties` 检查名字和值的类型，不能将任意字符串直接交给写入器 |
 | [属性投影](../../../../../novarocks/connector/iceberg/src/table_properties/projection.rs)与[大小解析](../../../../../novarocks/connector/iceberg/src/table_properties/data_size.rs) | `raw_key` 和 `raw_value` 将 SQL 名与带单位的值变为原始键和字节数字符串。[展示](../../../../../novarocks/connector/iceberg/src/table_properties/display.rs)反向形成可读的表定义。回显在这里就能正确 |
 | [写入准备](../../../../../novarocks/connector/iceberg/src/commit/write_stack/control.rs) | `freeze_writer_output` 通过 `positive_table_bytes` 读取本次表元数据，缺项才取 Catalog 值。非法值走错误分支，不能伪装成缺项 |

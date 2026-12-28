@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0428
+  - id: ADR-0430
     scope: "Omitted grace, dependency freshness and time. Keep paired publication and result counts."
-    link: "ADR-0428-choose-materialized-view-refreshes-from-current-inputs.md"
+    link: "ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md"
 partially-supersedes:
   - id: ADR-0294
     scope: "The definition digest in rules 1–3, the definition revision bound by private documents, and eligibility for serving a published result."

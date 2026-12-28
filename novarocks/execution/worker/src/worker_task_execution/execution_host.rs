@@ -3692,13 +3692,12 @@ pub(crate) mod tests {
     #[test]
     fn typed_failure_runtime_filter_reports_the_original_nominal_payload() {
         use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionFailureCause};
-        use novarocks_execution::runtime_filter::contribution::{
-            ContributionCodecError, OrderedTupleError,
-        };
+        use novarocks_execution::runtime_filter::contribution::OrderedTupleError;
         use novarocks_execution::runtime_filter::{
             AggregateTopNBoundaryError, RuntimeFilterContractViolation,
             RuntimeFilterContractViolationKind, RuntimeFilterFailure,
         };
+        use novarocks_execution_types::filter_domain::ContributionCodecError;
         use novarocks_execution_types::task_execution::status::{
             TaskFailurePhase, TerminationDetail,
         };

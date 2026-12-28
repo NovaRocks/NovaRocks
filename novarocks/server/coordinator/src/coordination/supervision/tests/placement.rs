@@ -19,17 +19,12 @@
 //! waits for nobody.
 
 use super::*;
-use crate::{
-    fixtures::recipe::empty_description,
-    query_execution::{
-        lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
-        logical_binding::LogicalAttemptBindingCell,
-    },
-};
+use crate::fixtures::recipe::empty_description;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination::AttemptSchedule;
 use novarocks_coordination::members::{FrozenMember, Members};
 use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
+use novarocks_query::preparation::artifact::TaskManifestBinding;
 use novarocks_query::{
     api::{
         AttemptActivationFuture, AttemptConvergenceFuture, AttemptPreparationError,
@@ -340,9 +335,7 @@ async fn cancellation_or_shutdown_after_placement_never_installs() {
 
 #[cfg(novarocks_dev_controls)]
 async fn original_registration_during_initialization(expire: bool) {
-    use crate::query_execution::{
-        artifact::TaskManifestBinding, attempt_initialization::tests::during_source_open,
-    };
+    use crate::query_execution::attempt_initialization::tests::during_source_open;
     use novarocks_attempt::input::MembershipObservation;
     use novarocks_cluster_types::{InstallationNodeId, NodeVersion, testkit::worker_process_id};
     use novarocks_coordination::{WorkerTopologyPort, topology::CoordinatorNodeManager};
@@ -421,3 +414,7 @@ async fn activation_observes_the_first_replacement_during_source_open() {
 async fn activation_ignores_replacement_in_a_new_registration_of_the_same_process() {
     original_registration_during_initialization(true).await;
 }
+
+use novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;
+
+use crate::coordination::LogicalAttemptBindingCell;

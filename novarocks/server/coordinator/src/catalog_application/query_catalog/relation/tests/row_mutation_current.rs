@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::catalog_application::query_bindings::{
-    QueryFrozenReadInput, QueryTableBindingAdmission, QueryTableBindingKey, QueryTableBindingStore,
-};
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_materializer::{
     CatalogServiceMaterializer, iceberg_table_binding_loader,
 };
@@ -32,6 +30,9 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     ConnectorWriteFieldToken, ConnectorWriteOperationId, LocalConnectorBindingEpoch,
     LocalConnectorBindingKey,
+};
+use novarocks_query::preparation::bindings::{
+    QueryFrozenReadInput, QueryTableBindingAdmission, QueryTableBindingKey,
 };
 use novarocks_sql::compiler::{
     CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl,
@@ -63,9 +64,10 @@ async fn mutation_current_sources_reuse_complete_admission_and_current_schema() 
         .unwrap();
     let service = crate::catalog_application::query_catalog::new_query_catalog_service();
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
-    bindings
-        .register_row_mutation_current(&admitted, &pin, &signed)
-        .unwrap();
+    crate::catalog_application::query_bindings::register_row_mutation_current(
+        &bindings, &admitted, &pin, &signed,
+    )
+    .unwrap();
     let materializer = CatalogServiceMaterializer::new(
         Some("ice"),
         &service,

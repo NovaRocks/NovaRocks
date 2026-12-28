@@ -25,9 +25,8 @@ use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 
-use novarocks_execution::runtime_filter::{
-    LogicalVersion, RuntimeFilterMembershipSchema, contribution::ValueDomainDelta,
-};
+use novarocks_execution::runtime_filter::{LogicalVersion, RuntimeFilterMembershipSchema};
+use novarocks_execution_types::filter_domain::ValueDomainDelta;
 
 use crate::runtime_filter::artifact as worker_artifact;
 use crate::runtime_filter::artifact::{
@@ -253,9 +252,8 @@ pub(super) fn retain_bundle(
 mod tests {
     use super::*;
     use arrow::datatypes::DataType;
-    use novarocks_execution::runtime_filter::{
-        RuntimeFilterNullSemantics, contribution::MembershipValues,
-    };
+    use novarocks_execution::runtime_filter::RuntimeFilterNullSemantics;
+    use novarocks_execution_types::filter_domain::MembershipValues;
     use std::collections::BTreeSet;
 
     #[test]

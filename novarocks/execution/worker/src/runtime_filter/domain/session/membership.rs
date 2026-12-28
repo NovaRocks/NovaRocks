@@ -406,14 +406,26 @@ impl WorkerRuntimeFilterSession {
                         None
                     } else {
                         Some(match &domain {
-                            RuntimeFilterFeedbackDomain::Exact(_) if feedback_exact => domain.clone(),
-                            RuntimeFilterFeedbackDomain::Exact(_) if !policy.feedback_bounds => RuntimeFilterFeedbackDomain::All,
+                            RuntimeFilterFeedbackDomain::Exact(_) if feedback_exact => {
+                                domain.clone()
+                            }
+                            RuntimeFilterFeedbackDomain::Exact(_) if !policy.feedback_bounds => {
+                                RuntimeFilterFeedbackDomain::All
+                            }
                             RuntimeFilterFeedbackDomain::Exact(values) => {
                                 RuntimeFilterFeedbackDomain::project_bounds(
-                                    novarocks_execution::runtime_filter::feedback_domain::enclosing_bounds(values),
+                                    novarocks_execution_types::feedback_domain::enclosing_bounds(
+                                        values,
+                                    ),
                                     values.contains_null(),
                                     policy.max_feedback_bytes,
-                                ).map_err(|e|contract_violation(RuntimeFilterContractViolationKind::ContractMismatch,e.to_string()))?
+                                )
+                                .map_err(|e| {
+                                    contract_violation(
+                                        RuntimeFilterContractViolationKind::ContractMismatch,
+                                        e.to_string(),
+                                    )
+                                })?
                             }
                             other => other.clone(),
                         })
@@ -487,7 +499,7 @@ impl WorkerRuntimeFilterSession {
 mod tests {
     use super::*;
     use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
-    use novarocks_execution::runtime_filter::contribution::{MembershipValues, ValueDomainDelta};
+    use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
     use std::sync::Barrier;
 
     fn part(key: i64) -> MembershipCollector {

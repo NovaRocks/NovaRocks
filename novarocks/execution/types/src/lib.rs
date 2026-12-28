@@ -28,12 +28,16 @@ pub mod descriptor;
 pub mod domain;
 pub mod exchange_flow;
 mod exchange_input_order;
+pub mod execution_reason;
+pub mod feedback_domain;
+pub mod filter_domain;
 
 pub mod exchange_stream;
 pub mod identity;
 pub mod local_memory;
 pub mod membership;
 pub mod operation;
+pub mod query_options;
 pub mod result_support;
 pub mod root_lifetime;
 pub mod status;
@@ -98,3 +102,5 @@ pub use query_identity::*;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
+
+pub mod filter_feedback;

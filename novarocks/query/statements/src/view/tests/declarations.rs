@@ -65,7 +65,7 @@ pub(super) fn analyze_local_definition(
         .analyze_view_definition(
             functions.metadata(),
             functions.clone(),
-            crate::completed_plan_fixture::test_constant_policy(),
+            crate::preparation::completion_fixture::test_constant_policy(),
             None,
         )
         .map(|columns| columns.into_vec())
@@ -321,7 +321,7 @@ pub(super) fn analyze_snapshot_query(
         functions.metadata(),
         functions.clone(),
         None,
-        crate::completed_plan_fixture::test_constant_policy(),
+        crate::preparation::completion_fixture::test_constant_policy(),
         SqlCompileControl::unbounded(),
     ))
     .map(|_| ())

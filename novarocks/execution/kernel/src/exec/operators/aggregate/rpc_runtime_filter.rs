@@ -24,8 +24,9 @@ use crate::exec::operators::aggregate::topn_boundary::OwnedAggregateTopNBoundary
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use crate::runtime_filter as execution;
 use crate::runtime_filter::RuntimeFilterExecutionContract;
-use crate::runtime_filter::contribution::ContributionCodecError;
+
 use crate::runtime_filter::{OrderedTopNAllocationHost, OwnedOrderKey};
+use novarocks_execution_types::filter_domain::ContributionCodecError;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, SourceBackingOwner};
 
 #[derive(Default)]
@@ -771,7 +772,7 @@ pub(crate) mod tests {
         assert!(contract_failure.detail().contains("submit contribution"));
 
         let codec_cause =
-            crate::runtime_filter::contribution::ContributionCodecError::SchemaMismatch;
+            novarocks_execution_types::filter_domain::ContributionCodecError::SchemaMismatch;
         let codec_fact = codec_cause.failure_fact();
         let codec_failure = SessionFailure::Codec {
             binding: 74,

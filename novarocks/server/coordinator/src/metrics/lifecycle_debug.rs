@@ -1,13 +1,13 @@
 //! Read-only projection of the original query convergence facts.
 
-use crate::query_execution::lifecycle_diagnostics::{
-    QueryLifecycleConvergenceSnapshot, RuntimeFilterTerminalRollupSnapshot,
-    RuntimeFilterTerminalRollupUnavailable,
-};
-use crate::query_execution::runtime_filter_terminal_rollup::{
+use novarocks_coordination::diagnostics::rollup::{
     RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetry,
     RuntimeFilterParticipantTerminalTelemetryValue, RuntimeFilterTerminalTotals,
     RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
+};
+use novarocks_query::lifecycle_diagnostics::{
+    QueryLifecycleConvergenceSnapshot, RuntimeFilterTerminalRollupSnapshot,
+    RuntimeFilterTerminalRollupUnavailable,
 };
 
 pub(crate) const LIFECYCLE_CONVERGENCE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
@@ -448,24 +448,24 @@ fn runtime_filter_available_totals_debug(
 #[cfg(test)]
 mod tests {
     use super::lifecycle_convergence_debug_snapshot;
-    use crate::query_execution::lifecycle_diagnostics::{
-        RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
-    };
-    use crate::query_execution::runtime_filter_terminal_rollup::{
+    use novarocks_coordination::diagnostics::rollup::*;
+    use novarocks_coordination::diagnostics::rollup::{
         RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetry,
         RuntimeFilterParticipantTerminalTelemetryValue, RuntimeFilterTerminalParticipant,
         RuntimeFilterTerminalRollup, RuntimeFilterTerminalTotals,
         RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
     };
-    use novarocks_coordination::diagnostics::rollup::*;
     use novarocks_execution_types::QueryId;
     use novarocks_proto::novarocks as proto;
+    use novarocks_query::lifecycle_diagnostics::{
+        RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
+    };
     use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
 
     fn debug_snapshot_with_runtime_filter(
         runtime_filter: RuntimeFilterTerminalRollupSnapshot,
-    ) -> crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot {
-        crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot {
+    ) -> novarocks_query::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot {
+        novarocks_query::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot {
             execution_id: QueryExecutionId::new(
                 QueryId::new(51, 52),
                 AttemptId::new(1).expect("nonzero attempt"),

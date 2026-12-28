@@ -231,7 +231,7 @@ impl DependencyChanges {
     }
 }
 
-// Design: ADR-0428 (docs/adr/ADR-0428-choose-materialized-view-refreshes-from-current-inputs.md)
+// Design: ADR-0430 (docs/adr/ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md)
 pub fn route_named_read(
     freshness: MvReadFreshness,
     policy: MvRefreshPolicy,

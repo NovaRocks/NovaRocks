@@ -4,15 +4,14 @@
 
 use crate::{
     coordination::supervision::tests::{Case, Retired, Rig},
-    rpc::{
-        data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
-    },
+    rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
 };
 use novarocks_attempt::input::{ObservationEvent, ObservationFact};
 use novarocks_coordination::intent::{AckPayload, OperationIntent};
 use novarocks_coordination::{HeartbeatOutcome, topology::HeartbeatChannelGeneration};
 use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_coordinator_rpc::membership::heartbeat;
+use novarocks_coordinator_rpc::transport::Client;
 use novarocks_coordinator_rpc::wire;
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, MAX_SPLIT_PROGRESS_NODES, NodeExecutionRef,
@@ -117,7 +116,7 @@ async fn control_probes(role: &Role, target: NodeExecutionRef) {
     let address = worker.control_endpoint().rpc_endpoint().clone();
     let generation = HeartbeatChannelGeneration::new();
     role.calls.register_heartbeat_channel(&address, &generation);
-    let client = Client::for_backend(worker.clone(), role.calls.clone());
+    let client = Client::for_backend(worker.clone(), role.calls.calls.clone());
     let abort = AbortNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
         target,

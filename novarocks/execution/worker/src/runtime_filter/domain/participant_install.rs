@@ -27,11 +27,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution::runtime_filter::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
     RuntimeFilterExecutionContract, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
 };
+use novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES;
 
 use crate::runtime_filter::artifact::{ConsumerArtifactProfile, ConsumerProfileId};
 

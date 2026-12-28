@@ -15,66 +15,74 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub mod artifact;
-/// Carrier-neutral payload validation and patch helpers consumed by the
-/// Coordinator-owned submission mapper.
-pub mod assembly;
+#[cfg(test)]
+mod artifact;
+#[cfg(test)]
+mod assembly;
+#[cfg(test)]
 pub(crate) mod attempt_initialization;
-pub(crate) mod attempt_plan_facts;
-pub(crate) mod attempt_runtime_filter_facts;
 pub(crate) mod backend_execution_adapter;
-pub(crate) mod cohort_read;
-pub mod completion;
+
 pub(crate) mod completion_facts;
 
+#[cfg(test)]
 pub(crate) mod connector_read_facts;
-pub mod contract;
-pub(crate) mod ddl_properties;
+
 #[cfg(test)]
 mod dependency_artifact_records;
 #[cfg(test)]
 mod dependency_artifact_storage;
-pub mod distributed_rewrite;
-pub mod dml;
-pub mod fragment_scheduling;
+#[cfg(test)]
+pub use novarocks_table_write::execution as dml;
+#[cfg(test)]
 pub(crate) mod internal_consumer;
-pub(crate) mod internal_result_cpu;
+#[cfg(test)]
+pub(crate) use novarocks_query::internal_result_cpu;
+#[cfg(test)]
 pub mod kernels;
-pub(crate) mod lifecycle_diagnostics;
-pub mod lifecycle_plan;
-pub(crate) mod like_source_read;
-pub(crate) mod logical_binding;
+
+#[cfg(test)]
+mod lifecycle_plan;
+
+#[cfg(test)]
 pub(crate) mod logical_execution;
 #[cfg(test)]
-pub(crate) mod logical_execution_test_profile;
-pub mod maintenance;
-pub(crate) mod metadata_capture;
-pub mod mv_assembly;
-pub mod mv_write;
-pub(crate) mod outcome;
-pub(crate) mod package_freeze;
-pub(crate) mod package_reads;
-pub(crate) mod package_writes;
-pub(crate) mod physical_encoding;
-pub(crate) mod pinned_connector_read;
-pub mod planning;
-pub mod post_compile;
-/// Completed read access and runtime-filter deployment facts.
-pub mod preparation;
-pub(crate) mod profile;
-pub mod required_constant_eval;
-pub(crate) use novarocks_coordination::diagnostics::rollup as runtime_filter_terminal_rollup;
-pub(crate) mod schedule;
-pub(crate) mod split_assignment;
-pub(crate) mod split_assignment_round;
-pub mod static_fragment;
-pub mod statistics;
-pub(crate) mod table_exists_source;
-pub(crate) mod write_result;
-pub(crate) mod write_session;
+pub use novarocks_mv::execution as mv_assembly;
+#[cfg(test)]
+pub use novarocks_mv::execution::write as mv_write;
+#[cfg(test)]
+pub(crate) use novarocks_query::preparation::logical_execution_test_profile;
+#[cfg(test)]
+pub use novarocks_table_maintenance::execution as maintenance;
 
+#[cfg(test)]
+pub(crate) mod package_freeze;
+#[cfg(test)]
+pub(crate) mod package_reads;
+#[cfg(test)]
+#[path = "package_writes/tests.rs"]
+mod package_writes;
+#[cfg(test)]
+pub(crate) mod physical_encoding;
+#[cfg(test)]
+mod planning;
+
+#[cfg(test)]
+pub(crate) mod split_assignment;
+#[cfg(test)]
+pub(crate) mod split_assignment_round;
+#[cfg(test)]
+pub(crate) mod static_fragment;
+#[cfg(test)]
+pub use novarocks_statistics::collection as statistics;
+#[cfg(test)]
+pub(crate) use novarocks_table_write::write_result;
+#[cfg(test)]
+pub(crate) use novarocks_table_write::write_session;
+
+#[cfg(test)]
 pub mod compiler;
 #[cfg(test)]
 mod tests;
 
-mod root_record_assembly;
+pub(crate) mod rewrite_adapter;
