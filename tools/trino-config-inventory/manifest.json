@@ -1170,13 +1170,23 @@
     },
     {
       "binding": {
+        "anchor": "bindConfig(FixedUserWebUiConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ui/FixedUiLegacyAuthenticatorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.ui.FixedUserWebUiConfig",
+      "domain": "server",
+      "scope": "server-web-ui-fixed"
+    },
+    {
+      "binding": {
         "anchor": "bindConfig(FormWebUiConfig.class",
         "path": "core/trino-main/src/main/java/io/trino/server/ui/FormUiLegacyAuthenticatorModule.java",
         "project": "trino"
       },
       "binding_class": "io.trino.server.ui.FormWebUiConfig",
       "domain": "server",
-      "scope": "server-coordinator"
+      "scope": "server-web-ui-form"
     },
     {
       "binding": {
@@ -1614,6 +1624,29 @@
       "selectors": {
         "catalog.management": "static"
       }
+    },
+    "server-web-ui-fixed": {
+      "domain": "server",
+      "role": "coordinator",
+      "selectors": {
+        "web-ui.authentication.type": "fixed"
+      }
+    },
+    "server-web-ui-form": {
+      "any": [
+        {
+          "selectors": {
+            "web-ui.authentication.type": "form"
+          }
+        },
+        {
+          "selectors": {
+            "web-ui.authentication.type": null
+          }
+        }
+      ],
+      "domain": "server",
+      "role": "coordinator"
     }
   }
 }

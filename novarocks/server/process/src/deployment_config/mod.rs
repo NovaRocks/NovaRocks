@@ -36,6 +36,7 @@ mod resource_groups;
 pub(crate) use resource::protection_request;
 mod role_directory;
 mod value;
+mod web_ui;
 
 pub(crate) use catalog_batch::prepare_role_catalogs;
 pub use catalog_batch::{

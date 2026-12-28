@@ -123,28 +123,25 @@ impl PreparedAuthentication {
                 Ok((jwt, mapping))
             })
             .transpose()?;
-        let password = config.https_methods.contains(&Method::Password);
-        if password && config.passwords.is_empty() {
+        if config.https_methods.contains(&Method::Password) && config.passwords.is_empty() {
             return Err((Methods, "PASSWORD requires a password authenticator".into()));
         }
-        let passwords = if password {
-            config
-                .passwords
-                .into_iter()
-                .enumerate()
-                .map(|(i, file)| match file {
-                    crate::config::PasswordConfig::File(file) => {
-                        Snapshot::prepare(file.refresh, move || PasswordStore::load(&file))
-                            .map(Arc::new)
-                            .map(PreparedPassword::File)
-                            .map_err(|e| (Password(i), e))
-                    }
-                    crate::config::PasswordConfig::Ldap(ldap) => Ok(PreparedPassword::Ldap(ldap)),
-                })
-                .collect::<Result<_, _>>()?
-        } else {
-            vec![]
-        };
+        // The role supplies sources for every consumer it selected. Only the
+        // method list decides whether SQL accepts them.
+        let passwords = config
+            .passwords
+            .into_iter()
+            .enumerate()
+            .map(|(i, file)| match file {
+                crate::config::PasswordConfig::File(file) => {
+                    Snapshot::prepare(file.refresh, move || PasswordStore::load(&file))
+                        .map(Arc::new)
+                        .map(PreparedPassword::File)
+                        .map_err(|e| (Password(i), e))
+                }
+                crate::config::PasswordConfig::Ldap(ldap) => Ok(PreparedPassword::Ldap(ldap)),
+            })
+            .collect::<Result<_, _>>()?;
         let groups = config
             .groups
             .map(|file| {
@@ -282,6 +279,15 @@ impl UserGroups for PreparedAuthentication {
     }
 }
 
+/// Why the ordered password sources stopped without a decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PasswordFailure {
+    /// A required directory did not answer. Later sources are not tried.
+    Directory,
+    /// This role's own files or computation are unavailable.
+    Unavailable,
+}
+
 enum PasswordAuthenticator {
     File(Arc<Snapshot<PasswordStore>>),
     Ldap(Box<LdapAuthenticator>),
@@ -345,27 +351,43 @@ impl RoleAuthentication {
         self.files.shutdown().await
     }
 
-    async fn password_user(
+    /// The effective decision for asserted usernames on plaintext requests.
+    pub fn allows_insecure_http(&self) -> bool {
+        self.config.allow_http
+    }
+
+    pub fn map_insecure_user(&self, user: &str) -> Option<String> {
+        self.config.insecure_mapping.apply(user)
+    }
+
+    /// Try the password sources in order and return the mapped user of the
+    /// first acceptance. Each entry point translates a failure on its own.
+    pub async fn password_user(
         &self,
         user: &str,
         password: &SecretValue,
-        attempted: &[Method],
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<String>, PasswordFailure> {
+        let unavailable = |_| PasswordFailure::Unavailable;
         for item in &self.passwords {
             let accepted = match item {
                 PasswordAuthenticator::File(file) => {
-                    let pool = self.pool.as_ref().ok_or(Error::Unavailable)?;
-                    let store = file.current(&self.files).await?;
-                    store.verify(user, password, &self.cache_key, pool).await?
+                    let pool = self.pool.as_ref().ok_or(PasswordFailure::Unavailable)?;
+                    let store = file.current(&self.files).await.map_err(unavailable)?;
+                    store
+                        .verify(user, password, &self.cache_key, pool)
+                        .await
+                        .map_err(unavailable)?
                 }
                 PasswordAuthenticator::Ldap(ldap) => {
                     match ldap.authenticate(user, password).await {
                         DirectoryResult::Accept => true,
                         DirectoryResult::Reject => false,
                         DirectoryResult::DirectoryFailure => {
-                            return Err(Error::Unauthorized(Challenges::for_methods(attempted)));
+                            return Err(PasswordFailure::Directory);
                         }
-                        DirectoryResult::LocalUnavailable => return Err(Error::Unavailable),
+                        DirectoryResult::LocalUnavailable => {
+                            return Err(PasswordFailure::Unavailable);
+                        }
                     }
                 }
             };
@@ -523,11 +545,16 @@ impl Authenticator for RoleAuthentication {
                     let Some((user, Some(password))) = &basic else {
                         continue;
                     };
-                    (
-                        user.as_str(),
-                        self.password_user(user, password, &methods[..=index])
-                            .await?,
-                    )
+                    let mapped = self
+                        .password_user(user, password)
+                        .await
+                        .map_err(|failure| match failure {
+                            PasswordFailure::Directory => {
+                                Error::Unauthorized(Challenges::for_methods(&methods[..=index]))
+                            }
+                            PasswordFailure::Unavailable => Error::Unavailable,
+                        })?;
+                    (user.as_str(), mapped)
                 }
                 Method::Jwt => {
                     let Some(token) = credential("Bearer") else {

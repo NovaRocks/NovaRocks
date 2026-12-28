@@ -22,7 +22,7 @@ use super::open_serving_test_host;
 use novarocks_connector_api::connector::UnavailableMvStorageObservationPort;
 use novarocks_node_management::role_stop::role_stop_channel;
 
-fn management_config() -> CoordinatorManagementConfig {
+pub(super) fn management_config() -> CoordinatorManagementConfig {
     use novarocks_http_security::{PreparedAuthentication, config::*};
     let authentication = PreparedAuthentication::prepare(AuthenticationConfig {
         https_methods: vec![novarocks_http_access::Method::Insecure],
@@ -46,6 +46,7 @@ fn management_config() -> CoordinatorManagementConfig {
             bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
             authentication,
         },
+        web_ui: None,
         reference_host: ReferenceHost::parse("127.0.0.1").unwrap(),
         installation_id: "mv-test".into(),
         environment: "test".into(),
@@ -60,7 +61,7 @@ fn management_config() -> CoordinatorManagementConfig {
     }
 }
 
-async fn products(host: &mut CoordinatorApplicationHost) -> CoordinatorRoleProducts {
+pub(super) async fn products(host: &mut CoordinatorApplicationHost) -> CoordinatorRoleProducts {
     build_coordinator_role_products(
         host,
         Arc::new(UnavailableMvStorageObservationPort),

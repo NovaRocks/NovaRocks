@@ -16,3 +16,4 @@
 // under the License.
 
 mod node_state;
+mod web_ui;
