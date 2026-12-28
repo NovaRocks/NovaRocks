@@ -351,11 +351,14 @@ fn a_nested_subquery_reads_the_merged_using_column() {
         "SELECT k FROM t a FULL JOIN t b USING (k) WHERE EXISTS (SELECT 1 FROM t c WHERE c.v = k)",
         "SELECT v FROM t WHERE k IN (SELECT k FROM t a FULL JOIN t b USING (k) WHERE k IN (SELECT v FROM t))",
         "SELECT k FROM t a LEFT JOIN t b USING (k) RIGHT JOIN t c USING (k) FULL JOIN t d USING (k)",
-        "SELECT x.k FROM (t a FULL JOIN t b USING (k)) JOIN t x ON x.k = k",
+        "SELECT x.xk FROM (t a FULL JOIN t b USING (k)) JOIN t x(xk,xv) ON x.xk = k",
         "SELECT k, e FROM t a FULL JOIN t b USING (k) CROSS JOIN UNNEST(ARRAY[k]) AS u(e)",
     ] {
         plan(sql);
     }
+    // The merged k and the new right input's k are both visible to ON.
+    let error = rejection("SELECT x.k FROM (t a FULL JOIN t b USING (k)) JOIN t x ON x.k = k");
+    assert_eq!(error.kind(), AnalyzeErrorKind::AmbiguousName, "{error}");
     let error = rejection("SELECT a.k FROM t a FULL JOIN t b USING (k)");
     assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn, "{error}");
 }
