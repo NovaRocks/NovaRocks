@@ -53,6 +53,7 @@ mod public_qdigest;
 mod root_render_type;
 mod row_counts;
 mod rule_statistics;
+mod sampling;
 mod set_operations;
 mod system_relation_visibility;
 mod table_changes;

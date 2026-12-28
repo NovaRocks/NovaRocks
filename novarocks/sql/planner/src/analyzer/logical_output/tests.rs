@@ -142,7 +142,7 @@ fn context_with_control<'a>(
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         constant_policy: crate::constant::test_constant_policy(),
         control,
         catalog: &Catalog,

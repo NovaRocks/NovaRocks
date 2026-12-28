@@ -191,6 +191,7 @@ enum Code {
     JsonValueResult,
     MismatchedColumnAliases,
     InvalidCopartitioning,
+    InvalidTableFunctionInvocation,
     DuplicateRangeVariable,
     InvalidArguments,
     ExpressionNotConstant,
@@ -317,6 +318,9 @@ impl Code {
             ExpressionNotConstant => (75, "EXPRESSION_NOT_CONSTANT", "USER_ERROR"),
             MissingArgument => (111, "MISSING_ARGUMENT", "USER_ERROR"),
             InvalidCopartitioning => (120, "INVALID_COPARTITIONING", "USER_ERROR"),
+            InvalidTableFunctionInvocation => {
+                (121, "INVALID_TABLE_FUNCTION_INVOCATION", "USER_ERROR")
+            }
             DuplicateRangeVariable => (122, "DUPLICATE_RANGE_VARIABLE", "USER_ERROR"),
             InvalidArguments => (76, "INVALID_ARGUMENTS", "USER_ERROR"),
             ProcedureNotFound => (29, "PROCEDURE_NOT_FOUND", "USER_ERROR"),
@@ -1239,6 +1243,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.numeric_out_of_range" => NumericOutOfRange,
         "sql.analyze.invalid_function_argument" => InvalidFunctionArgument,
         "sql.analyze.invalid_copartitioning" => InvalidCopartitioning,
+        "sql.analyze.invalid_table_function_invocation" => InvalidTableFunctionInvocation,
         "sql.analyze.duplicate_range_variable" => DuplicateRangeVariable,
         "sql.analyze.missing_schema_name" => MissingSchemaName,
         "sql.analyze.missing_argument" => MissingArgument,

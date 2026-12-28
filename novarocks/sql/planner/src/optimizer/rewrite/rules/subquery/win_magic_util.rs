@@ -214,7 +214,14 @@ pub(super) fn expr_phys_eq(
                 volatility: vb,
             },
         ) => {
-            if na != nb || da != db || ra != rb || va != vb || aa.len() != ab.len() {
+            // Two volatile calls draw their own values.
+            if va.is_volatile()
+                || na != nb
+                || da != db
+                || ra != rb
+                || va != vb
+                || aa.len() != ab.len()
+            {
                 return false;
             }
             if aa

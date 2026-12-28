@@ -2,3 +2,8 @@
 -- types	bigint
 distinct_uuid_count
 128
+
+-- query 2
+-- types	bigint
+unpaired
+0

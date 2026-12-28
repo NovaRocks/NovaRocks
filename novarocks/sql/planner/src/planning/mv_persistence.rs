@@ -1491,6 +1491,7 @@ fn relation_occurrence_ids(
             Ok(vec![occurrence])
         }
         Relation::Subquery { query, .. } => query_relation_occurrence_ids(query, builder),
+        Relation::Sampled(sampled) => relation_occurrence_ids(&sampled.input, builder),
         Relation::Join(join) => {
             let mut ids = relation_occurrence_ids(&join.left, builder)?;
             ids.extend(relation_occurrence_ids(&join.right, builder)?);
@@ -1797,6 +1798,7 @@ fn register_relation(
                 });
             Ok(())
         }
+        Relation::Sampled(sampled) => register_relation(&sampled.input, builder),
         Relation::Join(join) => {
             register_relation(&join.left, builder)?;
             register_relation(&join.right, builder)?;
@@ -2081,6 +2083,9 @@ fn collect_relation_field_uses(
         Relation::Subquery { query, .. } => {
             collect_query_field_uses(query, query_path, builder, uses)?;
         }
+        Relation::Sampled(sampled) => {
+            collect_relation_field_uses(&sampled.input, query_path, builder, uses)?;
+        }
         Relation::Unnest(unnest) => {
             // Computed columns read the same occurrence. Their positions
             // continue after its arguments.
@@ -2183,6 +2188,9 @@ fn collect_relation_semantics(
         Relation::Subquery { query, .. } => {
             collect_query_semantics(query, branch_occurrences, false, builder)
         }
+        Relation::Sampled(sampled) => {
+            collect_relation_semantics(&sampled.input, branch_occurrences, builder)
+        }
         Relation::Join(join) => {
             collect_relation_semantics(&join.left, branch_occurrences, builder)?;
             collect_relation_semantics(&join.right, branch_occurrences, builder)
@@ -2229,6 +2237,9 @@ fn collect_relation_expression_references(
     branch_ordinal: Option<u32>,
     builder: &mut ProjectionBuilder,
 ) -> Result<(), AnalyzeError> {
+    if let Relation::Sampled(sampled) = relation {
+        return collect_relation_expression_references(&sampled.input, branch_ordinal, builder);
+    }
     if let Relation::Join(join) = relation {
         collect_relation_expression_references(&join.left, branch_ordinal, builder)?;
         collect_relation_expression_references(&join.right, branch_ordinal, builder)?;

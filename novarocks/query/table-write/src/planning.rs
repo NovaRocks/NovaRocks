@@ -171,14 +171,14 @@ impl dyn WriteFacts {
             .await?;
         let mut analyzed = match progress {
             SqlDmlAnalysisProgress::Ready(analyzed) => Ok(*analyzed),
-            SqlDmlAnalysisProgress::TableSequence(pending) => {
-                let batch = SqlNeedBatch::TableSequenceArguments(pending.needs());
+            SqlDmlAnalysisProgress::RelationArgument(pending) => {
+                let batch = SqlNeedBatch::RelationArguments(pending.needs());
                 match self.resolve_analysis_facts(batch).await? {
-                    SqlFactBatch::TableSequenceArguments(facts) => {
+                    SqlFactBatch::RelationArguments(facts) => {
                         cpu.run("resume", move |_| pending.resume(facts)).await
                     }
                     _ => Err(SqlCompileError::Compilation(
-                        "completion table sequence port returned another fact family".into(),
+                        "completion relation argument port returned another fact family".into(),
                     )),
                 }
             }

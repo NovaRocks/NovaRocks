@@ -357,7 +357,7 @@ impl<'a> super::AnalyzerContext<'a> {
     }
 
     #[recursive::recursive]
-    fn analyze_relation_with_alias(
+    pub(super) fn analyze_relation_with_alias(
         &self,
         factor: &ast::Relation,
         outer_scope: Option<&AnalyzerScope>,
@@ -401,8 +401,8 @@ impl<'a> super::AnalyzerContext<'a> {
             ),
             ast::Relation::TableFunction(node) => self.analyze_table_function(node, alias),
             ast::Relation::JsonTable(node) => self.analyze_json_table(node, alias, outer_scope),
+            ast::Relation::Sampled(node) => self.analyze_sampled_relation(node, alias),
             ast::Relation::PatternRecognition(_)
-            | ast::Relation::Sampled(_)
             | ast::Relation::Pivot(_)
             | ast::Relation::Nearest(_) => Err(AnalyzeError::unsupported_expression(
                 "relation profile is not supported",

@@ -145,6 +145,14 @@ pub(super) fn plan_relation_scoped(
             )
             .map_err(SqlCompileError::Compilation)
         }
+        Relation::Sampled(sampled) => {
+            let SampledRelation { input, filter } = sampled.into_inner();
+            Ok(LogicalPlanNode::new(
+                LogicalPlanKind::Filter(PlanFilterNode { predicate: filter }),
+                vec![plan_relation_scoped(input, cte_registry, factory, control)?],
+                None,
+            ))
+        }
         Relation::Join(join_rel) => {
             let JoinRelation {
                 naa_author,

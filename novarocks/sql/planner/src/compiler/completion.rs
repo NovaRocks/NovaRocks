@@ -110,7 +110,7 @@ impl CompileNeedId {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NeedKind {
-    TableSequenceArgument,
+    RelationArgument,
     RelationAccess,
     TableChanges,
     CatalogRelation,
@@ -1214,7 +1214,7 @@ pub enum SqlNeedBatch {
         id: CompileNeedId,
         relations: Box<[super::AccessRecord]>,
     },
-    TableSequenceArguments(Box<[super::TableSequenceArgumentNeed]>),
+    RelationArguments(Box<[super::RelationArgumentNeed]>),
     TableChanges(Box<[super::TableChangesNeed]>),
     CatalogRelations(Box<[CatalogRelationNeed]>),
     Statistics(Box<[StatisticsNeed]>),
@@ -1229,7 +1229,7 @@ pub enum SqlNeedBatch {
 impl SqlNeedBatch {
     pub const fn kind(&self) -> NeedKind {
         match self {
-            Self::TableSequenceArguments(_) => NeedKind::TableSequenceArgument,
+            Self::RelationArguments(_) => NeedKind::RelationArgument,
             Self::RelationAccess { .. } => NeedKind::RelationAccess,
             Self::TableChanges(_) => NeedKind::TableChanges,
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
@@ -1242,7 +1242,7 @@ impl SqlNeedBatch {
 
     pub fn len(&self) -> usize {
         match self {
-            Self::TableSequenceArguments(needs) => needs.len(),
+            Self::RelationArguments(needs) => needs.len(),
             Self::RelationAccess { .. } => 1,
             Self::TableChanges(needs) => needs.len(),
             Self::CatalogRelations(needs) => needs.len(),
@@ -1262,8 +1262,8 @@ impl SqlNeedBatch {
 
     fn ids(&self) -> Box<dyn Iterator<Item = CompileNeedId> + '_> {
         match self {
-            Self::TableSequenceArguments(needs) => {
-                Box::new(needs.iter().map(super::TableSequenceArgumentNeed::id))
+            Self::RelationArguments(needs) => {
+                Box::new(needs.iter().map(super::RelationArgumentNeed::id))
             }
             Self::RelationAccess { id, .. } => Box::new(std::iter::once(*id)),
             Self::TableChanges(needs) => Box::new(needs.iter().map(super::TableChangesNeed::id)),
@@ -2195,7 +2195,7 @@ impl ConnectorReadFact {
 #[derive(Debug)]
 pub enum SqlFactBatch {
     RelationAccess(CompileNeedId),
-    TableSequenceArguments(Box<[super::TableSequenceArgumentFact]>),
+    RelationArguments(Box<[super::RelationArgumentFact]>),
     TableChanges(Box<[super::TableChangesFact]>),
     CatalogRelations(Box<[CatalogRelationFact]>),
     Statistics(Box<[StatisticsFact]>),
@@ -2210,7 +2210,7 @@ pub enum SqlFactBatch {
 impl SqlFactBatch {
     pub const fn kind(&self) -> NeedKind {
         match self {
-            Self::TableSequenceArguments(_) => NeedKind::TableSequenceArgument,
+            Self::RelationArguments(_) => NeedKind::RelationArgument,
             Self::RelationAccess(_) => NeedKind::RelationAccess,
             Self::TableChanges(_) => NeedKind::TableChanges,
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
@@ -2223,7 +2223,7 @@ impl SqlFactBatch {
 
     fn len(&self) -> usize {
         match self {
-            Self::TableSequenceArguments(facts) => facts.len(),
+            Self::RelationArguments(facts) => facts.len(),
             Self::RelationAccess(_) => 1,
             Self::TableChanges(facts) => facts.len(),
             Self::CatalogRelations(facts) => facts.len(),
@@ -2239,8 +2239,8 @@ impl SqlFactBatch {
 
     fn ids(&self) -> Box<dyn Iterator<Item = CompileNeedId> + '_> {
         match self {
-            Self::TableSequenceArguments(facts) => {
-                Box::new(facts.iter().map(super::TableSequenceArgumentFact::id))
+            Self::RelationArguments(facts) => {
+                Box::new(facts.iter().map(super::RelationArgumentFact::id))
             }
             Self::RelationAccess(id) => Box::new(std::iter::once(*id)),
             Self::TableChanges(facts) => Box::new(facts.iter().map(super::TableChangesFact::id)),
@@ -2440,7 +2440,7 @@ impl CompletionTracking {
 /// Private, move-only compiler state machine. No variant contains a runtime
 /// capability or is visible to an application.
 pub(crate) enum CompilerContinuation {
-    TableSequence(Box<super::completion_driver::SqlTableSequenceCompletionState>),
+    RelationArgument(Box<super::completion_driver::SqlRelationArgumentCompletionState>),
     RelationAccess(Box<super::SqlPostAnalysisState<super::SqlBoundQuery>>),
     TableChanges(Box<super::SqlCatalogCompletionState>),
     Catalog(Box<super::SqlCatalogCompletionState>),
@@ -2718,9 +2718,9 @@ impl SqlCompiler {
         validate_facts(&needs, &facts)?;
         let step = match (continuation, facts) {
             (
-                CompilerContinuation::TableSequence(state),
-                SqlFactBatch::TableSequenceArguments(facts),
-            ) => super::completion_driver::resume_table_sequence(*state, facts, control)?,
+                CompilerContinuation::RelationArgument(state),
+                SqlFactBatch::RelationArguments(facts),
+            ) => super::completion_driver::resume_relation_arguments(*state, facts, control)?,
             (CompilerContinuation::RelationAccess(state), SqlFactBatch::RelationAccess(_)) => {
                 super::completion_driver::resume_relation_access(*state, control)?
             }
@@ -2767,7 +2767,7 @@ impl SqlCompiler {
 impl CompilerContinuation {
     const fn kind(&self) -> NeedKind {
         match self {
-            Self::TableSequence(_) => NeedKind::TableSequenceArgument,
+            Self::RelationArgument(_) => NeedKind::RelationArgument,
             Self::RelationAccess(_) => NeedKind::RelationAccess,
             Self::TableChanges(_) => NeedKind::TableChanges,
             Self::Catalog(_) => NeedKind::CatalogRelation,
@@ -3418,10 +3418,7 @@ fn validate_fact_semantics(
                 }
             }
         }
-        (
-            SqlNeedBatch::TableSequenceArguments(needs),
-            SqlFactBatch::TableSequenceArguments(facts),
-        ) => {
+        (SqlNeedBatch::RelationArguments(needs), SqlFactBatch::RelationArguments(facts)) => {
             let expected = needs
                 .iter()
                 .map(|need| (need.id(), need))
@@ -3430,7 +3427,7 @@ fn validate_fact_semantics(
                 if !fact.matches(expected[&fact.id()]) {
                     return Err(CompletionProtocolError::InvalidFact {
                         id: fact.id(),
-                        reason: "table sequence fact differs from the prepared expression",
+                        reason: "relation argument fact differs from the prepared expression",
                     });
                 }
             }

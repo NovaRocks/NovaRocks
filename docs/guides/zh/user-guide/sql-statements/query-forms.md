@@ -147,7 +147,7 @@ OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES;
 
 跳过一行 (9,1)，返回剩下的两行 (9,1)。是否并列要看全部排序键，所以 (9,2) 不返回，已经跳过的行也不会补回。同一层查询必须有 ORDER BY，否则返回 `MISSING_ORDER_BY`。并列的行很多时，结果可能远多于指定的数量。
 
-`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
+只想看一部分数据而不关心是哪些行时，可以[随机抽取一部分行](select.md#随机抽取一部分行)。
 
 ## 集合运算的规则
 

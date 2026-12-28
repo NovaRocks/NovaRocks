@@ -70,6 +70,7 @@ pub(crate) use resolve_expr::{
 };
 mod policy;
 mod resolve_from;
+mod sampling;
 pub(crate) mod table_expansion;
 mod value_conversion;
 mod view;
@@ -226,7 +227,7 @@ pub(crate) fn analyze_mv_policies(
     let sequence = function_catalog
         .execution_seal()
         .cloned()
-        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
+        .map(crate::compiler::relation_arguments::RelationArgumentPass::SchemaOnly);
     let (resolved, registry, mut factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
@@ -291,7 +292,7 @@ pub(crate) fn analyze_mv_definition_with_factory(
     let sequence = function_catalog
         .execution_seal()
         .cloned()
-        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
+        .map(crate::compiler::relation_arguments::RelationArgumentPass::SchemaOnly);
     let (query, registry, factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
@@ -414,7 +415,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
     root_session_admitted: bool,
     statement_relation: Option<&crate::compiler::StatementSystemRelationSource>,
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
-    table_sequence: Option<&crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     purpose: QueryAnalysisPurpose,
 ) -> Result<
     (
@@ -439,7 +440,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
         statement_relation,
         prepared_parameters,
         purpose,
-        table_sequence,
+        relation_arguments,
         view::ViewAnalysisStack::default(),
     )
 }
@@ -639,7 +640,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
     statement_relation: Option<&crate::compiler::StatementSystemRelationSource>,
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
     purpose: QueryAnalysisPurpose,
-    table_sequence: Option<&crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     view_stack: view::ViewAnalysisStack,
 ) -> Result<
     (
@@ -704,7 +705,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         materialized_values,
         statement_relation,
         prepared_parameters,
-        table_sequence,
+        relation_arguments,
         control,
         sql_semantics: sql_semantics.clone(),
         factory: factory.clone(),
@@ -884,7 +885,7 @@ pub(super) struct AnalyzerContext<'a> {
         &'a crate::compiler::StatementSystemRelationSource,
     )>,
     prepared_parameters: Option<&'a crate::compiler::SqlPreparedParameters>,
-    table_sequence: Option<&'a crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&'a crate::compiler::relation_arguments::RelationArgumentPass>,
     pub(super) catalog: &'a dyn PlannerTableProvider,
     pub(super) current_database: &'a str,
     pub(super) function_catalog: &'a dyn crate::compiler::SqlFunctionCatalog,
@@ -1258,7 +1259,7 @@ impl<'a> AnalyzerContext<'a> {
             materialized_values: self.materialized_values,
             statement_relation: self.statement_relation,
             prepared_parameters: self.prepared_parameters,
-            table_sequence: self.table_sequence,
+            relation_arguments: self.relation_arguments,
             catalog: self.catalog,
             current_database: self.current_database,
             function_catalog: self.function_catalog,
@@ -2559,6 +2560,7 @@ impl<'a> AnalyzerContext<'a> {
                 }
                 Ok(())
             }
+            Relation::Sampled(sampled) => self.collect_relation_scope(&sampled.input, scope),
             Relation::Join(join_rel) => {
                 let mut left = self.new_scope();
                 self.collect_relation_scope(&join_rel.left, &mut left)?;

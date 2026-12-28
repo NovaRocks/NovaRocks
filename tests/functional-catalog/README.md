@@ -505,6 +505,7 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `sql-case:filter/filter_null_or_predicate`
 - `sql-case:filter/filter_nullable_three_valued_logic`
 - `sql-case:filter/filter_region_group_by_threshold`
+- `sql-case:filter/tablesample_bernoulli`
 - `sql-case:filter/test_clone_expr`
 - `sql-case:filter/test_scan_predicate_expr_reuse`
 - `sql-case:filter/wide_predicate_terms`
