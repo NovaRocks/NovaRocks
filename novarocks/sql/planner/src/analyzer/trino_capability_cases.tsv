@@ -8,36 +8,36 @@ line	rule	alternative	label	clause	sql	gate
 401	subsetDefinition	1		1	VALUES x OVER ( ROWS CURRENT ROW SUBSET x = ( x , x ) )	window_operation
 402	subsetDefinition	1		0	VALUES x OVER ( ROWS CURRENT ROW SUBSET x = ( x ) )	window_operation
 403	variableDefinition	1		0	VALUES x OVER ( ROWS CURRENT ROW DEFINE x AS ? )	window_operation
-422	relationPrimary	7	jsonTable	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	json_table
-425	jsonTableColumn	1	ordinalityColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x FOR ORDINALITY ) )	json_table
-426	jsonTableColumn	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	json_table
-427	jsonTableColumn	2		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	json_table
-428	jsonTableColumn	2		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	json_table
-429	jsonTableColumn	2	valueColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	json_table
-430	jsonTableColumn	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	json_table
-431	jsonTableColumn	3		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	json_table
-432	jsonTableColumn	3		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	json_table
-433	jsonTableColumn	3		4	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	json_table
-434	jsonTableColumn	3		5	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	json_table
-435	jsonTableColumn	3		6	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	json_table
-436	jsonTableColumn	3	queryColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON ) )	json_table
-437	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED PATH 'x' COLUMNS ( x x ) ) )	json_table
-438	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table
-439	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table
-440	jsonTableColumn	4	nestedColumns	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x ) ) )	json_table
-441	jsonTableSpecificPlan	1	leafPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	json_table
-442	jsonTableSpecificPlan	2	joinPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table
-443	jsonTableSpecificPlan	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	json_table
-444	jsonTableSpecificPlan	3	unionPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x ) )	json_table
-445	jsonTableSpecificPlan	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	json_table
-446	jsonTableSpecificPlan	4	crossPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x ) )	json_table
-447	jsonTablePathName	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	json_table
-448	planPrimary	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table
-449	planPrimary	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER ( x ) ) )	json_table
-450	jsonTableDefaultPlan	1		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	json_table
-451	jsonTableDefaultPlan	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	json_table
-452	jsonTableDefaultPlan	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	json_table
-453	jsonTableDefaultPlan	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	json_table
+422	relationPrimary	7	jsonTable	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	json_table_columns
+425	jsonTableColumn	1	ordinalityColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x FOR ORDINALITY ) )	json_table_columns
+426	jsonTableColumn	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	json_table_columns
+427	jsonTableColumn	2		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	json_table_columns
+428	jsonTableColumn	2		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	json_table_columns
+429	jsonTableColumn	2	valueColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	json_table_columns
+430	jsonTableColumn	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	json_table_columns
+431	jsonTableColumn	3		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	json_table_columns
+432	jsonTableColumn	3		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	json_table_columns
+433	jsonTableColumn	3		4	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	json_table_columns
+434	jsonTableColumn	3		5	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	json_table_columns
+435	jsonTableColumn	3		6	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	json_table_columns
+436	jsonTableColumn	3	queryColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON ) )	json_table_columns
+437	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED PATH 'x' COLUMNS ( x x ) ) )	json_table_nested
+438	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table_nested
+439	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table_nested
+440	jsonTableColumn	4	nestedColumns	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x ) ) )	json_table_nested
+441	jsonTableSpecificPlan	1	leafPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	json_table_plan
+442	jsonTableSpecificPlan	2	joinPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table_plan
+443	jsonTableSpecificPlan	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	json_table_plan
+444	jsonTableSpecificPlan	3	unionPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x ) )	json_table_plan
+445	jsonTableSpecificPlan	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	json_table_plan
+446	jsonTableSpecificPlan	4	crossPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x ) )	json_table_plan
+447	jsonTablePathName	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	json_table_plan
+448	planPrimary	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table_plan
+449	planPrimary	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER ( x ) ) )	json_table_plan
+450	jsonTableDefaultPlan	1		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	json_table_plan
+451	jsonTableDefaultPlan	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	json_table_plan
+452	jsonTableDefaultPlan	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	json_table_plan
+453	jsonTableDefaultPlan	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	json_table_plan
 510	predicate	10	match	0	VALUES ? MATCH ( TABLE x )	match
 511	predicate	11	overlaps	0	VALUES ? OVERLAPS ?	overlaps
 551	primaryExpression	11	methodCall	0	VALUES ? . x ( )	special_root
@@ -119,33 +119,33 @@ line	rule	alternative	label	clause	sql	gate
 804	patternQuantifier	5		3	VALUES x OVER ( ROWS CURRENT ROW PATTERN ( $ { , } ? ) )	window_operation
 805	patternQuantifier	5	rangeQuantifier	0	VALUES x OVER ( ROWS CURRENT ROW PATTERN ( $ { , } ) )	window_operation
 2084	subsetDefinition	1		g1.b1	VALUES x OVER ( ROWS CURRENT ROW SUBSET x = ( x , x ) )	window_operation
-2096	jsonTableColumn	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	json_table
-2097	jsonTableColumn	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	json_table
-2098	jsonTableColumn	2		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	json_table
-2099	jsonTableColumn	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	json_table
-2100	jsonTableColumn	3		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	json_table
-2101	jsonTableColumn	3		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	json_table
-2102	jsonTableColumn	3		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON OMIT QUOTES ) )	json_table
-2103	jsonTableColumn	3		g3.b1.g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	json_table
-2104	jsonTableColumn	3		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	json_table
-2105	jsonTableColumn	3		g4.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	json_table
-2106	jsonTableColumn	3		g5.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	json_table
-2107	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table
-2108	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table
-2109	jsonTableSpecificPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x OUTER x ) )	json_table
-2110	jsonTableSpecificPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table
-2111	jsonTableSpecificPlan	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	json_table
-2112	jsonTableSpecificPlan	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	json_table
-2113	jsonTableDefaultPlan	1		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( OUTER ) )	json_table
-2114	jsonTableDefaultPlan	1		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	json_table
-2115	jsonTableDefaultPlan	1		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , UNION ) )	json_table
-2116	jsonTableDefaultPlan	1		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	json_table
-2117	jsonTableDefaultPlan	1		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	json_table
-2118	jsonTableDefaultPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( UNION ) )	json_table
-2119	jsonTableDefaultPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	json_table
-2120	jsonTableDefaultPlan	2		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , OUTER ) )	json_table
-2121	jsonTableDefaultPlan	2		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	json_table
-2122	jsonTableDefaultPlan	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	json_table
+2096	jsonTableColumn	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	json_table_columns
+2097	jsonTableColumn	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	json_table_columns
+2098	jsonTableColumn	2		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	json_table_columns
+2099	jsonTableColumn	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	json_table_columns
+2100	jsonTableColumn	3		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	json_table_columns
+2101	jsonTableColumn	3		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	json_table_columns
+2102	jsonTableColumn	3		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON OMIT QUOTES ) )	json_table_columns
+2103	jsonTableColumn	3		g3.b1.g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	json_table_columns
+2104	jsonTableColumn	3		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	json_table_columns
+2105	jsonTableColumn	3		g4.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	json_table_columns
+2106	jsonTableColumn	3		g5.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	json_table_columns
+2107	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table_nested
+2108	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table_nested
+2109	jsonTableSpecificPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x OUTER x ) )	json_table_plan
+2110	jsonTableSpecificPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table_plan
+2111	jsonTableSpecificPlan	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	json_table_plan
+2112	jsonTableSpecificPlan	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	json_table_plan
+2113	jsonTableDefaultPlan	1		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( OUTER ) )	json_table_plan
+2114	jsonTableDefaultPlan	1		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	json_table_plan
+2115	jsonTableDefaultPlan	1		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , UNION ) )	json_table_plan
+2116	jsonTableDefaultPlan	1		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	json_table_plan
+2117	jsonTableDefaultPlan	1		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	json_table_plan
+2118	jsonTableDefaultPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( UNION ) )	json_table_plan
+2119	jsonTableDefaultPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	json_table_plan
+2120	jsonTableDefaultPlan	2		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , OUTER ) )	json_table_plan
+2121	jsonTableDefaultPlan	2		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	json_table_plan
+2122	jsonTableDefaultPlan	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	json_table_plan
 2224	jsonPathInvocation	1		g1.b1	VALUES JSON_VALUE ( ? , 'x' AS x )	json_value
 2225	jsonPathInvocation	1		g2.b1.g1.b1	VALUES JSON_VALUE ( ? , 'x' PASSING ? AS x , ? AS x )	json_value
 2226	jsonPathInvocation	1		g2.b1	VALUES JSON_VALUE ( ? , 'x' PASSING ? AS x )	json_value

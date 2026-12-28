@@ -193,20 +193,27 @@ fn missing_table(name: &str) -> ast::Relation {
 }
 
 #[test]
-fn whole_query_rejects_json_table_in_unused_cte_before_outer_or_inner_lookup() {
+fn whole_query_rejects_nested_json_table_in_unused_cte_before_outer_or_inner_lookup() {
     let factor_span = Span::new(200, 290);
+    let nested_span = Span::new(225, 260);
     let table = ast::JsonTable::new(
         ast::JsonPathInvocation::plain(
             ast::Expr::Identifier(build::ident("unknown_json_input", false)),
             ast::JsonPathString::new("$[".into(), Span::new(220, 225)),
             Span::new(210, 225),
         ),
-        vec![ast::JsonTableColumn::Ordinality(
-            ast::JsonTableOrdinalityColumn {
-                name: build::ident("ordinal", false),
-                span: Span::new(230, 240),
-            },
-        )],
+        vec![ast::JsonTableColumn::Nested(ast::JsonTableNestedColumns {
+            json_path: ast::JsonPathString::new("lax $".into(), Span::new(230, 237)),
+            path_name: None,
+            columns: vec![ast::JsonTableColumn::Ordinality(
+                ast::JsonTableOrdinalityColumn {
+                    name: build::ident("ordinal", false),
+                    span: Span::new(245, 255),
+                },
+            )]
+            .into(),
+            span: nested_span,
+        })],
         None,
         None,
         Span::new(205, 285),
@@ -241,8 +248,11 @@ fn whole_query_rejects_json_table_in_unused_cte_before_outer_or_inner_lookup() {
     let error = crate::analyzer::analyze(sql_catalog![Identity], &query, &NO_TABLES, "default")
         .unwrap_err();
     assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
-    assert_eq!(error.span(), Some(factor_span));
-    assert!(error.message().contains("JSON_TABLE"));
+    assert_eq!(error.span(), Some(nested_span));
+    assert_eq!(
+        error.message(),
+        "NESTED PATH in JSON_TABLE is not supported"
+    );
 }
 
 fn ordinary_constructor(name: &str, arguments: Vec<ast::Expr>, span: Span) -> ast::Expr {

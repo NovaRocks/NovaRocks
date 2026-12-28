@@ -293,6 +293,11 @@ fn plan_unnest(
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
+    let left = match &unnest.computed {
+        Some(_) => pass_through(&plan_output_columns(&input)?),
+        None => Vec::new(),
+    };
+    let expanded = crate::analysis::schema::planner_columns(unnest.expanded_columns());
     let input = super::subquery::wrap_scalar_applies(
         input,
         &mut unnest.input_applies.into_inner(),
@@ -302,17 +307,32 @@ fn plan_unnest(
         factory,
         control,
     )?;
-    Ok(LogicalPlanNode::new(
+    let expansion = LogicalPlanNode::new(
         LogicalPlanKind::TableFunction(PlanTableFunctionNode {
             function_name: "unnest".to_string(),
             args: unnest.args,
             binding: unnest.binding,
-            output_columns: crate::analysis::schema::planner_columns(&unnest.output_columns),
-            alias: unnest.alias,
+            output_columns: expanded,
+            alias: unnest.alias.clone(),
             ordinality: unnest.ordinality,
             is_left_join,
         }),
         vec![input],
+        None,
+    );
+    let Some(computed) = unnest.computed else {
+        return Ok(expansion);
+    };
+    // Computed columns read the expanded row, so an unmatched outer row
+    // computes them from a NULL item and cannot reach their defaults.
+    let mut items = left;
+    items.extend(computed.items);
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items,
+            output_qualifier: None,
+        }),
+        vec![expansion],
         None,
     ))
 }

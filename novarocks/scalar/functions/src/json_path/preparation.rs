@@ -179,7 +179,7 @@ impl<C> PreparedJsonPath<C> {
                 wrapper: JsonPathWrapper::None,
                 ..
             } => 2,
-            JsonPathPolicy::Query { .. } => usize::MAX,
+            JsonPathPolicy::Query { .. } | JsonPathPolicy::Items { .. } => usize::MAX,
         };
         evaluate_path_retaining(&self.path, &operations, inputs, retain, work)
     }
@@ -249,6 +249,10 @@ pub fn validate_dispatch<C>(
             JsonPathOutput::Text { .. } => result.value_type().kind() == &ValueKind::String,
             JsonPathOutput::Binary { .. } => result.value_type().kind() == &ValueKind::Binary,
         },
+        JsonPathPolicy::Items { .. } => {
+            matches!(result.value_type().kind(), ValueKind::List(item)
+                if item.kind() == &ValueKind::Nominal(ValueLogicalType::Json))
+        }
     };
     if !valid {
         return Err(PathAuthorError::Invalid(

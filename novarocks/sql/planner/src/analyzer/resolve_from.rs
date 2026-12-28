@@ -153,7 +153,10 @@ impl<'a> super::AnalyzerContext<'a> {
         self.check_control()?;
         let (right_rel, right_scope) =
             self.analyze_from_with_outer(&join.right, Some(&current_scope))?;
-        let (join_kind, constraint) = parse_join_operator(join.kind, join.criteria.as_ref());
+        let (mut join_kind, constraint) = parse_join_operator(join.kind, join.criteria.as_ref());
+        if super::json_table::occurrence(&join.right).is_some() {
+            join_kind = self.check_json_table_join(join, &right_rel, &current_scope)?;
+        }
 
         let mut using = Vec::new();
         let condition = match constraint {
@@ -312,6 +315,47 @@ impl<'a> super::AnalyzerContext<'a> {
         Ok((current_rel, current_scope))
     }
 
+    /// JSON_TABLE runs once per left row, so RIGHT joins as INNER and FULL
+    /// joins as LEFT. Neither may read the left row.
+    fn check_json_table_join(
+        &self,
+        join: &ast::Join,
+        right: &Relation,
+        left_scope: &AnalyzerScope,
+    ) -> Result<JoinKind, AnalyzeError> {
+        let (kind, name, reads_left) = match join.kind {
+            ast::JoinType::Cross | ast::JoinType::Implicit => return Ok(JoinKind::Cross),
+            ast::JoinType::Inner => (JoinKind::Inner, "INNER", true),
+            ast::JoinType::Left => (JoinKind::LeftOuter, "LEFT", true),
+            ast::JoinType::Right => (JoinKind::Inner, "RIGHT", false),
+            ast::JoinType::Full => (JoinKind::LeftOuter, "FULL", false),
+        };
+        if !reads_left && relation_reads_scope(right, left_scope) {
+            // The bound relation has no source positions. Without the left
+            // scope, the first lateral reference is the name that fails.
+            let span = self
+                .analyze_from_with_outer(&join.right, None)
+                .err()
+                .and_then(|error| error.span())
+                .unwrap_or(join.span);
+            return Err(AnalyzeError::at(
+                crate::analyze_error::AnalyzeErrorKind::InvalidColumnReference,
+                format!("LATERAL reference not allowed in {name} JOIN"),
+                span,
+            ));
+        }
+        let span = match &join.criteria {
+            None | Some(ast::JoinCriteria::Natural(_)) => return Ok(kind),
+            Some(ast::JoinCriteria::On(on)) if is_true_literal(&on.expression) => return Ok(kind),
+            Some(ast::JoinCriteria::On(on)) => on.expression.span(),
+            Some(ast::JoinCriteria::Using(_)) => join.span,
+        };
+        Err(AnalyzeError::unsupported_query_shape(
+            format!("{name} JOIN involving JSON_TABLE is only supported with condition ON TRUE"),
+            span,
+        ))
+    }
+
     #[recursive::recursive]
     fn analyze_relation_with_alias(
         &self,
@@ -356,10 +400,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 outer_scope,
             ),
             ast::Relation::TableFunction(node) => self.analyze_table_function(node, alias),
-            ast::Relation::JsonTable(_) => Err(AnalyzeError::unsupported_expression(
-                "JSON_TABLE is not supported",
-                factor.span(),
-            )),
+            ast::Relation::JsonTable(node) => self.analyze_json_table(node, alias, outer_scope),
             ast::Relation::PatternRecognition(_)
             | ast::Relation::Sampled(_)
             | ast::Relation::Pivot(_)
@@ -1094,36 +1135,7 @@ impl<'a> super::AnalyzerContext<'a> {
             }
             args.push(typed);
         }
-        let function_arguments = args
-            .iter()
-            .map(|argument| {
-                crate::analysis::function_argument(argument, self.constant_policy, self.control)
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(AnalyzeError::function_binding)?;
-        let binding = self
-            .function_catalog
-            .resolve_table_binding("unnest", &function_arguments, self.control)
-            .map_err(|error| {
-                if let novarocks_functions::FunctionBindingError::Control(error) = error {
-                    return AnalyzeError::control(error);
-                }
-                if matches!(
-                    error,
-                    novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
-                ) {
-                    return AnalyzeError::function_binding(error).at_invalid_argument(span);
-                }
-                AnalyzeError::invalid_argument(format!("failed to bind UNNEST: {error}"), span)
-            })?;
-        let novarocks_functions::FunctionResultType::Relation(result_columns) =
-            &binding.selected.result_type
-        else {
-            return Err(AnalyzeError::invalid_argument(
-                "UNNEST binding must produce a relation",
-                span,
-            ));
-        };
+        let (binding, result_columns) = self.bind_unnest(&args, span)?;
         let width = result_columns.len() + usize::from(with_ordinality);
         let aliases = alias.map(|a| a.columns).unwrap_or_default();
         if !aliases.is_empty() && aliases.len() != width {
@@ -1199,11 +1211,61 @@ impl<'a> super::AnalyzerContext<'a> {
                 input_applies: input_applies.into(),
                 ordinality,
                 args,
-                binding: self.binding_finalizer().finish(binding, "UNNEST", span)?,
+                binding,
                 output_columns,
                 alias: alias_name,
+                computed: None,
             }),
             scope,
+        ))
+    }
+
+    /// Bind the expansion of `args` and return its column types.
+    pub(super) fn bind_unnest(
+        &self,
+        args: &[TypedExpr],
+        span: novarocks_sql_parser::Span,
+    ) -> Result<
+        (
+            crate::binding::SqlFunctionBinding,
+            Vec<novarocks_scalar_types::FunctionValueType>,
+        ),
+        AnalyzeError,
+    > {
+        let function_arguments = args
+            .iter()
+            .map(|argument| {
+                crate::analysis::function_argument(argument, self.constant_policy, self.control)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AnalyzeError::function_binding)?;
+        let binding = self
+            .function_catalog
+            .resolve_table_binding("unnest", &function_arguments, self.control)
+            .map_err(|error| {
+                if let novarocks_functions::FunctionBindingError::Control(error) = error {
+                    return AnalyzeError::control(error);
+                }
+                if matches!(
+                    error,
+                    novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
+                ) {
+                    return AnalyzeError::function_binding(error).at_invalid_argument(span);
+                }
+                AnalyzeError::invalid_argument(format!("failed to bind UNNEST: {error}"), span)
+            })?;
+        let novarocks_functions::FunctionResultType::Relation(result_columns) =
+            &binding.selected.result_type
+        else {
+            return Err(AnalyzeError::invalid_argument(
+                "UNNEST binding must produce a relation",
+                span,
+            ));
+        };
+        let result_columns = result_columns.to_vec();
+        Ok((
+            self.binding_finalizer().finish(binding, "UNNEST", span)?,
+            result_columns,
         ))
     }
 
@@ -1530,6 +1592,29 @@ impl<'a> super::AnalyzerContext<'a> {
         });
         Ok((relation, scope))
     }
+}
+
+fn is_true_literal(expression: &ast::Expr) -> bool {
+    matches!(
+        expression,
+        ast::Expr::Literal(ast::Literal {
+            kind: ast::LiteralKind::Boolean(true),
+            ..
+        })
+    )
+}
+
+/// Whether evaluating `relation` reads a column of `scope`.
+fn relation_reads_scope(relation: &Relation, scope: &AnalyzerScope) -> bool {
+    use crate::analysis::walk;
+    let Ok(unread) =
+        walk::try_for_each_relation_expression::<std::convert::Infallible>(relation, &mut |expr| {
+            Ok(!walk::any_expression(expr, &|expr| {
+                matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. }
+                    if scope.contains_column_id(*column_id))
+            }))
+        });
+    !unread
 }
 
 fn parse_join_operator(

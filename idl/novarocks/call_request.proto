@@ -76,6 +76,7 @@ message JsonPathCall {
     JsonPathExists exists = 5;
     JsonPathValue value = 6;
     JsonPathQuery query = 7;
+    JsonPathItems items = 8;
   }
 }
 
@@ -136,6 +137,16 @@ message JsonPathQuery {
   Wrapper wrapper = 3;
   JsonPathFormat format = 4;
   bool omit_quotes = 5;
+}
+
+// Every selected item in path order. The result is an array of JSON values.
+message JsonPathItems {
+  enum Behavior {
+    BEHAVIOR_UNSPECIFIED = 0;
+    BEHAVIOR_EMPTY = 1;
+    BEHAVIOR_ERROR = 2;
+  }
+  Behavior on_error = 1;
 }
 
 message JsonPathNode {

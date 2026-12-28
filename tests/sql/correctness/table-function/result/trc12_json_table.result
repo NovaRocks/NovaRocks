@@ -1,0 +1,164 @@
+-- query 1
+-- types	bigint	integer	varchar
+n	id	items
+1	7	[1,2]
+2	-1	NULL
+
+-- query 3
+-- types	integer
+A
+NULL
+
+-- query 4
+-- types	integer
+A
+NULL
+
+-- query 5
+-- types	varchar
+A
+NULL
+
+-- query 6
+-- types	integer
+A
+
+-- query 9
+-- types	integer
+A
+
+-- query 10
+-- types	integer
+A
+
+-- query 11
+-- types	bigint	integer
+N	A
+1	NULL
+
+-- query 12
+-- types	integer
+A
+2
+
+-- query 13
+-- types	date
+A
+2020-01-01
+
+-- query 14
+-- types	date
+A
+2020-01-01
+
+-- query 15
+-- types	varchar
+A
+date
+
+-- query 16
+-- types	varchar	varchar
+A	B
+number	1.5
+
+-- query 17
+-- types	varchar	varchar
+A	B
+number	7
+
+-- query 18
+-- types	varchar	varchar
+A	K
+{"name":"a","value":1,"id":0}	a
+{"name":"b","value":[2],"id":0}	b
+
+-- query 19
+-- types	integer	integer	integer
+A	a	b c
+1	2	3
+
+-- query 22
+-- types	integer
+A
+1
+
+-- query 24
+-- types	integer	bigint	integer
+x	N	A
+
+-- query 25
+-- types	integer	bigint	integer
+x	N	A
+1	NULL	NULL
+
+-- query 26
+-- types	integer	integer
+x	A
+
+-- query 30
+-- types	integer	integer
+x	A
+1	1
+2	2
+
+-- query 33
+-- types	bigint	bigint
+a	b
+-42	42
+
+-- query 35
+-- types	integer
+X
+7
+
+-- query 36
+-- types	integer
+X
+
+-- query 38
+-- types	integer
+A
+NULL
+
+-- query 39
+-- types	integer
+A
+1
+
+-- query 40
+-- types	integer
+A
+3
+
+-- query 44
+-- types	integer
+b
+1
+
+-- query 47
+-- types	varchar	varchar	varchar	char(3)
+A	B	D	E
+a	["a"]	[]	"\"a\""
+[1,2]	[1,2]	[]	[1,
+{"k":1}	[{"k":1}]	[]	{"k
+
+-- query 48
+-- types	integer
+A
+1
+
+-- query 49
+-- types	varchar
+A
+1
+a
+
+-- query 51
+-- types	integer	integer
+x	A
+1	2
+
+-- query 52
+-- types	varchar
+_col0
+220061002200

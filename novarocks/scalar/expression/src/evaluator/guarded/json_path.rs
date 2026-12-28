@@ -20,8 +20,8 @@ use super::*;
 use crate::evaluator::mapped;
 use novarocks_constant_types::ConstantReference;
 use novarocks_function_types::json_path::{
-    JsonPathCall, JsonPathExistsError, JsonPathInputFormat, JsonPathPolicy, JsonPathQueryBehavior,
-    JsonPathValueBehavior,
+    JsonPathCall, JsonPathExistsError, JsonPathInputFormat, JsonPathItemsError, JsonPathPolicy,
+    JsonPathQueryBehavior, JsonPathValueBehavior,
 };
 use novarocks_function_types::kernel_failure::{
     JSON_INPUT_CONVERSION_ERROR, JSON_OUTPUT_CONVERSION_ERROR, JSON_VALUE_RESULT_ERROR,
@@ -30,8 +30,8 @@ use novarocks_function_types::kernel_failure::{
 use novarocks_functions::DataFailureReason;
 use novarocks_functions::json_path::{
     JsonPathOutputHost, PathBuffer, PathDataError, PathEvaluationError, PathInput, PathItem,
-    PathOutputError, PathScalarResult, PreparedJsonPath, materialize_path_results,
-    prepare_path_input, serialize_path_empty, serialize_path_query,
+    PathItems, PathOutputError, PathScalarResult, PreparedJsonPath, materialize_path_results,
+    prepare_path_input, serialize_path_empty, serialize_path_items, serialize_path_query,
 };
 use novarocks_functions::json_value::{JsonError, JsonWork, Node};
 use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
@@ -347,6 +347,8 @@ impl TreeDriver<'_, '_> {
             } | JsonPathPolicy::Query {
                 on_error: JsonPathQueryBehavior::Error,
                 ..
+            } | JsonPathPolicy::Items {
+                on_error: JsonPathItemsError::Error
             }
         );
         let mut soft_failure = false;
@@ -545,6 +547,16 @@ fn evaluate<R>(
                 Err(PathOutputError::Host(cause)) => Err(cause),
             }
         }
+        JsonPathPolicy::Items { .. } => match serialize_path_items(&result, work) {
+            Ok(items) => Ok(Decision::Value(ResultCell::Items(items))),
+            Err(PathOutputError::Data(message)) => on_error(
+                path,
+                ordinal,
+                DataError::Clause(JSON_OUTPUT_CONVERSION_ERROR, message),
+                work,
+            ),
+            Err(PathOutputError::Host(cause)) => Err(cause),
+        },
     }
 }
 
@@ -573,6 +585,10 @@ fn on_error<R>(
         } => {
             return query_behavior(on_error, output, ordinal, error, work);
         }
+        JsonPathPolicy::Items { on_error } => match on_error {
+            JsonPathItemsError::Empty => Decision::Value(ResultCell::Items(PathItems::empty())),
+            JsonPathItemsError::Error => error.result(ordinal, work)?,
+        },
     })
 }
 

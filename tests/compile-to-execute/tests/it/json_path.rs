@@ -348,3 +348,140 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
         assert!(checked, "missing actual path expression for {sql}");
     }
 }
+
+#[test]
+fn json_table_items_and_columns_evaluate_after_the_package_round_trip() {
+    use arrow::array::{AsArray, ListArray};
+    use novarocks_functions::json_value;
+
+    let fields = [Field::new("doc", DataType::Utf8, true)];
+    let documents = [
+        Some(r#"[{"a":7,"b":[1,2]},{"a":"x"},{}]"#),
+        Some("[]"),
+        None,
+        Some("broken"),
+        Some("null"),
+    ];
+    for (on_error, failing_rows) in [("", 0), (" ERROR ON ERROR", 1)] {
+        let sql = format!(
+            "SELECT j.n, j.a, j.b FROM t LEFT JOIN JSON_TABLE(doc, 'lax $[*]' COLUMNS (\
+             n FOR ORDINALITY, \
+             a INTEGER PATH 'lax $.a' DEFAULT -1 ON EMPTY DEFAULT -2 ON ERROR, \
+             b VARCHAR FORMAT JSON PATH 'lax $.b' NULL ON ERROR){on_error}) j ON TRUE"
+        );
+        let source =
+            sql_source_with_declared_fields_in(crate::fixtures::product_functions(), &sql, &fields);
+        let programs = crate::fixtures::compile_sql_package_roundtrip(&source, &fields, |_| {});
+        let evaluate = |identity: &str, input: ArrayRef| {
+            let (program, site, unit) = programs
+                .values()
+                .find_map(|program| {
+                    compiled_roots(program).find_map(|(site, unit, root)| {
+                        (unit
+                            .calls()
+                            .get(&root.use_id)?
+                            .call_contract()
+                            .function_id()
+                            .as_str()
+                            == format!("builtin.scalar/__json_path_{identity}/v1"))
+                        .then_some((program, site, unit))
+                    })
+                })
+                .unwrap_or_else(|| panic!("missing {identity} in {sql}"));
+            let schema = unit.scopes()[0].schema().clone();
+            let columns = schema
+                .fields()
+                .iter()
+                .map(|field| {
+                    if field.data_type() == input.data_type() {
+                        input.clone()
+                    } else if input.data_type() == &DataType::Utf8
+                        && field.data_type() == &DataType::Utf8View
+                    {
+                        Arc::new(input.as_string::<i32>().iter().collect::<StringViewArray>())
+                            as ArrayRef
+                    } else {
+                        arrow::array::new_null_array(field.data_type(), input.len())
+                    }
+                })
+                .collect();
+            let batch = RecordBatch::try_new(schema, columns).unwrap();
+            let allocator = Arc::new(CountingAllocator::new(4 * 1024 * 1024));
+            let mut frame = CompiledExpressionInstance::try_new_with_allocator(
+                program.unit(site.unit).unwrap().clone(),
+                site.root,
+                &Control,
+                Some(allocator.clone()),
+            )
+            .unwrap();
+            let selected = Selection::all(batch.num_rows());
+            let values = frame
+                .evaluate(
+                    EvaluationInput::Batch {
+                        batch: &batch,
+                        source: None,
+                    },
+                    ScalarInvocationScope::new(selected, selected),
+                    ScalarInvocationActivation::Activated,
+                    &Control,
+                    &mut PassThroughCallHost,
+                )
+                .unwrap_or_else(|cause| panic!("{sql}: {cause}"));
+            let output = (values.values().clone(), values.errors().len());
+            drop(values);
+            drop(frame);
+            (output, allocator)
+        };
+
+        let ((items, errors), allocator) = evaluate(
+            "items",
+            Arc::new(StringArray::from(documents.to_vec())) as ArrayRef,
+        );
+        assert_eq!(errors, failing_rows, "{sql}");
+        let list = items.as_any().downcast_ref::<ListArray>().unwrap();
+        let lengths: Vec<_> = (0..list.len())
+            .map(|row| list.is_valid(row).then(|| list.value_length(row)))
+            .collect();
+        assert_eq!(lengths[..3], [Some(3), Some(0), None], "{sql}");
+        assert_eq!(lengths[4], Some(1), "{sql}");
+        if failing_rows == 0 {
+            assert_eq!(lengths[3], Some(0), "{sql}");
+        }
+
+        // The padded row of an outer join carries no item: its columns are
+        // NULL and do not take their ON EMPTY default.
+        let first_row = list.value(0);
+        let first = first_row
+            .as_any()
+            .downcast_ref::<LargeBinaryArray>()
+            .unwrap();
+        let item: LargeBinaryArray = first.iter().chain([None]).collect();
+        let ((values, errors), _) = evaluate("value", Arc::new(item.clone()));
+        assert_eq!(errors, 0, "{sql}");
+        assert_eq!(
+            values
+                .as_primitive::<arrow::datatypes::Int32Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            [Some(7), Some(-2), Some(-1), None],
+            "{sql}"
+        );
+        let ((values, errors), _) = evaluate("query", Arc::new(item));
+        assert_eq!(errors, 0, "{sql}");
+        assert_eq!(
+            values.as_string_view().iter().collect::<Vec<_>>(),
+            [Some("[1,2]"), None, None, None],
+            "{sql}"
+        );
+        assert!(matches!(
+            json_value::Node::from_root(first.value(2))
+                .unwrap()
+                .kind()
+                .unwrap(),
+            json_value::Kind::Object(_)
+        ));
+        drop(first_row);
+        drop(items);
+        assert_eq!(allocator.outstanding(), 0, "{sql}");
+    }
+}

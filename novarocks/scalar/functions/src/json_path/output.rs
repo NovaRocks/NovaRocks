@@ -41,7 +41,7 @@ impl From<KernelFailure> for PathOutputError {
 impl From<JsonError> for PathOutputError {
     fn from(error: JsonError) -> Self {
         match error {
-            JsonError::Depth => Self::Data("JSON_QUERY result exceeds JSON container depth"),
+            JsonError::Depth => Self::Data("SQL/JSON result exceeds JSON container depth"),
             JsonError::Value(error) => Self::Host(KernelFailure::from_domain(error)),
             JsonError::Host(error) => Self::Host(error),
             JsonError::InvalidText(_) => {
@@ -109,10 +109,21 @@ fn encode_result<W: JsonWork, R>(
     output: JsonPathOutput,
     work: &mut W,
 ) -> Result<PathBuffer<W::Reservation>, PathOutputError> {
+    let json_value_bytes = encode_items(result, result.items(), wrap, work)?;
+    render(json_value_bytes, output, work)
+}
+
+fn encode_items<W: JsonWork, R>(
+    row: &PathRow<'_, R>,
+    items: &[PathItem<'_>],
+    wrap: bool,
+    work: &mut W,
+) -> Result<PathBuffer<W::Reservation>, PathOutputError> {
     let mut buffer = BufferWork::new(work);
     let bytes = encode_scan(&mut buffer, |_| {
         Ok(PathScan {
-            row: result,
+            row,
+            items,
             frames: Scratch::new(),
             wrap,
             started: false,
@@ -120,8 +131,38 @@ fn encode_result<W: JsonWork, R>(
             closed: false,
         })
     })?;
-    let json_value_bytes = buffer.finish(bytes)?;
-    render(json_value_bytes, output, work)
+    buffer.finish(bytes).map_err(Into::into)
+}
+
+/// Encode each selected item as its own JSON value. A typed PASSING item
+/// keeps its scalar type, so later paths over the item still observe it.
+pub fn serialize_path_items<W: JsonWork, R>(
+    result: &PathRow<'_, R>,
+    work: &mut W,
+) -> Result<PathItems<W::Reservation>, PathOutputError> {
+    let mut values = Scratch::new();
+    for item in result.items() {
+        let value = encode_items(result, std::slice::from_ref(item), false, work)?;
+        values.push(value, work)?;
+    }
+    Ok(PathItems { values })
+}
+
+/// One row's items with the reservations that cover their encodings.
+pub struct PathItems<R> {
+    values: Scratch<PathBuffer<R>, R>,
+}
+
+impl<R> PathItems<R> {
+    pub fn empty() -> Self {
+        Self {
+            values: Scratch::new(),
+        }
+    }
+
+    pub(super) fn values(&self) -> &[PathBuffer<R>] {
+        &self.values
+    }
 }
 
 fn render<W: JsonWork>(
@@ -245,6 +286,7 @@ enum RenderFrame<'a> {
 
 struct PathScan<'a, R, W: JsonWork> {
     row: &'a PathRow<'a, R>,
+    items: &'a [PathItem<'a>],
     frames: Scratch<RenderFrame<'a>, W::Reservation>,
     wrap: bool,
     started: bool,
@@ -261,7 +303,7 @@ impl<'a, R, W: JsonWork> Scan<'a, W> for PathScan<'a, R, W> {
                 self.started = true;
                 return Ok(Some(Event::Start(false)));
             }
-            if let Some(item) = self.row.items().get(self.next) {
+            if let Some(item) = self.items.get(self.next) {
                 self.next += 1;
                 RenderFrame::Item(item)
             } else if self.wrap && !self.closed {

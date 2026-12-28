@@ -345,7 +345,7 @@ impl AnalyzerContext<'_> {
         )
     }
 
-    fn json_path_return_type(
+    pub(super) fn json_path_return_type(
         &self,
         declaration: Option<&ast::TypeName>,
     ) -> Result<Option<FunctionValueType>, AnalyzeError> {
@@ -362,16 +362,7 @@ impl AnalyzerContext<'_> {
         span: novarocks_sql_parser::Span,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        use super::json_path::{PathAuthors, analyze_json_path};
-        use novarocks_functions::json_path::{resolve_path_operation, validate_path_regex};
-        use std::sync::Arc;
-
-        let name = match shape {
-            super::json_path::ScalarPath::Exists(_) => "JSON_EXISTS",
-            super::json_path::ScalarPath::Value { .. } => "JSON_VALUE",
-            super::json_path::ScalarPath::Query { .. } => "JSON_QUERY",
-        };
-        super::json_path::validate_path_name(invocation, name)
+        super::json_path::validate_path_name(invocation, shape)
             .map_err(|error| json_path_error(error, span))?;
 
         let mut inputs = Vec::with_capacity(invocation.path_parameters.len() + 1);
@@ -379,6 +370,35 @@ impl AnalyzerContext<'_> {
         for parameter in &invocation.path_parameters {
             inputs.push(self.analyze_expr(&parameter.parameter, scope)?);
         }
+        self.bind_json_path(
+            invocation,
+            shape,
+            inputs,
+            defaults,
+            shape.name(),
+            span,
+            scope,
+        )
+    }
+
+    /// Bind a path over its analyzed document and PASSING values. `scope` is
+    /// read only by the default expressions. `owner` names the construct that
+    /// declared them.
+    pub(super) fn bind_json_path(
+        &self,
+        invocation: &ast::JsonPathInvocation,
+        shape: super::json_path::ScalarPath<'_>,
+        inputs: Vec<TypedExpr>,
+        defaults: [Option<&ast::Expr>; 2],
+        owner: &str,
+        span: novarocks_sql_parser::Span,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        use super::json_path::{PathAuthors, analyze_json_path};
+        use novarocks_functions::json_path::{resolve_path_operation, validate_path_regex};
+        use std::sync::Arc;
+
+        let name = shape.name();
         let types: Vec<_> = inputs
             .iter()
             .map(|input| input.value_type.clone())
@@ -426,7 +446,7 @@ impl AnalyzerContext<'_> {
 
         let result = &analyzed.request.parts().result_type;
         for default in defaults.into_iter().flatten() {
-            verify_path_default(default, self)?;
+            verify_path_default(default, owner, self)?;
             let default_value = self.analyze_expr(default, scope)?;
             let value = if &default_value.value_type == result {
                 default_value
@@ -485,10 +505,12 @@ impl AnalyzerContext<'_> {
 
 fn verify_path_default(
     default: &ast::Expr,
+    owner: &str,
     context: &AnalyzerContext<'_>,
 ) -> Result<(), AnalyzeError> {
     use ast::Visit;
     struct Check<'a, 'b> {
+        owner: &'a str,
         context: &'a AnalyzerContext<'b>,
         result: Result<(), AnalyzeError>,
     }
@@ -504,7 +526,10 @@ fn verify_path_default(
             if matches!(expression, ast::Expr::Subquery(_)) {
                 self.result = Err(AnalyzeError::at(
                     crate::analyze_error::AnalyzeErrorKind::UnsupportedSubquery,
-                    "Subqueries are not supported in JSON_VALUE default expressions",
+                    format!(
+                        "Subqueries are not supported in {} default expressions",
+                        self.owner
+                    ),
                     expression.span(),
                 ));
             } else {
@@ -513,6 +538,7 @@ fn verify_path_default(
         }
     }
     let mut check = Check {
+        owner,
         context,
         result: Ok(()),
     };

@@ -617,6 +617,7 @@ code-anchors:
 - ADR-0042 — sealed DistributedPlan 为何以单一只读契约服务跨 owner encoder（superseded → ADR-0050）
 ### sql-language
 
+- [ADR-0432](ADR-0432-expand-json-table-through-path-items.md) — JSON_TABLE 的根路径、按页展开和逐列取值分别由谁负责（active）
 - [ADR-0431](ADR-0431-own-ordinality-in-the-expansion-host.md) — UNNEST 的序号由谁生成，跨页时如何区分真实位置与左连接补行（active）
 - [ADR-0428](ADR-0428-resolve-upstream-materialized-views-from-state-bindings.md) — 系统表上游列在何时返回 SQL NULL、空数组或完整公开名（active，部分替代 ADR-0232 第 7 条）
 - [ADR-0390](ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md) — 输出别名为何只在 ORDER BY 中可见，排序键和 FULL JOIN USING 的公共列怎样绑定（active，部分替代 ADR-0153 的表达式节点数与深度限制）

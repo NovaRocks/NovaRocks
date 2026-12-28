@@ -1002,12 +1002,26 @@ impl<'a> CatalogNeedCollector<'a> {
                 }
                 Ok(())
             }
-            ast::Relation::JsonTable(_) => {
-                Err(crate::analyze_error::AnalyzeError::unsupported_expression(
-                    "JSON_TABLE is not supported",
-                    relation.span(),
-                )
-                .into())
+            ast::Relation::JsonTable(node) => {
+                if let Some(error) = crate::analyzer::json_table::unsupported_clause(node) {
+                    return Err(error.into());
+                }
+                let invocation = &node.path_invocation;
+                self.collect_expr(&invocation.input_expression, scope)?;
+                for parameter in &invocation.path_parameters {
+                    self.collect_expr(&parameter.parameter, scope)?;
+                }
+                for column in &node.columns {
+                    if let ast::JsonTableColumn::Value(column) = column {
+                        for default in [&column.empty_default, &column.error_default]
+                            .into_iter()
+                            .flatten()
+                        {
+                            self.collect_expr(default, scope)?;
+                        }
+                    }
+                }
+                Ok(())
             }
             ast::Relation::PatternRecognition(_)
             | ast::Relation::Sampled(_)

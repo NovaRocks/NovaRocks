@@ -1843,8 +1843,12 @@ fn register_relation(
             builder
                 .referenced_fields
                 .extend(lineage.fields.iter().cloned());
-            for field in &unnest.output_columns {
+            for field in unnest.expanded_columns() {
                 bind_column_lineage(field.column_id, lineage.clone(), builder)?;
+            }
+            for item in unnest.computed_items() {
+                let lineage = expression_lineage(&item.expr, builder)?;
+                bind_column_lineage(item.output_column_id, lineage, builder)?;
             }
             Ok(())
         }
@@ -2078,7 +2082,10 @@ fn collect_relation_field_uses(
             collect_query_field_uses(query, query_path, builder, uses)?;
         }
         Relation::Unnest(unnest) => {
-            for (index, arg) in unnest.args.iter().enumerate() {
+            // Computed columns read the same occurrence. Their positions
+            // continue after its arguments.
+            let computed = unnest.computed_items().iter().map(|item| &item.expr);
+            for (index, arg) in unnest.args.iter().chain(computed).enumerate() {
                 append_field_use(
                     arg,
                     SqlMvUseLocation::UnnestArgument(u32_from_usize("UNNEST argument", index)?),

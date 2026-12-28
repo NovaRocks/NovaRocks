@@ -71,6 +71,34 @@ pub(super) struct ResolvedWindow {
     subqueries: Rc<Vec<SubqueryInfo>>,
 }
 
+/// Expression positions that admit no aggregate, window or grouping call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ScalarSite {
+    AggregateFilter,
+    Policy,
+    JsonTableInput,
+    JsonTableParameter,
+    JsonTableDefault,
+}
+
+impl ScalarSite {
+    const fn message(self) -> &'static str {
+        match self {
+            Self::AggregateFilter => "Aggregate FILTER must contain only scalar expressions",
+            Self::Policy => "Policy must contain only scalar expressions",
+            Self::JsonTableInput => {
+                "JSON_TABLE input expression cannot contain aggregations, window functions or grouping operations"
+            }
+            Self::JsonTableParameter => {
+                "JSON_TABLE path parameter cannot contain aggregations, window functions or grouping operations"
+            }
+            Self::JsonTableDefault => {
+                "default expression for JSON_TABLE column cannot contain aggregations, window functions or grouping operations"
+            }
+        }
+    }
+}
+
 pub(crate) fn unsupported_predicate_reason(node: &ast::PredicatedExpr) -> Option<&'static str> {
     match &node.predicate {
         ast::Predicate::Between(p) if p.symmetry.is_some() => {
@@ -2048,17 +2076,17 @@ impl<'a> super::AnalyzerContext<'a> {
         predicate: &ast::Expr,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        self.validate_scalar(predicate, true)?;
+        self.validate_scalar(predicate, ScalarSite::AggregateFilter)?;
         self.analyze_filter_predicate(predicate, scope)
     }
 
     pub(super) fn validate_scalar(
         &self,
         predicate: &ast::Expr,
-        aggregate_filter: bool,
+        site: ScalarSite,
     ) -> Result<(), AnalyzeError> {
         struct ScalarCheck<'a, 'catalog> {
-            aggregate_filter: bool,
+            site: ScalarSite,
             analyzer: &'a super::AnalyzerContext<'catalog>,
             error: Option<AnalyzeError>,
         }
@@ -2082,7 +2110,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     ),
                     _ => false,
                 };
-                if self.aggregate_filter && relation_predicate {
+                if self.site == ScalarSite::AggregateFilter && relation_predicate {
                     self.error = Some(AnalyzeError::unsupported_expression(
                         "Relational EXISTS and IN subqueries are not supported in aggregate FILTER",
                         expression.span(),
@@ -2103,11 +2131,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 if non_scalar {
                     self.error = Some(AnalyzeError::at(
                         AnalyzeErrorKind::ExpressionNotScalar,
-                        if self.aggregate_filter {
-                            "Aggregate FILTER must contain only scalar expressions"
-                        } else {
-                            "Policy must contain only scalar expressions"
-                        },
+                        self.site.message(),
                         expression.span(),
                     ));
                 } else {
@@ -2116,7 +2140,7 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         }
         let mut check = ScalarCheck {
-            aggregate_filter,
+            site,
             analyzer: self,
             error: None,
         };

@@ -234,8 +234,34 @@ pub(crate) struct UnnestRelation {
     pub ordinality: Option<crate::column_id::ColumnId>,
     pub args: Vec<TypedExpr>,
     pub binding: crate::binding::SqlFunctionBinding,
+    /// The columns this relation exposes: the expansion itself, or `computed`.
     pub output_columns: Vec<AnalyzedOutputField>,
     pub alias: Option<String>,
+    pub computed: Option<ComputedUnnest>,
+}
+
+impl UnnestRelation {
+    /// The columns produced by the expansion, before any computed column.
+    pub fn expanded_columns(&self) -> &[AnalyzedOutputField] {
+        self.computed
+            .as_ref()
+            .map_or(&self.output_columns, |computed| &computed.expanded)
+    }
+
+    pub fn computed_items(&self) -> &[ProjectItem] {
+        self.computed
+            .as_ref()
+            .map_or(&[], |computed| &computed.items)
+    }
+}
+
+/// Output columns computed from one expanded row and its input row.
+#[derive(Clone, Debug)]
+pub(crate) struct ComputedUnnest {
+    /// Hidden columns of the expansion, with ordinality last.
+    pub expanded: Vec<AnalyzedOutputField>,
+    /// One item per entry of the relation's `output_columns`, in order.
+    pub items: Vec<ProjectItem>,
 }
 
 #[derive(Clone, Debug)]

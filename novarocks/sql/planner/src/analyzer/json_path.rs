@@ -42,7 +42,7 @@ use novarocks_sql_parser::{Span, ast};
 
 use invocation::{prepare_invocation, prepare_result};
 
-pub(super) use invocation::{ScalarPath, validate_path_name};
+pub(super) use invocation::{ScalarPath, canonical_name, validate_path_name};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PathDiagnosticKind {

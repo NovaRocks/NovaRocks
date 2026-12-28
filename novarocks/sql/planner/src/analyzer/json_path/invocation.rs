@@ -19,12 +19,13 @@ use std::collections::HashMap;
 use arrow::datatypes::DataType;
 use novarocks_function_types::json_path::{
     JsonPathContractError, JsonPathEncoding, JsonPathExistsError, JsonPathInput,
-    JsonPathInputFormat, JsonPathOutput, JsonPathPolicy, JsonPathQueryBehavior,
+    JsonPathInputFormat, JsonPathItemsError, JsonPathOutput, JsonPathPolicy, JsonPathQueryBehavior,
     JsonPathValueBehavior, JsonPathWrapper,
 };
 use novarocks_functions::json_path::supports_path_scalar_type;
 use novarocks_scalar_types::{
-    CompileCheckpoints, FunctionValueType, TemporalType, ValueKind, ValueLogicalType,
+    CompileCheckpoints, FunctionValueType, TemporalType, ValueKind, ValueLayout, ValueLogicalType,
+    ValueTypeRef, ValueTypeStorageLifetime,
 };
 use novarocks_sql_parser::{Span, ast};
 
@@ -46,23 +47,29 @@ pub(in super::super) enum ScalarPath<'a> {
         on_empty: ast::JsonQueryBehavior,
         on_error: ast::JsonQueryBehavior,
     },
+    /// Every item selected by JSON_TABLE's root path, as ARRAY(JSON).
+    Items(ast::JsonTableErrorBehavior),
 }
 
 impl ScalarPath<'_> {
-    const fn name(self) -> &'static str {
+    pub(in super::super) const fn name(self) -> &'static str {
         match self {
             Self::Exists(_) => "JSON_EXISTS",
             Self::Value { .. } => "JSON_VALUE",
             Self::Query { .. } => "JSON_QUERY",
+            Self::Items(_) => "JSON_TABLE",
         }
     }
 }
 
 pub(in super::super) fn validate_path_name(
     invocation: &ast::JsonPathInvocation,
-    name: &'static str,
+    scalar: ScalarPath<'_>,
 ) -> Result<(), PathAnalysisError> {
-    if let Some(path_name) = &invocation.path_name {
+    if let Some(path_name) = &invocation.path_name
+        && !matches!(scalar, ScalarPath::Items(_))
+    {
+        let name = scalar.name();
         return Err(diagnostic(
             PathDiagnosticKind::InvalidPath,
             path_name.span,
@@ -71,6 +78,15 @@ pub(in super::super) fn validate_path_name(
         ));
     }
     Ok(())
+}
+
+/// The name a path or JSON_TABLE declaration is known by.
+pub(in super::super) fn canonical_name(name: &ast::Ident) -> String {
+    if name.quoted {
+        name.value.clone()
+    } else {
+        name.value.to_uppercase()
+    }
 }
 
 pub(super) struct InvocationFacts {
@@ -86,7 +102,7 @@ pub(super) fn prepare_invocation(
     typed_inputs: &[FunctionValueType],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<InvocationFacts, PathAnalysisError> {
-    validate_path_name(invocation, scalar.name())?;
+    validate_path_name(invocation, scalar)?;
     let Some((context, passing)) = typed_inputs.split_first() else {
         return Err(JsonPathContractError::ArgumentCount.into());
     };
@@ -110,11 +126,7 @@ pub(super) fn prepare_invocation(
     {
         work.step()?;
         let slot = u32::try_from(index + 1).map_err(|_| JsonPathContractError::ArgumentCount)?;
-        let name = if parameter.name.quoted {
-            parameter.name.value.clone()
-        } else {
-            parameter.name.value.to_uppercase()
-        };
+        let name = canonical_name(&parameter.name);
         if parameters.insert(name.clone(), slot).is_some() {
             return Err(diagnostic(
                 PathDiagnosticKind::DuplicateParameterName,
@@ -241,6 +253,23 @@ pub(super) fn prepare_result(
             }),
             output_coercion: None,
         },
+        ScalarPath::Items(on_error) => ResultFacts {
+            value_type: json_items_type().map_err(|error| {
+                diagnostic(
+                    PathDiagnosticKind::TypeMismatch,
+                    span,
+                    None,
+                    error.to_string(),
+                )
+            })?,
+            policy: Some(JsonPathPolicy::Items {
+                on_error: match on_error {
+                    ast::JsonTableErrorBehavior::Empty => JsonPathItemsError::Empty,
+                    ast::JsonTableErrorBehavior::Error => JsonPathItemsError::Error,
+                },
+            }),
+            output_coercion: None,
+        },
         ScalarPath::Value { returning, .. } => {
             let result = returning
                 .map(|result| nullable_result(result, span))
@@ -356,6 +385,21 @@ pub(super) fn prepare_result(
         }
     };
     Ok(facts)
+}
+
+/// ARRAY(JSON). A SQL NULL document yields a NULL array.
+fn json_items_type() -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
+    let storage = ValueTypeStorageLifetime::pure();
+    let item = ValueTypeRef::try_new(
+        ValueKind::Nominal(ValueLogicalType::Json),
+        true,
+        storage.clone(),
+    )?;
+    let layout = DataType::new_list(DataType::LargeBinary, true);
+    FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::List(item), true, storage.clone())?,
+        ValueLayout::try_new(&layout, storage)?,
+    )
 }
 
 pub(super) fn value_behavior(behavior: ast::JsonValueBehavior) -> JsonPathValueBehavior {

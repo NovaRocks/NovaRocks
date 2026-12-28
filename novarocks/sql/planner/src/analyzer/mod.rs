@@ -37,6 +37,7 @@ pub(crate) mod functions;
 mod helpers;
 mod json_path;
 mod json_syntax;
+pub(crate) mod json_table;
 #[cfg(test)]
 pub(crate) use helpers::sql_logical_projection;
 pub(crate) mod declaration_widening;

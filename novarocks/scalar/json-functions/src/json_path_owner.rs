@@ -59,6 +59,11 @@ pub(super) fn register(
             true,
         ),
         (
+            "__json_path_items",
+            "(document,path,parameters...)->returning",
+            false,
+        ),
+        (
             "__json_path_query",
             "(document,path,parameters...)->returning",
             false,

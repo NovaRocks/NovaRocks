@@ -138,6 +138,10 @@ fn visit_path<'a, E>(
             visit(Number(*on_error as u128))?;
             visit_dispatch(conversion, visit)?;
         }
+        JsonPathPolicy::Items { on_error } => {
+            visit(Number(3))?;
+            visit(Number(*on_error as u128))?;
+        }
         JsonPathPolicy::Query {
             on_empty,
             on_error,

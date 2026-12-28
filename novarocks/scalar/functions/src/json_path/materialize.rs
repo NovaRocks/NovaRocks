@@ -18,6 +18,7 @@
 use super::PathScalarResult;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::arrow_result_custody::retain_result_backing_direct;
+use crate::json_sql::{add, reserve_vec, size};
 use crate::json_sql_selected::{assemble_bytes, assemble_view};
 use crate::kernel_control::internal;
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
@@ -25,8 +26,9 @@ use crate::{
     AggregateStateAllocator, EvaluationCheckpoints, KernelEvaluationControl, KernelFailure,
     Selection,
 };
-use arrow_array::{ArrayRef, builder::*};
-use arrow_schema::{DataType, TimeUnit};
+use arrow_array::{ArrayRef, LargeBinaryArray, ListArray, builder::*};
+use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
+use arrow_schema::{DataType, FieldRef, TimeUnit};
 use novarocks_scalar_types::{FunctionValueType, TemporalCarrier};
 use std::sync::Arc;
 
@@ -86,6 +88,10 @@ pub fn materialize_path_results(
         };
         work.finish()?;
         return Ok(Arc::clone(values.values()));
+    }
+
+    if let DataType::List(item) = ty {
+        return materialize_items(item, results, host, work);
     }
 
     let len = results.len();
@@ -186,6 +192,94 @@ pub fn materialize_path_results(
     };
     let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
     let output = retain_result_backing_direct(array, charge, &mut grant, allocator, &mut work)?;
+    work.finish()?;
+    Ok(output.values)
+}
+
+/// Assemble the selected rows' JSON items into one array column. The sizes
+/// are known, so every buffer is allocated once under the same reservation.
+fn materialize_items(
+    item: &FieldRef,
+    results: Vec<ResultCell>,
+    host: &Arc<dyn AggregateStateAllocator>,
+    mut work: EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    let invalid_result = || internal("SQL/JSON items differ from their array carrier");
+    let exhausted = |_| KernelFailure::ResourceExhausted;
+    if item.data_type() != &DataType::LargeBinary {
+        return Err(invalid_result());
+    }
+    let mut count = 0usize;
+    let mut payload_bytes = 0usize;
+    for result in &results {
+        work.step()?;
+        match result {
+            ResultCell::Null => {}
+            ResultCell::Items(items) => {
+                count = add(count, items.values().len())?;
+                for value in items.values() {
+                    work.step()?;
+                    payload_bytes = add(payload_bytes, value.as_bytes().len())?;
+                }
+            }
+            _ => return Err(invalid_result()),
+        }
+    }
+    i32::try_from(count).map_err(exhausted)?;
+    i64::try_from(payload_bytes).map_err(exhausted)?;
+
+    let rows = results.len();
+    let buffers = add(
+        payload_bytes,
+        add(size::<i64>(add(count, 1)?)?, size::<i32>(add(rows, 1)?)?)?,
+    )?;
+    let peak = add(
+        crate::scalar_output_resources::flat_arrow_output_peak(buffers, rows)?,
+        crate::arrow_result_custody::custody_type_metadata_upper_bound(1)?,
+    )?;
+    work.flush()?;
+    let charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
+    let mut grant = charge.reserve_operation(peak)?;
+    let mut payload = reserve_vec::<u8>(payload_bytes)?;
+    let mut item_offsets = reserve_vec::<i64>(add(count, 1)?)?;
+    let mut row_offsets = reserve_vec::<i32>(add(rows, 1)?)?;
+    let mut validity = BooleanBufferBuilder::new(rows);
+    item_offsets.push(0);
+    row_offsets.push(0);
+    for result in &results {
+        work.step()?;
+        if let ResultCell::Items(items) = result {
+            for value in items.values() {
+                for chunk in value.as_bytes().chunks(1024) {
+                    work.step()?;
+                    payload.extend_from_slice(chunk);
+                }
+                item_offsets.push(payload.len() as i64);
+            }
+            validity.append(true);
+        } else {
+            validity.append(false);
+        }
+        row_offsets.push((item_offsets.len() - 1) as i32);
+    }
+    work.flush()?;
+    let values = LargeBinaryArray::try_new(
+        OffsetBuffer::new(item_offsets.into()),
+        Buffer::from(payload),
+        None,
+    )
+    .map_err(|_| invalid_result())?;
+    let nulls = Some(NullBuffer::new(validity.finish())).filter(|nulls| nulls.null_count() != 0);
+    let array = ListArray::try_new(
+        Arc::clone(item),
+        OffsetBuffer::new(row_offsets.into()),
+        Arc::new(values),
+        nulls,
+    )
+    .map_err(|_| invalid_result())?;
+    let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
+    let output =
+        retain_result_backing_direct(Arc::new(array), charge, &mut grant, allocator, &mut work)?;
     work.finish()?;
     Ok(output.values)
 }

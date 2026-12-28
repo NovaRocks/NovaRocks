@@ -102,6 +102,9 @@ enums!(exists_error, read_exists_error, JsonPathExistsError, wire::json_path_exi
 enums!(value_behavior, read_value_behavior, JsonPathValueBehavior, wire::json_path_value::Behavior, {
     Null => Null, Error => Error, Default => Default
 });
+enums!(items_error, read_items_error, JsonPathItemsError, wire::json_path_items::Behavior, {
+    Empty => Empty, Error => Error
+});
 enums!(query_behavior, read_query_behavior, JsonPathQueryBehavior, wire::json_path_query::Behavior, {
     Null => Null, Error => Error, EmptyArray => EmptyArray, EmptyObject => EmptyObject
 });
@@ -214,6 +217,9 @@ fn encode_policy(
             on_empty: value_behavior(*on_empty),
             on_error: value_behavior(*on_error),
             conversion: Some(encode_dispatch(conversion, types, work)?),
+        }),
+        JsonPathPolicy::Items { on_error } => Out::Items(wire::JsonPathItems {
+            on_error: items_error(*on_error),
         }),
         JsonPathPolicy::Query {
             on_empty,
@@ -435,6 +441,9 @@ where
         Ok(match input {
             W::Exists(input) => JsonPathPolicy::Exists {
                 on_error: read_exists_error(input.on_error)?,
+            },
+            W::Items(input) => JsonPathPolicy::Items {
+                on_error: read_items_error(input.on_error)?,
             },
             W::Value(input) => JsonPathPolicy::Value {
                 on_empty: read_value_behavior(input.on_empty)?,
