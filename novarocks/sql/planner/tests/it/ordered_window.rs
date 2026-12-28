@@ -258,8 +258,18 @@ fn window_ordering_reuses_only_the_matching_null_position() {
 }
 
 #[test]
-fn a_global_window_gathers_the_full_group_layout_before_projection() {
+fn gather_below_a_window_carries_the_full_grouping_layout() {
     let source = compile("SELECT sum(a) OVER () FROM fixture.source GROUP BY a, b");
+    // The window only reads a, but both keys still determine the grouped rows.
+    let gather = source
+        .plan()
+        .edges()
+        .values()
+        .find(|edge| edge.partitioning.destination == Distribution::Singleton)
+        .unwrap();
+    assert_eq!(gather.source.projection.len(), 2);
+    assert_eq!(gather.destination.receive_mapping.len(), 2);
+    assert_eq!(source.plan().result_port().unwrap().fields.len(), 1);
     let (fragment, window) = source
         .plan()
         .fragments()

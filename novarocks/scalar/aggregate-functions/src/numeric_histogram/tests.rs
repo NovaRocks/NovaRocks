@@ -168,10 +168,6 @@ fn window(
     else {
         panic!("expected window")
     };
-    assert_eq!(
-        kernel.finalization(),
-        novarocks_functions::WindowFinalization::PerRow
-    );
     let host = Arc::new(Host::default());
     let control = control(&host, None);
     let rows = ranges.len();
@@ -220,6 +216,19 @@ fn window(
     }
     partition.finish(&control).unwrap();
     drop(partition);
+    assert_eq!(kernel.finalization(), WindowFinalization::PerRow);
+    let streamed = crate::aggregate_window_adapter::stream::tests::stream_snapshots(
+        kernel,
+        columns,
+        ranges,
+        host.clone(),
+        &control,
+    );
+    for (out, expected) in streamed.iter().zip(&results) {
+        assert_width(out, types[1].data_type());
+        assert_eq!(&entries(out, 0), expected);
+    }
+    drop(streamed);
     clean(&host);
     results
 }

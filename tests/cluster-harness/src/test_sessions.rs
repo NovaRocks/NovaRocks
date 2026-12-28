@@ -114,6 +114,7 @@ struct LaunchIntent {
 /// One absolute clock and a finite predeclared queue for each actual role launch.
 /// Construct this before starting any role, including slots needed after a restart.
 pub struct ClusterTestSessionPlan {
+    pub(crate) descending_data_ports: bool,
     private_directory: Option<tempfile::TempDir>,
     deadline: Instant,
     intents: BTreeMap<RoleSlot, VecDeque<LaunchIntent>>,
@@ -151,6 +152,7 @@ impl ClusterTestSessionPlan {
         let private_directory = private_directory_builder.tempdir_in("/tmp")?;
         Ok(Self {
             private_directory: Some(private_directory),
+            descending_data_ports: false,
             deadline,
             intents: BTreeMap::new(),
             launch_progress: Vec::new(),
@@ -160,6 +162,11 @@ impl ClusterTestSessionPlan {
             closed_roles: BTreeMap::new(),
             frozen: false,
         })
+    }
+    /// Assign reserved Worker port triples in descending Data port order at launch.
+    pub fn with_descending_data_ports(mut self) -> Self {
+        self.descending_data_ports = true;
+        self
     }
     pub fn deadline(&self) -> Instant {
         self.deadline

@@ -25,17 +25,6 @@ use super::*;
 #[test]
 fn checks_capabilities_even_on_unreferenced_subgroups() {
     for (mut child, field, task) in [
-        (
-            json!({"softCpuLimit":"1s", "hardCpuLimit":"2s"}),
-            "softCpuLimit",
-            "RG-06",
-        ),
-        (json!({"hardCpuLimit":"1s"}), "hardCpuLimit", "RG-06"),
-        (
-            json!({"hardPhysicalDataScanLimit":"1GB"}),
-            "hardPhysicalDataScanLimit",
-            "RG-06",
-        ),
         (json!({"softMemoryLimit":"1GB"}), "softMemoryLimit", "RG-07"),
         (json!({"softMemoryLimit":"80%"}), "softMemoryLimit", "RG-07"),
         (json!({"jmxExport":true}), "jmxExport", "RG-07"),
@@ -160,7 +149,7 @@ fn parent_context_shares_segments_and_preserves_the_selected_template() {
     let manager = prepare(bytes).unwrap();
     let leaf = select(&*manager, "a.b").unwrap().unwrap();
     assert_eq!(leaf.path().segments(), ["global", "alice", "a.b"]);
-    let settings = leaf.configure();
+    let settings = leaf.configure().unwrap();
     assert_eq!(settings.hard_concurrency_limit, 1);
     assert_eq!(settings.soft_concurrency_limit, Some(0));
     assert_eq!(settings.max_queued, Some(2));
@@ -170,31 +159,95 @@ fn parent_context_shares_segments_and_preserves_the_selected_template() {
     let parent = leaf.parent_context().unwrap();
     assert!(parent.path().is_parent_of(&leaf.path()));
     assert_eq!(parent.path().segments(), ["global", "alice"]);
-    assert_eq!(parent.configure().hard_concurrency_limit, 3);
+    assert_eq!(parent.configure().unwrap().hard_concurrency_limit, 3);
     assert_eq!(
-        parent.configure().scheduling_policy,
+        parent.configure().unwrap().scheduling_policy,
         Some(SchedulingPolicy::WeightedFair)
     );
     let root = parent.parent_context().unwrap();
     assert!(root.path().is_parent_of(&parent.path()));
     assert_eq!(root.path().segments(), ["global"]);
     assert_eq!(
-        root.configure().scheduling_policy,
+        root.configure().unwrap().scheduling_policy,
         Some(SchedulingPolicy::Weighted)
     );
     assert!(root.parent_context().is_none());
 
     let fixed = select(&*manager, "fixed").unwrap().unwrap();
-    let settings = fixed.configure();
+    let settings = fixed.configure().unwrap();
     assert_eq!(settings.soft_concurrency_limit, None);
     assert_eq!(settings.max_queued, None);
     assert_eq!(settings.scheduling_weight, None);
     assert_eq!(settings.scheduling_policy, None);
     let other_parent = fixed.parent_context().unwrap();
     assert_eq!(other_parent.path(), parent.path());
-    assert_eq!(other_parent.configure().hard_concurrency_limit, 0);
+    assert_eq!(other_parent.configure().unwrap().hard_concurrency_limit, 0);
     assert_eq!(
-        other_parent.configure().scheduling_policy,
+        other_parent.configure().unwrap().scheduling_policy,
         Some(SchedulingPolicy::QueryPriority)
     );
+}
+
+#[test]
+fn range_errors_refer_to_the_bound_template_or_the_global_period() {
+    for (field, quota, period, expected) in [
+        (
+            "hardCpuLimit",
+            "1e20ms",
+            "1s",
+            "rootGroups[0].subGroups[0].hardCpuLimit",
+        ),
+        ("hardCpuLimit", "1s", "1e20ms", "cpuQuotaPeriod"),
+        (
+            "hardPhysicalDataScanLimit",
+            "1MB",
+            "1e20ms",
+            "physicalDataScanQuotaPeriod",
+        ),
+    ] {
+        let value = json!({
+            "cpuQuotaPeriod":period,"physicalDataScanQuotaPeriod":period,
+            "rootGroups":[{"name":"parent","hardConcurrencyLimit":3,
+                "subGroups":[{"name":"${USER}","hardConcurrencyLimit":2,(field):quota}]}],
+            "selectors":[{"group":"parent.${USER}"}]
+        });
+        let manager = prepare(&serde_json::to_vec(&value).unwrap()).unwrap();
+        let selected = select(&*manager, "test").unwrap().unwrap();
+        assert!(selected.parent_context().unwrap().configure().is_ok());
+        assert_eq!(
+            selected.configure().unwrap_err(),
+            AdmissionError::InvalidQuotaDuration {
+                file: None,
+                field: expected.into(),
+            }
+        );
+    }
+}
+
+#[test]
+fn file_checks_quota_dependencies_before_converting_durations() {
+    for (limits, field) in [
+        (
+            json!({"hardPhysicalDataScanLimit":"1MB"}),
+            "hardPhysicalDataScanLimit",
+        ),
+        (json!({"softCpuLimit":"1s"}), "softCpuLimit"),
+        (
+            json!({"softCpuLimit":"0.4ms","hardCpuLimit":"0.3ms"}),
+            "softCpuLimit",
+        ),
+    ] {
+        let mut group = limits;
+        group["name"] = json!("g");
+        group["hardConcurrencyLimit"] = json!(1);
+        let bytes = serde_json::to_vec(
+            &json!({"cpuQuotaPeriod":"1h","rootGroups":[group],"selectors":[{"group":"g"}]}),
+        )
+        .unwrap();
+        let Err((kind, error)) = prepare(&bytes) else {
+            panic!("accepted invalid {field}")
+        };
+        assert_eq!(kind, DiagnosticKind::InvalidValue);
+        assert_eq!(error.path, Some(format!("rootGroups[0].{field}")));
+    }
 }

@@ -2134,8 +2134,16 @@ fn render_runtime_filter(
         "    domain = {}",
         runtime_filter_domain(&filter.domain)
     ))?;
+    let unit = if matches!(
+        filter.producer.target,
+        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { .. }
+    ) {
+        "task-result"
+    } else {
+        "contribution"
+    };
     lines.push(format_args!(
-        "    policy={{contribution-bytes={}, artifact-bytes={}}}",
+        "    policy={{{unit}-bytes={}, artifact-bytes={}}}",
         filter.policy.max_contribution_bytes, filter.policy.max_artifact_bytes
     ))?;
     let producer = &filter.producer;

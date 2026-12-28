@@ -1229,8 +1229,11 @@ fn late_failure() -> (Vec<Row>, Shape) {
     (rows, shape)
 }
 
-pub(super) fn ordered_lag_program(limit: Option<u64>) -> Arc<LocalProgram> {
-    let (rows, shape) = late_failure();
+pub(super) fn ordered_lag_program(limit: Option<u64>, mixed: bool) -> Arc<LocalProgram> {
+    let (rows, mut shape) = late_failure();
+    if mixed {
+        shape.calls.push(Call::aggregate("count", &[]));
+    }
     let catalogue = installed_catalog();
     compile(
         super::window_fixture::package_with_limit(&rows, 3, &shape, &catalogue, 1, limit),
@@ -1376,7 +1379,7 @@ fn compiled_window_mixed_calls_track_peers_and_frame_offsets_across_empty_batche
     }
 }
 
-fn mixed_program(rows: &[Row], calls: Vec<Call>) -> Arc<LocalProgram> {
+fn mixed_program(rows: &[Row], calls: Vec<Call>, limit: Option<u64>) -> Arc<LocalProgram> {
     use novarocks_functions::FunctionKind;
     use novarocks_scalar_types::OperatorFunction;
     let shape = Shape {
@@ -1400,7 +1403,11 @@ fn mixed_program(rows: &[Row], calls: Vec<Call>) -> Arc<LocalProgram> {
         ],
         &actual,
     );
-    compile(package(rows, 3, &shape, &catalogue, 1), &catalogue, 1)
+    compile(
+        super::window_fixture::package_with_limit(rows, 3, &shape, &catalogue, 1, limit),
+        &catalogue,
+        1,
+    )
 }
 
 fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, Chunk) {
@@ -1409,7 +1416,7 @@ fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, 
         order: vec![key(O, true, false)],
         calls: calls.clone(),
     };
-    let program = mixed_program(rows, calls);
+    let program = mixed_program(rows, calls, None);
     let (_, schema) = analytic(&program);
     let batch = sorted_input(rows, &shape, schema);
     let input = Chunk::try_new_with_chunk_schema(batch, window_input_schema(&program)).unwrap();
@@ -1430,7 +1437,18 @@ fn compiled_window_required_project_failure_precedes_either_call_order() {
         } else {
             vec![offset, by]
         };
-        let program = mixed_program(&rows, calls);
+        for limit in [None, Some(1)] {
+            let program = mixed_program(&rows, calls.clone(), limit);
+            let failure = try_run(&program).unwrap_err();
+            assert!(failure.to_lowercase().contains("overflow"), "{failure}");
+        }
+        // The first row alone could satisfy LIMIT. Sorting still consumes
+        // the argument Project's later overflow before LAG can emit a row.
+        let later = [
+            vec![Some(1), Some(1), Some(1)],
+            vec![Some(1), Some(2), Some(-2)],
+        ];
+        let program = mixed_program(&later, calls, Some(1));
         let failure = try_run(&program).unwrap_err();
         assert!(failure.to_lowercase().contains("overflow"), "{failure}");
     }

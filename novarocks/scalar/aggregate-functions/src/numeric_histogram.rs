@@ -229,23 +229,6 @@ impl Kernel {
         48 + 2 * u8::from(self.real) + u8::from(self.contract.call().logical_argument_count() == 3)
     }
 
-    fn add_contribution(
-        state: &mut State,
-        limit: i64,
-        value: f64,
-        weight: f64,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<(), KernelFailure> {
-        let histogram = match &mut state.value {
-            Some(histogram) => histogram,
-            slot => slot.insert(Histogram::new(
-                limit,
-                &Allocator::try_new(Arc::clone(&state.owner))?,
-            )?),
-        };
-        histogram.add(value, weight, control)
-    }
-
     fn contribution<'a>(
         &self,
         mut inputs: impl Iterator<Item = (&'a ArrayRef, usize)>,
@@ -268,6 +251,29 @@ impl Kernel {
             read::<Float64Array>(values)?.value(j)
         };
         Ok(Some((limit, value, weight)))
+    }
+
+    fn add<'a>(
+        &self,
+        state: &mut State,
+        logical: impl Iterator<Item = (&'a ArrayRef, usize)>,
+        distinct: bool,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        let Some((limit, value, weight)) = self.contribution(logical)? else {
+            return Ok(());
+        };
+        if distinct && !state.admit(limit, value, weight, control)? {
+            return Ok(());
+        }
+        let histogram = match &mut state.value {
+            Some(histogram) => histogram,
+            slot => slot.insert(Histogram::new(
+                limit,
+                &Allocator::try_new(Arc::clone(&state.owner))?,
+            )?),
+        };
+        histogram.add(value, weight, control)
     }
 
     fn combine(
@@ -429,13 +435,7 @@ impl PreparedAggregateKernel for Kernel {
             .logical_arguments()
             .iter()
             .map(|a| (a.array(), a.value_row(ordinal, row)));
-        let Some((limit, value, weight)) = self.contribution(logical)? else {
-            return Ok(());
-        };
-        if self.contract.distinct() && !state.admit(limit, value, weight, control)? {
-            return Ok(());
-        }
-        Self::add_contribution(state, limit, value, weight, control)
+        self.add(state, logical, self.contract.distinct(), control)
     }
 
     fn prepare_merge<'batch>(

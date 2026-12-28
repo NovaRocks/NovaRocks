@@ -569,6 +569,7 @@ impl RuntimeFilterObservationStore {
                     BackendEnvelopeKind::Contribution,
                     BackendEnvelopeKind::ProducerClosed,
                     BackendEnvelopeKind::ProducerUnavailable,
+                    BackendEnvelopeKind::TaskMembership,
                 ] {
                     if let Ok(decision) =
                         install
@@ -899,6 +900,10 @@ fn fold_event(
         }
         WorkerRuntimeFilterEvent::ChannelPlanned { channel } => {
             channel_mut(state, *channel)?;
+        }
+        WorkerRuntimeFilterEvent::PartitionAccepted { stream } => {
+            let stream = producer_stream_mut(state, *stream)?;
+            stream.accepted = increment(stream.accepted, 1, saturated);
         }
         WorkerRuntimeFilterEvent::ContributionAccepted { stream, sequence } => {
             let identity = *stream;

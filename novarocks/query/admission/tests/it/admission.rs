@@ -17,7 +17,16 @@
 
 use novarocks_query_admission::*;
 use novarocks_resource_api::PositionCount;
+use std::sync::Arc;
 use std::task::Waker;
+
+struct Idle;
+
+impl UsageSource for Idle {
+    fn read_usage(&self) -> Usage {
+        Usage::default()
+    }
+}
 
 #[tokio::test]
 async fn only_the_original_cut_returns_a_claimed_position() {
@@ -37,13 +46,18 @@ async fn only_the_original_cut_returns_a_claimed_position() {
         .submit(
             StatementScheduling::for_default_group(),
             Some(count.clone()),
+            Arc::new(Idle),
         )
         .unwrap()
         .await
         .unwrap();
     let second = control.statement();
     let waiting = second
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            Arc::new(Idle),
+        )
         .unwrap();
     assert!(
         first
@@ -80,11 +94,16 @@ async fn unclaimed_grant_is_retracted_once_without_waiting_for_a_poll() {
         .submit(
             StatementScheduling::for_default_group(),
             Some(count.clone()),
+            Arc::new(Idle),
         )
         .unwrap();
     let second = control.statement();
     let next = second
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            Arc::new(Idle),
+        )
         .unwrap();
     assert_eq!(count.get(), 1);
     assert!(!first.record_if_waiting(CancellationReason::ClientDisconnected));
@@ -126,12 +145,15 @@ async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
     .unwrap();
     control.open();
     let held = control.statement();
-    held.submit(schedule(0), None).unwrap().await.unwrap();
+    held.submit(schedule(0), None, Arc::new(Idle))
+        .unwrap()
+        .await
+        .unwrap();
     assert_eq!(control.snapshot().admitted_queries, 1);
 
     let refuse = |value, error| {
         let place = control.statement();
-        let result = place.submit(schedule(value), None);
+        let result = place.submit(schedule(value), None, Arc::new(Idle));
         assert!(matches!(result, Err(actual) if actual == error));
         let history = place.observation();
         assert_eq!(history.group().unwrap().segments(), &["global"]);
@@ -149,8 +171,10 @@ async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
 
     let early = control.statement();
     let late = control.statement();
-    let one = early.submit(schedule(1), None).unwrap();
-    let mut two = late.submit(schedule(i32::MAX), None).unwrap();
+    let one = early.submit(schedule(1), None, Arc::new(Idle)).unwrap();
+    let mut two = late
+        .submit(schedule(i32::MAX), None, Arc::new(Idle))
+        .unwrap();
     refuse(0, AdmissionError::QueryQueueFull(QueueLimit::Default));
     assert_eq!(control.snapshot().queued_queries, 2);
     assert!(held.settle());
@@ -170,6 +194,14 @@ async fn priority_is_checked_only_before_waiting_and_does_not_reorder_fifo() {
 
 #[tokio::test(start_paused = true)]
 async fn observations_freeze_per_read_and_preserve_the_original_cancellation_time() {
+    struct NeverGranted;
+
+    impl UsageSource for NeverGranted {
+        fn read_usage(&self) -> Usage {
+            panic!("a withdrawn waiter has no running usage")
+        }
+    }
+
     let control = QueryAdmission::new(
         AdmissionConfig {
             query_concurrency_limit: 1,
@@ -181,7 +213,11 @@ async fn observations_freeze_per_read_and_preserve_the_original_cancellation_tim
     control.open();
     let first = control.statement();
     first
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            Arc::new(Idle),
+        )
         .unwrap()
         .await
         .unwrap();
@@ -189,7 +225,11 @@ async fn observations_freeze_per_read_and_preserve_the_original_cancellation_tim
     let source = second.observation();
     let before = source.snapshot();
     let claim = second
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            Arc::new(NeverGranted),
+        )
         .unwrap();
     let queued = source.snapshot();
     assert_eq!(queued.group().unwrap().segments(), &["global"]);

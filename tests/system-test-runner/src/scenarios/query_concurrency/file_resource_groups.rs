@@ -4,8 +4,8 @@
 //! One private cluster exercises successive requests against the same tree.
 //! The scenario owns all cursors and the harness owns the role processes.
 
-mod client;
-mod configuration;
+pub(super) mod client;
+pub(super) mod configuration;
 mod scheduling;
 
 use super::{

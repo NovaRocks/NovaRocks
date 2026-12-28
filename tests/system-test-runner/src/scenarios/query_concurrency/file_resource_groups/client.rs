@@ -71,6 +71,30 @@ fn detail(query: &OriginalQuery) -> Result<Value> {
     query.details.read(Some(false))?.assert_success()
 }
 
+// Query details alone are safe during an idle recovery window. The
+// independent system table check below submits a new statement.
+pub(in crate::scenarios::query_concurrency) fn await_queued(
+    query: &OriginalQuery,
+    name: &str,
+    deadline: Instant,
+) -> Result<Value> {
+    loop {
+        let info = detail(query)?;
+        ensure!(
+            info["state"] == "QUEUED" && info["nova"]["grantedAt"].is_null(),
+            "{name} escaped queue: {info}"
+        );
+        if info["nova"]["queuedAt"].is_string() {
+            return Ok(info);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "{name} never entered the queue: {info}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 // Empty expected segments denote a request that failed before submission.
 fn path(info: &Value, group: Group) -> Result<()> {
     if group.is_empty() {
@@ -499,21 +523,7 @@ impl Trial<'_> {
         if waiting {
             held.next_data(deadline)?;
             ensure!(held.rows == 0, "{name} returned data instead of waiting");
-            loop {
-                let info = detail(&held.query)?;
-                ensure!(
-                    info["state"] == "QUEUED" && info["nova"]["grantedAt"].is_null(),
-                    "{name} escaped queue: {info}"
-                );
-                if info["nova"]["queuedAt"].is_string() {
-                    break;
-                }
-                ensure!(
-                    Instant::now() < deadline,
-                    "{name} never entered the queue: {info}"
-                );
-                thread::sleep(Duration::from_millis(25));
-            }
+            await_queued(&held.query, name, deadline)?;
         } else {
             held.pause(deadline)?;
         }

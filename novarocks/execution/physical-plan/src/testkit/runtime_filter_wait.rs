@@ -267,8 +267,8 @@ pub fn filter(
         producer,
         consumers,
         policy: RuntimeFilterPolicy {
-            max_contribution_bytes: 1024,
-            max_artifact_bytes: 1024,
+            max_contribution_bytes: 64 * 1024,
+            max_artifact_bytes: 4096,
         },
     }
 }

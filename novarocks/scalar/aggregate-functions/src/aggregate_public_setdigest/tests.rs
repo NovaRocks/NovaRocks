@@ -150,6 +150,22 @@ fn window(
     }
     partition.finish(&control).unwrap();
     drop(partition);
+    assert_eq!(kernel.finalization(), WindowFinalization::Reusable);
+    let streamed = crate::aggregate_window_adapter::stream::tests::stream_snapshots(
+        kernel,
+        columns,
+        ranges,
+        host.clone(),
+        &control,
+    );
+    for (out, expected) in streamed.iter().zip(&results) {
+        let bytes = read::<BinaryArray>(out).unwrap();
+        assert_eq!(
+            (!bytes.is_null(0)).then(|| bytes.value(0)),
+            expected.as_deref()
+        );
+    }
+    drop(streamed);
     clean(&host);
     results
 }

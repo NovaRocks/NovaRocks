@@ -177,33 +177,101 @@ fn compiled_unnest_keeps_all_batch_boundaries_at_zero_and_large_slices() {
     assert_eq!(run_both_slices(&program, policy), expected);
 }
 
+/// Run the analytic sort from the same compiled graph separately so the
+/// input boundaries can be checked independently of window output batching.
+fn window_sort_pages(program: &Arc<LocalProgram>, policy: ScanOutputPolicy) -> Vec<Chunk> {
+    use super::super::{aggregate_fixture, family_fixture};
+    use crate::exec::{
+        operators::compiled_sort::SortOperatorFactory,
+        pipeline::{
+            driver_step::WorkPages, operator_factory::OperatorFactory, test_driver::TestDriver,
+        },
+    };
+    use crate::runtime::layout_probe::LayoutProbe;
+    use novarocks_local_program::ProgramNodeKind;
+
+    let sort = program
+        .graph()
+        .nodes()
+        .iter()
+        .find_map(|node| match node.kind() {
+            ProgramNodeKind::Analytic { input, .. } => Some(*input),
+            _ => None,
+        })
+        .unwrap();
+    let state = RuntimeState::default().with_test_query_memory();
+    let factory = SortOperatorFactory::try_new(program.clone(), sort, state.error_state()).unwrap();
+    let binding = state
+        .query_memory()
+        .cloned()
+        .unwrap()
+        .for_operator(factory.memory_role(), None);
+    let state = state.with_query_memory(Some(binding));
+    let mut operator = factory.create(1, 0);
+    operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
+        LayoutProbe::new("window input sort"),
+        state.error_state(),
+    ));
+    operator.prepare().unwrap();
+    operator.bind_runtime_state(&state).unwrap();
+    let input = family_fixture::paid_input(program, &LayoutProbe::new("unsorted window rows"));
+    let mut driver = TestDriver::with_pages(
+        operator.as_mut(),
+        state.error_state(),
+        WorkPages::new(policy),
+    );
+    driver.input_without_output(input).unwrap();
+    driver.signal_eos().unwrap();
+    driver.collect_until_finished().unwrap()
+}
+
 #[test]
 fn compiled_window_preserves_sorted_lag_pages_at_zero_and_large_slices() {
     let (program, expected) = super::super::compiled_window_tests::sliced_window_program();
-    let policy = ScanOutputPolicy {
-        max_rows: NonZeroU32::new(2).unwrap(),
-        ..ENGINE_OUTPUT_POLICY
-    };
-    // A fixed lag is ready as each sorted row arrives, including a partition head.
-    let expected = expected.chunks(2).map(<[_]>::to_vec).collect::<Vec<_>>();
-    assert_eq!(run_both_slices(&program, policy), expected);
+    for cap in [2, 3, 4] {
+        let policy = ScanOutputPolicy {
+            max_rows: NonZeroU32::new(cap).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        };
+        // Fixed LAG is ready at every arrival, including a partition head.
+        // For cap 2 the fourth page straddles the five- and three-row partitions.
+        let expected = expected
+            .chunks(cap as usize)
+            .map(<[_]>::to_vec)
+            .collect::<Vec<_>>();
+        let sorted = window_sort_pages(&program, policy);
+        assert_eq!(sorted.len(), expected.len());
+        for (batch, rows) in sorted.iter().zip(&expected) {
+            let input = rows.iter().map(|row| row[..3].to_vec()).collect::<Vec<_>>();
+            assert_eq!(int64_rows(std::slice::from_ref(batch)), input);
+        }
+        assert_eq!(run_both_slices(&program, policy), expected);
+    }
 }
 
 #[test]
 fn sort_page_boundaries_control_which_lag_partitions_have_been_evaluated() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    for slice in [Duration::ZERO, Duration::from_secs(30)] {
-        for cap in [2, 3] {
-            for limit in [None, Some(1)] {
-                let program = super::super::compiled_window_tests::ordered_lag_program(limit);
-                let policy = ScanOutputPolicy {
-                    max_rows: NonZeroU32::new(cap).unwrap(),
-                    ..ENGINE_OUTPUT_POLICY
-                };
+    for cap in [2, 3] {
+        let policy = ScanOutputPolicy {
+            max_rows: NonZeroU32::new(cap).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        };
+        for (limit, mixed) in [
+            (None, false),
+            (Some(1), false),
+            (None, true),
+            (Some(1), true),
+        ] {
+            let program = super::super::compiled_window_tests::ordered_lag_program(limit, mixed);
+            let sorted = window_sort_pages(&program, policy);
+            let lengths = sorted.iter().map(Chunk::len).collect::<Vec<_>>();
+            assert_eq!(lengths, if cap == 2 { vec![2, 1] } else { vec![3] });
+            for slice in [Duration::ZERO, Duration::from_secs(30)] {
                 let runtime = test_execution_runtime_with_slice(slice);
                 let received = DeliveryBuffer::default();
                 let prepared = prepare_delivery(
-                    program,
+                    program.clone(),
                     policy,
                     &runtime,
                     RecordingSink::new(received.clone()),
@@ -216,7 +284,12 @@ fn sort_page_boundaries_control_which_lag_partitions_have_been_evaluated() {
                 let delivered = received.take();
                 let rows = int64_rows(&delivered.chunks);
                 if cap == 2 {
-                    assert_eq!(rows, [vec![Some(1), Some(10), Some(1), Some(-1)]]);
+                    // One ready row reaches the half-page handoff threshold.
+                    let mut first = vec![Some(1), Some(10), Some(1), Some(-1)];
+                    if mixed {
+                        first.push(Some(1));
+                    }
+                    assert_eq!(rows, [first]);
                 } else {
                     assert!(rows.is_empty());
                 }
@@ -230,6 +303,10 @@ fn sort_page_boundaries_control_which_lag_partitions_have_been_evaluated() {
                         error.to_string().contains("must be non-negative"),
                         "{error}"
                     );
+                    let site = error.window_site().expect("original failing LAG row");
+                    assert_eq!(site.context.partition_ordinal(), 1);
+                    assert_eq!(site.context.call_ordinal(), 0);
+                    assert_eq!(site.row.position, 0);
                 }
             }
         }

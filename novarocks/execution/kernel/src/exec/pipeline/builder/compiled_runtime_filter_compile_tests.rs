@@ -835,12 +835,10 @@ fn a_compiled_join_membership_gates_and_filters_its_compiled_probe_scan() {
             BTreeSet::from(BUILD_KEYS),
             "dop {dop}: the producer submitted exactly its build keys"
         );
-        let submits = *session.producer.submits.lock().unwrap();
-        assert!(submits > 0, "dop {dop}: the build submitted its keys");
         assert_eq!(
             *session.producer.closed.lock().unwrap(),
-            Some((0, submits)),
-            "dop {dop}: the one build partition closes after its submissions"
+            Some(0),
+            "dop {dop}: the build completes its partition"
         );
         assert!(session.producer.failed.lock().unwrap().is_empty());
 

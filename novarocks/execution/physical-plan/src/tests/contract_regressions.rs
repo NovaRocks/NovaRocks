@@ -75,6 +75,11 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
     });
     producer.target = RuntimeFilterProducerTarget::JoinBuildPresence;
     producer.endpoint.values = Box::default();
+    // Required scope uses the presence producer's per-batch policy.
+    filter.policy = RuntimeFilterPolicy {
+        max_contribution_bytes: 1024,
+        max_artifact_bytes: 4096,
+    };
     filter.domain = RuntimeFilterDomain::Membership {
         ty: ty(DataType::Boolean, false),
         null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,

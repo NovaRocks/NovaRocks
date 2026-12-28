@@ -21,6 +21,9 @@ use super::*;
 /// A frame receives only logical inputs after ordering and tuple DISTINCT.
 /// Each emitted Arrow array must be independent of the temporary frame states.
 pub(crate) trait FrameFold: PreparedAggregateKernel {
+    fn window_finalization(&self) -> WindowFinalization {
+        WindowFinalization::Reusable
+    }
     fn window_add(
         &self,
         state: &mut Self::State,
@@ -55,11 +58,6 @@ pub(crate) trait FrameFold: PreparedAggregateKernel {
     ) -> Result<Self::Frame, KernelFailure>;
     /// Keep the layout pass's results when evaluation can observe external state.
     fn save_frames(&self) -> bool {
-        false
-    }
-    /// Some folds compact their live state on output. Even an identical
-    /// frame can then have a new result on the next call.
-    fn repeat_output(&self) -> bool {
         false
     }
     fn saved_bytes(&self, _: &Self::Frame) -> usize {
@@ -179,11 +177,7 @@ impl<K: FrameFold> WindowAccumulator for Running<K> {
 
 impl<K: FrameFold> Strategy for Arc<K> {
     fn finalization(&self) -> WindowFinalization {
-        if self.repeat_output() {
-            WindowFinalization::PerRow
-        } else {
-            WindowFinalization::Reusable
-        }
+        self.window_finalization()
     }
 
     fn stream(
@@ -236,7 +230,9 @@ impl<K: FrameFold> Strategy for Arc<K> {
         let mut prefix = None;
         for &frame in &p.frames {
             work.step()?;
-            if kernel.repeat_output() || !rows.state.can_reuse(frame) {
+            if kernel.window_finalization() == WindowFinalization::PerRow
+                || !rows.state.can_reuse(frame)
+            {
                 let aggregate = rows.fold(frame, kernel.as_ref(), &p.host, &mut prefix, work)?;
                 let array = kernel.output(std::iter::once(&aggregate), &p.host, work)?;
                 if save {
@@ -308,7 +304,10 @@ impl<K: FrameFold> Strategy for Arc<K> {
         for i in selection.iter() {
             work.step()?;
             let frame = p.frames[i];
-            if states.is_empty() || kernel.repeat_output() || !rows.state.can_reuse(frame) {
+            if states.is_empty()
+                || kernel.window_finalization() == WindowFinalization::PerRow
+                || !rows.state.can_reuse(frame)
+            {
                 states.push(rows.fold(frame, kernel.as_ref(), &p.host, &mut p.prefix, work)?);
             }
             indices.push(states.len() - 1);

@@ -787,8 +787,9 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
     }));
 }
 
-pub(crate) fn inbound_contribution_install(
+pub(crate) fn inbound_install(
     identity: BackendParticipantIdentity,
+    membership: bool,
 ) -> (BackendParticipantInstall, WorkerRuntimeFilterEnvelope) {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let producer = fixture.producer_contract();
@@ -808,11 +809,18 @@ pub(crate) fn inbound_contribution_install(
             participant_id: 1,
             endpoint: endpoint(9071),
         },
-        [
-            BackendEnvelopeKind::Contribution,
-            BackendEnvelopeKind::ProducerClosed,
-            BackendEnvelopeKind::ProducerUnavailable,
-        ],
+        if membership {
+            vec![
+                BackendEnvelopeKind::TaskMembership,
+                BackendEnvelopeKind::ProducerUnavailable,
+            ]
+        } else {
+            vec![
+                BackendEnvelopeKind::Contribution,
+                BackendEnvelopeKind::ProducerClosed,
+                BackendEnvelopeKind::ProducerUnavailable,
+            ]
+        },
     )
     .expect("inbound contribution route");
     let channel = BackendChannelInstall::new(
@@ -831,6 +839,13 @@ pub(crate) fn inbound_contribution_install(
         [],
     )
     .expect("aggregator channel");
+    let channel = if membership {
+        channel
+            .with_membership_collection(false, false, 0, false)
+            .unwrap()
+    } else {
+        channel
+    };
     let routing = BackendRoutingShard::new(
         identity,
         2,
@@ -847,7 +862,27 @@ pub(crate) fn inbound_contribution_install(
     let install = BackendParticipantInstall::new(identity, 2, [channel], routing)
         .expect("aggregator install");
     let contribution = fixture.membership_contribution();
-    let envelope = {
+    let envelope = if membership {
+        use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
+        WorkerRuntimeFilterEnvelope::new(
+            BackendEnvelopeKind::TaskMembership,
+            identity,
+            producer.channel_id(),
+            WorkerRpcRouteIdentity::producer_instance(
+                BackendRpcProducerInstanceRouteIdentity::new(
+                    producer.binding_id(),
+                    source_instance,
+                ),
+            ),
+            None,
+            None,
+            contribution.contract_digest(),
+            RuntimeFilterFeedbackDomain::All
+                .encode_task_result(4096)
+                .unwrap(),
+        )
+        .unwrap()
+    } else {
         WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Contribution,
             identity,
@@ -872,9 +907,15 @@ pub(crate) fn inbound_contribution_install(
 fn inbound_contribution_participant(
     observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
 ) -> (Arc<RuntimeFilterParticipant>, WorkerRuntimeFilterEnvelope) {
+    inbound_participant(observer, false)
+}
+fn inbound_participant(
+    observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
+    membership: bool,
+) -> (Arc<RuntimeFilterParticipant>, WorkerRuntimeFilterEnvelope) {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let identity = fixture.identity();
-    let (install, envelope) = inbound_contribution_install(identity);
+    let (install, envelope) = inbound_install(identity, membership);
     let producer = fixture.producer_contract();
     let observation = RuntimeFilterObservationEmitter::from_install(&install, observer);
     let session = Arc::new(
@@ -1214,4 +1255,217 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
             novarocks_execution::runtime_filter::UnavailableReason::MaterializationFailed
         ))
     ));
+}
+
+#[test]
+fn membership_rejects_wrong_digests_malformed_bytes_and_conflicting_task_results() {
+    use crate::runtime_filter::domain::BackendAcceptStatus;
+    use novarocks_execution::runtime_filter::{
+        contribution::{MembershipValues, ValueDomainDelta},
+        feedback_domain::RuntimeFilterFeedbackDomain as Domain,
+    };
+    let (participant, frame) = inbound_participant(None, true);
+    let send = |digest, bytes: Vec<u8>| {
+        participant
+            .dispatch_envelope(
+                WorkerRuntimeFilterEnvelope::new(
+                    frame.kind(),
+                    frame.participant(),
+                    frame.channel_id(),
+                    *frame.route_identity(),
+                    None,
+                    None,
+                    digest,
+                    bytes,
+                )
+                .unwrap(),
+            )
+            .status()
+    };
+    let digest = *frame.schema_digest();
+    let mut wrong = digest;
+    wrong[0] ^= 1;
+    assert_eq!(
+        send(wrong, frame.payload().to_vec()),
+        BackendAcceptStatus::Rejected
+    );
+    assert_eq!(send(digest, vec![1]), BackendAcceptStatus::Rejected);
+    let exact = Domain::Exact(ValueDomainDelta::new(
+        MembershipValues::int64([7, 230]),
+        false,
+    ))
+    .encode_task_result(4096)
+    .unwrap();
+    assert_eq!(send(digest, exact.clone()), BackendAcceptStatus::Accepted);
+    assert_eq!(
+        send(digest, frame.payload().to_vec()),
+        BackendAcceptStatus::Rejected
+    );
+    assert_eq!(send(digest, exact), BackendAcceptStatus::Duplicate);
+}
+
+#[test]
+fn one_task_delivery_for_any_page_count_and_no_ack_for_a_lost_result() {
+    use crate::runtime_filter::domain::BackendAcceptStatus;
+    use novarocks_execution::runtime_filter::{
+        PartitionId,
+        contribution::{MembershipValues, ValueDomainDelta},
+        feedback_domain::RuntimeFilterFeedbackDomain,
+        membership::MembershipCollector,
+    };
+    struct Buffer(std::sync::Mutex<Vec<WorkerRuntimeFilterEnvelope>>);
+    impl WorkerRuntimeFilterEnvelopeSink for Buffer {
+        fn try_send(
+            &self,
+            _: BackendRemoteRoute,
+            item: BackendRpcRuntimeFilterTransportEnvelope,
+        ) -> WorkerRuntimeFilterSinkSubmitOutcome {
+            self.0.lock().unwrap().push((*item.into_parts().0).clone());
+            WorkerRuntimeFilterSinkSubmitOutcome::Submitted
+        }
+        fn try_recv_completion(&self) -> Option<WorkerRuntimeFilterSinkCompletion> {
+            None
+        }
+        fn shutdown(&self) {}
+    }
+    for pages in [1, 64] {
+        let task = UniqueId::new(101, 102);
+        let fixture = WorkerRuntimeFilterFixture::membership();
+        let identity = fixture.identity();
+        let producer = fixture.producer_contract();
+        let binding = producer.binding_id();
+        let channel_id = producer.channel_id();
+        let source = BackendRouteRole::Producer(binding);
+        let edge = BackendRoutingEdge::new(
+            BackendRouteEdgeId::new(501),
+            BackendRouteEndpoint::new(1, source).unwrap(),
+            BackendRouteEndpoint::new(2, BackendRouteRole::Aggregator).unwrap(),
+            BackendRoutePeer::Remote {
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
+                participant_id: 2,
+                endpoint: endpoint(9072),
+            },
+            [
+                BackendEnvelopeKind::TaskMembership,
+                BackendEnvelopeKind::ProducerUnavailable,
+            ],
+        )
+        .unwrap();
+        let routing =
+            BackendRoutingShard::new(
+                identity,
+                1,
+                [BackendRoutingChannel::new(
+                    channel_id,
+                    [source],
+                    [],
+                    [edge],
+                    [((binding, task), 1)],
+                )
+                .unwrap()],
+            )
+            .unwrap();
+        let channel = BackendChannelInstall::new(
+            channel_id,
+            producer.contract().clone(),
+            4096,
+            Some(
+                crate::runtime_filter::domain::BackendProducerInstall::new(
+                    producer.clone(),
+                    [task],
+                    4096,
+                )
+                .unwrap(),
+            ),
+            [],
+            [],
+        )
+        .unwrap()
+        .with_membership_collection(false, true, 0, false)
+        .unwrap();
+        let install =
+            BackendParticipantInstall::new(identity, 1, [channel.clone()], routing).unwrap();
+        let observation = RuntimeFilterObservationEmitter::from_install(&install, None);
+        let session = Arc::new(
+            WorkerRuntimeFilterSession::from_channel_install(
+                identity,
+                channel,
+                observation.clone(),
+            )
+            .unwrap(),
+        );
+        let buffer = Arc::new(Buffer(Default::default()));
+        let participant = RuntimeFilterParticipant::from_test_parts(
+            execution_id(),
+            install,
+            observation,
+            transport_policy(),
+            BTreeMap::from([(binding, session)]),
+            BTreeMap::new(),
+            buffer.clone(),
+        )
+        .unwrap();
+        let RuntimeFilterBindOutcome::Bound(handle) =
+            open_producer(&participant, producer.clone(), task)
+        else {
+            panic!("missing sender")
+        };
+        let RuntimeFilterExecutionContract::Membership(schema) = producer.contract() else {
+            unreachable!()
+        };
+        let mut members =
+            MembershipCollector::new(schema.clone(), handle.membership_limits().unwrap()).unwrap();
+        let page: arrow::array::ArrayRef = Arc::new(arrow::array::Int64Array::from(vec![7, 230]));
+        for _ in 0..pages {
+            members.append(&page).unwrap();
+        }
+        handle
+            .finish_membership(PartitionId::new(0), members)
+            .unwrap();
+        let mut buffered = buffer.0.lock().unwrap();
+        assert_eq!(buffered.len(), 1);
+        let frame = buffered.pop().unwrap();
+        assert_eq!(frame.kind(), BackendEnvelopeKind::TaskMembership);
+        assert!(frame.producer_open().is_none());
+        assert_eq!(
+            frame
+                .route_identity()
+                .as_producer_instance()
+                .unwrap()
+                .task_key(),
+            task
+        );
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::decode_task_result(
+                frame.payload(),
+                &DataType::Int64,
+                4096
+            )
+            .unwrap(),
+            RuntimeFilterFeedbackDomain::Exact(ValueDomainDelta::new(
+                MembershipValues::int64([7, 230]),
+                false
+            ))
+        );
+        let snapshot = participant.capture_runtime_filter_observation();
+        assert_eq!(snapshot.transport_routes().len(), 1);
+        let route = &snapshot.transport_routes()[0];
+        assert_eq!((route.sent(), route.acked()), (1, 0));
+        let (receiver, _) = inbound_participant(None, true);
+        if pages == 1 {
+            drop(frame);
+            receiver
+                .close(QueryTerminationReason::QueryTerminationLocalFailure)
+                .unwrap();
+        } else {
+            assert_eq!(
+                receiver.dispatch_envelope(frame.clone()).status(),
+                BackendAcceptStatus::Accepted
+            );
+            assert_eq!(
+                receiver.dispatch_envelope(frame).status(),
+                BackendAcceptStatus::Duplicate
+            );
+        }
+    }
 }

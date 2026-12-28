@@ -388,8 +388,8 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
             target: RuntimeFilterConsumerTarget::JoinProbeKey,
         }]),
         policy: RuntimeFilterPolicy {
-            max_contribution_bytes: 1024,
-            max_artifact_bytes: 1024,
+            max_contribution_bytes: 64 * 1024,
+            max_artifact_bytes: 4096,
         },
     };
 

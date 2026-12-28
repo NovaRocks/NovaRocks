@@ -934,7 +934,7 @@ fn build_window(
         })
         .unwrap();
     let root = if let Some(count) = limit {
-        let root = NodeId::new(3);
+        let root = NodeId::new(4);
         builder
             .add_limit(
                 root,

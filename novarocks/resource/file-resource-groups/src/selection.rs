@@ -91,6 +91,13 @@ impl FileSelection {
         })
     }
 
+    /// Location of the bound template, independent of expanded user segments.
+    pub fn template_path(&self) -> String {
+        let Context { rule_index, depth } = self.context;
+        self.configuration
+            .group_path(self.configuration.selectors()[rule_index].target[depth - 1].group)
+    }
+
     /// Read the bound template directly. Different templates can yield the same path.
     pub fn configure(&self) -> GroupSettings {
         let Context { rule_index, depth } = self.context;

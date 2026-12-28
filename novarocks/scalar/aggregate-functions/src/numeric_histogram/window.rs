@@ -19,17 +19,19 @@ use super::*;
 use crate::aggregate_window_adapter::tracked::{FrameFold, WindowChannel};
 
 impl FrameFold for Kernel {
+    // A negative weight can move a center onto its neighbor. The next
+    // compaction coalesces the two even when no rows have been appended.
+    fn window_finalization(&self) -> WindowFinalization {
+        WindowFinalization::PerRow
+    }
+
     fn window_add(
         &self,
         state: &mut Self::State,
         logical: &[(&ArrayRef, usize)],
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
-        // The frame owner already applies DISTINCT before each update.
-        if let Some((limit, value, weight)) = self.contribution(logical.iter().copied())? {
-            Self::add_contribution(state, limit, value, weight, work.control())?;
-        }
-        Ok(())
+        self.add(state, logical.iter().copied(), false, work.control())
     }
 
     fn window_result(
@@ -39,12 +41,12 @@ impl FrameFold for Kernel {
         host: &Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
-        let buckets = state
+        let value = state
             .value
             .as_mut()
             .map(|histogram| histogram.compact(work.control()))
             .transpose()?;
-        self.output(std::iter::once(&buckets), host, work)
+        self.output(std::iter::once(&value), host, work)
     }
 
     type Frame = Option<buckets::Buckets>;
@@ -91,12 +93,6 @@ impl FrameFold for Kernel {
             .as_ref()
             .map_or(0, |b| b.capacity() * size_of::<(f64, f64)>())
     }
-    // A negative weight can move a center onto its neighbor. The next
-    // compaction coalesces the two even when no rows have been appended.
-    fn repeat_output(&self) -> bool {
-        true
-    }
-
     fn output<'a>(
         &self,
         frames: impl ExactSizeIterator<Item = &'a Self::Frame> + Clone,

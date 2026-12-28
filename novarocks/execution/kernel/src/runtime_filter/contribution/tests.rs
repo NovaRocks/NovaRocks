@@ -860,6 +860,19 @@ fn membership_text_counts_distinct_bytes_across_physical_carriers() {
                 MembershipContributionEncodingUnavailable::ResourceOrSize
             )
         );
+        let mut stream = MembershipCollector::new(
+            schema.clone(),
+            MembershipLimits::new(0, 8192, 0, |_, _, _, _| None),
+        )
+        .unwrap();
+        stream.append(&array.slice(0, 2)).unwrap();
+        stream.append(&array.slice(2, 2)).unwrap();
+        assert_eq!(
+            stream.into_domain(),
+            crate::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain::Exact(
+                ValueDomainDelta::new(MembershipValues::utf8(["a", wide.as_str()]), true)
+            )
+        );
         check_membership_frames(schema, array, &[9], &[b"a", wide.as_bytes()]);
     }
 }
@@ -925,6 +938,17 @@ fn membership_temporal_counts_relation_keys_and_checks_rows_after_size_refusal()
         &[13, 10],
         &[&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
     );
+    let mut stream = MembershipCollector::new(
+        schema.clone(),
+        MembershipLimits::new(0, 1, 0, |_, _, _, _| None),
+    )
+    .unwrap();
+    stream.append(&array(local)).unwrap();
+    assert!(stream.is_all());
+    assert_eq!(
+        stream.append(&array([255; 10])).unwrap_err(),
+        invalid_array(&ty.carrier(), "invalid temporal filter key")
+    );
     let error = encode_membership_contributions(&membership_producer(schema), &array([255; 10]), 0)
         .unwrap_err();
     assert_eq!(
@@ -941,7 +965,16 @@ fn membership_decimal_overflow_after_an_oversized_prefix_remains_an_error() {
             .with_precision_and_scale(2, 0)
             .unwrap(),
     );
+    let mut stream = MembershipCollector::new(
+        membership_schema(input.data_type()),
+        MembershipLimits::new(0, 1, 0, |_, _, _, _| None),
+    )
+    .unwrap();
     let producer = membership_producer(membership_schema(input.data_type()));
+    assert_eq!(
+        stream.append(&input).unwrap_err(),
+        encode_membership_contributions(&producer, &input, 0).unwrap_err()
+    );
     assert_eq!(
         encode_membership_contributions(&producer, &input, 0).unwrap_err(),
         MembershipContributionEncodingError::InvalidDecimal {
@@ -950,48 +983,4 @@ fn membership_decimal_overflow_after_an_oversized_prefix_remains_an_error() {
             source: ContributionCodecError::NonCanonicalPayload,
         }
     );
-}
-
-/// Observe the private borrow-to-owned boundary. Only the admitted unique
-/// prefix can be cloned. All later rows must still reach the reader.
-#[test]
-fn membership_oversized_key_stops_copying_before_insertion() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static COPIES: AtomicUsize = AtomicUsize::new(0);
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    struct Key(String);
-    impl Clone for Key {
-        fn clone(&self) -> Self {
-            COPIES.fetch_add(1, Ordering::Relaxed);
-            Self(self.0.clone())
-        }
-    }
-    let wide = Key("x".repeat(1 << 16));
-    let small = Key("a".into());
-    let trailing = Key("b".into());
-    for (keys, expected) in [
-        (vec![&wide, &small], 0),
-        (vec![&small, &small, &wide, &trailing], 1),
-    ] {
-        let mut reads = 0;
-        let outcome = collect_members::<Key, _>(
-            keys.len(),
-            1024,
-            |row| {
-                reads += 1;
-                Ok(Some(keys[row]))
-            },
-            |key| key.0.len(),
-            |set| MembershipValues::utf8(set.into_iter().map(|key| key.0)),
-        )
-        .unwrap();
-        assert_eq!(reads, keys.len());
-        assert_eq!(COPIES.swap(0, Ordering::Relaxed), expected);
-        assert_eq!(
-            outcome,
-            ValueDomainArrayEncodingOutcome::Unavailable(
-                MembershipContributionEncodingUnavailable::ResourceOrSize
-            )
-        );
-    }
 }

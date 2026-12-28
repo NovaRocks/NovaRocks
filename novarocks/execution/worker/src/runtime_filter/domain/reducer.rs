@@ -18,12 +18,17 @@
 use std::collections::HashSet;
 use std::fmt;
 
+#[cfg(test)]
 use arrow::datatypes::DataType;
 
 use novarocks_execution::runtime_filter::{
     RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
     contribution::{MembershipValues, ValueDomainDelta},
     feedback_domain::{RuntimeFilterFeedbackDomain, supports_enclosing_bounds},
+    membership::{
+        MembershipBounds, MembershipKey, empty_membership_values, for_each_key, incoming_bounds,
+        ordered_values,
+    },
 };
 
 use crate::runtime_filter::materializer::membership_exact_minimum_bytes;
@@ -48,32 +53,6 @@ impl fmt::Display for ReducerError {
 }
 
 impl std::error::Error for ReducerError {}
-
-fn empty_membership_values(data_type: &DataType) -> Option<MembershipValues> {
-    Some(match data_type {
-        DataType::Boolean => MembershipValues::boolean([]),
-        DataType::Int8 => MembershipValues::int8([]),
-        DataType::Int16 => MembershipValues::int16([]),
-        DataType::Int32 => MembershipValues::int32([]),
-        DataType::Int64 => MembershipValues::int64([]),
-        DataType::FixedSizeBinary(16) => MembershipValues::large_int([]),
-        DataType::FixedSizeBinary(width @ (10 | 12 | 14)) => MembershipValues::Temporal {
-            carrier_width: *width,
-            values: Default::default(),
-        },
-        DataType::Float32 => MembershipValues::float32([]),
-        DataType::Float64 => MembershipValues::float64([]),
-        DataType::Utf8 => MembershipValues::utf8(std::iter::empty::<String>()),
-        DataType::Date32 => MembershipValues::date32([]),
-        DataType::Timestamp(unit, timezone) => {
-            MembershipValues::timestamp(*unit, timezone.as_ref().map(|value| value.to_string()), [])
-        }
-        DataType::Decimal128(precision, scale) => {
-            MembershipValues::decimal128(*precision, *scale, []).ok()?
-        }
-        _ => return None,
-    })
-}
 
 /// The installed exact artifact and FE feedback have independent wire budgets.
 /// Allocations by this reducer remain in the original Work.
@@ -117,81 +96,6 @@ pub(super) struct BoundedMembershipDomain {
     pub(super) artifact: Option<ValueDomainDelta>,
     pub(super) artifact_over_limit: bool,
     pub(super) coordinator: Option<RuntimeFilterFeedbackDomain>,
-}
-
-/// Hash the original typed key. The installed schema determines its variant
-/// and codec metadata. Floats use the original canonical bits for equality.
-#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
-enum MembershipKey {
-    Signed(i128),
-    Float32(u32),
-    Float64(u64),
-    Temporal([u8; 12]),
-    Text(String),
-}
-
-impl MembershipKey {
-    fn signed(&self) -> i128 {
-        match self {
-            Self::Signed(value) => *value,
-            _ => unreachable!("validated membership type owns the index"),
-        }
-    }
-
-    fn utf8_len(&self) -> usize {
-        match self {
-            Self::Text(value) => value.len(),
-            _ => 0,
-        }
-    }
-}
-
-#[derive(Default)]
-struct MembershipBounds {
-    lower: Option<MembershipKey>,
-    upper: Option<MembershipKey>,
-}
-
-impl MembershipBounds {
-    fn prepare<'a>(&self, keys: impl Iterator<Item = &'a MembershipKey>) -> Self {
-        let Some((lower, upper)) = keys.fold(None, |bounds, key| {
-            Some(match bounds {
-                Some((lower, upper)) => (key.min(lower), key.max(upper)),
-                None => (key, key),
-            })
-        }) else {
-            return Self::default();
-        };
-        self.prepare_extrema(lower, upper)
-    }
-
-    fn prepare_extrema(&self, lower: &MembershipKey, upper: &MembershipKey) -> Self {
-        Self {
-            lower: self
-                .lower
-                .as_ref()
-                .is_none_or(|old| lower < old)
-                .then(|| lower.clone()),
-            upper: self
-                .upper
-                .as_ref()
-                .is_none_or(|old| upper > old)
-                .then(|| upper.clone()),
-        }
-    }
-
-    fn has_update(&self) -> bool {
-        self.lower.is_some() || self.upper.is_some()
-    }
-
-    fn apply(&mut self, update: Self) {
-        if update.lower.is_some() {
-            self.lower = update.lower;
-        }
-        if update.upper.is_some() {
-            self.upper = update.upper;
-        }
-    }
 }
 
 impl BoundedMembershipReducer {
@@ -444,138 +348,6 @@ pub(super) fn expanded_capacity(current: usize, needed: usize) -> Result<usize, 
         .checked_mul(2)
         .map(|grown| grown.max(needed))
         .ok_or(ReducerError::SizeOverflow)
-}
-
-fn for_each_key(values: MembershipValues, mut accept: impl FnMut(MembershipKey)) {
-    macro_rules! signed {
-        ($values:expr) => {
-            $values
-                .into_iter()
-                .map(|value| MembershipKey::Signed(i128::from(value)))
-                .for_each(&mut accept)
-        };
-    }
-    match values {
-        MembershipValues::Boolean(values) => values
-            .into_iter()
-            .map(|value| MembershipKey::Signed(i128::from(u8::from(value))))
-            .for_each(&mut accept),
-        MembershipValues::Int8(values) => signed!(values),
-        MembershipValues::Int16(values) => signed!(values),
-        MembershipValues::Int32(values) | MembershipValues::Date32(values) => signed!(values),
-        MembershipValues::Int64(values) | MembershipValues::Timestamp { values, .. } => {
-            signed!(values)
-        }
-        MembershipValues::LargeInt(values) | MembershipValues::Decimal128 { values, .. } => {
-            signed!(values)
-        }
-        MembershipValues::Float32(values) => values
-            .into_iter()
-            .map(|value| MembershipKey::Float32(value.bits()))
-            .for_each(accept),
-        MembershipValues::Float64(values) => values
-            .into_iter()
-            .map(|value| MembershipKey::Float64(value.bits()))
-            .for_each(accept),
-        MembershipValues::Utf8(values) => {
-            values.into_iter().map(MembershipKey::Text).for_each(accept)
-        }
-        MembershipValues::Temporal { values, .. } => values
-            .into_iter()
-            .map(MembershipKey::Temporal)
-            .for_each(accept),
-    }
-}
-
-fn incoming_bounds(values: &MembershipValues) -> Option<(MembershipKey, MembershipKey)> {
-    macro_rules! signed {
-        ($values:expr) => {
-            (
-                MembershipKey::Signed(i128::from(*$values.first()?)),
-                MembershipKey::Signed(i128::from(*$values.last()?)),
-            )
-        };
-    }
-    Some(match values {
-        MembershipValues::Boolean(values) => (
-            MembershipKey::Signed(i128::from(u8::from(*values.first()?))),
-            MembershipKey::Signed(i128::from(u8::from(*values.last()?))),
-        ),
-        MembershipValues::Int8(values) => signed!(values),
-        MembershipValues::Int16(values) => signed!(values),
-        MembershipValues::Int32(values) | MembershipValues::Date32(values) => signed!(values),
-        MembershipValues::Int64(values) | MembershipValues::Timestamp { values, .. } => {
-            signed!(values)
-        }
-        MembershipValues::LargeInt(values) | MembershipValues::Decimal128 { values, .. } => {
-            signed!(values)
-        }
-        MembershipValues::Utf8(values) => (
-            MembershipKey::Text(values.first()?.clone()),
-            MembershipKey::Text(values.last()?.clone()),
-        ),
-        MembershipValues::Float32(_)
-        | MembershipValues::Float64(_)
-        | MembershipValues::Temporal { .. } => {
-            return None;
-        }
-    })
-}
-
-fn ordered_values<'a>(
-    declaration: &MembershipValues,
-    keys: impl Iterator<Item = &'a MembershipKey>,
-) -> MembershipValues {
-    macro_rules! signed {
-        ($variant:ident, $type:ty) => {
-            MembershipValues::$variant(keys.map(|key| key.signed() as $type).collect())
-        };
-    }
-    // Every key is constructed from a validated input of this exact type.
-    match declaration {
-        MembershipValues::Boolean(_) => {
-            MembershipValues::boolean(keys.map(|key| key.signed() != 0))
-        }
-        MembershipValues::Int8(_) => signed!(Int8, i8),
-        MembershipValues::Int16(_) => signed!(Int16, i16),
-        MembershipValues::Int32(_) => signed!(Int32, i32),
-        MembershipValues::Int64(_) => signed!(Int64, i64),
-        MembershipValues::LargeInt(_) => signed!(LargeInt, i128),
-        MembershipValues::Date32(_) => signed!(Date32, i32),
-        MembershipValues::Timestamp { unit, timezone, .. } => MembershipValues::Timestamp {
-            unit: *unit,
-            timezone: timezone.clone(),
-            values: keys.map(|key| key.signed() as i64).collect(),
-        },
-        MembershipValues::Decimal128 {
-            precision, scale, ..
-        } => MembershipValues::Decimal128 {
-            precision: *precision,
-            scale: *scale,
-            values: keys.map(MembershipKey::signed).collect(),
-        },
-        MembershipValues::Float32(_) => MembershipValues::float32(keys.map(|key| match key {
-            MembershipKey::Float32(bits) => f32::from_bits(*bits),
-            _ => unreachable!("validated membership type owns the index"),
-        })),
-        MembershipValues::Float64(_) => MembershipValues::float64(keys.map(|key| match key {
-            MembershipKey::Float64(bits) => f64::from_bits(*bits),
-            _ => unreachable!("validated membership type owns the index"),
-        })),
-        MembershipValues::Utf8(_) => MembershipValues::utf8(keys.map(|key| match key {
-            MembershipKey::Text(value) => value.clone(),
-            _ => unreachable!("validated membership type owns the index"),
-        })),
-        MembershipValues::Temporal { carrier_width, .. } => MembershipValues::Temporal {
-            carrier_width: *carrier_width,
-            values: keys
-                .map(|key| match key {
-                    MembershipKey::Temporal(value) => *value,
-                    _ => unreachable!("validated membership type owns the index"),
-                })
-                .collect(),
-        },
-    }
 }
 
 #[cfg(test)]

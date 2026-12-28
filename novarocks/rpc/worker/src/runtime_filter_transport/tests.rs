@@ -95,9 +95,8 @@ impl WorkerRuntimeFilterEnvelopeUnaryClient for ScriptedClient {
 fn request() -> SinkRequest {
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
     use novarocks_worker_execution::runtime_filter::domain::{
-        BackendEnvelopeKind, BackendProducerOpenMetadata, BackendRouteEdgeId, BackendRouteEndpoint,
-        BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
-        BackendRoutingShard, BackendTransportSequence,
+        BackendEnvelopeKind, BackendRouteEdgeId, BackendRouteEndpoint, BackendRoutePeer,
+        BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge, BackendRoutingShard,
     };
     let fixture =
         novarocks_worker_execution::runtime_filter::fixture::WorkerRuntimeFilterFixture::membership(
@@ -114,7 +113,7 @@ fn request() -> SinkRequest {
             participant_id: 2,
             endpoint: RuntimeEndpoint::new("127.0.0.1", 9072).unwrap(),
         },
-        [BackendEnvelopeKind::Contribution],
+        [BackendEnvelopeKind::TaskMembership],
     )
     .unwrap();
     let routing = BackendRoutingShard::new(
@@ -134,26 +133,20 @@ fn request() -> SinkRequest {
         .route_producer(
             producer.channel_id(),
             producer.binding_id(),
-            BackendEnvelopeKind::Contribution,
+            BackendEnvelopeKind::TaskMembership,
         )
         .unwrap();
     let contribution = fixture.membership_contribution();
     let envelope = WorkerRuntimeFilterEnvelope::new(
-        BackendEnvelopeKind::Contribution,
+        BackendEnvelopeKind::TaskMembership,
         fixture.identity(),
         producer.channel_id(),
-        WorkerRpcRouteIdentity::contribution(
-            novarocks_worker_execution::runtime_filter_envelope::WorkerRpcContributionRouteIdentity::new(
-                producer.binding_id(),
-                task,
-                novarocks_execution::runtime_filter::PartitionId::new(0),
-                BackendTransportSequence::new(0),
-            ),
+        WorkerRpcRouteIdentity::producer_instance(
+            novarocks_worker_execution::runtime_filter_envelope::BackendRpcProducerInstanceRouteIdentity::new(producer.binding_id(),task),
         ),
-        Some(BackendProducerOpenMetadata::try_new(1).unwrap()),
-        None,
+        None,None,
         contribution.contract_digest(),
-        contribution.canonical_bytes().clone(),
+        novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain::All.encode_task_result(4096).unwrap(),
     )
     .unwrap();
     SinkRequest {
@@ -464,4 +457,25 @@ fn scoped_sender_rejects_after_shutdown_and_waits_for_in_flight_rpc_drop() {
         release.send(()).unwrap();
         joining.await
     });
+}
+
+#[test]
+fn a_full_task_result_queue_never_acknowledges_or_replaces_the_buffered_request() {
+    let client = Arc::new(ScriptedClient {
+        failure: None,
+        calls: AtomicUsize::new(0),
+    });
+    let prepared =
+        GrpcRuntimeFilterEnvelopeSink::prepare_with_client_and_capacities(client.clone(), 1, 1);
+    let submit = || {
+        let item = request();
+        prepared.sink.try_send(item.route, item.envelope)
+    };
+    // The prepared sender has not been polled yet. Only the first request is owned.
+    assert_eq!(submit(), WorkerRuntimeFilterSinkSubmitOutcome::Submitted);
+    assert_eq!(submit(), WorkerRuntimeFilterSinkSubmitOutcome::QueueFull);
+    assert_eq!(client.calls.load(Ordering::SeqCst), 0);
+    assert!(prepared.sink.try_recv_completion().is_none());
+    prepared.sink.shutdown();
+    assert_eq!(submit(), WorkerRuntimeFilterSinkSubmitOutcome::Shutdown);
 }

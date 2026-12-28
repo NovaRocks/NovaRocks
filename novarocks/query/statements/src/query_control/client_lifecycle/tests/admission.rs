@@ -50,7 +50,7 @@ impl SelectedGroup for Binding {
         })
     }
 
-    fn configure(&self) -> GroupSettings {
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
         let name = self.path[self.depth - 1].as_str();
         if name == "expired" {
             // Advance the paused clock inside configuration, before the scheduler
@@ -58,7 +58,7 @@ impl SelectedGroup for Binding {
             use futures::FutureExt;
             let _ = tokio::time::advance(Duration::from_secs(2)).now_or_never();
         }
-        GroupSettings {
+        Ok(GroupSettings {
             hard_concurrency_limit: 0,
             soft_concurrency_limit: None,
             max_queued: Some(u32::from(name != "global")),
@@ -67,7 +67,8 @@ impl SelectedGroup for Binding {
                 _ => Some(SchedulingPolicy::QueryPriority),
             },
             scheduling_weight: None,
-        }
+            quotas: Default::default(),
+        })
     }
 }
 
@@ -108,7 +109,11 @@ async fn only_the_original_admission_refusal_counts_at_first_settlement() {
     service.admission.open();
     let waiting = service.statement(None);
     let pending = waiting
-        .submit(select(&service, "queued").unwrap(), None)
+        .submit(
+            select(&service, "queued").unwrap(),
+            None,
+            crate::statement_usage::StatementUsageWriter::new().reader(),
+        )
         .unwrap();
     assert_eq!(service.admission.snapshot().queued_queries, 1);
     let timeout = E::Cancelled(CancellationReason::DeadlineExceeded);
@@ -233,7 +238,11 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
     );
     let holder = f.workload.statement(None);
     holder
-        .submit(StatementScheduling::for_default_group(), None)
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            crate::statement_usage::StatementUsageWriter::new().reader(),
+        )
         .unwrap()
         .await
         .unwrap();
@@ -262,6 +271,7 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
             scope.submit(
                 StatementScheduling::for_default_group(),
                 Some(ResultWindowClass::Client),
+                owner.decision().usage_reader(),
             )
         };
         let timeout = AdmissionError::Cancelled(CancellationReason::DeadlineExceeded);

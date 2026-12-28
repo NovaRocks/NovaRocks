@@ -118,6 +118,8 @@ pub(crate) struct CoordinatorRuntimeFilterFeedbackScanBinding {
     pub(crate) plan_node_id: i32,
     pub(crate) binding_id: u32,
     pub(crate) data_type: DataType,
+    pub(crate) connector_type: novarocks_connector_types::ConnectorValueType,
+    pub(crate) null_safe: bool,
 }
 
 #[allow(

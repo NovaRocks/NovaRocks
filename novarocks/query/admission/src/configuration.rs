@@ -33,6 +33,7 @@ pub struct GroupSettings {
     pub max_queued: Option<u32>,
     pub scheduling_policy: Option<SchedulingPolicy>,
     pub scheduling_weight: Option<u32>,
+    pub quotas: crate::QuotaSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +53,7 @@ pub trait ConfigurationManager: Send + Sync {
 pub trait SelectedGroup: Send + Sync {
     fn path(&self) -> ResourceGroupPath;
     fn parent_context(&self) -> Option<Box<dyn SelectedGroup>>;
-    fn configure(&self) -> GroupSettings;
+    fn configure(&self) -> Result<GroupSettings, AdmissionError>;
 }
 
 pub struct DefaultGroup {
@@ -69,6 +70,7 @@ impl DefaultGroup {
                 max_queued: Some(config.waiting_limit as u32),
                 scheduling_policy: None,
                 scheduling_weight: None,
+                quotas: Default::default(),
             },
         }
     }
@@ -80,8 +82,8 @@ impl SelectedGroup for DefaultGroup {
     fn parent_context(&self) -> Option<Box<dyn SelectedGroup>> {
         None
     }
-    fn configure(&self) -> GroupSettings {
-        self.settings
+    fn configure(&self) -> Result<GroupSettings, AdmissionError> {
+        Ok(self.settings)
     }
 }
 
