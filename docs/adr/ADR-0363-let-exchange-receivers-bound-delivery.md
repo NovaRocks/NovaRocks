@@ -8,6 +8,9 @@ superseded-by: null
 partially-supersedes: [ADR-0319]
 partially-supersedes-scope:
   ADR-0319: "Rule 4 split trigger. Publication permits and fanout are unchanged."
+partially-superseded-by: [ADR-0434]
+partially-superseded-by-scope:
+  ADR-0434: "Rule 1 split trigger. Known selected bytes split first and the encoded length still has the final say."
 date: 2026-12-21
 provenance:
   - "discussion: 2026-12-21 Exchange receiver limits and independent demand registration"

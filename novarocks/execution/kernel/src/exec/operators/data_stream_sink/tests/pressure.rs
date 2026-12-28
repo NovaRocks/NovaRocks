@@ -777,3 +777,56 @@ fn a_sealed_tail_waits_for_the_first_unit_then_publishes_while_the_pool_stays_fu
     assert_output(&fixture, &[41], &[&[11, 12], &[13]]);
     runtime.shutdown_driver_execution().unwrap();
 }
+
+#[test]
+fn a_batch_of_known_oversize_is_never_encoded_whole() {
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
+    const MIB: usize = 1024 * 1024;
+    const ROWS: usize = 16;
+    let pure = ValueTypeStorageLifetime::pure();
+    let slot = ChunkSlotSchema::try_new_typed(
+        SlotId::new(1),
+        Arc::new(Field::new("v", DataType::Binary, false)),
+        FunctionValueType::new(DataType::Binary, false)
+            .typed_binding()
+            .clone(),
+        None,
+        pure.clone(),
+    )
+    .unwrap();
+    let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], pure).unwrap());
+    let values: Vec<_> = (0..ROWS).map(|row| vec![row as u8; MIB]).collect();
+    let chunk = Chunk::try_new_typed_with_columns_observed::<ExecutionFailure, _>(
+        schema,
+        vec![Arc::new(BinaryArray::from_iter_values(&values))],
+        ROWS,
+        |_| Ok(()),
+    )
+    .unwrap();
+
+    let fixture = Fixture::new();
+    let mut sink = prepared_nested_destination(&fixture, &chunk);
+    let probe = crate::runtime::layout_probe::LayoutProbe::new("oversized exchange batch");
+    let factory =
+        crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+            probe.clone(),
+            sink.error_state.as_ref().unwrap().clone(),
+        )
+        .unwrap();
+    sink.set_construction_factory(factory);
+    // Room for one unit of the encoded target, not for the 16 MiB batch.
+    probe.reject_above(probe.current() + (2 * ENCODED_BATCH_TARGET) as i64);
+    push_batch(&mut sink, &fixture, chunk);
+    advance(&mut sink, &fixture);
+
+    let sizes: Vec<_> = fixture
+        .transport()
+        .frames()
+        .iter()
+        .flat_map(|frame| &frame.receiver.units)
+        .map(|unit| unit.payload.len())
+        .collect();
+    assert_eq!(sizes.len(), ROWS);
+    assert!(sizes.iter().all(|&size| size > MIB && size < 2 * MIB));
+}

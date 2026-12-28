@@ -2238,9 +2238,10 @@ struct PendingPayload {
     rows: usize,
 }
 
-// Design: ADR-0363 (docs/adr/ADR-0363-let-exchange-receivers-bound-delivery.md)
+// Design: ADR-0434 (docs/adr/ADR-0434-split-oversized-exchange-batches-before-encoding.md)
 // Twice the normal 1 MiB builder target leaves room for a whole input
-// segment. Only the encoded NRU1 length decides whether to split.
+// segment. A batch whose selected values already exceed the target is split
+// before encoding. The encoded NRU1 length has the final say.
 const ENCODED_BATCH_TARGET: usize = 2 * 1024 * 1024;
 
 enum EncodedBatch {
@@ -3290,17 +3291,30 @@ impl DataStreamSinkOperator {
             .compiled_control
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let selected_bytes = parts.selected_bytes();
         let chunk = parts.assemble(factory, control)?;
-        self.publish_batch(group, chunk, ctx)?;
+        self.publish_batch(group, chunk, selected_bytes, ctx)?;
         #[cfg(test)]
         tests::pressure::after_publication(self);
         Ok(())
+    }
+
+    /// Cut a multi-row batch of `bytes` into even row runs near the target.
+    fn split_to_target(&self, chunk: Chunk, bytes: usize) -> ExecutionResult<SplitChunkHeaders> {
+        let factory = self
+            .construction_factory
+            .as_deref()
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let per_row = bytes.div_ceil(chunk.len()).max(1);
+        let rows_per_slice = (ENCODED_BATCH_TARGET / per_row).max(1).min(chunk.len() - 1);
+        split_oversized_chunks_with_creation(vec![chunk], 1, Some(rows_per_slice), factory)
     }
 
     fn publish_batch(
         &mut self,
         group: usize,
         chunk: Chunk,
+        selected_bytes: u128,
         ctx: &DriverStep<'_>,
     ) -> ExecutionResult<()> {
         let groups = self.output_groups.clone();
@@ -3308,7 +3322,14 @@ impl DataStreamSinkOperator {
             .get()
             .expect("bound output groups")
             .destinations_for(group);
-        let mut chunks = VecDeque::from([chunk]);
+        // Encoding holds two more copies of its input. Do not pay for them on
+        // a batch that is certain to be split.
+        let mut chunks = if selected_bytes > ENCODED_BATCH_TARGET as u128 && chunk.len() > 1 {
+            let bytes = usize::try_from(selected_bytes).unwrap_or(usize::MAX);
+            VecDeque::from(self.split_to_target(chunk, bytes)?.chunks)
+        } else {
+            VecDeque::from([chunk])
+        };
         while let Some(chunk) = chunks.pop_front() {
             if routes.iter().all(|route| self.route_withdrawn(*route)) {
                 self.discard_group(group);
@@ -3317,18 +3338,7 @@ impl DataStreamSinkOperator {
             ctx.checkpoint()?;
             match self.encode_batch(&chunk)? {
                 EncodedBatch::Oversized(bytes) => {
-                    let per_row = bytes.div_ceil(chunk.len()).max(1);
-                    let rows_per_slice = (ENCODED_BATCH_TARGET / per_row).max(1);
-                    let factory = self.construction_factory.as_deref().ok_or(
-                        crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
-                    )?;
-                    let rows_per_slice = rows_per_slice.min(chunk.len() - 1);
-                    let split = split_oversized_chunks_with_creation(
-                        vec![chunk],
-                        1,
-                        Some(rows_per_slice),
-                        factory,
-                    )?;
+                    let split = self.split_to_target(chunk, bytes)?;
                     for part in split.chunks.into_iter().rev() {
                         chunks.push_front(part);
                     }
