@@ -51,8 +51,11 @@ mod parser;
 mod preconfigured_catalogs;
 mod publication_catalog;
 mod publication_service;
-#[cfg(test)]
-mod reference_binding;
+#[expect(
+    dead_code,
+    reason = "the execution loop does not run a reference engine yet"
+)]
+mod reference_run;
 mod results;
 mod results_record;
 mod run_inputs;

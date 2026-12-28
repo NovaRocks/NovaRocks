@@ -36,7 +36,20 @@ def image_command(info):
     return argv
 
 
-def start(env_file, image, name, config_directory, backend=None, *, cidfile=None):
+def reference_catalogs(values, rest_uri):
+    """The remaining endpoints behind the catalogs in reference-trino/."""
+    mv_uri = runtime.required(values, "NOVAROCKS_SPARK_REST_MV_URI")
+    return {
+        "NOVA_TRINO_REST_MV_URI": mv_uri,
+        "NOVA_TRINO_REST_MV_WAREHOUSE": runtime.required(values, "NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE"),
+        # The exclusive fixture serves ice_rest from the MV service. Its stock
+        # catalog stays on the original service, which env.sh does not export.
+        "NOVA_TRINO_REST_STOCK_URI": "http://rest:8181" if rest_uri == mv_uri else rest_uri,
+        "NOVA_TRINO_REST_STOCK_WAREHOUSE": runtime.required(values, "NOVAROCKS_ICEBERG_REST_WAREHOUSE"),
+    }
+
+
+def start(env_file, image, name, config_directory, backend=None, *, cidfile=None, publish_http=False):
     if not image or config_directory is None:
         raise runtime.RuntimeFailure("InvalidConfiguration", "Trino start requires an image and config directory")
     values = runtime.env_values(env_file)
@@ -54,6 +67,8 @@ def start(env_file, image, name, config_directory, backend=None, *, cidfile=None
         "NOVA_TRINO_S3_ACCESS_KEY": runtime.required(values, "AWS_S3_ACCESS_KEY_ID"),
         "NOVA_TRINO_S3_SECRET_KEY": runtime.required(values, "AWS_S3_SECRET_ACCESS_KEY"),
     }
+    if publish_http:
+        credentials.update(reference_catalogs(values, rest_uri))
     if any(any(character in value for character in "\r\n\0") for value in credentials.values()):
         raise runtime.RuntimeFailure("InvalidConfiguration", "invalid private Trino environment")
     info = backend.inspect("image", image, absent_ok=True)
@@ -68,6 +83,7 @@ def start(env_file, image, name, config_directory, backend=None, *, cidfile=None
             identity = backend.command(["run", "--detach", "--rm", "--pull", "never", "--name", name,
                 "--cidfile", str(cid), "--label", "org.novarocks.test=trino-fixture", "--network", network,
                 "--env-file", str(env), "--mount", "type=bind,src=" + str(config_directory) + ",dst=/etc/trino,readonly",
+                *(["--publish", "127.0.0.1::8080"] if publish_http else []),
                 *(["--entrypoint", argv[0]] if argv else []), image_id, *argv[1:]])
             if not re.fullmatch(r"[0-9a-f]{64}", identity):
                 raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino run must return a full container ID")
@@ -386,6 +402,8 @@ def main(argv=None):
     parser.add_argument("--container")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--cidfile", type=Path)
+    parser.add_argument("--publish-http", action="store_true",
+                        help="start: publish container port 8080 on a random 127.0.0.1 port and bind every reference catalog")
     parser.add_argument("--migrated-role-manifest")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--source", type=Path)
@@ -393,6 +411,8 @@ def main(argv=None):
     args, rest = parser.parse_known_args(argv)
     rest = rest[1:] if rest[:1] == ["--"] else rest
     runtime.install_signal_handlers()
+    if args.publish_http and args.operation != "start":
+        raise runtime.RuntimeFailure("InvalidConfiguration", "--publish-http requires start")
     if args.migrated_role_manifest is not None and args.operation != "start-cluster":
         raise runtime.RuntimeFailure("InvalidConfiguration", "migrated Trino role manifest requires start-cluster")
     if args.operation in ("cli", "jdbc"):
@@ -411,7 +431,8 @@ def main(argv=None):
     if args.operation == "start":
         runtime.CommandDeadline(args.remaining)
         backend = runtime.Docker(timeout=args.remaining)
-        print(start(args.env_file, args.image, args.name, args.config_dir, backend, cidfile=args.cidfile))
+        print(start(args.env_file, args.image, args.name, args.config_dir, backend,
+                    cidfile=args.cidfile, publish_http=args.publish_http))
         return 0
     if args.operation == "start-cluster":
         receipt = start_cluster(args.env_file, args.image, args.name, args.receipt,
