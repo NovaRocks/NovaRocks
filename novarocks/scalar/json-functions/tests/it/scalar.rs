@@ -44,7 +44,17 @@ fn scalar(ty: FunctionValueType, values: ArrayRef, expected: &str) {
 #[test]
 fn scalar_signatures_are_distinct_and_only_public_names_are_visible() {
     let visible = catalog().public_function_overloads().collect::<Vec<_>>();
-    assert_eq!(visible.len(), 37);
+    assert_eq!(visible.len(), 39);
+    let mut extract = visible
+        .iter()
+        .filter(|entry| entry.name == "json_extract")
+        .map(|entry| (entry.argument_types, entry.return_type))
+        .collect::<Vec<_>>();
+    extract.sort_unstable();
+    assert_eq!(
+        extract,
+        [("json, jsonpath", "json"), ("varchar(x), jsonpath", "json")]
+    );
     let scalars = visible
         .iter()
         .filter(|entry| entry.name == "json_scalar")

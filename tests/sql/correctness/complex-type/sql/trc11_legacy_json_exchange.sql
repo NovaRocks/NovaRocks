@@ -54,5 +54,19 @@ SELECT json_extract_scalar('[7]', CAST(paths[1] AS JsonPath)) AS extracted,
 FROM grouped;
 
 -- query 6
+-- @explain_contains=EXCHANGE
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+WITH grouped AS (
+    SELECT array_agg(json_extract(doc, p) ORDER BY id) AS items,
+           array_agg(json_extract(json_parse(doc), CAST(p AS JsonPath)) ORDER BY id) AS parsed
+    FROM ${case_db}.path_inputs
+)
+SELECT json_format(items[1]) AS exponent, json_format(parsed[2]) AS zero_value,
+       json_extract_scalar(items[3], '$') AS nested, items[4] IS NULL AS skipped,
+       json_format(json_extract(parsed[5], '$')) AS flag,
+       parsed[6] IS NULL AS absent, json_format(items[6]) AS json_null
+FROM grouped;
+
+-- query 7
 -- @skip_result_check=true
 DROP TABLE ${case_db}.path_inputs;

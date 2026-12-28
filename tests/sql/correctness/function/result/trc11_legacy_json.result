@@ -295,3 +295,18 @@ _col0
 _col0
 NULL
 0
+
+-- query 86
+-- types	varchar	varchar	boolean	boolean
+items	first_item	coupon_missing	absent
+["A",null]	"\"A\""	false	true
+
+-- query 87
+-- types	varchar	varchar	boolean	varchar	varchar
+first_key	complete	truncated	original	parsed
+1	[1]	true	10.01	10.0100
+
+-- query 88
+-- types	boolean	boolean	boolean
+skipped	caught	missing
+true	true	false
