@@ -40,7 +40,9 @@ mod runtime;
 pub use runtime::{RootRelayBinding, RootResultFetchFailure};
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
+use super::root_delivery::{RetainedRootReply, RootResponseHolder, RootSegment};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultEnd,
@@ -136,17 +138,13 @@ pub struct RootRelayRead {
 }
 
 /// What to do with an accepted reply.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RootRelayStep {
+#[derive(Debug, Eq, PartialEq)]
+pub enum RootRelayStep<H = Arc<RetainedRootReply>> {
     Deferred(RootReadDeferral),
     Refused(RootReadRefusal),
-    /// Hand this item's validated body to delivery, in order. `rows` is the
-    /// number of rows it completes.
-    Deliver {
-        sequence: NonZeroU64,
-        rows: u64,
-        end_after_data: Option<RootResultEnd>,
-    },
+    /// Hand this checked item to delivery, in order. It shares the accepted
+    /// response, so no later owner validates the body again.
+    Deliver(RootSegment<H>),
     /// End is known; it is consumed once earlier receipts complete.
     EndKnown(RootResultEnd),
     /// The wanted item is not published yet; read again.
@@ -254,13 +252,13 @@ impl RootRelayFrontier {
         self.last_read = Some(read);
     }
 
-    /// Accept one reply to the last sent read. `body` is the reply's data
-    /// body when it has one. Failure changes no frontier.
-    pub fn accept(
+    /// Accept one reply to the last sent read. A data body is checked whole
+    /// from this same response. Failure changes no frontier.
+    pub fn accept<H: RootResponseHolder>(
         &mut self,
-        response: &RootReadResponse,
-        body: Option<&[u8]>,
-    ) -> Result<RootRelayStep, RootRelayError> {
+        holder: &H,
+    ) -> Result<RootRelayStep<H>, RootRelayError> {
+        let response = holder.response();
         let read = self.last_read.ok_or(RootRelayError::UnexpectedOutcome)?;
         if response.root_task() != self.root
             || response.profile() != self.profile
@@ -305,18 +303,8 @@ impl RootRelayFrontier {
                 if data.sequence() != wanted || self.kind == RootOutputKind::CountOnly {
                     return Err(RootRelayError::Sequence);
                 }
-                let body = body.ok_or(RootRelayError::UnexpectedOutcome)?;
-                let (cursor, rows) = match self.client_rows {
-                    Some(profile) => {
-                        let validated = self
-                            .cursor
-                            .validate_body(profile, body)
-                            .map_err(RootRelayError::Body)?;
-                        let after = validated.after();
-                        (after, after.completed_rows() - self.cursor.completed_rows())
-                    }
-                    None => (self.cursor, 0),
-                };
+                let segment = RootSegment::admit(holder.clone(), self.client_rows())?;
+                let cursor = segment.cursor().unwrap_or(self.cursor);
                 if let Some(end) = data.end_after_data() {
                     self.check_end(end, cursor, wanted.get() + 1)?;
                 }
@@ -324,11 +312,7 @@ impl RootRelayFrontier {
                 self.validated_through = wanted.get();
                 self.next_wanted = wanted.checked_add(1).ok_or(RootRelayError::Sequence)?;
                 self.end = data.end_after_data();
-                RootRelayStep::Deliver {
-                    sequence: wanted,
-                    rows,
-                    end_after_data: data.end_after_data(),
-                }
+                RootRelayStep::Deliver(segment)
             }
             (RootReadOutcome::End(end), Some(wanted)) => {
                 if end.sequence != wanted {
@@ -388,6 +372,12 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::RootProfileId;
 
+    impl RootResponseHolder for RootReadResponse {
+        fn response(&self) -> &RootReadResponse {
+            self
+        }
+    }
+
     fn root() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
@@ -441,15 +431,11 @@ mod tests {
     fn exchange(
         frontier: &mut RootRelayFrontier,
         outcome: RootReadOutcome,
-    ) -> Result<RootRelayStep, RootRelayError> {
+    ) -> Result<RootRelayStep<RootReadResponse>, RootRelayError> {
         let read = frontier.next_read().expect("a read is due");
         frontier.sent(read);
-        let body = match &outcome {
-            RootReadOutcome::Data(data) => Some(data.body().clone()),
-            _ => None,
-        };
         let reply = reply(frontier.root(), read.consumed, outcome);
-        frontier.accept(&RootReadResponse::Reply(reply), body.as_deref())
+        frontier.accept(&RootReadResponse::Reply(reply))
     }
 
     #[test]
@@ -464,7 +450,7 @@ mod tests {
         );
         assert!(matches!(
             exchange(&mut frontier, data(1, &[2, 0, 0, 0, b'a', b'b'], None)),
-            Ok(RootRelayStep::Deliver { rows: 1, .. })
+            Ok(RootRelayStep::Deliver(segment)) if segment.rows() == 1
         ));
         // Seq 2 is requested while seq 1 is still being written.
         assert_eq!(
@@ -507,12 +493,9 @@ mod tests {
         assert_eq!(frontier.in_flight(), 0);
         assert!(matches!(
             exchange(&mut frontier, data(2, b"cdef", Some((3, 1)))),
-            Ok(RootRelayStep::Deliver {
-                rows: 1,
-                end_after_data: Some(_),
-                ..
-            })
+            Ok(RootRelayStep::Deliver(segment)) if segment.rows() == 1
         ));
+        assert!(frontier.end().is_some());
         assert_eq!(frontier.end_consumed(), None);
         frontier.receipt(seq(2)).unwrap();
         assert_eq!(frontier.end_consumed().map(|end| end.output_rows), Some(1));
@@ -631,7 +614,7 @@ mod tests {
             );
             let reply = reply(frontier.root(), 0, outcome);
             let error = frontier
-                .accept(&RootReadResponse::Reply(reply), Some(body))
+                .accept(&RootReadResponse::Reply(reply))
                 .unwrap_err();
             assert_eq!(error, RootRelayError::Body(expected));
             assert_body_projection(error, expected);
@@ -655,50 +638,56 @@ mod tests {
         let mut foreign = reply(root, 0, RootReadOutcome::NotReady);
         foreign.kind = RootOutputKind::CountOnly;
         assert_eq!(
-            frontier.accept(&RootReadResponse::Reply(foreign), None),
+            frontier.accept(&RootReadResponse::Reply(foreign)),
             Err(RootRelayError::Identity)
         );
         assert_eq!(
-            frontier.accept(
-                &RootReadResponse::Reply(reply(root, 3, RootReadOutcome::NotReady)),
-                None
-            ),
+            frontier.accept(&RootReadResponse::Reply(reply(
+                root,
+                3,
+                RootReadOutcome::NotReady
+            ))),
             Err(RootRelayError::ConsumedMismatch)
         );
         assert_eq!(
-            frontier.accept(
-                &RootReadResponse::Reply(reply(root, 0, RootReadOutcome::AckOnly)),
-                None
-            ),
+            frontier.accept(&RootReadResponse::Reply(reply(
+                root,
+                0,
+                RootReadOutcome::AckOnly
+            ))),
             Err(RootRelayError::UnexpectedOutcome)
         );
         assert_eq!(
-            frontier.accept(
-                &RootReadResponse::Reply(reply(root, 0, RootReadOutcome::Retired)),
-                None
-            ),
+            frontier.accept(&RootReadResponse::Reply(reply(
+                root,
+                0,
+                RootReadOutcome::Retired
+            ))),
             Err(RootRelayError::Retired)
         );
         assert_eq!(
-            frontier.accept(
-                &RootReadResponse::Reply(reply(root, 0, data(2, &[1, 0, 0, 0, b'a'], None))),
-                Some(&[1, 0, 0, 0, b'a'])
-            ),
+            frontier.accept(&RootReadResponse::Reply(reply(
+                root,
+                0,
+                data(2, &[1, 0, 0, 0, b'a'], None)
+            ))),
             Err(RootRelayError::Sequence)
         );
         assert_eq!(
-            frontier.accept(
-                &RootReadResponse::Reply(reply(root, 0, RootReadOutcome::NotReady)),
-                None
-            ),
+            frontier.accept(&RootReadResponse::Reply(reply(
+                root,
+                0,
+                RootReadOutcome::NotReady
+            ))),
             Ok(RootRelayStep::NotReady)
         );
         // A reply with no matching sent read is refused.
         assert_eq!(
-            frontier.accept(
-                &RootReadResponse::Reply(reply(root, 0, RootReadOutcome::NotReady)),
-                None
-            ),
+            frontier.accept(&RootReadResponse::Reply(reply(
+                root,
+                0,
+                RootReadOutcome::NotReady
+            ))),
             Err(RootRelayError::UnexpectedOutcome)
         );
     }
@@ -727,7 +716,7 @@ mod tests {
             outcome: end(1, 42),
         };
         assert_eq!(
-            count.accept(&RootReadResponse::Reply(reply), None),
+            count.accept(&RootReadResponse::Reply(reply)),
             Ok(RootRelayStep::EndKnown(RootResultEnd {
                 sequence: seq(1),
                 output_rows: 42
@@ -747,7 +736,7 @@ mod tests {
         let sealed =
             RootReadResponse::Reply(reply(stream_root, 0, RootReadOutcome::AwaitTerminalControl));
         assert_eq!(
-            original.accept(&sealed, None),
+            original.accept(&sealed),
             Ok(RootRelayStep::AwaitTerminalControl)
         );
         assert_eq!(original.next_read(), Some(read));
@@ -761,7 +750,7 @@ mod tests {
         let unproven =
             RootReadResponse::Reply(reply(stream_root, 1, RootReadOutcome::AwaitTerminalControl));
         assert_eq!(
-            original.accept(&unproven, None),
+            original.accept(&unproven),
             Err(RootRelayError::ConsumedMismatch)
         );
     }
@@ -787,13 +776,13 @@ mod tests {
             RootReadDeferral::Preparing,
         ));
         assert_eq!(
-            frontier.accept(&deferred, None),
+            frontier.accept(&deferred),
             Ok(RootRelayStep::Deferred(RootReadDeferral::Preparing))
         );
         assert_eq!(frontier.next_read(), Some(read));
         assert_eq!(frontier.end_consumed(), None);
         assert_eq!(
-            frontier.accept(&deferred, None),
+            frontier.accept(&deferred),
             Err(RootRelayError::UnexpectedOutcome)
         );
     }

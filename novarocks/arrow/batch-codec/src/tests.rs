@@ -87,6 +87,7 @@ struct Observed {
     remap_calls: usize,
     cancel: bool,
     refuse_allocations: bool,
+    refuse_layout: Option<Layout>,
     max_source: Option<usize>,
     copied_bodies: Vec<Buffer>,
     cancel_after_body: bool,
@@ -112,7 +113,7 @@ impl UnitObserver for Observed {
     fn before_allocation(&mut self, layout: Layout) -> Result<(), Refusal> {
         self.checkpoint()?;
         self.allocations += usize::from(layout.size() != 0);
-        if self.refuse_allocations {
+        if self.refuse_allocations || self.refuse_layout == Some(layout) {
             Err(Refusal::Allocations)
         } else {
             Ok(())
@@ -779,6 +780,82 @@ fn digest_trailing_message_and_geometry_mismatches_fail_before_array_decode() {
     ));
     assert_eq!(observer.decode_calls, 0);
 }
+
+fn dictionary_unit(observer: &mut Observed) -> (BatchRecipe, Vec<u8>) {
+    let recipe = recipe(
+        &[Arc::new(Field::new("s", DataType::Utf8, true))],
+        &[RepresentationPolicy::CanonicalOrInt32Utf8Dictionary],
+        observer,
+    );
+    let dictionary = DictionaryArray::<Int32Type>::from_iter([Some("a"), None, Some("b")]);
+    let input = batch(
+        vec![Arc::new(Field::new(
+            "local",
+            dictionary.data_type().clone(),
+            true,
+        ))],
+        vec![Arc::new(dictionary)],
+    );
+    let wire = encode_unit(&recipe, &input, observer).unwrap();
+    (recipe, wire)
+}
+
+fn metadata_extent(wire: &[u8], offset: usize) -> usize {
+    u32::from_le_bytes(wire[offset + 4..offset + 8].try_into().unwrap()) as usize
+}
+
+#[test]
+fn each_message_metadata_is_verified_once_per_unit() {
+    let mut sender = Observed::default();
+    let (recipe, wire) = dictionary_unit(&mut sender);
+    let header = 36 + recipe.schema().fields().len();
+    let first = metadata_extent(&wire, header);
+    let dictionary = arrow::ipc::root_as_message(&wire[header + 8..header + 8 + first]).unwrap();
+    let second = header + 8 + first + dictionary.bodyLength() as usize;
+    let mut receiver = Observed::default();
+    decode_unit(&recipe, &wire, &mut receiver).unwrap();
+    assert_eq!(receiver.decode_calls, 2);
+    assert_eq!(
+        receiver.metadata_bytes,
+        first + metadata_extent(&wire, second)
+    );
+}
+
+#[test]
+fn a_damaged_record_batch_or_tail_never_decodes_the_leading_dictionary() {
+    let mut sender = Observed::default();
+    let (recipe, wire) = dictionary_unit(&mut sender);
+    let mut trailing = wire.clone();
+    trailing.push(0);
+    for damaged in [&wire[..wire.len() - 1], &trailing] {
+        let mut receiver = Observed::default();
+        assert!(matches!(
+            decode_unit(&recipe, damaged, &mut receiver),
+            Err(CodecError::Invalid(_))
+        ));
+        assert_eq!(receiver.decode_calls, 0);
+        assert!(receiver.copied_bodies.is_empty());
+    }
+}
+
+#[test]
+fn a_refused_message_index_stops_before_any_message_is_read() {
+    let mut sender = Observed::default();
+    let (recipe, wire) = dictionary_unit(&mut sender);
+    let index = Layout::array::<crate::DecodeMessage<'_>>(1).unwrap();
+    let mut receiver = Observed {
+        refuse_layout: Some(index),
+        ..Observed::default()
+    };
+    assert!(matches!(
+        decode_unit(&recipe, &wire, &mut receiver),
+        Err(CodecError::Observer(Refusal::Allocations))
+    ));
+    assert_eq!(receiver.metadata_bytes, 0);
+    assert_eq!(receiver.decode_calls, 0);
+    assert!(receiver.copied_bodies.is_empty());
+}
+
 #[test]
 fn cancellation_and_alias_amplification_are_original_refusals() {
     let field = Arc::new(Field::new("x", DataType::Int64, true));

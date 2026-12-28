@@ -307,13 +307,22 @@ pub fn encode_unit<O: UnitObserver>(
     Ok(output)
 }
 
+/// Every message of one completely checked unit, borrowed from the checked
+/// bytes. Only `preflight` creates it, after the whole unit has passed.
+struct CheckedUnit<'a> {
+    recipe: UnitRecipe,
+    dictionaries: Vec<DecodeMessage<'a>>,
+    batch: DecodeMessage<'a>,
+}
+
 /// Validate every message before invoking any Arrow decoder. Each dictionary
 /// must occur once, in the recipe's postorder, followed by exactly one batch.
-fn preflight<O: UnitObserver>(
+/// The decoder consumes the returned messages without reading the framing again.
+fn preflight<'a, O: UnitObserver>(
     recipe: &BatchRecipe,
-    bytes: &[u8],
+    bytes: &'a [u8],
     observer: &mut O,
-) -> Result<UnitRecipe, CodecError<O::Error>> {
+) -> Result<CheckedUnit<'a>, CodecError<O::Error>> {
     observer.checkpoint().map_err(CodecError::Observer)?;
     if bytes.get(..4) != Some(MAGIC.as_slice())
         || bytes.get(4..HEADER_BYTES) != Some(recipe.digest().as_slice())
@@ -327,6 +336,8 @@ fn preflight<O: UnitObserver>(
         .get(HEADER_BYTES..tags_end)
         .ok_or(CodecError::Invalid("unit representation tags are missing"))?;
     let unit = recipe.unit_recipe(tags, observer)?;
+    let mut dictionaries = Vec::new();
+    reserve(&mut dictionaries, unit.dictionaries.len(), observer)?;
     let mut offset = tags_end;
     for expected in &unit.dictionaries {
         observer.checkpoint().map_err(CodecError::Observer)?;
@@ -355,6 +366,7 @@ fn preflight<O: UnitObserver>(
             .before_decode_message(&expected.schema, batch, parsed.body)
             .map_err(CodecError::Observer)?;
         offset = parsed.next;
+        dictionaries.push(parsed);
     }
     observer.checkpoint().map_err(CodecError::Observer)?;
     let parsed = read_message(bytes, offset, observer)?;
@@ -378,7 +390,11 @@ fn preflight<O: UnitObserver>(
             "Arrow unit contains trailing messages or bytes",
         ));
     }
-    Ok(unit)
+    Ok(CheckedUnit {
+        recipe: unit,
+        dictionaries,
+        batch: parsed,
+    })
 }
 
 pub fn decode_unit<O: UnitObserver>(
@@ -449,24 +465,27 @@ fn decode_unit_input<O: UnitObserver>(
     input: UnitInput<'_>,
     observer: &mut O,
 ) -> Result<RecordBatch, CodecError<O::Error>> {
-    let bytes = input.as_slice();
-    let unit = preflight(recipe, bytes, observer)?;
+    let CheckedUnit {
+        recipe: unit,
+        dictionaries: messages,
+        batch: parsed,
+    } = preflight(recipe, input.as_slice(), observer)?;
     let mut dictionaries = HashMap::<i64, ArrayRef>::new();
-    let mut offset = checked_add(HEADER_BYTES, recipe.schema().fields().len())?;
-    for _ in &unit.dictionaries {
+    for parsed in &messages {
         observer.checkpoint().map_err(CodecError::Observer)?;
-        let parsed = read_message(bytes, offset, observer)?;
         let dictionary = parsed
             .message
             .header_as_dictionary_batch()
-            .ok_or(CodecError::Invalid("Arrow unit dictionary header changed"))?;
+            .ok_or(CodecError::Invalid(
+                "Arrow unit dictionary header is missing",
+            ))?;
         let batch = dictionary
             .data()
-            .ok_or(CodecError::Invalid("unit dictionary batch changed"))?;
+            .ok_or(CodecError::Invalid("Arrow unit dictionary data is missing"))?;
         let kind = DecodeKind::Dictionary {
             id: dictionary.id(),
         };
-        let buffer = input.body(&parsed, &unit.schema, batch, kind, observer)?;
+        let buffer = input.body(parsed, &unit.schema, batch, kind, observer)?;
         observer
             .before_arrow_decode(&unit.schema, batch, &buffer, &dictionaries, kind)
             .map_err(CodecError::Observer)?;
@@ -481,13 +500,14 @@ fn decode_unit_input<O: UnitObserver>(
         )
         .map_err(CodecError::Arrow)?;
         observer.checkpoint().map_err(CodecError::Observer)?;
-        offset = parsed.next;
     }
-    let parsed = read_message(bytes, offset, observer)?;
+    observer.checkpoint().map_err(CodecError::Observer)?;
     let batch = parsed
         .message
         .header_as_record_batch()
-        .ok_or(CodecError::Invalid("Arrow unit batch header changed"))?;
+        .ok_or(CodecError::Invalid(
+            "Arrow unit RecordBatch header is missing",
+        ))?;
     let buffer = input.body(
         &parsed,
         &unit.schema,

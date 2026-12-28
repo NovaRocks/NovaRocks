@@ -78,19 +78,9 @@ use novarocks_execution_types::{ExchangeStreamIdentity, TaskFailurePhase};
 pub(super) fn online_unit_as(chunk: &Chunk, expected: &ChunkSchemaRef) -> Vec<u8> {
     let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
     let owner = factory.begin_typed_construction(expected).unwrap();
-    let wire = ExchangeWireMeta {
-        slot_ids_by_index: chunk
-            .chunk_schema()
-            .slots()
-            .iter()
-            .map(|slot| slot.slot_id())
-            .collect(),
-    };
-    let chunk = super::materialize_chunk_for_wire_meta(
+    let chunk = super::materialize_positional_chunk(
         expected,
         chunk.record_batch().clone(),
-        &wire,
-        false,
         super::DecodeCarrierContract::Exchange,
         &super::ExchangeHeaderCreation::Runtime(owner.as_ref()),
     )

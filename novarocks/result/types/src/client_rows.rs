@@ -169,6 +169,61 @@ impl ClientRowStreamCursor {
             after: next,
         })
     }
+
+    /// Validate the holder's whole body once and keep the result with it.
+    /// A refused holder is released, and the caller's frontier is unchanged.
+    pub fn check_body<H: ClientBodyHolder>(
+        self,
+        profile: ClientRowProfile,
+        holder: H,
+    ) -> Result<CheckedClientBody<H>, ClientBodyError> {
+        let after = self.validate_body(profile, holder.client_body())?.after();
+        Ok(CheckedClientBody {
+            holder,
+            before: self,
+            after,
+        })
+    }
+}
+
+/// Owns or shares one immutable client-row body. Every call, on this value or
+/// any clone of it, must return the same bytes.
+pub trait ClientBodyHolder {
+    fn client_body(&self) -> &[u8];
+}
+
+/// One completely validated body together with the holder of its bytes. Only
+/// `ClientRowStreamCursor::check_body` creates it, so borrowing the rows again
+/// does not walk the body. Another body or start cursor is validated anew.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedClientBody<H> {
+    holder: H,
+    before: ClientRowStreamCursor,
+    after: ClientRowStreamCursor,
+}
+impl<H: ClientBodyHolder> CheckedClientBody<H> {
+    pub fn client_rows(&self) -> ValidatedClientBody<'_> {
+        ValidatedClientBody {
+            body: self.holder.client_body(),
+            before: self.before,
+            after: self.after,
+        }
+    }
+}
+impl<H> CheckedClientBody<H> {
+    pub fn holder(&self) -> &H {
+        &self.holder
+    }
+    pub fn into_holder(self) -> H {
+        self.holder
+    }
+    pub fn after(&self) -> ClientRowStreamCursor {
+        self.after
+    }
+    /// Rows this body completes.
+    pub fn rows(&self) -> u64 {
+        self.after.completed_rows - self.before.completed_rows
+    }
 }
 
 #[derive(Debug)]

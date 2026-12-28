@@ -600,6 +600,45 @@ async fn malformed_rows_and_end_mismatch_are_refused_before_delivery_or_ack() {
     }
 }
 #[tokio::test]
+async fn a_damaged_later_segment_exposes_no_prefix_and_acknowledges_nothing() {
+    let kind = RootOutputKind::ClientRows;
+    let window = original_window(kind);
+    let (consumer, mut stream) = original_consumer(kind).await;
+    let port = Port::new(vec![
+        rows(1, &[3, 0, 0, 0, b'a'], None),
+        // The continuation completes a row before the damaged prefix.
+        rows(2, &[b'b', b'c', 0, 0, 0, 0, b'd'], None),
+    ]);
+    let (state, mut source) = state_and_source();
+    let (_stop, mut stopped) = watch::channel(false);
+    let failure = RelayExecutor::pump_data(
+        &state,
+        &consumer,
+        activation(1),
+        &mut source,
+        &mut stopped,
+        binding(&window, port.clone(), kind),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(
+        failure.error.execution_failure().unwrap().fact(),
+        novarocks_result_types::ClientBodyError::InvalidRowLength.failure_fact()
+    );
+    assert_eq!(port.requests(), vec![(Some(1), 0), (Some(2), 0)]);
+    let ResultDelivery::Segment(first) = stream.next().await.unwrap().unwrap() else {
+        panic!("the complete first segment was already queued");
+    };
+    assert_eq!(first.rows(), 0);
+    let [Some(delivering), None] = first.resident_window().unwrap().freeze() else {
+        panic!("the damaged segment must not enter the resident window");
+    };
+    assert_eq!(delivering.sequence(), id(1));
+    let mut next = Box::pin(stream.next());
+    assert!(poll_once(next.as_mut()).await.is_pending());
+}
+#[tokio::test]
 async fn original_delivery_failure_never_advances_ack_frontier() {
     let kind = RootOutputKind::ClientRows;
     let window = original_window(kind);
@@ -817,6 +856,16 @@ async fn cancelled_ordinary_read_keeps_original_window_until_future_drop_exits()
     assert_eq!(capacity.snapshot().held_positions.iter().sum::<usize>(), 0);
     drop((_control, _work));
 }
+fn first_segment(reply: Arc<RetainedRootReply>) -> RootSegment {
+    RootSegment::admit(
+        reply,
+        Some((
+            profile(),
+            novarocks_result_types::ClientRowStreamCursor::new(),
+        )),
+    )
+    .unwrap()
+}
 async fn original_segment(
     window: &OriginalWindow,
     sequence: u64,
@@ -836,17 +885,11 @@ async fn original_segment(
         .read(request, window.window.retain_alias())
         .await
         .unwrap();
-    RootSegmentDelivery::try_new(
+    RootSegmentDelivery::new(
         activation(1).execution(),
         ResultPacketSequence::new(sequence - 1),
-        reply,
-        Some((
-            profile(),
-            novarocks_result_types::ClientRowStreamCursor::new(),
-        )),
-        1,
+        first_segment(Arc::new(reply)),
     )
-    .unwrap()
 }
 #[tokio::test]
 async fn cancelled_delivery_waiter_recovers_same_receipt_and_durable_watermark() {
@@ -901,17 +944,11 @@ async fn accepted_failure_beats_queued_segment_and_window_exits_with_actual_payl
             .await
             .unwrap(),
     );
-    let (delivery, receipt) = RootSegmentDelivery::try_new(
+    let (delivery, receipt) = RootSegmentDelivery::new(
         activation(1).execution(),
         ResultPacketSequence::new(0),
-        Arc::clone(&physical_reply),
-        Some((
-            profile(),
-            novarocks_result_types::ClientRowStreamCursor::new(),
-        )),
-        1,
-    )
-    .unwrap();
+        first_segment(Arc::clone(&physical_reply)),
+    );
     let slot = consumer.reserve_segment(activation(1)).await.unwrap();
     let waiter = consumer.deliver_segment(activation(1), slot, delivery, receipt);
     drop(waiter);

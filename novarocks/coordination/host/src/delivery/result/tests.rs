@@ -23,6 +23,16 @@ use novarocks_statement_context::deadlines::StatementService;
 
 use super::*;
 
+fn client_body_error(error: novarocks_result_types::ClientBodyError) -> QueryExecutionError {
+    use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
+    QueryExecutionError::from_execution(ExecutionFailureInput::new(
+        error.failure_fact(),
+        SafeDetail::truncating(error.safe_detail()),
+        ExecutionFailureSite::Coordinator,
+    ))
+}
+
 fn execution_id(attempt: u64) -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(17, 23), AttemptId::new(attempt).unwrap()).unwrap()
 }
@@ -168,7 +178,7 @@ async fn stream_transport_only_moves_actor_authorized_deliveries() {
         TaskIdentity,
         root_result::{RootReadOutcome, RootResultData, RootResultReply},
     };
-    use novarocks_result_types::RootProfileId;
+    use novarocks_result_types::{ClientRowStreamCursor, RootProfileId};
 
     let reply = RetainedRootReply::try_new(
         novarocks_execution_types::root_result::RootReadResponse::Reply(RootResultReply {
@@ -196,10 +206,8 @@ async fn stream_transport_only_moves_actor_authorized_deliveries() {
     )
     .unwrap();
     drop(window);
-    let (delivery, receipt) = RootSegmentDelivery::try_new(
-        id,
-        ResultPacketSequence::new(0),
-        reply,
+    let segment = RootSegment::admit(
+        Arc::new(reply),
         Some((
             match carrier() {
                 ResultRowCarrier::Relayed {
@@ -210,9 +218,10 @@ async fn stream_transport_only_moves_actor_authorized_deliveries() {
             },
             ClientRowStreamCursor::default(),
         )),
-        1,
     )
     .unwrap();
+    assert_eq!(segment.rows(), 1);
+    let (delivery, receipt) = RootSegmentDelivery::new(id, ResultPacketSequence::new(0), segment);
     let slot = transport.reserve_owned().await.unwrap();
     transport.enqueue(slot, ResultDelivery::Segment(delivery));
     let ResultDelivery::Segment(delivery) = stream.next().await.unwrap().unwrap() else {
@@ -257,7 +266,7 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
             RootReadOutcome, RootReadResponse, RootResultData, RootResultEnd, RootResultReply,
         },
     };
-    use novarocks_result_types::{ClientBodyError, RootProfileId};
+    use novarocks_result_types::{ClientBodyError, ClientRowStreamCursor, RootProfileId};
     let (control, capacity) = workload();
     let id = execution_id(5);
     let task = TaskIdentity::new(
@@ -267,14 +276,14 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
         novarocks_cluster_types::testkit::worker_process_id(),
     );
     let mut observations = Vec::new();
-    for case in 0..5 {
+    for case in 0..4 {
         let profile = ClientRowProfile::try_new(if case == 1 { 5 } else { 16 }, 64).unwrap();
         let body: &[u8] = if case == 0 {
             &[0, 0, 0, 0, 1]
         } else {
             &[2, 0, 0, 0, 1, 7]
         };
-        let outcome = if case == 4 {
+        let outcome = if case == 3 {
             RootReadOutcome::End(RootResultEnd {
                 sequence: std::num::NonZeroU64::new(1).unwrap(),
                 output_rows: 0,
@@ -307,22 +316,8 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
         );
         let last_owner = Arc::downgrade(&retained);
         drop(window);
-        let row_profile = (case != 3).then_some((profile, ClientRowStreamCursor::default()));
-        let result = RootSegmentDelivery::try_new(
-            id,
-            ResultPacketSequence::new(0),
-            retained,
-            row_profile,
-            if case == 2 { 2 } else { 1 },
-        );
-        let error = match result {
-            Err(error) => Some(error),
-            Ok((delivery, receipt)) => {
-                drop(delivery);
-                drop(receipt);
-                None
-            }
-        };
+        let row_profile = (case != 2).then_some((profile, ClientRowStreamCursor::default()));
+        let error = RootSegment::admit(retained, row_profile).err();
         root.statement.settle();
         observations.push((
             case,
@@ -338,7 +333,6 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
         );
         assert_eq!(held, [0; 4]);
         let error = error.expect("the exact original segment guard must reject");
-        let input = error.execution_failure().unwrap();
         let (fact, detail) = match case {
             0 => (
                 ClientBodyError::InvalidRowLength.failure_fact(),
@@ -348,29 +342,90 @@ fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner
                 ClientBodyError::SegmentTooLarge.failure_fact(),
                 ClientBodyError::SegmentTooLarge.safe_detail(),
             ),
-            2 => (
+            2 | 3 => (
                 novarocks_coordination_types::QueryFailureReason::ResultProtocol.failure_fact(),
-                "a root segment's row count differs from its body",
-            ),
-            3 => (
-                novarocks_coordination_types::QueryFailureReason::ResultProtocol.failure_fact(),
-                "a root segment's row profile must match its output kind",
-            ),
-            4 => (
-                novarocks_coordination_types::QueryFailureReason::ResultProtocol.failure_fact(),
-                "a root segment delivery requires a data item",
+                "root reply outcome does not answer its read",
             ),
             _ => unreachable!(),
         };
-        assert_eq!(input.fact(), fact);
-        assert_eq!(input.detail().as_str(), detail);
-        assert_eq!(
-            input.site(),
-            novarocks_coordination_types::ExecutionFailureSite::Coordinator
-        );
-        assert_eq!(input.fact().resource(), None);
-        assert_eq!(input.fact().representation(), None);
+        assert_eq!(error.failure_fact(), fact);
+        assert_eq!(error.safe_detail().as_str(), detail);
+        assert_eq!(fact.resource(), None);
+        assert_eq!(fact.representation(), None);
     }
+}
+
+#[test]
+fn a_resident_segment_and_its_delivery_read_one_response_until_the_last_owner_exits() {
+    use novarocks_execution_types::{
+        StageId, TaskId, TaskIdentity,
+        root_result::{RootReadOutcome, RootReadResponse, RootResultData, RootResultReply},
+    };
+    use novarocks_result_types::{ClientRowStreamCursor, RootProfileId};
+    let (control, capacity) = workload();
+    let (root, window) = control.test_window(ResultWindowClass::Client);
+    let id = execution_id(8);
+    let reply = Arc::new(
+        RetainedRootReply::try_new(
+            RootReadResponse::Reply(RootResultReply {
+                root_task: TaskIdentity::new(
+                    id,
+                    StageId::new(1).unwrap(),
+                    TaskId::new(1).unwrap(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
+                ),
+                profile: RootProfileId::V1,
+                kind: RootOutputKind::ClientRows,
+                accepted_consumed: 0,
+                outcome: RootReadOutcome::Data(
+                    RootResultData::try_new(
+                        RootOutputKind::ClientRows,
+                        std::num::NonZeroU64::new(1).unwrap(),
+                        bytes::Bytes::from_static(&[1, 0, 0, 0, b'7', 2, 0, 0, 0, b'8']),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            }),
+            window.retain_alias(),
+            4096,
+        )
+        .unwrap(),
+    );
+    drop(window);
+    let last_owner = Arc::downgrade(&reply);
+    let profile = ClientRowProfile::try_new(16, 64).unwrap();
+    let segment =
+        RootSegment::admit(reply, Some((profile, ClientRowStreamCursor::default()))).unwrap();
+    let resident = crate::delivery::RootRelayResidentWindow::default();
+    assert!(resident.publish(segment));
+    let (delivery, _receipt) =
+        RootSegmentDelivery::new(id, ResultPacketSequence::new(0), resident.take().unwrap());
+    let [Some(shared), None] = resident.freeze() else {
+        panic!("the window keeps the segment being delivered");
+    };
+    assert_eq!(delivery.rows(), 1);
+    let expected = [(&b"7"[..], true), (&b"8"[..], false)];
+    for _ in 0..2 {
+        let read = delivery.client_rows().unwrap();
+        assert!(std::ptr::eq(
+            read.body(),
+            shared.client_rows().unwrap().body()
+        ));
+        assert_eq!(
+            read.payload_spans()
+                .map(|span| (span.bytes, span.completes_row))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    delivery.complete();
+    root.statement.settle();
+    assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
+    assert_eq!(shared.client_rows().unwrap().payload_spans().count(), 2);
+    drop(shared);
+    assert!(last_owner.upgrade().is_none());
+    assert_eq!(capacity.snapshot().held_positions, [0; 4]);
 }
 
 #[tokio::test]

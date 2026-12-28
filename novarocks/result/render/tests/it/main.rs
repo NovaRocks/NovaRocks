@@ -19,4 +19,5 @@ mod encoder;
 mod encoder_exit;
 #[path = "../support/mod.rs"]
 mod fixtures;
+mod typed_input;
 mod uuid;
