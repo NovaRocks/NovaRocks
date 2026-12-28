@@ -59,3 +59,24 @@ SELECT (SELECT x FROM UNNEST(t.a) AS u(x)) FROM (VALUES (ARRAY[1])) AS t(a);
 -- query 12
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 SELECT * FROM UNNEST(42) AS u(x);
+
+-- query 13
+SELECT * FROM UNNEST(MAP(ARRAY[7], ARRAY['a'])) WITH ORDINALITY;
+
+-- query 14
+-- @expect_trino_error=MISMATCHED_COLUMN_ALIASES,USER_ERROR
+SELECT * FROM UNNEST(MAP(ARRAY[7], ARRAY[10]), ARRAY[1,2]) WITH ORDINALITY AS u(v,n,pos);
+
+-- query 15
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+SELECT u.key FROM UNNEST(MAP(ARRAY[7], ARRAY[10])) AS u;
+
+-- query 16
+-- @skip_result_check=true
+-- @result_contains=unnest	relation((T or (K,V))...)	(array(T) or map(K,V))...	table	true
+SHOW FUNCTIONS LIKE 'unnest';
+
+-- query 17
+-- @skip_result_check=true
+-- @result_contains=unnest	relation((T or (K,V))...)	(array(T) or map(K,V))...	table	true
+SHOW FUNCTIONS FROM system.builtin LIKE 'unnest';

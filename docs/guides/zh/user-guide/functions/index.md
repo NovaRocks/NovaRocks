@@ -684,7 +684,7 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
-| [`unnest`](collections.md#unnest) | table | `array(T)...` | `relation(T...)` |
+| [`unnest`](collections.md#unnest) | table | `(array(T) or map(K,V))...` | `relation((T or (K,V))...)` |
 | [`upper`](strings.md#upper) | scalar | `char(x)` | `char(x)` |
 | [`upper`](strings.md#upper) | scalar | `varchar(x)` | `varchar(x)` |
 | [`url_decode`](strings.md#url_decode) | scalar | `varchar(x)` | `varchar(x)` |

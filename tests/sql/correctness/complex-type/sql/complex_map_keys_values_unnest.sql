@@ -48,5 +48,50 @@ FROM (
 ORDER BY id;
 
 -- query 4
+SELECT id, k, v, count(*) AS copies
+FROM ${case_db}.map_inputs AS t(id, label)
+CROSS JOIN UNNEST(MAP(ARRAY[id + 1, id], ARRAY[label, NULL])) AS u(k,v)
+GROUP BY id,k,v ORDER BY id,k;
+
+-- query 5
+SELECT k, v, label, pos
+FROM UNNEST(MAP(ARRAY[7], ARRAY[CAST(NULL AS VARCHAR)]), ARRAY['first','extra'])
+WITH ORDINALITY AS u(k,v,label,pos) ORDER BY pos;
+
+-- query 6
+SELECT k FROM UNNEST(MAP(ARRAY[7], ARRAY[10]), ARRAY[1,2])
+WITH ORDINALITY AS u(k,v,n,pos) ORDER BY pos;
+
+-- query 7
+SELECT v FROM UNNEST(MAP(ARRAY[7], ARRAY[10]), ARRAY[1,2])
+WITH ORDINALITY AS u(k,v,n,pos) ORDER BY pos;
+
+-- query 8
+SELECT pos FROM UNNEST(MAP(ARRAY[7], ARRAY[10]), ARRAY[1,2])
+WITH ORDINALITY AS u(k,v,n,pos) ORDER BY pos;
+
+-- query 9
+SELECT count(*) AS rows_out FROM UNNEST(MAP(ARRAY[7], ARRAY[10]), ARRAY[1,2]);
+
+-- query 10
+SELECT k1,v1,k2,v2,pos
+FROM UNNEST(MAP(ARRAY[7],ARRAY['a']), MAP(ARRAY[4,2],ARRAY[40,20]))
+WITH ORDINALITY AS u(k1,v1,k2,v2,pos) ORDER BY pos;
+
+-- query 11
+SELECT id,k,v,pos FROM (VALUES
+    (1,MAP(ARRAY[9],ARRAY[90])),
+    (2,CAST(MAP() AS MAP(INTEGER,INTEGER))),
+    (3,CAST(NULL AS MAP(INTEGER,INTEGER)))
+) t(id,m)
+LEFT JOIN UNNEST(m) WITH ORDINALITY AS u(k,v,pos) ON TRUE ORDER BY id;
+
+-- query 12
+SELECT k, v FROM UNNEST(MAP(ARRAY[1], ARRAY[ARRAY[2,3]])) AS u(k,v);
+
+-- query 13
+SELECT count(*) AS rows_out FROM UNNEST(CAST(NULL AS MAP(INTEGER,INTEGER)),MAP());
+
+-- query 14
 -- @skip_result_check=true
 DROP TABLE ${case_db}.map_inputs;

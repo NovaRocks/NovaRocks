@@ -16,6 +16,11 @@ i	s
 v
 2
 
+-- query 4
+-- types	integer	integer
+k	v
+1	2
+
 -- query 5
 -- types	integer	varchar(5)	bigint
 code	label	pos

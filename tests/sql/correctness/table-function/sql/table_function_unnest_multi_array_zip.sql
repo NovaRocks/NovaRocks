@@ -38,9 +38,8 @@ CROSS JOIN UNNEST(t.a, t.b) AS u(i, s) ORDER BY i;
 SELECT element_at(m, 1) AS v FROM (VALUES (ARRAY[MAP(ARRAY[1], ARRAY[2])])) AS t(a)
 CROSS JOIN UNNEST(t.a) AS u(m);
 
--- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
--- @statement_stats=nodes=0
-SELECT * FROM (VALUES (MAP(ARRAY[1], ARRAY[2]))) AS t(m) CROSS JOIN UNNEST(t.m) AS u;
+-- A direct map contributes two columns instead.
+SELECT k, v FROM (VALUES (MAP(ARRAY[1], ARRAY[2]))) AS t(m) CROSS JOIN UNNEST(t.m) AS u(k,v);
 
 -- One unit input, padded by the longest argument.
 -- @explain_contains=STAGE PLACEMENT: singleton
