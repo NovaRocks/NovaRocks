@@ -20,6 +20,12 @@
 //! A statement is judged as soon as it ends, because the answer decides
 //! whether the next one may be submitted at all.
 
+mod report;
+
+pub(crate) use report::{
+    Expectation, Side, StatementObservation, StepInputs, StepObservation, StepOutcome, StepReport,
+};
+
 use crate::execution_plan::Engine;
 use crate::session::replay::Effect;
 use crate::types::{
@@ -61,17 +67,17 @@ pub(crate) enum Verdict {
 }
 
 /// Follows one engine through the statements of one step.
-pub(crate) struct ScriptCheck<'a> {
-    step: &'a SqlStep,
+pub(crate) struct ScriptCheck {
+    step: SqlStep,
     engine: Engine,
     statements: usize,
     refused: bool,
 }
 
-impl<'a> ScriptCheck<'a> {
-    pub(crate) fn new(step: &'a SqlStep, engine: Engine, statements: usize) -> Self {
+impl ScriptCheck {
+    pub(crate) fn new(step: &SqlStep, engine: Engine, statements: usize) -> Self {
         Self {
-            step,
+            step: step.clone(),
             engine,
             statements,
             refused: false,

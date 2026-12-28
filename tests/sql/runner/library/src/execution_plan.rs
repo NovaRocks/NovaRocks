@@ -262,15 +262,23 @@ pub(crate) fn validate_invocation(cli: &crate::Cli) -> Result<()> {
     Ok(())
 }
 
+/// The engines one case occupies in this invocation. A single-engine request
+/// names its engine even when the script leaves it nothing to execute.
+pub(crate) fn case_engines(cli: &crate::Cli, plan: Option<&CasePlan>) -> BTreeSet<Engine> {
+    match cli.mode {
+        crate::Mode::Verify => BTreeSet::from([cli.engine.unwrap_or(Engine::NovaRocks)]),
+        crate::Mode::Record => BTreeSet::from([Engine::NovaRocks]),
+        crate::Mode::Diff => plan.map(|plan| plan.engines.clone()).unwrap_or_default(),
+    }
+}
+
 /// Requests the execution loop does not serve yet. They must not reach the
 /// NovaRocks-only record path, which writes every row it executes.
 pub(crate) fn ensure_connected(cli: &crate::Cli) -> Result<()> {
     ensure!(
-        cli.mode != crate::Mode::Diff
-            && cli.engine != Some(Engine::Trino)
-            && (cli.engine.is_none() || cli.mode == crate::Mode::Verify)
-            && cli.verify_profile.is_none()
-            && cli.reference_url.is_none(),
+        (cli.engine.is_none() || cli.mode == crate::Mode::Verify)
+            && (cli.reference_url.is_none() || cli.mode != crate::Mode::Record)
+            && cli.verify_profile.is_none(),
         "this combination of --mode, --engine and --verify-profile is not connected to execution"
     );
     Ok(())

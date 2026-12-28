@@ -26,10 +26,6 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the two-engine case loop is the only consumer")
-)]
 pub(crate) mod replay;
 
 const QUERY_MAX_RUN_TIME: &str = "query_max_run_time";
@@ -169,7 +165,6 @@ impl TrinoCaseSession {
         Ok(())
     }
     /// Without a gate the first refused statement ends its step.
-    #[expect(dead_code, reason = "the two-engine case loop is the only consumer")]
     pub(crate) fn set_gate(
         &mut self,
         gate: Option<std::sync::Arc<std::sync::Mutex<dyn StatementGate>>>,
@@ -251,9 +246,7 @@ impl TrinoCaseSession {
                 });
             }
         };
-        let syntax_refusal = expected_error
-            .filter(|error| error.name == "SYNTAX_ERROR" && error.error_type == "USER_ERROR")
-            .map(|error| error.statement_count() - 1);
+        let syntax_refusal = syntax_refusal_ordinal(expected_error);
         let mut attempts = Vec::new();
         for ordinal in 0..2 {
             let attempt = self.execute_query_once(
@@ -592,6 +585,15 @@ fn format_statement_failure(
     )
 }
 
+/// The statement whose text a declared syntax error expects to be rejected.
+pub(crate) fn syntax_refusal_ordinal(
+    expected_error: Option<&TrinoErrorExpectation>,
+) -> Option<usize> {
+    expected_error
+        .filter(|error| error.name == "SYNTAX_ERROR" && error.error_type == "USER_ERROR")
+        .map(|error| error.statement_count() - 1)
+}
+
 /// Splits a script using the Trino lexer and its real routine grammar.
 pub fn split_trino_sql_statements(sql: &str) -> Result<Vec<String>> {
     split_trino_step_sql(sql, None)
@@ -609,9 +611,7 @@ pub(crate) fn split_trino_step_sql(
     if let Some(error) = expected_error {
         error.validate_statement_count(frames.len())?;
     }
-    let lexical_refusal_index = expected_error
-        .filter(|error| error.name == "SYNTAX_ERROR" && error.error_type == "USER_ERROR")
-        .map(|error| error.statement_count() - 1);
+    let lexical_refusal_index = syntax_refusal_ordinal(expected_error);
     frames
         .into_iter()
         .enumerate()
@@ -2312,6 +2312,8 @@ mod session_tests {
         .unwrap();
         let config = peer.config();
         let mut ctx = crate::SuiteRunContext {
+            engine: crate::execution_plan::Engine::NovaRocks,
+            ad_hoc: false,
             case_input: None,
             reference: Default::default(),
             run_id: crate::fixture_context::TEST_RUN_ID.into(),
@@ -2366,7 +2368,8 @@ mod session_tests {
             sequential: false,
         };
         let mut evidence = crate::results_record::CaseEvidence::default();
-        let outcome = crate::run_case_observed(&ctx, &case, &AtomicBool::new(false), &mut evidence);
+        let outcome =
+            crate::run_case_observed(&ctx, &case, None, &AtomicBool::new(false), &mut evidence);
         (outcome, evidence, golden)
     }
 

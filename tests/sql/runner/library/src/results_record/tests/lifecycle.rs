@@ -73,6 +73,8 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         },
     ));
     let ctx = SuiteRunContext {
+        engine: crate::execution_plan::Engine::NovaRocks,
+        ad_hoc: false,
         case_input: None,
         reference: Default::default(),
         run_id: crate::fixture_context::TEST_RUN_ID.into(),
@@ -132,6 +134,8 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
             load_failures: vec![],
             init_hook: None,
             cleanup_hook: None,
+            plans: Default::default(),
+            reference: None,
         },
         writer,
     )
@@ -910,6 +914,7 @@ fn conversion_missing_source_fails_before_execution_without_creating_a_file() {
     let outcome = crate::run_case(
         &ps.ctx,
         &ps.cases[0],
+        None,
         &AtomicBool::new(false),
         crate::case_schedule::Dispatch::started(
             std::time::Instant::now(),
@@ -950,6 +955,7 @@ fn conversion_query_failure_preserves_its_section_and_converts_a_later_success()
     let outcome = crate::run_case(
         &ps.ctx,
         &ps.cases[0],
+        None,
         &AtomicBool::new(false),
         crate::case_schedule::Dispatch::started(
             std::time::Instant::now(),
@@ -1001,6 +1007,7 @@ fn conversion_http_failure_stops_later_steps_even_when_its_body_mentions_trino_e
     let outcome = crate::run_case(
         &ps.ctx,
         &ps.cases[0],
+        None,
         &AtomicBool::new(false),
         crate::case_schedule::Dispatch::started(
             std::time::Instant::now(),
@@ -1047,6 +1054,7 @@ fn conversion_step_epsilon_overrides_the_suite_policy_in_both_directions() {
         let outcome = crate::run_case(
             &ps.ctx,
             &ps.cases[0],
+            None,
             &AtomicBool::new(false),
             crate::case_schedule::Dispatch::started(
                 std::time::Instant::now(),
@@ -1090,6 +1098,7 @@ fn successful_legacy_verify_records_pending_conversion_separately_from_mismatch(
     let outcome = crate::run_case(
         &ps.ctx,
         &ps.cases[0],
+        None,
         &AtomicBool::new(false),
         crate::case_schedule::Dispatch::started(
             std::time::Instant::now(),

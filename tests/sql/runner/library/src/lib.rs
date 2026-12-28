@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod ad_hoc;
 mod be_log_directive;
 pub mod build_information;
 mod case_binding;
@@ -25,10 +26,6 @@ mod cluster;
 mod config;
 mod control_plan;
 mod dataset_fixture;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the two-engine case loop is the only consumer")
-)]
 mod difference;
 mod execution_plan;
 mod extension_manifest;
@@ -56,6 +53,7 @@ mod publication_service;
     reason = "the execution loop does not run a reference engine yet"
 )]
 mod reference_run;
+mod replay;
 mod results;
 mod results_record;
 mod run_inputs;
@@ -772,6 +770,10 @@ struct PublicationServiceFixture {
 /// Shared, read-only context for running cases within a suite.
 #[derive(Clone)]
 struct SuiteRunContext {
+    /// The engine this context connects to.
+    engine: execution_plan::Engine,
+    /// The only case is a statement from the command line.
+    ad_hoc: bool,
     run_id: String,
     ready_schema: Option<String>,
     shell_environment: HashMap<String, String>,
@@ -826,6 +828,11 @@ impl SuiteRunContext {
         ctx.session_defaults = options.session.clone();
         ctx.case_input = options.case_input;
         ctx.reference = reference.cloned().unwrap_or_default();
+        if self.engine == execution_plan::Engine::Trino {
+            ctx.target_conn_base.catalog =
+                reference_run::reference_catalog(ctx.target_conn_base.catalog.as_deref())
+                    .map(str::to_owned);
+        }
         ctx
     }
 
@@ -923,6 +930,15 @@ struct PreparedSqlInputs {
     load_failures: Vec<CaseLoadFailure>,
     suite_init_hook: Option<SuiteHook>,
     suite_cleanup_hook: Option<SuiteHook>,
+    peer: Option<PeerSqlInputs>,
+}
+
+/// The same suite with the names of the reference in a two-engine run.
+struct PeerSqlInputs {
+    cases: Vec<SqlCase>,
+    case_defaults: BTreeMap<String, CaseExecutionDefaults>,
+    init_hook: Option<SuiteHook>,
+    cleanup_hook: Option<SuiteHook>,
 }
 
 #[derive(Clone)]
@@ -970,6 +986,35 @@ struct PreparedSuite {
     load_failures: Vec<CaseLoadFailure>,
     init_hook: Option<SuiteHook>,
     cleanup_hook: Option<SuiteHook>,
+    plans: BTreeMap<String, execution_plan::CasePlan>,
+    /// The same suite prepared for the reference, with its own names.
+    reference: Option<Box<PreparedSuite>>,
+}
+
+impl PreparedSuite {
+    /// This suite and, in a two-engine run, the reference's copy of it.
+    fn sides(&self) -> Vec<&PreparedSuite> {
+        std::iter::once(self)
+            .chain(self.reference.as_deref())
+            .collect()
+    }
+
+    fn role(&self) -> &'static str {
+        match self.ctx.engine {
+            execution_plan::Engine::NovaRocks => "target",
+            execution_plan::Engine::Trino => "reference",
+        }
+    }
+
+    /// A case with the values it resolved for itself instead of its suite's.
+    fn bound_case(&self, stem: &str) -> Option<(SuiteRunContext, &SqlCase)> {
+        let case = self.cases.iter().find(|case| case.case_id == stem)?;
+        let context = self.case_defaults.get(stem).map_or_else(
+            || self.ctx.clone(),
+            |options| self.ctx.for_case(options, self.case_references.get(stem)),
+        );
+        Some((context, case))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3452,9 +3497,12 @@ fn conversion_record_for_execution(
     )
 }
 
+/// `ctx` and `case` belong to the engine that owns the case loop. A peer runs
+/// the same statements on the reference after each statement of the target.
 fn run_case(
     ctx: &SuiteRunContext,
     case: &SqlCase,
+    peer: Option<replay::Peer<'_>>,
     abort: &AtomicBool,
     dispatch: case_schedule::Dispatch,
 ) -> CaseOutcome {
@@ -3485,9 +3533,14 @@ fn run_case(
                 .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?
                 .observe_detached_work()
         };
-        let audit = audits_detached_work(&ctx.suite_name);
+        let on_target = ctx.engine == execution_plan::Engine::NovaRocks;
+        let audit = on_target && audits_detached_work(&ctx.suite_name);
         let before = audit.then(observe);
-        let mut outcome = run_case_observed(ctx, case, abort, &mut evidence);
+        let mut outcome = if on_target {
+            run_case_observed(ctx, case, peer, abort, &mut evidence)
+        } else {
+            replay::run_reference_case(ctx, case, abort, &mut evidence)
+        };
         if let Some(before) = before {
             let after = observe();
             evidence.diagnostics.push(serde_json::json!({"detached_work_before":before.as_ref().ok(),"detached_work_after":after.as_ref().ok()}));
@@ -3554,9 +3607,29 @@ fn cleanup_case_view_fixtures(
     all_deleted
 }
 
+/// The recorded sections of one case, bound to its physical names.
+fn load_case_expectation(path: &Path, case: &SqlCase) -> Result<BTreeMap<usize, ResultSet>> {
+    let mut sections =
+        results::load_expected_results_with_variables(path, &case.expected_variables)
+            .with_context(|| format!("failed to load expected result {}", path.display()))?;
+    for (query, section) in &mut sections {
+        if let Some(step) = case.steps.iter().find(|step| step.query_number == *query) {
+            fixture_context::render_expected_result(
+                &step.sql,
+                section,
+                &case.expected_variables,
+                &case.namespace_rewrites,
+            )
+            .context("expected catalog metadata binding failed")?;
+        }
+    }
+    Ok(sections)
+}
+
 fn run_case_observed(
     ctx: &SuiteRunContext,
     case: &SqlCase,
+    peer: Option<replay::Peer<'_>>,
     abort: &AtomicBool,
     evidence: &mut results_record::CaseEvidence,
 ) -> CaseOutcome {
@@ -3658,38 +3731,10 @@ fn run_case_observed(
     let expected_results = if (ctx.mode == Mode::Verify && ctx.verify_enabled) || ctx.convert_legacy
     {
         if let Some(path) = case_path.as_ref().filter(|p| p.exists()) {
-            match results::load_expected_results_with_variables(path, &case.expected_variables) {
-                Ok(mut results) => {
-                    for (query, result) in &mut results {
-                        if let Some(step) =
-                            case.steps.iter().find(|step| step.query_number == *query)
-                            && let Err(error) = fixture_context::render_expected_result(
-                                &step.sql,
-                                result,
-                                &case.expected_variables,
-                                &case.namespace_rewrites,
-                            )
-                        {
-                            let _ = writeln!(
-                                log,
-                                "    ❌ expected catalog metadata binding failed: {error:#}"
-                            );
-                            return CaseOutcome {
-                                case_id: case.case_id.clone(),
-                                status: CaseStatus::Fail,
-                                elapsed: case_elapsed,
-                                log,
-                            };
-                        }
-                    }
-                    Some(results)
-                }
+            match load_case_expectation(path, case) {
+                Ok(results) => Some(results),
                 Err(error) => {
-                    let _ = writeln!(
-                        log,
-                        "    ❌ failed to load expected result {}: {error:#}",
-                        path.display()
-                    );
+                    let _ = writeln!(log, "    ❌ {error:#}");
                     if ctx.fail_fast {
                         abort.store(true, Ordering::Relaxed);
                     }
@@ -3849,6 +3894,33 @@ fn run_case_observed(
         };
     }
 
+    // --- reference side ---
+    // A comparison also judges a case that only NovaRocks runs.
+    let inputs = (ctx.mode == Mode::Diff).then(|| replay::CaseInputs::new(ctx, case, peer));
+    let mut replay = match peer.map(|peer| replay::ReferenceCase::open(peer.ctx, peer.case)) {
+        None => inputs
+            .is_some()
+            .then(|| replay::CaseReplay::new(true, None)),
+        Some(Ok(reference)) => Some(replay::CaseReplay::new(true, Some(reference))),
+        Some(Err(error)) => {
+            let reason = format!("failed to prepare the case on Trino: {error:#}");
+            evidence.record_independent_failure(None, reason.clone());
+            let _ = writeln!(log, "    ❌ {reason}");
+            drop_all_case_dbs(ctx, case_dbs, &mut log);
+            if ctx.fail_fast {
+                abort.store(true, Ordering::Relaxed);
+            }
+            return CaseOutcome {
+                case_id: case.case_id.clone(),
+                status: CaseStatus::Fail,
+                elapsed: case_elapsed,
+                log,
+            };
+        }
+    };
+    let peer_steps = &peer.map_or(case, |peer| peer.case).steps;
+    let mut blocked_steps = Vec::new();
+
     // --- step execution loop ---
     let mut recorded_results: BTreeMap<usize, ResultSet> = if ctx.convert_legacy {
         expected_results.clone().unwrap_or_default()
@@ -3869,8 +3941,9 @@ fn run_case_observed(
             .enter(&ctx.suite_name, &case.case_id)
     });
     let mut cleanup_transport = false;
-    for step in &case.steps {
+    for (position, step) in case.steps.iter().enumerate() {
         if cleanup_only && !step.meta.cleanup {
+            blocked_steps.push(step.query_number);
             if let Err(error) =
                 retire_unissued_case_role_launches(ctx, case, Some(step.query_number), &mut log)
             {
@@ -3906,10 +3979,18 @@ fn run_case_observed(
         }
         if step.meta.cleanup && !cleanup_transport {
             cleanup_transport = true;
-            for (role, result) in std::iter::once((
-                "target",
-                target_session.begin_cleanup(ctx.cleanup_deadline()),
-            )) {
+            for (role, result) in [
+                (
+                    "target",
+                    target_session.begin_cleanup(ctx.cleanup_deadline()),
+                ),
+                (
+                    "reference",
+                    replay
+                        .as_ref()
+                        .map_or(Ok(()), replay::CaseReplay::begin_cleanup),
+                ),
+            ] {
                 if let Err(error) = result {
                     case_failed = true;
                     let _ = writeln!(
@@ -3947,6 +4028,46 @@ fn run_case_observed(
         evidence.begin_step(step.query_number, case_failed);
         if step.meta.cleanup {
             evidence.mark_cleanup_step();
+        }
+        let on_target = execution_plan::StepPolicy::from_meta(&step.meta)
+            .runs_on(execution_plan::Engine::NovaRocks);
+        if let (Some(replay), Some(inputs)) = (&mut replay, &inputs) {
+            let begun = replay.begin_step(step, &peer_steps[position]);
+            if let Err(error) = begun {
+                case_failed = true;
+                cleanup_only = true;
+                let reason = format!("prepare the step for Trino: {error:#}");
+                let _ = writeln!(log, "    ❌ step {}: {reason}", step.query_number);
+                evidence.record_independent_failure(Some(step.query_number), reason.clone());
+                replay.stop(step, &reason);
+            } else if !on_target {
+                let _ = writeln!(log, "  step {} (trino only)", step.query_number);
+                replay.run_without_target();
+                case_failed |= replay
+                    .finish_step(inputs, evidence, &mut log)
+                    .is_none_or(|report| report.outcome.failed());
+                cleanup_only |= replay.stopped().is_some();
+            }
+            if !on_target || (cleanup_only && !step.meta.cleanup) {
+                if !retire_unissued_step_role_launches(
+                    ctx,
+                    case,
+                    step.query_number,
+                    abort,
+                    evidence,
+                    &mut log,
+                ) {
+                    break;
+                }
+                continue;
+            }
+        } else if !on_target {
+            let _ = writeln!(
+                log,
+                "  step {} (trino only, not run by NovaRocks)",
+                step.query_number
+            );
+            continue;
         }
         let epsilon = query_float_epsilon(step, ctx.float_epsilon);
 
@@ -4273,9 +4394,20 @@ fn run_case_observed(
         };
 
         let mut expected_error_completion = None;
+        let mut stopped_outside_sql = false;
         match ctx.mode {
-            Mode::Verify => {
-                let retry_count = step_retry_count(step);
+            Mode::Verify | Mode::Diff => {
+                // The reference answers a repeated step only once, so the
+                // target may repeat it only while nothing can change.
+                let retry_count = if replay.as_ref().is_some_and(|replay| !replay.may_repeat()) {
+                    1
+                } else {
+                    step_retry_count(step)
+                };
+                // The statements of this step answer for themselves in the
+                // comparison. Every other check of the target decides here.
+                let mut answered_by_sql = false;
+                target_session.set_gate(replay.as_ref().and_then(replay::CaseReplay::gate));
                 let retry_interval = step_retry_interval(step);
                 let mut matched_expected_error = false;
                 let mut passed_execution: Option<QueryExecution> = None;
@@ -4284,6 +4416,7 @@ fn run_case_observed(
 
                 for attempt in 0..retry_count {
                     evidence.begin_attempt();
+                    answered_by_sql = false;
                     let SqlStepOutcome(ok, execution, err_msg, failure_origin, sql_outcome) =
                         execute_case_step(CaseStepDispatch {
                             ctx,
@@ -4309,6 +4442,10 @@ fn run_case_observed(
                             "details":outcome.evidence(),
                         }));
                     }
+                    let sql_ended = sql_outcome.is_some()
+                        && replay
+                            .as_ref()
+                            .is_some_and(replay::CaseReplay::observed_target);
                     let elapsed = execution
                         .as_ref()
                         .map(|result| result.elapsed)
@@ -4332,6 +4469,7 @@ fn run_case_observed(
                         && (ctx.convert_legacy || step.meta.has_error_expectation())
                     {
                         case_failed = true;
+                        answered_by_sql = sql_ended;
                         conversion_infrastructure_failed |= ctx.convert_legacy;
                         last_failure = format!("target infrastructure failure: {err_msg}");
                         evidence.record_independent_failure(
@@ -4369,6 +4507,7 @@ fn run_case_observed(
                             );
                         }
                         if let Err(reason) = expected_result {
+                            answered_by_sql = sql_ended;
                             last_failure =
                                 annotate_failure_with_engine_error_code(&reason, &err_msg);
                         } else {
@@ -4394,6 +4533,7 @@ fn run_case_observed(
                             break;
                         }
                     } else if !ok || execution.is_none() {
+                        answered_by_sql = sql_ended;
                         evidence.record_failure(
                             serde_json::json!({"class":"error_code", "error_code":extract_engine_error_code(&err_msg).or_else(|| extract_sql_error_code(&err_msg)), "statement_index":step.query_number, "actual_digest":null}),
                         );
@@ -4425,7 +4565,15 @@ fn run_case_observed(
                         }
                         if !assertions_ok {
                             last_failure = format!("VERIFY FAILED: {}", assertions_reason);
+                        } else if let Some(reason) = replay
+                            .as_ref()
+                            .zip(inputs.as_ref())
+                            .filter(|_| attempt + 1 < retry_count)
+                            .and_then(|(replay, inputs)| replay.target_mismatch(inputs))
+                        {
+                            last_failure = format!("VERIFY FAILED: {reason}");
                         } else if !ctx.verify_enabled
+                            || replay.is_some()
                             || step.meta.skip_result_check
                             || step_has_implicit_skip_result(step)
                         {
@@ -4606,7 +4754,17 @@ fn run_case_observed(
                     }
                 }
 
-                if step.meta.has_error_expectation() {
+                target_session.set_gate(None);
+                if let (Some(replay), Some(inputs)) = (&mut replay, &inputs) {
+                    stopped_outside_sql =
+                        passed_execution.is_none() && !matched_expected_error && !answered_by_sql;
+                    case_failed |= replay
+                        .finish_step(inputs, evidence, &mut log)
+                        .is_none_or(|report| report.outcome.failed());
+                }
+                if answered_by_sql {
+                    // The comparison above holds the verdict on this step.
+                } else if step.meta.has_error_expectation() {
                     expected_error_completion = Some((matched_expected_error, last_failure));
                 } else if let Some(execution) = passed_execution {
                     if let Err(error) = run_post_step_server_actions(
@@ -4771,6 +4929,12 @@ fn run_case_observed(
                                     "    ✅ PASS (verify disabled) ({:.2}s)",
                                     execution.elapsed.as_secs_f64()
                                 );
+                            } else if replay.is_some() {
+                                let _ = writeln!(
+                                    log,
+                                    "    ✅ NovaRocks checks passed ({:.2}s)",
+                                    execution.elapsed.as_secs_f64()
+                                );
                             } else if step.meta.skip_result_check
                                 || step_has_implicit_skip_result(step)
                             {
@@ -4894,7 +5058,6 @@ fn run_case_observed(
                     }
                 }
             }
-            Mode::Diff => unreachable!("a comparison never enters the single-engine case loop"),
             Mode::Record => {
                 // Optional ordinary-record oracles may still have an
                 // original Legacy section that migration must prove.
@@ -5781,8 +5944,17 @@ fn run_case_observed(
             case_failed = true;
             break;
         }
-        if case_failed && !cleanup_only && (!ctx.convert_legacy || conversion_infrastructure_failed)
-        {
+        let ends_case = match &replay {
+            // A difference on a statement that only reads leaves later steps
+            // as meaningful as before.
+            Some(replay) => {
+                replay.stopped().is_some()
+                    || conversion_infrastructure_failed
+                    || stopped_outside_sql
+            }
+            None => !ctx.convert_legacy || conversion_infrastructure_failed,
+        };
+        if case_failed && !cleanup_only && ends_case {
             cleanup_only = true;
             let remaining_cleanup = case
                 .steps
@@ -5809,6 +5981,9 @@ fn run_case_observed(
         case_failed = true;
         evidence
             .record_independent_failure(None, format!("release MV first scan control: {error:#}"));
+    }
+    if let Some(replay) = &replay {
+        replay::conclude(replay, &blocked_steps, evidence, &mut log);
     }
     evidence.finish_execution(case_failed);
 
@@ -5841,6 +6016,12 @@ fn run_case_observed(
             );
             let _ = writeln!(log, "    ❌ {role} Trino client cleanup: {error:#}");
         }
+    }
+
+    for error in replay.map(replay::CaseReplay::close).unwrap_or_default() {
+        case_failed = true;
+        let _ = writeln!(log, "    ❌ {error}");
+        evidence.record_case_cleanup_failure(None, error);
     }
 
     case_failed |= !cleanup_case_view_fixtures(
@@ -5973,15 +6154,19 @@ fn execute_suite_hook(
     } else {
         ps.ctx.work_deadline()
     };
-    session::run_trino_sql_scoped_until(
-        conn,
-        timeout,
-        &hook.sql,
-        Some(deadline),
-        Some(namespace_guard),
-    )
-    .with_context(|| format!("{label} suite hook failed: {}", hook.path.display()))
-    .map(|_| ())
+    let sql = match ps.ctx.engine {
+        execution_plan::Engine::NovaRocks => hook.sql.clone(),
+        execution_plan::Engine::Trino => {
+            session::replay::prepare_step(execution_plan::Engine::Trino, &hook.sql, None)?
+                .into_iter()
+                .filter_map(|statement| statement.submit)
+                .collect::<Vec<_>>()
+                .join(";\n")
+        }
+    };
+    session::run_trino_sql_scoped_until(conn, timeout, &sql, Some(deadline), Some(namespace_guard))
+        .with_context(|| format!("{label} suite hook failed: {}", hook.path.display()))
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -6050,41 +6235,66 @@ fn run_batch_with_hooks(
             },
             init_error: None,
         };
-        if !work_deadline_before_start && let Some(hook) = &ps.init_hook {
+        // Each engine prepares its own copy of the suite.
+        let sides = ps.sides();
+        let failed_side = (!work_deadline_before_start)
+            .then(|| {
+                sides.iter().find_map(|side| {
+                    let hook = side.init_hook.as_ref()?;
+                    {
+                        let _guard = stdout_lock.lock().unwrap();
+                        println!(
+                            "[{}] running suite init on {}: {}",
+                            ctx.suite_name,
+                            side.role(),
+                            hook.path.display()
+                        );
+                    }
+                    execute_hook(
+                        side,
+                        &side.ctx.target_admin_conn,
+                        ctx.query_timeout,
+                        hook,
+                        side.role(),
+                    )
+                    .err()
+                    .map(|error| (*side, format!("{error:#}")))
+                })
+            })
+            .flatten();
+        if let Some((failed, error)) = failed_side {
             {
-                let _guard = stdout_lock.lock().unwrap();
-                println!(
-                    "[{}] running suite init on target: {}",
-                    ctx.suite_name,
-                    hook.path.display()
-                );
-            }
-            if let Err(error) = execute_hook(
-                ps,
-                &ctx.target_admin_conn,
-                ctx.query_timeout,
-                hook,
-                "target",
-            ) {
-                run.init_error = Some(format!("{error:#}"));
+                run.init_error = Some(error.clone());
                 ctx.failure_artifacts.record_provenance(
                     format!("suite-init/{}", ctx.suite_name),
-                    serde_json::json!({"role": "target", "error": format!("{error:#}")}),
+                    serde_json::json!({"role": failed.role(), "error": error}),
                 );
-                preserve_suite_failure_snapshot(ctx, "init-target", stdout_lock);
-                if let Some(cleanup) = &ps.cleanup_hook
-                    && let Err(error) = execute_hook(
-                        ps,
-                        &ctx.target_admin_conn,
-                        ctx.query_timeout,
-                        cleanup,
-                        "target cleanup after init failure",
-                    )
-                {
-                    run.outcome.cleanup_errors.push(format!(
-                        "[{}] target cleanup after init failure: {error:#}",
-                        ctx.suite_name
-                    ));
+                preserve_suite_failure_snapshot(
+                    ctx,
+                    &format!("init-{}", failed.role()),
+                    stdout_lock,
+                );
+                // Sides after the failed one never started.
+                let started = sides
+                    .iter()
+                    .position(|side| std::ptr::eq(*side, failed))
+                    .expect("the failed side is one of the sides");
+                for side in &sides[..=started] {
+                    if let Some(cleanup) = &side.cleanup_hook
+                        && let Err(error) = execute_hook(
+                            side,
+                            &side.ctx.target_admin_conn,
+                            ctx.query_timeout,
+                            cleanup,
+                            &format!("{} cleanup after init failure", side.role()),
+                        )
+                    {
+                        run.outcome.cleanup_errors.push(format!(
+                            "[{}] {} cleanup after init failure: {error:#}",
+                            ctx.suite_name,
+                            side.role()
+                        ));
+                    }
                 }
                 if let Some(recorder) = &ctx.results {
                     recorder.init_failed(&ps.cases);
@@ -6159,16 +6369,37 @@ fn run_batch_with_hooks(
             }
             let ps = &suites[index];
             let case = by_case[&(key.suite.as_str(), key.stem.as_str())];
-            let case_context = ps
-                .case_defaults
-                .get(&key.stem)
-                .map(|options| ps.ctx.for_case(options, ps.case_references.get(&key.stem)));
-            let outcome = run_case(
-                case_context.as_ref().unwrap_or(&ps.ctx),
-                case,
-                abort,
-                dispatch,
-            );
+            let runs_on = |engine| {
+                ps.plans
+                    .get(&key.stem)
+                    .is_none_or(|plan| plan.engines.contains(&engine))
+            };
+            let reference = ps
+                .reference
+                .as_deref()
+                .filter(|_| runs_on(execution_plan::Engine::Trino))
+                .and_then(|reference| reference.bound_case(&key.stem));
+            let outcome = match &reference {
+                Some((ctx, case)) if !runs_on(execution_plan::Engine::NovaRocks) => {
+                    run_case(ctx, case, None, abort, dispatch)
+                }
+                _ => {
+                    let options = ps
+                        .case_defaults
+                        .get(&key.stem)
+                        .map(|options| ps.ctx.for_case(options, ps.case_references.get(&key.stem)));
+                    let peer = reference
+                        .as_ref()
+                        .map(|(ctx, case)| replay::Peer { ctx, case });
+                    run_case(
+                        options.as_ref().unwrap_or(&ps.ctx),
+                        case,
+                        peer,
+                        abort,
+                        dispatch,
+                    )
+                }
+            };
             let (pass, fail) = &counts[index];
             match outcome.status {
                 CaseStatus::Pass => {
@@ -6204,29 +6435,36 @@ fn run_batch_with_hooks(
         .zip(active)
         .map(|(ps, mut run)| {
             let ctx = &ps.ctx;
-            if run.init_error.is_none()
-                && !run.outcome.work_deadline_before_start
-                && let Some(hook) = &ps.cleanup_hook
-            {
-                {
-                    let _guard = stdout_lock.lock().unwrap();
-                    println!(
-                        "\n[{}] running suite cleanup on target: {}",
-                        ctx.suite_name,
-                        hook.path.display()
-                    );
-                }
-                if let Err(error) = execute_hook(
-                    ps,
-                    &ctx.target_admin_conn,
-                    ctx.query_timeout,
-                    hook,
-                    "target",
-                ) {
-                    preserve_suite_failure_snapshot(ctx, "cleanup-target", stdout_lock);
-                    run.outcome
-                        .cleanup_errors
-                        .push(format!("[{}] {error:#}", ctx.suite_name));
+            if run.init_error.is_none() && !run.outcome.work_deadline_before_start {
+                for side in ps.sides() {
+                    let Some(hook) = &side.cleanup_hook else {
+                        continue;
+                    };
+                    {
+                        let _guard = stdout_lock.lock().unwrap();
+                        println!(
+                            "\n[{}] running suite cleanup on {}: {}",
+                            ctx.suite_name,
+                            side.role(),
+                            hook.path.display()
+                        );
+                    }
+                    if let Err(error) = execute_hook(
+                        side,
+                        &side.ctx.target_admin_conn,
+                        ctx.query_timeout,
+                        hook,
+                        side.role(),
+                    ) {
+                        preserve_suite_failure_snapshot(
+                            ctx,
+                            &format!("cleanup-{}", side.role()),
+                            stdout_lock,
+                        );
+                        run.outcome
+                            .cleanup_errors
+                            .push(format!("[{}] {error:#}", ctx.suite_name));
+                    }
                 }
             }
             run.outcome.wall_time = run.started.elapsed();
@@ -6756,6 +6994,8 @@ struct CheckedRunInputs {
         Vec<novarocks_cluster_harness::reference_inputs::ReferenceInput>,
         novarocks_cluster_harness::reference_inputs::ResolvedReference,
     >,
+    /// The image this run starts as its own reference.
+    comparison_image: Option<novarocks_cluster_harness::reference_inputs::TrinoImageRef>,
 }
 
 // Design: ADR-0323 (docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)
@@ -6799,7 +7039,16 @@ fn check_selected_run_inputs(
         .err()
         .map(|e| e.to_string());
     let mut variants = BTreeMap::<String, BTreeMap<String, RunVariant>>::new();
+    let engines = |suite: &str, case: &str| {
+        let plan = selected.plans.get(suite).and_then(|plans| plans.get(case));
+        execution_plan::case_engines(cli, plan)
+    };
+    let on_target =
+        |suite: &str, case: &str| engines(suite, case).contains(&execution_plan::Engine::NovaRocks);
+    let on_reference =
+        |suite: &str, case: &str| engines(suite, case).contains(&execution_plan::Engine::Trino);
     for (suite, case, file, req) in &members {
+        let on_target = on_target(suite, case);
         let mut reject = |cause: String, fields: &[&str]| {
             issues.add(suite, case, "selection", "preparation");
             let sources = fields
@@ -6813,7 +7062,25 @@ fn check_selected_run_inputs(
             };
             errors.push(format!("sql-case:{suite}/{case} ({provenance}): {cause}"));
         };
-        if let Some(reason) = &topology_failure {
+        if on_reference(suite, case) {
+            if req.conditions.case_input.is_some() {
+                reject(
+                    "its input is prepared for NovaRocks only and cannot be given to Trino".into(),
+                    &["case_input"],
+                );
+            }
+            let missing = reference_run::catalog_needs(req).unprovided;
+            if cli.reference_url.is_none() && !missing.is_empty() {
+                reject(
+                    format!(
+                        "the started Trino does not configure {}; select other cases or connect one with --reference-url",
+                        missing.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                    &["catalogs"],
+                );
+            }
+        }
+        if let Some(reason) = topology_failure.as_ref().filter(|_| on_target) {
             reject(reason.clone(), &[]);
         }
         if external && cluster_mode != ClusterMode::AllInOne {
@@ -6822,13 +7089,13 @@ fn check_selected_run_inputs(
                 &[],
             );
         }
-        if cluster_mode == ClusterMode::AllInOne && !external && !cli.dry_run {
+        if on_target && cluster_mode == ClusterMode::AllInOne && !external && !cli.dry_run {
             reject(
                 "all-in-one requires a live external launch proof".into(),
                 &[],
             );
         }
-        if let Some(required) = req.conditions.real_backends
+        if let Some(required) = req.conditions.real_backends.filter(|_| on_target)
             && (cluster_mode != ClusterMode::CrossProcess || external || backend_count != required)
         {
             reject(
@@ -6837,7 +7104,8 @@ fn check_selected_run_inputs(
                 ),
                 &["real_backends"],
             );
-        } else if req.conditions.runner_cross_process == Some(true)
+        } else if on_target
+            && req.conditions.runner_cross_process == Some(true)
             && (cluster_mode != ClusterMode::CrossProcess || external)
         {
             reject(
@@ -6847,7 +7115,7 @@ fn check_selected_run_inputs(
                 &["runner_cross_process"],
             );
         }
-        if let Some(minimum) = req.minimum_backends
+        if let Some(minimum) = req.minimum_backends.filter(|_| on_target)
             && backend_count < minimum
         {
             reject(
@@ -6860,6 +7128,7 @@ fn check_selected_run_inputs(
         if let Some(steps) = selected
             .publication_steps
             .get(&(suite.to_string(), case.to_string()))
+            .filter(|_| on_target)
         {
             if !req.explicit_only() {
                 reject(
@@ -6945,7 +7214,7 @@ fn check_selected_run_inputs(
                 let missing = FixtureEndpoints::missing_exclusive_keys(
                     config,
                     effective_storage,
-                    variant.fixture.mv_hook,
+                    variant.fixture.mv_hook && on_target,
                 );
                 if !missing.is_empty() {
                     issues.add(suite, case, "exclusive fixture", "missing_input");
@@ -6968,18 +7237,22 @@ fn check_selected_run_inputs(
         errors.join("\n")
     );
 
-    let role_inputs = if !external && !cli.dry_run && cluster_mode == ClusterMode::CrossProcess {
-        (|| -> Result<()> {
-            cluster::discover_novarocks_binary(root)?;
-            let template = cluster::resolve_role_template(root)?;
-            novarocks_cluster_harness::role_template_digest(&template)
-                .with_context(|| format!("digest SQL role template {}", template.display()))?;
-            Ok(())
-        })()
-        .err()
-    } else {
-        None
-    };
+    let needs_target = members
+        .iter()
+        .any(|(suite, case, _, _)| on_target(suite, case));
+    let role_inputs =
+        if needs_target && !external && !cli.dry_run && cluster_mode == ClusterMode::CrossProcess {
+            (|| -> Result<()> {
+                cluster::discover_novarocks_binary(root)?;
+                let template = cluster::resolve_role_template(root)?;
+                novarocks_cluster_harness::role_template_digest(&template)
+                    .with_context(|| format!("digest SQL role template {}", template.display()))?;
+                Ok(())
+            })()
+            .err()
+        } else {
+            None
+        };
     let has_shared = variants
         .values()
         .flatten()
@@ -7011,6 +7284,7 @@ fn check_selected_run_inputs(
     let mut environment_owners = BTreeMap::new();
     let mut bindings = run_inputs::Bindings::new();
     let mut spark = BTreeMap::new();
+    let mut comparison_image = None;
     let mut reset_target = None;
     let checking_reset = !cli.dry_run && std::env::var_os("NOVA_SQL_RESET_BINDINGS").is_some();
     let category = |error: &anyhow::Error| {
@@ -7029,7 +7303,8 @@ fn check_selected_run_inputs(
                 errors.push(format!("sql-case:{suite}/{case} ({input}): {error:#}"));
             }
         };
-        if let Some(error) = &role_inputs {
+        let on_target = on_target(suite, case);
+        if let Some(error) = role_inputs.as_ref().filter(|_| on_target) {
             record(Err(anyhow::anyhow!("{error:#}")), "role input");
         }
         let variant = &variants[suite][case].fixture;
@@ -7037,7 +7312,7 @@ fn check_selected_run_inputs(
             if let Some(Err(error)) = &exclusive {
                 record(Err(anyhow::anyhow!("{error:#}")), "exclusive fixture");
             }
-            if variant.mv_hook {
+            if variant.mv_hook && on_target {
                 record(
                     FixtureEndpoints::exclusive_hook_control(config).map(drop),
                     "exclusive_fixture.publication_hook_control_uri",
@@ -7082,6 +7357,7 @@ fn check_selected_run_inputs(
             }
         }
         if !cli.dry_run
+            && on_target
             && req.conditions.spark == Some(true)
             && let Some(env) = projected()
         {
@@ -7147,6 +7423,19 @@ fn check_selected_run_inputs(
                 results_record::environment_for_inputs(inputs).map(drop),
                 "env_inputs",
             );
+        }
+        if on_reference(suite, case) && cli.reference_url.is_none() && !cli.dry_run {
+            let image = comparison_image.get_or_insert_with(|| {
+                reference_run::resolve_image(root, &config.reference_inputs, reference_base)
+            });
+            match image {
+                Ok(image) => {
+                    if let Some(id) = &image.image_id {
+                        bound.insert("trino".into(), id.clone());
+                    }
+                }
+                Err(error) => record(Err(borrowed_error(error)), "Trino"),
+            }
         }
         if let Some(inputs) = &req.conditions.reference_inputs {
             let resolved = references.entry(inputs.clone()).or_insert_with(|| {
@@ -7264,6 +7553,7 @@ fn check_selected_run_inputs(
         exclusive,
         ready_bindings,
         hms_input: hms_input.map(|input| input.expect("validated HMS prepared input").0),
+        comparison_image: comparison_image.transpose()?,
         references: references
             .into_iter()
             .map(|(input, result)| (input, result.expect("validated reference input")))
@@ -7275,13 +7565,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     execution_plan::validate_invocation(&cli)?;
     let base_dir = resolve_repo_root()?;
     let corpus_session = config::load_corpus_session(&base_dir)?;
-    let suite_configs = build_suite_configs(&base_dir)?;
+    let repository_suites = build_suite_configs(&base_dir)?;
+    let mut suite_configs = repository_suites.clone();
     ensure!(
         !suite_configs.is_empty(),
         "no suite directories found under {}",
         base_dir.join("tests/sql/correctness").display()
     );
-    let members = functional_members(&suite_configs)?;
+    let members = functional_members(&repository_suites)?;
     let feature_selection = if cli.feature.is_empty() && cli.member.is_empty() {
         None
     } else {
@@ -7307,10 +7598,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     if cli.list_legacy_goldens {
         return golden_commands::inventory(&cli, &suite_configs);
     }
-    if cli.sql.is_some() {
-        execution_plan::ensure_connected(&cli)?;
+    let ad_hoc = cli
+        .sql
+        .as_deref()
+        .map(|sql| ad_hoc::AdHocCase::new(sql, &meta_re, &marker_re))
+        .transpose()?;
+    if let Some(case) = &ad_hoc {
+        suite_configs.insert(ad_hoc::SUITE.into(), case.suite.clone());
     }
-    if cli.suite.is_none() && feature_selection.is_none() {
+    if cli.suite.is_none() && feature_selection.is_none() && ad_hoc.is_none() {
         ensure!(
             cli.only.is_none() && cli.skip.is_none() && cli.limit.is_none(),
             "--only, --skip, and --limit require a suite selection"
@@ -7341,6 +7637,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
 
     let requested_suites = if let Some(selection) = &feature_selection {
         selection.cases.keys().cloned().collect()
+    } else if ad_hoc.is_some() {
+        vec![ad_hoc::SUITE.to_owned()]
     } else {
         requested_suite_names(
             cli.suite
@@ -7440,6 +7738,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         ready_bindings,
         hms_input,
         references,
+        comparison_image,
     } = check_selected_run_inputs(
         &cli,
         &base_dir,
@@ -7523,12 +7822,32 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         &naming_sources,
         &case_input_units,
     )?;
-    let ready_schemas: BTreeMap<_, _> = ready_bindings
-        .keys()
-        .enumerate()
-        .map(|(ordinal, key)| Ok((key.clone(), fixture_names.ready_schema(ordinal)?)))
-        .collect::<Result<_>>()?;
-    let reserved_ready_schemas = ready_schemas.values().cloned().collect();
+    let ready_names = |names: &fixture_context::RunNames| {
+        ready_bindings
+            .keys()
+            .enumerate()
+            .map(|(ordinal, key)| Ok((key.clone(), names.ready_schema(ordinal)?)))
+            .collect::<Result<BTreeMap<_, _>>>()
+    };
+    let ready_schemas = ready_names(&fixture_names)?;
+    // Two engines never share a mutable name, so each has its own identity.
+    let peer_names = (cli.mode == Mode::Diff)
+        .then(|| {
+            let run_id = reference_run::fresh_run_id();
+            let names = fixture_context::RunNames::prepare_with_case_inputs(
+                &run_id,
+                &naming_sources,
+                &case_input_units,
+            )?;
+            let ready = ready_names(&names)?;
+            anyhow::Ok((run_id, Arc::new(names), ready))
+        })
+        .transpose()?;
+    let reserved_ready_schemas = ready_schemas
+        .values()
+        .chain(peer_names.iter().flat_map(|(_, _, ready)| ready.values()))
+        .cloned()
+        .collect();
     runner_config.fixture_names = Some(Arc::new(fixture_names));
     let results_writer =
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
@@ -7541,6 +7860,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         run_record["selection"]["functional"] = serde_json::to_value(&selected.report)?;
     }
     run_record["run_id"] = serde_json::json!(run_id);
+    if let Some((peer, _, _)) = &peer_names {
+        run_record["reference_run_id"] = serde_json::json!(peer);
+    }
     run_record["selection"]["storage"] = serde_json::json!(storage_kind.label());
     run_record["selection"]["cases"] = serde_json::to_value(
         selected_variants
@@ -7599,6 +7921,25 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             }
             let launch_profile = batch.variant.profile;
             let variant = &batch.variant.fixture;
+            let runs_on = |engine| {
+                batch.cases.iter().any(|(suite, cases)| {
+                    cases.iter().any(|case| {
+                        let plan = selected_sources
+                            .plans
+                            .get(suite)
+                            .and_then(|plans| plans.get(case));
+                        execution_plan::case_engines(&cli, plan).contains(&engine)
+                    })
+                })
+            };
+            let needs_target = runs_on(execution_plan::Engine::NovaRocks);
+            let needs_reference = runs_on(execution_plan::Engine::Trino);
+            // The one engine of a batch uses the run's own identity.
+            let peer_names = peer_names
+                .as_ref()
+                .filter(|_| needs_target && needs_reference);
+            let reference_run_id = peer_names.map_or(&run_id, |(peer, _, _)| peer);
+            let reference_ready_schemas = peer_names.map_or(&ready_schemas, |(_, _, ready)| ready);
             let mut runner_config = original_config.clone();
             let suite_names = batch.cases.keys().cloned().collect::<Vec<_>>();
             results_writer.select_batch((index + 1) as u64);
@@ -7697,7 +8038,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     );
                     dataset_bindings.insert(name.into(), binding.clone());
                 }
-                let publication_service_control = if variant.mv_hook {
+                let publication_service_control = if variant.mv_hook && needs_target {
                     let control_uri = FixtureEndpoints::exclusive_hook_control(&runner_config)?;
                     Some(PublicationServiceFixture {
                         control: publication_service::Control::new(control_uri)?,
@@ -7707,11 +8048,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     None
                 };
                 let publication_downstream = runner_config.values.get("iceberg_rest_uri").cloned();
-                proxy_start_attempted = variant.publication_proxy;
-                publication_catalog_fixture = start_publication_catalog_fixture(
-                    &mut runner_config,
-                    variant.publication_proxy,
-                )?;
+                proxy_start_attempted = variant.publication_proxy && needs_target;
+                // Case faults apply to the target's catalog only.
+                let mut reference_config = runner_config.clone();
+                if let Some((_, names, _)) = peer_names {
+                    reference_config.fixture_names = Some(Arc::clone(names));
+                }
+                publication_catalog_fixture =
+                    start_publication_catalog_fixture(&mut runner_config, proxy_start_attempted)?;
                 if let Some(proxy) = publication_catalog_fixture.as_ref() {
                     namespace_catalogs.bind_owned_proxy_alias(
                         proxy.uri(),
@@ -7938,6 +8282,61 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             }),
                         }
                     }
+                    let peer = peer_names
+                        .map(|_| {
+                            let mut variables =
+                                placeholder_variables(&reference_config, &suite.name)?;
+                            if let Some((_, binding, _)) = ready {
+                                variables.insert(
+                                    "dataset_iceberg_catalog_warehouse".into(),
+                                    binding.exact_warehouse.clone(),
+                                );
+                            }
+                            let hook = |path: &Option<PathBuf>| {
+                                load_suite_hook(path.as_deref(), &meta_re, &variables).with_context(
+                                    || format!("load the Trino suite hook for {}", suite.name),
+                                )
+                            };
+                            let init_hook = hook(&suite.init_sql)?;
+                            let mut peer = PeerSqlInputs {
+                                case_defaults: cases
+                                    .iter()
+                                    .map(|case| {
+                                        (
+                                            case.case_id.clone(),
+                                            effective_case_defaults(
+                                                &requirements[&case.case_id],
+                                                init_hook.as_ref(),
+                                                timeout_override,
+                                            ),
+                                        )
+                                    })
+                                    .collect(),
+                                cases: Vec::new(),
+                                init_hook,
+                                cleanup_hook: hook(&suite.cleanup_sql)?,
+                            };
+                            for case in &cases {
+                                let renamed = parser::load_sql_case_from_source(
+                                    &case.source_file,
+                                    &selected_sources.load_source(&case.source_file)?,
+                                    &meta_re,
+                                    &marker_re,
+                                    &variables,
+                                )?
+                                .with_context(|| {
+                                    format!("load {} for Trino", case.source_file.display())
+                                })?;
+                                ensure!(
+                                    renamed.steps.len() == case.steps.len(),
+                                    "{} has a different number of steps for Trino",
+                                    case.source_file.display()
+                                );
+                                peer.cases.push(renamed);
+                            }
+                            anyhow::Ok(peer)
+                        })
+                        .transpose()?;
                     if cases.is_empty() && load_failures.is_empty() {
                         println!("⚠️ WARNING: no queries selected for suite {}", suite.name);
                         continue;
@@ -7946,6 +8345,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     for case in &cases {
                         for step in &case.steps {
                             parser::validate_test_capability_tags(&step.meta.tags)?;
+                            if !needs_target {
+                                continue;
+                            }
                             if let Some(directive) = &step.meta.iceberg_view_fixture {
                                 results_writer.track_file(&iceberg_view_fixture::sample_path(
                                     &base_dir,
@@ -7983,14 +8385,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         }
                     }
 
-                    if let Err(error) = validate_publication_catalog_directives(
-                        &cases,
-                        publication_catalog_control.is_some(),
-                        publication_service_control.is_some(),
-                        selected_cluster_mode,
-                        cli.mode,
-                        cli.convert_legacy,
-                    ) {
+                    if needs_target
+                        && let Err(error) = validate_publication_catalog_directives(
+                            &cases,
+                            publication_catalog_control.is_some(),
+                            publication_service_control.is_some(),
+                            selected_cluster_mode,
+                            cli.mode,
+                            cli.convert_legacy,
+                        )
+                    {
                         println!("❌ ERROR: suite {}: {error}", suite.name);
                         return Ok(1);
                     }
@@ -8052,6 +8456,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         load_failures,
                         suite_init_hook,
                         suite_cleanup_hook,
+                        peer,
                     });
                 }
 
@@ -8174,17 +8579,18 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     selected_cluster_size,
                 );
 
-                let launch_cluster_mode = if cli.dry_run {
+                let launch_cluster_mode = if cli.dry_run || !needs_target {
                     ClusterMode::AllInOne
                 } else {
                     selected_cluster_mode
                 };
-                let launch_cluster_size = if cli.dry_run {
+                let launch_cluster_size = if cli.dry_run || !needs_target {
                     1
                 } else {
                     selected_cluster_size
                 };
                 let (test_sessions, controls) = if !cli.dry_run
+                    && needs_target
                     && control_plan::required(&prepared_inputs)
                 {
                     ensure!(
@@ -8218,7 +8624,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 } else {
                     (None, None)
                 };
-                if !cli.dry_run {
+                if !cli.dry_run && needs_target {
                     server_launch_attempted.store(true, Ordering::Release);
                 }
                 let startup_deadline = controls.as_ref().map(|controls| controls.deadline);
@@ -8231,14 +8637,18 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     &run_id,
                     startup_deadline,
                     fixture_catalogs.as_ref().filter(|_| {
-                        !cli.dry_run && selected_cluster_mode == ClusterMode::CrossProcess
+                        !cli.dry_run
+                            && needs_target
+                            && selected_cluster_mode == ClusterMode::CrossProcess
                     }),
                 )?;
                 let launched_target_port = cluster_owner.target_port();
                 let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);
                 let cluster_owner = Arc::new(Mutex::new(cluster_owner));
-                let mut cleanup_connection = None;
-                let mut registration_attempted = false;
+                let mut reference_run: Option<reference_run::ReferenceRun> = None;
+                // Connections to clean up through, with the names each owns.
+                let mut cleanups = Vec::new();
+                let mut registrations = BTreeSet::new();
                 let primary_result = (|| -> Result<i32> {
                     if let Some(evidence) = cluster_owner
                         .lock()
@@ -8249,11 +8659,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             .record_provenance("actual-role-build-information".into(), evidence);
                     }
                     // Resolve global connection params
-                    let target_port = resolve_effective_target_port(
-                        launched_target_port,
-                        cli.trino_port.as_deref(),
-                        &runner_config,
-                    )?;
+                    let target_port = if needs_target {
+                        resolve_effective_target_port(
+                            launched_target_port,
+                            cli.trino_port.as_deref(),
+                            &runner_config,
+                        )?
+                    } else {
+                        String::new()
+                    };
                     let target_host = launched_target_host
                         .or_else(|| cli.host.clone())
                         .or_else(|| env_optional("NOVAROCKS_SQL_TEST_HOST"))
@@ -8277,35 +8691,91 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     if let Some(proof) = &external_proof {
                         proof.require_serving(&fixture_conn, role_probe_deadline)?;
                     }
-                    if let Some(catalogs) = fixture_catalogs.as_ref().filter(|_| !cli.dry_run) {
+                    if let Some(catalogs) = fixture_catalogs
+                        .as_ref()
+                        .filter(|_| !cli.dry_run && needs_target)
+                    {
                         catalogs.require_serving(&fixture_conn, role_probe_deadline)?;
                     }
-                    if !cli.dry_run {
-                        cleanup_connection = Some(fixture_conn.clone());
+                    if !cli.dry_run && needs_target {
+                        cleanups.push(EngineCleanup {
+                            engine: execution_plan::Engine::NovaRocks,
+                            connection: fixture_conn.clone(),
+                            run_id: run_id.clone(),
+                            ready_schema: ready.map(|(_, _, schema)| schema.to_owned()),
+                            catalogs: batch
+                                .catalogs
+                                .iter()
+                                .map(|purpose| purpose.name().to_owned())
+                                .collect(),
+                        });
                     }
-                    if !cli.dry_run
-                        && let Some((requirement, binding, schema)) = ready
-                    {
-                        registration_attempted = true;
-                        binding.register_in_rest(requirement.dataset, &stock_rest, schema)?;
-                        let query_timeout = prepared_inputs
-                            .iter()
-                            .map(|input| input.query_timeout)
-                            .max()
-                            .unwrap_or(120);
-                        binding.require_visible(
-                            requirement.dataset,
-                            schema,
-                            &fixture_conn,
-                            query_timeout,
-                        )?;
+                    if !cli.dry_run && needs_reference {
+                        let reference = match (&cli.reference_url, &comparison_image) {
+                            (Some(url), _) => reference_run::ReferenceRun::connect(url)?,
+                            (None, image) => {
+                                let env_file = subprocess_environment
+                                    .get("NOVA_ENV_REST_ENV_FILE")
+                                    .context(
+                                    "starting Trino requires the fixture environment file (spark_env_file)",
+                                )?;
+                                reference_run::ReferenceRun::start(
+                                    &base_dir,
+                                    Path::new(env_file),
+                                    image
+                                        .as_ref()
+                                        .context("the checked inputs omitted the Trino image")?,
+                                )?
+                            }
+                        };
+                        let reference = reference_run.insert(reference);
+                        println!("reference={}", serde_json::to_string(reference.identity())?);
                         results_writer.write(serde_json::json!({
-                            "kind": "dataset_visibility",
-                            "dataset": requirement.dataset.as_str(),
-                            "scale": requirement.scale,
-                            "publication": binding.publication_identity,
-                            "status": "ok",
+                            "kind": "reference",
+                            "run_id": reference_run_id,
+                            "server": reference.identity(),
                         }))?;
+                        let catalogs = reference_catalogs(&cli, &selected_sources, &batch.cases);
+                        reference.require_catalogs(&catalogs)?;
+                        cleanups.push(EngineCleanup {
+                            engine: execution_plan::Engine::Trino,
+                            connection: reference.client_connection(&fixture_conn),
+                            run_id: reference_run_id.clone(),
+                            ready_schema: ready.map(|_| {
+                                let requirement =
+                                    variant.prepared_dataset.as_ref().expect("bound dataset");
+                                reference_ready_schemas
+                                    [&(requirement.dataset.as_str(), requirement.scale.clone())]
+                                    .clone()
+                            }),
+                            catalogs: catalogs.into_iter().collect(),
+                        });
+                    }
+                    if let Some((requirement, binding, _)) = ready {
+                        for side in &cleanups {
+                            let schema = side.ready_schema.as_deref().expect("bound READY schema");
+                            registrations.insert(side.engine);
+                            binding.register_in_rest(requirement.dataset, &stock_rest, schema)?;
+                            let query_timeout = prepared_inputs
+                                .iter()
+                                .map(|input| input.query_timeout)
+                                .max()
+                                .unwrap_or(120);
+                            binding.require_visible(
+                                requirement.dataset,
+                                schema,
+                                &side.connection,
+                                query_timeout,
+                            )?;
+                            results_writer.write(serde_json::json!({
+                                "kind": "dataset_visibility",
+                                "engine": side.engine,
+                                "dataset": requirement.dataset.as_str(),
+                                "scale": requirement.scale,
+                                "publication": binding.publication_identity,
+                                "status": "ok",
+                            }))?;
+                        }
                     }
                     // The execution pool consumes the frozen selection.
                     let pool = rayon::ThreadPoolBuilder::new()
@@ -8332,6 +8802,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             load_failures,
                             suite_init_hook,
                             suite_cleanup_hook,
+                            peer,
                         } = input;
                         let suite = suite_configs
                             .get(&suite_name)
@@ -8381,7 +8852,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             println!("result_dir={}", dir.display());
                         }
                         println!("query_timeout={}s", query_timeout);
-                        println!("{}", summarize_connection("target", &target_conn_base));
+                        if needs_target {
+                            println!("{}", summarize_connection("target", &target_conn_base));
+                        }
 
                         if cli.mode == Mode::Verify {
                             println!("verify_enabled={}", verify_enabled);
@@ -8432,6 +8905,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         }
 
                         let ctx = SuiteRunContext {
+                            engine: execution_plan::Engine::NovaRocks,
+                            ad_hoc: ad_hoc.is_some(),
                             run_id: run_id.clone(),
                             ready_schema: ready.map(|(_, _, schema)| schema.to_owned()),
                             shell_environment: subprocess_environment.clone().into_iter().collect(),
@@ -8487,7 +8962,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             })),
                         };
 
-                        let references = cases
+                        let references: BTreeMap<_, _> = cases
                             .iter()
                             .filter_map(|case| {
                                 case_references
@@ -8495,6 +8970,50 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     .map(|reference| (case.case_id.clone(), reference.clone()))
                             })
                             .collect();
+                        let plans = selected_sources
+                            .plans
+                            .get(&suite.name)
+                            .cloned()
+                            .unwrap_or_default();
+                        let reference_context = reference_run.as_ref().map(|reference| {
+                            let mut ctx = ctx.clone();
+                            ctx.engine = execution_plan::Engine::Trino;
+                            ctx.run_id = reference_run_id.clone();
+                            ctx.shell_environment
+                                .insert("NOVA_SQL_RUN_ID".into(), reference_run_id.clone());
+                            ctx.ready_schema = cleanups
+                                .iter()
+                                .find(|side| side.engine == execution_plan::Engine::Trino)
+                                .and_then(|side| side.ready_schema.clone());
+                            ctx.target_admin_conn =
+                                reference.client_connection(&ctx.target_admin_conn);
+                            ctx.target_conn_base = reference.client_connection(&ConnectionConfig {
+                                db: ctx
+                                    .ready_schema
+                                    .clone()
+                                    .or_else(|| ctx.target_conn_base.db.clone()),
+                                ..ctx.target_conn_base.clone()
+                            });
+                            ctx
+                        });
+                        let (ctx, reference) = match (reference_context, peer) {
+                            (Some(reference), Some(peer)) => (
+                                ctx,
+                                Some(Box::new(PreparedSuite {
+                                    ctx: reference,
+                                    case_defaults: peer.case_defaults,
+                                    case_references: BTreeMap::clone(&references),
+                                    cases: peer.cases,
+                                    load_failures: Vec::new(),
+                                    init_hook: peer.init_hook,
+                                    cleanup_hook: peer.cleanup_hook,
+                                    plans: BTreeMap::new(),
+                                    reference: None,
+                                })),
+                            ),
+                            (Some(reference), None) => (reference, None),
+                            (None, _) => (ctx, None),
+                        };
                         prepared_suites.push(PreparedSuite {
                             ctx,
                             case_defaults,
@@ -8503,6 +9022,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             load_failures,
                             init_hook: suite_init_hook,
                             cleanup_hook: suite_cleanup_hook,
+                            plans,
+                            reference,
                         });
                     }
 
@@ -8653,11 +9174,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
 
                     Ok(0)
                 })();
-                let cleanup_record = if let Some(connection) = cleanup_connection.as_ref() {
-                    let execute =
-                        |sql: &str| session::execute_fixture_namespace_sql(connection, 30, sql);
+                let mut cleanup_record = Ok(());
+                for side in &cleanups {
+                    let execute = |sql: &str| {
+                        session::execute_fixture_namespace_sql(&side.connection, 30, sql)
+                    };
                     let mut ready_cleanup = None;
-                    if registration_attempted && let Some((requirement, binding, schema)) = ready {
+                    if registrations.contains(&side.engine)
+                        && let Some((requirement, binding, _)) = ready
+                        && let Some(schema) = &side.ready_schema
+                    {
                         let (catalog, _) = requirement.dataset.catalog_and_namespace();
                         let cleanup = binding
                             .unregister_from_rest(requirement.dataset, &stock_rest, schema)
@@ -8677,17 +9203,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             "error": cleanup.err().map(|error| format!("{error:#}")),
                         }));
                     }
-                    let installed = batch
-                        .catalogs
-                        .iter()
-                        .map(|purpose| purpose.name())
-                        .collect::<Vec<_>>();
+                    let installed = side.catalogs.iter().map(String::as_str).collect::<Vec<_>>();
                     let ordinary = if fixture_writers_settled.load(Ordering::Acquire) {
                         namespace_catalogs
                             .cleanup_catalogs(&installed)
                             .map(|catalogs| {
                                 fixture_context::cleanup_shared_namespaces(
-                                    &run_id,
+                                    &side.run_id,
                                     &reserved_ready_schemas,
                                     &catalogs,
                                     execute,
@@ -8698,7 +9220,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             "ordinary namespace cleanup skipped because a companion process exit is unconfirmed"
                         ))
                     };
-                    let record = match ordinary {
+                    let mut record = match ordinary {
                         Ok(observations) => serde_json::json!({
                             "kind": "namespace_cleanup", "ordinary": observations, "ready": ready_cleanup,
                         }),
@@ -8706,18 +9228,37 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             "kind": "namespace_cleanup", "ordinary_error": format!("{error:#}"), "ready": ready_cleanup,
                         }),
                     };
-                    failure_artifacts.record_provenance("namespace-cleanup".into(), record.clone());
-                    results_writer.write(record)
-                } else {
-                    Ok(())
-                };
+                    record["engine"] = serde_json::json!(side.engine);
+                    failure_artifacts.record_provenance(
+                        match side.engine {
+                            execution_plan::Engine::NovaRocks => "namespace-cleanup".into(),
+                            execution_plan::Engine::Trino => "reference-namespace-cleanup".into(),
+                        },
+                        record.clone(),
+                    );
+                    cleanup_record = cleanup_record.and(results_writer.write(record));
+                }
+                if let Some(reference) = reference_run.take() {
+                    let exit = reference.stop();
+                    if let Err(error) = &exit {
+                        eprintln!("reference Trino cleanup: {error:#}");
+                    }
+                    let written = results_writer.write(serde_json::json!({
+                        "kind": "reference_exit",
+                        "exit": exit.as_ref().ok(),
+                        "error": exit.as_ref().err().map(|error| format!("{error:#}")),
+                    }));
+                    cleanup_record = cleanup_record
+                        .and(written)
+                        .and(exit.map(drop).context("stop the reference Trino"));
+                }
                 let primary_result = primary_result.and_then(|code| cleanup_record.map(|()| code));
                 let result = finish_run_with_server_cleanup_recorded(
                     cluster_owner,
                     primary_result,
                     failure_artifacts.as_ref(),
                     Some(&results_writer),
-                    selected_cluster_mode == ClusterMode::AllInOne,
+                    selected_cluster_mode == ClusterMode::AllInOne || !needs_target,
                     Some(&server_writers_exited),
                 );
                 server_recorded.store(true, Ordering::Relaxed);
@@ -8838,6 +9379,37 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         "ended_at": results_record::now(),
     }))?;
     fixture_primary
+}
+
+/// One engine's connection and names, kept until its namespaces are gone.
+struct EngineCleanup {
+    engine: execution_plan::Engine,
+    connection: ConnectionConfig,
+    run_id: String,
+    ready_schema: Option<String>,
+    catalogs: Vec<String>,
+}
+
+/// The catalogs the cases of one batch need on the reference.
+fn reference_catalogs(
+    cli: &Cli,
+    selected: &fixture_context::SelectedSources,
+    batch: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    batch
+        .iter()
+        .flat_map(|(suite, cases)| cases.iter().map(move |case| (suite, case)))
+        .filter(|(suite, case)| {
+            let plan = selected
+                .plans
+                .get(*suite)
+                .and_then(|plans| plans.get(*case));
+            execution_plan::case_engines(cli, plan).contains(&execution_plan::Engine::Trino)
+        })
+        .flat_map(|(suite, case)| {
+            reference_run::catalog_needs(&selected.requirements[suite][case]).needed
+        })
+        .collect()
 }
 
 // This audit requires idle processes at entry and tracks cumulative counters
@@ -10421,6 +10993,8 @@ mod tests {
             },
         ));
         let ctx = super::SuiteRunContext {
+            engine: crate::execution_plan::Engine::NovaRocks,
+            ad_hoc: false,
             run_id: crate::fixture_context::TEST_RUN_ID.into(),
             ready_schema: None,
             shell_environment: Default::default(),
@@ -10468,6 +11042,8 @@ mod tests {
         };
         let prepared = super::PreparedSuite {
             ctx,
+            plans: Default::default(),
+            reference: None,
             case_defaults: Default::default(),
             case_references: Default::default(),
             cases: vec![SqlCase {

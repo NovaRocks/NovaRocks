@@ -135,7 +135,7 @@ pub(crate) fn catalog_needs(requirements: &CaseRequirements) -> CatalogNeeds {
 
 /// NovaRocks' built-in catalog has no Trino counterpart; a session naming it
 /// selects no catalog on the reference side.
-fn reference_catalog(target: Option<&str>) -> Option<&str> {
+pub(crate) fn reference_catalog(target: Option<&str>) -> Option<&str> {
     target.filter(|name| {
         !name.is_empty() && *name != novarocks_catalog_types::naming::DEFAULT_CATALOG
     })
