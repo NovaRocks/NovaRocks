@@ -290,7 +290,6 @@ impl TransformKernel for RepeatOperator {
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         super::repeat_processor::validate_repeat_input(
             &chunk,
-            self.input_schema.as_ref(),
             self.input_layout.slots(),
             |ordinal| self.input_layout.value_binding_at(ordinal),
             factory.as_ref(),

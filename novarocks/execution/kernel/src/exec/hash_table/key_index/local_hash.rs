@@ -17,7 +17,7 @@
 
 use super::{
     KeyEquality, KeyInput, KeySpec, NullPolicy, PreparedKeyBatch, checkpoint_at, invariant,
-    original, shared, vector,
+    original, prepared::DistinctRows, shared, vector,
 };
 use crate::{
     exec::{
@@ -171,7 +171,52 @@ pub(crate) fn hash_batch(
     if !policy.accepts(&prepared.spec) {
         return Err(invariant(ValueViolation::Layout));
     }
-    let rows = prepared.input.unique_rows();
+    // Whole and listed rows are told apart once here. Every column below then
+    // runs a loop compiled for that form.
+    let (combined, valid) = match prepared.input.distinct_rows() {
+        DistinctRows::Whole(count) => {
+            hash_rows(prepared, policy, 0..count, scratch, owner, checkpoint)?
+        }
+        DistinctRows::Listed(rows) => hash_rows(
+            prepared,
+            policy,
+            rows.iter().copied(),
+            scratch,
+            owner,
+            checkpoint,
+        )?,
+    };
+    let (hashes, validity) = match prepared.input.ordinals() {
+        None => (combined, valid),
+        Some(ordinals) => {
+            let mut hashes = vector(owner, ordinals.len())?;
+            let mut validity = vector(owner, ordinals.len())?;
+            for (occurrence, &ordinal) in ordinals.iter().enumerate() {
+                checkpoint_at(occurrence, checkpoint)?;
+                hashes.push(combined[ordinal]);
+                validity.push(valid[ordinal]);
+            }
+            (hashes, validity)
+        }
+    };
+    checkpoint()?;
+    Ok(LocalHashBatch {
+        input: prepared.input.clone(),
+        policy: policy.clone(),
+        hashes,
+        validity,
+        _storage: owner.storage_lifetime(),
+    })
+}
+/// One hash and match state per distinct row, in ascending row order.
+fn hash_rows(
+    prepared: &PreparedKeyBatch<'_>,
+    policy: &LocalHashPolicy,
+    rows: impl ExactSizeIterator<Item = usize> + Clone,
+    scratch: &mut HashScratch,
+    owner: &dyn InputConstructionOwner,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<(Vec<u64>, Vec<u8>)> {
     let mut combined = vector(owner, rows.len())?;
     let mut valid = vector(owner, rows.len())?;
     let initial = digest_bytes(policy.seed(), &[], checkpoint)?;
@@ -192,11 +237,11 @@ pub(crate) fn hash_batch(
             super::variant::hashes(
                 prepared,
                 column,
-                rows,
+                rows.clone(),
                 policy.seed(),
-                |ordinal, facts| {
+                |ordinal, row, facts| {
                     component[ordinal] = facts.hash;
-                    if array.is_null(rows[ordinal])
+                    if array.is_null(row)
                         && prepared.spec.nulls()[column] == NullPolicy::Unmatchable
                     {
                         valid[ordinal] = EXCLUDED;
@@ -242,6 +287,7 @@ pub(crate) fn hash_batch(
             fixed_hashes(
                 prepared,
                 column,
+                rows.clone(),
                 policy.seed(),
                 &mut component,
                 &mut valid,
@@ -250,17 +296,21 @@ pub(crate) fn hash_batch(
         } else {
             match prepared.spec.equalities()[column] {
                 KeyEquality::IeeeFloat => return Err(invariant(ValueViolation::Carrier)),
-                KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => complex_hashes::<false>(
+                KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
+                    complex_hashes::<false, _>(
+                        prepared,
+                        column,
+                        rows.clone(),
+                        policy.seed(),
+                        &mut component,
+                        &mut valid,
+                        checkpoint,
+                    )?
+                }
+                KeyEquality::ResultContent => complex_hashes::<true, _>(
                     prepared,
                     column,
-                    policy.seed(),
-                    &mut component,
-                    &mut valid,
-                    checkpoint,
-                )?,
-                KeyEquality::ResultContent => complex_hashes::<true>(
-                    prepared,
-                    column,
+                    rows.clone(),
                     policy.seed(),
                     &mut component,
                     &mut valid,
@@ -281,22 +331,7 @@ pub(crate) fn hash_batch(
             }
         }
     }
-    let mut hashes = vector(owner, prepared.len())?;
-    let mut validity = vector(owner, prepared.len())?;
-    for occurrence in 0..prepared.len() {
-        checkpoint_at(occurrence, checkpoint)?;
-        let ordinal = prepared.input.ordinal(occurrence);
-        hashes.push(combined[ordinal]);
-        validity.push(valid[ordinal]);
-    }
-    checkpoint()?;
-    Ok(LocalHashBatch {
-        input: prepared.input.clone(),
-        policy: policy.clone(),
-        hashes,
-        validity,
-        _storage: owner.storage_lifetime(),
-    })
+    Ok((combined, valid))
 }
 fn null_hash(seed: u64) -> u64 {
     let mut state = Xxh3::with_seed(seed);
@@ -325,16 +360,17 @@ fn physical_row(mapping: Option<&[usize]>, row: usize) -> ExecutionResult<usize>
         None => Ok(row),
     }
 }
-fn complex_hashes<const CONTENT: bool>(
+fn complex_hashes<const CONTENT: bool, I: Iterator<Item = usize>>(
     prepared: &PreparedKeyBatch<'_>,
     column: usize,
+    rows: I,
     seed: u64,
     output: &mut [u64],
     valid: &mut [u8],
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
     let (array, mapping) = prepared.tuples().physical_component(column)?;
-    for (ordinal, &row) in prepared.input.unique_rows().iter().enumerate() {
+    for (ordinal, row) in rows.enumerate() {
         checkpoint_at(ordinal, checkpoint)?;
         if array.is_null(physical_row(mapping, row)?) {
             output[ordinal] = null_hash(seed);
@@ -351,13 +387,13 @@ fn complex_hashes<const CONTENT: bool>(
 fn fixed_hashes(
     prepared: &PreparedKeyBatch<'_>,
     column: usize,
+    rows: impl Iterator<Item = usize>,
     seed: u64,
     output: &mut [u64],
     valid: &mut [u8],
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
     let (array, mapping) = prepared.tuples().physical_component(column)?;
-    let rows = prepared.input.unique_rows();
     let unmatchable = prepared.spec.nulls()[column] == NullPolicy::Unmatchable;
     let binding = &prepared.spec.types()[column];
     if let (Some(declaration), KeyEquality::SqlGrouping(_)) = (
@@ -370,7 +406,7 @@ fn fixed_hashes(
             binding.nullable(),
         )
         .map_err(ExecutionFailure::from_domain)?;
-        for (ordinal, &row) in rows.iter().enumerate() {
+        for (ordinal, row) in rows.enumerate() {
             checkpoint_at(ordinal, checkpoint)?;
             let key = values
                 .relation_key(physical_row(mapping, row)?)
@@ -398,7 +434,7 @@ fn fixed_hashes(
                 .as_any()
                 .downcast_ref::<$ty>()
                 .ok_or_else(|| invariant(ValueViolation::Carrier))?;
-            for (ordinal, &row) in rows.iter().enumerate() {
+            for (ordinal, row) in rows.enumerate() {
                 checkpoint_at(ordinal, checkpoint)?;
                 let row = physical_row(mapping, row)?;
                 if values.is_null(row) {
@@ -492,7 +528,7 @@ fn fixed_hashes(
                 .as_any()
                 .downcast_ref::<FixedSizeBinaryArray>()
                 .ok_or_else(|| invariant(ValueViolation::Carrier))?;
-            for (ordinal, &row) in rows.iter().enumerate() {
+            for (ordinal, row) in rows.enumerate() {
                 checkpoint_at(ordinal, checkpoint)?;
                 let row = physical_row(mapping, row)?;
                 if values.is_null(row) {

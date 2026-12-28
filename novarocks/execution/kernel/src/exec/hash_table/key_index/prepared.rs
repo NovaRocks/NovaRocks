@@ -21,7 +21,7 @@ use crate::{
         hash_table::{
             allocation::AggregateAllocator,
             partition_keys::{
-                CanonicalTupleStorage, CanonicalTupleView, prepare_canonical_tuple,
+                CanonicalTupleStorage, CanonicalTupleView, OccurrenceRows, prepare_canonical_tuple,
                 prepare_canonical_tuple_with_byte_layout_projection,
             },
         },
@@ -345,12 +345,45 @@ pub(super) fn is_fixed(ty: &DataType) -> bool {
     )
 }
 
+/// The original rows offered by one evaluated page. A whole page states only
+/// its row count; it never materializes a bitmap or a row-number vector.
+#[derive(Clone, Copy)]
+enum PageRows<'a> {
+    Whole(usize),
+    Selected {
+        readable: &'a SelectionSet,
+        occurrences: &'a [usize],
+    },
+}
+impl PageRows<'_> {
+    fn domain(&self) -> usize {
+        match self {
+            Self::Whole(rows) => *rows,
+            Self::Selected { readable, .. } => readable.len(),
+        }
+    }
+}
+enum InputRows {
+    /// Occurrence, distinct ordinal and physical row are the same number.
+    Whole(usize),
+    Selected {
+        rows: Vec<usize>,
+        ordinals: Vec<usize>,
+    },
+}
+/// Ascending distinct physical rows. Consumers match once per batch and then
+/// run a range loop or a listed loop.
+#[derive(Clone, Copy)]
+pub(super) enum DistinctRows<'a> {
+    Whole(usize),
+    Listed(&'a [usize]),
+}
+
 struct InputData {
     arrays: Vec<ArrayRef>,
     bindings: Vec<FunctionValueType>,
     selected: Arc<SelectionSet>,
-    rows: Vec<usize>,
-    ordinals: Vec<usize>,
+    rows: InputRows,
     tuples: CanonicalTupleStorage,
     preparation: Option<CapturedPreparation>,
     #[expect(
@@ -384,8 +417,10 @@ impl KeyInput {
             None,
             arrays,
             bindings,
-            readable,
-            occurrences,
+            PageRows::Selected {
+                readable,
+                occurrences,
+            },
             conversions,
             owner,
             checkpoint,
@@ -408,8 +443,31 @@ impl KeyInput {
             Some(spec),
             arrays,
             bindings,
-            readable,
-            occurrences,
+            PageRows::Selected {
+                readable,
+                occurrences,
+            },
+            conversions,
+            owner,
+            checkpoint,
+        )
+    }
+    /// The same capture for a page whose `rows` are all readable and offered
+    /// once each, in physical order.
+    pub(crate) fn whole_for_spec(
+        spec: &KeySpec,
+        arrays: &[ArrayRef],
+        bindings: &[FunctionValueType],
+        rows: usize,
+        conversions: &mut ValueConversionContext,
+        owner: &dyn InputConstructionOwner,
+        checkpoint: &dyn Fn() -> ExecutionResult<()>,
+    ) -> ExecutionResult<Self> {
+        Self::capture(
+            Some(spec),
+            arrays,
+            bindings,
+            PageRows::Whole(rows),
             conversions,
             owner,
             checkpoint,
@@ -419,8 +477,7 @@ impl KeyInput {
         spec: Option<&KeySpec>,
         arrays: &[ArrayRef],
         bindings: &[FunctionValueType],
-        readable: &SelectionSet,
-        occurrences: &[usize],
+        page: PageRows<'_>,
         conversions: &mut ValueConversionContext,
         owner: &dyn InputConstructionOwner,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
@@ -428,7 +485,7 @@ impl KeyInput {
         checkpoint()?;
         if arrays.is_empty()
             || arrays.len() != bindings.len()
-            || arrays.iter().any(|a| a.len() != readable.len())
+            || arrays.iter().any(|a| a.len() != page.domain())
         {
             return Err(invariant(ValueViolation::Bounds));
         }
@@ -439,49 +496,14 @@ impl KeyInput {
             columns.push(Arc::clone(array));
             types.push(binding.clone_observed(checkpoint)?);
         }
-        let mut rows = vector(owner, occurrences.len())?;
-        let mut ordered = true;
-        for (i, &row) in occurrences.iter().enumerate() {
-            checkpoint_at(i, checkpoint)?;
-            if !readable.contains(row) {
-                return Err(invariant(ValueViolation::UndefinedRow));
-            }
-            ordered &= rows.last().is_none_or(|&previous| previous <= row);
-            rows.push(row);
-        }
-        if !ordered {
-            sort_rows(&mut rows, owner, checkpoint)?;
-        }
-        let mut unique = 0;
-        for i in 0..rows.len() {
-            checkpoint_at(i, checkpoint)?;
-            if unique == 0 || rows[i] != rows[unique - 1] {
-                rows[unique] = rows[i];
-                unique += 1;
-            }
-        }
-        rows.truncate(unique);
-        let mut selected = SelectionSet::try_new_with_control_observed(
-            readable.len(),
-            &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-            &mut |_| checkpoint(),
-        )
-        .map_err(original)?;
-        for (i, &row) in rows.iter().enumerate() {
-            checkpoint_at(i, checkpoint)?;
-            selected
-                .insert(row)
-                .map_err(ExecutionFailure::from_domain)?;
-        }
+        let (rows, selected) = match page {
+            PageRows::Whole(rows) => (InputRows::Whole(rows), SelectionSet::whole(rows)),
+            PageRows::Selected {
+                readable,
+                occurrences,
+            } => select_rows(readable, occurrences, owner, checkpoint)?,
+        };
         let selected = shared(owner, selected)?;
-        let mut ordinals = vector(owner, occurrences.len())?;
-        for (i, row) in occurrences.iter().enumerate() {
-            checkpoint_at(i, checkpoint)?;
-            ordinals.push(
-                rows.binary_search(row)
-                    .map_err(|_| invariant(ValueViolation::Bounds))?,
-            );
-        }
         checkpoint()?;
         let tuples = prepare_canonical_tuple(
             &columns,
@@ -497,7 +519,6 @@ impl KeyInput {
             bindings: types,
             selected,
             rows,
-            ordinals,
             tuples,
             preparation: None,
             storage: owner.storage_lifetime(),
@@ -508,15 +529,19 @@ impl KeyInput {
         Ok(Self(shared(owner, data)?))
     }
     pub(crate) fn len(&self) -> usize {
-        self.0.ordinals.len()
+        match &self.0.rows {
+            InputRows::Whole(rows) => *rows,
+            InputRows::Selected { ordinals, .. } => ordinals.len(),
+        }
     }
     pub(crate) fn row(&self, occurrence: usize) -> ExecutionResult<usize> {
-        let ordinal = *self
-            .0
-            .ordinals
-            .get(occurrence)
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        Ok(self.0.rows[ordinal])
+        match &self.0.rows {
+            InputRows::Whole(rows) => (occurrence < *rows).then_some(occurrence),
+            InputRows::Selected { rows, ordinals } => {
+                ordinals.get(occurrence).map(|&ordinal| rows[ordinal])
+            }
+        }
+        .ok_or_else(|| invariant(ValueViolation::Bounds))
     }
     /// Observe root SQL NULL through the same already-prepared tuple author,
     /// including dictionary bottom NULL and logical NULL carriers. Occurrence
@@ -550,12 +575,18 @@ impl KeyInput {
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<()> {
         checkpoint()?;
-        let ordinals = self
-            .0
-            .ordinals
-            .get(occurrences)
-            .filter(|ordinals| ordinals.len() == output.len())
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
+        if occurrences.len() != output.len() {
+            return Err(invariant(ValueViolation::Bounds));
+        }
+        let occurrences = match &self.0.rows {
+            InputRows::Whole(rows) => (occurrences.start <= occurrences.end
+                && occurrences.end <= *rows)
+                .then_some(OccurrenceRows::Range(occurrences)),
+            InputRows::Selected { rows, ordinals } => ordinals
+                .get(occurrences)
+                .map(|ordinals| OccurrenceRows::Mapped { rows, ordinals }),
+        }
+        .ok_or_else(|| invariant(ValueViolation::Bounds))?;
         let storage = self
             .0
             .preparation
@@ -564,13 +595,7 @@ impl KeyInput {
             .map_or(&self.0.tuples, |(storage, _)| storage);
         storage
             .view(self.arrays())
-            .component_range_root_nulls_observed(
-                components,
-                &self.0.rows,
-                ordinals,
-                output,
-                checkpoint,
-            )
+            .component_range_root_nulls_observed(components, occurrences, output, checkpoint)
     }
     pub(crate) fn arrays(&self) -> &[ArrayRef] {
         &self.0.arrays
@@ -581,16 +606,77 @@ impl KeyInput {
     pub(crate) fn selected(&self) -> &SelectionSet {
         &self.0.selected
     }
-    pub(crate) fn unique_rows(&self) -> &[usize] {
-        &self.0.rows
+    pub(super) fn distinct_rows(&self) -> DistinctRows<'_> {
+        match &self.0.rows {
+            InputRows::Whole(rows) => DistinctRows::Whole(*rows),
+            InputRows::Selected { rows, .. } => DistinctRows::Listed(rows),
+        }
     }
-    pub(super) fn ordinal(&self, occurrence: usize) -> usize {
-        self.0.ordinals[occurrence]
+    /// The distinct-row ordinal of each occurrence, or None when occurrences
+    /// already are the distinct rows of a whole page.
+    pub(super) fn ordinals(&self) -> Option<&[usize]> {
+        match &self.0.rows {
+            InputRows::Whole(_) => None,
+            InputRows::Selected { ordinals, .. } => Some(ordinals),
+        }
     }
     pub(super) fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
+/// Keep membership, ascending distinct rows and occurrence order separate for
+/// a page that repeats, reorders or omits rows.
+fn select_rows(
+    readable: &SelectionSet,
+    occurrences: &[usize],
+    owner: &dyn InputConstructionOwner,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<(InputRows, SelectionSet)> {
+    let mut rows = vector(owner, occurrences.len())?;
+    let mut ordered = true;
+    for (i, &row) in occurrences.iter().enumerate() {
+        checkpoint_at(i, checkpoint)?;
+        if !readable.contains(row) {
+            return Err(invariant(ValueViolation::UndefinedRow));
+        }
+        ordered &= rows.last().is_none_or(|&previous| previous <= row);
+        rows.push(row);
+    }
+    if !ordered {
+        sort_rows(&mut rows, owner, checkpoint)?;
+    }
+    let mut unique = 0;
+    for i in 0..rows.len() {
+        checkpoint_at(i, checkpoint)?;
+        if unique == 0 || rows[i] != rows[unique - 1] {
+            rows[unique] = rows[i];
+            unique += 1;
+        }
+    }
+    rows.truncate(unique);
+    let mut selected = SelectionSet::try_new_with_control_observed(
+        readable.len(),
+        &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
+        &mut |_| checkpoint(),
+    )
+    .map_err(original)?;
+    for (i, &row) in rows.iter().enumerate() {
+        checkpoint_at(i, checkpoint)?;
+        selected
+            .insert(row)
+            .map_err(ExecutionFailure::from_domain)?;
+    }
+    let mut ordinals = vector(owner, occurrences.len())?;
+    for (i, row) in occurrences.iter().enumerate() {
+        checkpoint_at(i, checkpoint)?;
+        ordinals.push(
+            rows.binary_search(row)
+                .map_err(|_| invariant(ValueViolation::Bounds))?,
+        );
+    }
+    Ok((InputRows::Selected { rows, ordinals }, selected))
+}
+
 /// Coordinate sorting is ordinary fast-path linear for ordered pages. The
 /// uncommon reordered occurrence input uses controlled primitive merge passes;
 /// no uninterruptible full-input sort or per-key Arrow array is introduced.

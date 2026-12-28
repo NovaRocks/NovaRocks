@@ -53,13 +53,16 @@ pub(super) fn retain_input(chunk: Chunk, control: &RuntimeKernelControl) -> Exec
     for column in chunk.columns() {
         columns.push(retain_source_backing(column.clone(), &backing, control)?);
     }
-    let mut result = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-        schema.clone(),
-        columns,
-        chunk.len(),
-        owner.storage_lifetime(),
-        |step| owner.observe(0, &[], step),
-    )?;
+    // Only the owner of the original arrays changes.
+    let mut result =
+        Chunk::try_new_typed_with_transferred_columns_observed::<ConstructionFailure, _>(
+            schema.clone(),
+            columns,
+            chunk.len(),
+            owner.storage_lifetime(),
+            |index| schema.slots().get(index),
+            |step| owner.observe(0, &[], step),
+        )?;
     if let Some(source) = chunk.position_shard_source() {
         result.set_position_shard_source(source.clone());
     }

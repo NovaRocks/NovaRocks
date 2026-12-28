@@ -345,6 +345,33 @@ impl Chunk {
         columns: Vec<ArrayRef>,
         row_count: usize,
         storage: ValueTypeStorageLifetime,
+        observe: F,
+    ) -> Result<Self, E>
+    where
+        E: From<ChunkConstructionFailure>,
+        F: for<'a> FnMut(ArrayNormalizationStep<'a>) -> Result<(), E>,
+    {
+        Self::try_new_typed_with_transferred_columns_observed(
+            chunk_schema,
+            columns,
+            row_count,
+            storage,
+            |_| None,
+            observe,
+        )
+    }
+
+    /// The same construction for an output that mixes new columns with rows
+    /// handed on from an already admitted typed chunk. `transferred` names the
+    /// source slot of each such column. A transferred column whose carrier and
+    /// complete binding are unchanged keeps the values its source admitted.
+    /// Every other column is checked as a new one.
+    pub(crate) fn try_new_typed_with_transferred_columns_observed<'s, E, F>(
+        chunk_schema: ChunkSchemaRef,
+        columns: Vec<ArrayRef>,
+        row_count: usize,
+        storage: ValueTypeStorageLifetime,
+        transferred: impl Fn(usize) -> Option<&'s super::ChunkSlotSchema>,
         mut observe: F,
     ) -> Result<Self, E>
     where
@@ -371,6 +398,17 @@ impl Chunk {
                         actual: column.len(),
                     },
                 )));
+            }
+            if let Some(source) = transferred(index)
+                && column.data_type() == slot.data_type()
+                && source
+                    .typed_binding()
+                    .borrowed()
+                    .exactly_equals_observed(slot.typed_binding().borrowed(), || {
+                        observe(ArrayNormalizationStep::InspectConstructionWork { units: 1 })
+                    })?
+            {
+                continue;
             }
             validate_chunk_carrier_encoding_observed(column.data_type(), &mut |source| {
                 observe(ArrayNormalizationStep::InspectType(source))

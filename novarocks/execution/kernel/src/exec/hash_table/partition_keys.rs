@@ -937,24 +937,63 @@ impl RootNullComponent<'_> {
     }
 }
 
+/// The source rows of a requested occurrence batch, in occurrence order.
+#[derive(Clone)]
+pub(crate) enum OccurrenceRows<'a> {
+    /// Consecutive occurrences of a whole page are its own physical rows.
+    Range(Range<usize>),
+    /// Each occurrence names an ordinal in the page's ascending distinct rows.
+    Mapped {
+        rows: &'a [usize],
+        ordinals: &'a [usize],
+    },
+}
+impl OccurrenceRows<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Range(range) => range.len(),
+            Self::Mapped { ordinals, .. } => ordinals.len(),
+        }
+    }
+}
+
 /// Only coordinate mapping and the already-bound component's original NULL
 /// access run per occurrence. This allocates no row or value representation.
 fn or_component_root_nulls(
-    rows: &[usize],
-    ordinals: &[usize],
+    occurrences: &OccurrenceRows<'_>,
+    output: &mut [bool],
+    is_null: impl FnMut(usize) -> ExecutionResult<bool>,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<()> {
+    match occurrences {
+        OccurrenceRows::Range(range) => {
+            let start = range.start;
+            or_mapped_root_nulls(|index| Ok(start + index), output, is_null, checkpoint)
+        }
+        OccurrenceRows::Mapped { rows, ordinals } => or_mapped_root_nulls(
+            |index| {
+                rows.get(ordinals[index])
+                    .copied()
+                    .ok_or_else(|| invariant(ValueViolation::Bounds))
+            },
+            output,
+            is_null,
+            checkpoint,
+        ),
+    }
+}
+fn or_mapped_root_nulls(
+    row_at: impl Fn(usize) -> ExecutionResult<usize>,
     output: &mut [bool],
     mut is_null: impl FnMut(usize) -> ExecutionResult<bool>,
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
-    for (index, (&ordinal, result)) in ordinals.iter().zip(output).enumerate() {
+    for (index, result) in output.iter_mut().enumerate() {
         if index.is_multiple_of(256) {
             checkpoint()?;
         }
         if !*result {
-            let row = *rows
-                .get(ordinal)
-                .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-            *result = is_null(row)?;
+            *result = is_null(row_at(index)?)?;
         }
     }
     Ok(())
@@ -1009,15 +1048,14 @@ impl<'a> CanonicalTupleView<'a> {
     pub(crate) fn component_range_root_nulls_observed(
         &self,
         components: Range<usize>,
-        rows: &[usize],
-        ordinals: &[usize],
+        occurrences: OccurrenceRows<'_>,
         output: &mut [bool],
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<()> {
         checkpoint()?;
         if components.start > components.end
             || components.end > self.arrays.len()
-            || output.len() != ordinals.len()
+            || output.len() != occurrences.len()
         {
             return Err(invariant(ValueViolation::Bounds));
         }
@@ -1032,8 +1070,7 @@ impl<'a> CanonicalTupleView<'a> {
             let component = self.root_null_component(column)?;
             match component.decoded {
                 Some(decoded) => or_component_root_nulls(
-                    rows,
-                    ordinals,
+                    &occurrences,
                     output,
                     |row| {
                         decoded
@@ -1044,8 +1081,7 @@ impl<'a> CanonicalTupleView<'a> {
                     checkpoint,
                 )?,
                 None => or_component_root_nulls(
-                    rows,
-                    ordinals,
+                    &occurrences,
                     output,
                     |row| {
                         Ok(normalized_root_is_null(
@@ -1246,6 +1282,53 @@ pub(crate) fn prepare_canonical_tuple_with_byte_layout_projection<'a>(
     )
 }
 
+/// Reads validity through the decoded mapping. It neither binds the byte
+/// carrier nor reads a value, and a carrier without NULLs needs no traversal.
+fn reject_required_nulls(
+    array: &ArrayRef,
+    decoded: Option<&DecodedBytes>,
+    selected: &ReachableRows<'_>,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<()> {
+    let reject = |is_null: &dyn Fn(usize) -> ExecutionResult<bool>| {
+        let mut visited = 0usize;
+        selected
+            .for_each(&mut |row| {
+                if visited.is_multiple_of(256) {
+                    checkpoint()?;
+                }
+                visited += 1;
+                if is_null(row)? {
+                    return Err(invariant(ValueViolation::RequiredNull));
+                }
+                Ok(())
+            })
+            .map_err(original_failure)
+    };
+    checkpoint()?;
+    let Some(decoded) = decoded else {
+        if array.null_count() == 0 && !matches!(array.data_type(), DataType::Null) {
+            return Ok(());
+        }
+        return reject(&|row| Ok(normalized_root_is_null(array.as_ref(), row)));
+    };
+    let bottom = decoded.bottom();
+    let mapping = decoded.mapping();
+    if bottom.null_count() == 0
+        && mapping
+            .dictionary_keys()
+            .is_none_or(|keys| keys.null_count() == 0)
+    {
+        return Ok(());
+    }
+    reject(&|row| {
+        Ok(mapping
+            .mapped_row(row)
+            .map_err(ExecutionFailure::from_domain)?
+            .is_none_or(|row| bottom.is_null(row)))
+    })
+}
+
 fn prepare_canonical_tuple_core<'a>(
     arrays: &'a [ArrayRef],
     key_types: &[FunctionValueType],
@@ -1310,48 +1393,10 @@ fn prepare_canonical_tuple_core<'a>(
             }
             None
         };
-        if let Some(decoded) = &decoded {
-            // Batch binding performs the only physical byte-layout dispatch;
-            // required-NULL checking then uses V's typed selected visitor.
-            let materialized;
-            let rows = match selected {
-                ReachableRows::Selection(rows) => *rows,
-                _ => {
-                    materialized = selected
-                        .materialize_observed(
-                            &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-                            &mut |_| checkpoint(),
-                        )
-                        .map_err(original_failure)?;
-                    &materialized
-                }
-            };
-            let prepared = novarocks_value_arrays::batch::PreparedBytes::new_observed(
-                decoded,
-                rows,
-                &mut |_| checkpoint(),
-            )
-            .map_err(original_failure)?;
-            novarocks_value_arrays::batch::selected::visit_selected(
-                &prepared,
-                &mut |_, _, value| {
-                    if value.is_none() && !ty.nullable() {
-                        return Err(invariant(ValueViolation::RequiredNull));
-                    }
-                    Ok(())
-                },
-                &mut |_| checkpoint(),
-            )
-            .map_err(original_failure)?;
-        } else {
-            selected
-                .for_each(&mut |row| {
-                    if normalized_root_is_null(array.as_ref(), row) && !ty.nullable() {
-                        return Err(invariant(ValueViolation::RequiredNull));
-                    }
-                    checkpoint()
-                })
-                .map_err(original_failure)?;
+        // A nullable key accepts every selected value. Its consumer binds the
+        // decoded bytes once, so no separate row traversal is needed here.
+        if !ty.nullable() {
+            reject_required_nulls(array, decoded.as_ref(), selected, checkpoint)?;
         }
         bytes.push(decoded);
         normalized.push(nested);

@@ -50,7 +50,6 @@ use crate::exec::{
     },
 };
 use novarocks_functions::{KernelEvaluationControl, Selection};
-use novarocks_value_arrays::reachability::ReachableRows;
 use std::{alloc::Layout, ops::Range};
 
 /// Scratch pair storage for one call, admitted by the original Work owner.
@@ -900,30 +899,11 @@ fn capture_input(
     work: &BulkWork<'_>,
 ) -> ExecutionResult<KeyInput> {
     let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
-    let readable = ReachableRows::all(rows)
-        .materialize_observed(
-            &mut |layout| work.owner.request(layout).map_err(ExecutionFailure::from),
-            &mut |_| checkpoint(),
-        )
-        .map_err(|cause| match cause {
-            novarocks_value_arrays::ValueFailure::Value(cause) => {
-                ExecutionFailure::from_domain(cause)
-            }
-            novarocks_value_arrays::ValueFailure::Caller(cause) => cause,
-        })?;
-    let mut occurrences = funded_vec(work.owner, rows)?;
-    for row in 0..rows {
-        if row % 256 == 0 {
-            checkpoint()?;
-        }
-        occurrences.push(row);
-    }
-    KeyInput::new_for_spec(
+    KeyInput::whole_for_spec(
         spec,
         arrays,
         bindings,
-        &readable,
-        &occurrences,
+        rows,
         conversions,
         work.owner,
         &checkpoint,

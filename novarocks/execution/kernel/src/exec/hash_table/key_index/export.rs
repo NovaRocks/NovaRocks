@@ -175,6 +175,12 @@ fn reject_selected_nulls(
             KeyReadValues::Fixed { array, .. }
             | KeyReadValues::Bytes { array, .. }
             | KeyReadValues::NominalBytes { raw: array, .. } => {
+                // A stored page without NULLs already meets the stricter target.
+                if array.null_count() == 0
+                    && !matches!(array.data_type(), arrow::datatypes::DataType::Null)
+                {
+                    continue;
+                }
                 for (i, selected) in page.rows().iter().enumerate() {
                     checkpoint_at(i, &checkpoint)?;
                     if crate::exec::hash_table::partition_keys::normalized_root_is_null(

@@ -243,6 +243,48 @@ fn owned_and_short_preparation_reject_the_same_length_and_readable_domain_failur
 }
 
 #[test]
+fn whole_domain_preparation_reads_the_same_rows_and_still_rejects_undefined_ones() {
+    let plain: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("short"),
+        None,
+        Some("a value longer than one inline view"),
+    ]));
+    let encoded: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(vec![Some(2), Some(1), None].into(), plain.clone())
+            .unwrap(),
+    );
+    for input in [plain, encoded] {
+        let source =
+            ByteSource::parse(&input, ByteLayout::Utf8View, Some(ByteLayout::Utf8View)).unwrap();
+        let decode = |rows: &ReachableRows<'_>| {
+            ValueConversionContext::default()
+                .decode(&source, rows)
+                .unwrap()
+        };
+        let whole = Arc::new(SelectionSet::whole(3));
+        let listed = rows(3, &[0, 1, 2]);
+        let decoded = decode(&ReachableRows::Selection(&whole));
+        assert!(decoded.readable_rows().is_whole());
+        let before = checks();
+        let owned = checked(decoded.clone(), Arc::clone(&whole));
+        assert_eq!(checks(), (before.0 + 1, before.1 + 3));
+        let expected = checked(decode(&ReachableRows::Selection(&listed)), listed);
+        assert_eq!(values(&owned.borrow()), values(&expected.borrow()));
+
+        // A whole request cannot widen what the source decoded.
+        let partial = decode(&ReachableRows::indices(3, &[0, 2]));
+        assert!(matches!(
+            PreparedBytes::new(&partial, &whole),
+            Err(ValueError::Invariant(ValueViolation::UndefinedRow))
+        ));
+        assert!(matches!(
+            PreparedBytes::new(&decoded, &SelectionSet::whole(4)),
+            Err(ValueError::Invariant(ValueViolation::Bounds))
+        ));
+    }
+}
+
+#[test]
 fn owned_preparation_original_growth_and_validator_control_refusals_are_preserved() {
     let input: ArrayRef = Arc::new(StringViewArray::from(vec![
         "an external value needs a real source table",

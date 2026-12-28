@@ -313,6 +313,54 @@ mod tests {
     }
 
     #[test]
+    fn transferred_columns_keep_only_the_promise_their_source_made() {
+        let value = |nullable| {
+            ValueTypeRef::try_new(
+                ValueKind::Scalar(DataType::Int32),
+                nullable,
+                ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap()
+        };
+        let missing: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), None]));
+        let present: ArrayRef = Arc::new(Int32Array::from(vec![1, 2]));
+        let optional = schema(&missing, value(true));
+        let required = schema(&present, value(false));
+        let build = |target: &ChunkSchemaRef, source: Option<&ChunkSchemaRef>, array: &ArrayRef| {
+            Chunk::try_new_typed_with_transferred_columns_observed::<ConstructionFailure, _>(
+                Arc::clone(target),
+                vec![Arc::clone(array)],
+                array.len(),
+                ValueTypeStorageLifetime::pure(),
+                |index| source.map(|source| &source.slots()[index]),
+                |_| Ok(()),
+            )
+        };
+        for (target, array) in [(&optional, &missing), (&required, &present)] {
+            let output = build(target, Some(target), array).unwrap();
+            assert!(Arc::ptr_eq(&output.columns()[0], array));
+        }
+        // A stricter output is a new requirement, and so is a column that the
+        // operator produced itself.
+        assert_required_null(&build(&required, Some(&optional), &missing).unwrap_err());
+        assert_required_null(&build(&required, None, &missing).unwrap_err());
+        // Row counts and carriers are never taken from the source's word.
+        let wide: ArrayRef = Arc::new(arrow::array::Int64Array::from(vec![1, 2]));
+        assert!(build(&required, Some(&required), &wide).is_err());
+        assert!(
+            Chunk::try_new_typed_with_transferred_columns_observed::<ConstructionFailure, _>(
+                Arc::clone(&required),
+                vec![present],
+                3,
+                ValueTypeStorageLifetime::pure(),
+                |_| Some(&required.slots()[0]),
+                |_| Ok(()),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn ingress_rejects_required_revenue_before_predicate_selection() {
         let revenue = ValueTypeRef::try_new(
             ValueKind::Scalar(DataType::Int32),

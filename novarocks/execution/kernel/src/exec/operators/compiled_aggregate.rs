@@ -91,10 +91,7 @@ use crate::runtime_filter::{
     OrderedTopNAllocationHost, RuntimeFilterProducerFailure, RuntimeFilterSessionRef,
 };
 use novarocks_expression::CompiledExpressionInstance;
-use novarocks_value_arrays::{
-    ValueFailure, batch::hash::HashScratch, decode::ValueConversionContext,
-    reachability::ReachableRows,
-};
+use novarocks_value_arrays::{batch::hash::HashScratch, decode::ValueConversionContext};
 
 /// Target bytes of one state backing block for a grouped aggregate.
 const STATE_BLOCK_BYTES: usize = 64 * 1024;
@@ -204,13 +201,6 @@ impl AggregateFilterScratch {
             Selection::try_sparse_observed(rows, &self.rows, || work.step()).map_err(failure)?;
         work.finish().map_err(failure)?;
         Ok((selection, &self.groups))
-    }
-}
-
-fn aggregate_value_failure<E: Into<ExecutionFailure>>(cause: ValueFailure<E>) -> ExecutionFailure {
-    match cause {
-        ValueFailure::Value(cause) => ExecutionFailure::from_domain(cause),
-        ValueFailure::Caller(cause) => cause.into(),
     }
 }
 
@@ -941,23 +931,11 @@ impl AggregationOperator {
                 "compiled aggregate group columns differ from their complete bindings",
             ));
         }
-        let readable = ReachableRows::all(rows)
-            .materialize_observed(
-                &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-                &mut |_| checkpoint(),
-            )
-            .map_err(aggregate_value_failure)?;
-        let mut occurrences = aggregate_vector(owner, rows)?;
-        for row in 0..rows {
-            checkpoint()?;
-            occurrences.push(row);
-        }
-        let input = KeyInput::new_for_spec(
+        let input = KeyInput::whole_for_spec(
             table.spec(),
             keys,
             bindings,
-            &readable,
-            &occurrences,
+            rows,
             &mut ValueConversionContext::default(),
             owner,
             &checkpoint,
@@ -1004,35 +982,6 @@ impl AggregationOperator {
         let interned = table
             .publish_intern(directory.expect("prepared directory"), control)?
             .expect("grouped aggregate uses KeyIds");
-        let mut next = self.groups;
-        let observe_topn = self.topn.is_some();
-        let mut new_ids = aggregate_vector(
-            owner,
-            if observe_topn {
-                interned.new_keys().len()
-            } else {
-                0
-            },
-        )?;
-        for new in interned.new_keys() {
-            checkpoint()?;
-            if new.id.index() != next {
-                return Err(group_contract(
-                    "compiled aggregate index created a group out of order",
-                ));
-            }
-            if observe_topn {
-                new_ids.push(new.id);
-            }
-            next = next
-                .checked_add(1)
-                .ok_or_else(|| group_contract("compiled aggregate group count overflow"))?;
-        }
-        if next != table.len() {
-            return Err(group_contract(
-                "compiled aggregate index and state group counts differ",
-            ));
-        }
         for &found in interned.matches() {
             checkpoint()?;
             match found {
@@ -1050,10 +999,16 @@ impl AggregationOperator {
             ));
         }
         if let Some(topn) = &mut self.topn {
+            let mut new_ids = aggregate_vector(owner, interned.new_keys().len())?;
+            for new in interned.new_keys() {
+                checkpoint()?;
+                new_ids.push(new.id);
+            }
             let read = table.read_keys(&new_ids, owner, control)?;
             topn.observe_new_groups(&self.program, &read, &new_ids)?;
         }
-        self.groups = next;
+        // The table assigns dense IDs in creation order and owns their count.
+        self.groups = table.len();
         Ok(mapping)
     }
 

@@ -102,6 +102,40 @@ fn rejects_different_tuple_declarations_before_reading_any_heads() {
 }
 
 #[test]
+fn one_shared_declaration_merges_like_equal_separate_declarations() {
+    let sources = [
+        batch(0, [1, 3, 3, 9], true),
+        batch(0, [], true),
+        batch(0, [3, 4], true),
+    ];
+    let drain = |mut merge: OrderedMerge| {
+        let mut winners = Vec::new();
+        loop {
+            match next(&mut merge, &sources) {
+                End => return winners,
+                Winner {
+                    source,
+                    start,
+                    count,
+                } => {
+                    winners.push((source, start, count));
+                    merge.accept(count);
+                }
+                other => panic!("complete local runs cannot report {other:?}"),
+            }
+        }
+    };
+    for remaining in [None, Some(4)] {
+        let winners = drain(OrderedMerge::shared(3, remaining).unwrap());
+        assert_eq!(winners, drain(merge(3, remaining)));
+        assert_eq!(
+            winners.iter().map(|winner| winner.2).sum::<usize>(),
+            remaining.unwrap_or(6)
+        );
+    }
+}
+
+#[test]
 fn zero_and_partial_acceptance_replay_only_the_uncommitted_range() {
     let sources = [batch(0, [1, 2, 5], true), batch(0, [4], true)];
     let mut m = merge(2, Some(3));

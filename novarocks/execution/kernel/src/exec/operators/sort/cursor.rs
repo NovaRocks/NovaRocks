@@ -20,7 +20,6 @@
 
 use super::{
     candidates::Candidates,
-    keys::OrderKey,
     segment::{Address, Encoder, Growth, Pass, Segment},
 };
 use crate::exec::{
@@ -148,8 +147,6 @@ impl Runs {
 
     pub(in crate::exec::operators) fn finish(
         &mut self,
-        keys: &[OrderKey],
-        split: usize,
         work: &mut StepWork,
         limit: usize,
         gate: &mut GrowthGate<'_>,
@@ -159,13 +156,12 @@ impl Runs {
             return Ok(None);
         }
         let count = self.sealed.0.len();
-        // Every segment was encoded with this exact binding (including
-        // channel order, types, null placement, direction and P/O split).
-        let declaration = (std::ptr::from_ref(keys), split);
+        // One range encodes every segment with the same binding, including
+        // channel order, types, null placement, direction and P/O split.
         let Some(merge) = self
             .growth
             .build(gate, OrderedMerge::allocation_bytes(count), || {
-                OrderedMerge::new(std::iter::repeat_n(declaration, count), None)
+                OrderedMerge::shared(count, None)
             })?
         else {
             return Ok(None);

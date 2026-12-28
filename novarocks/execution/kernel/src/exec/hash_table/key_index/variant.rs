@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{PreparedKeyBatch, invariant, original};
+use super::{KeyInput, PreparedKeyBatch, invariant, original};
 use crate::{
     exec::hash_table::{
         allocation::AggregateVec,
@@ -56,12 +56,22 @@ fn prepare(
     })
 }
 
+/// The readable rows of one captured page, chosen once per binding.
+fn key_rows(input: &KeyInput) -> KeyRows<'_> {
+    let selected = input.selected();
+    if selected.is_whole() {
+        KeyRows::All
+    } else {
+        KeyRows::Selected(selected)
+    }
+}
+
 pub(super) fn hashes(
     input: &PreparedKeyBatch<'_>,
     column: usize,
-    rows: &[usize],
+    rows: impl Iterator<Item = usize>,
     seed: u64,
-    mut consume: impl FnMut(usize, KeyHash) -> ExecutionResult<()>,
+    mut consume: impl FnMut(usize, usize, KeyHash) -> ExecutionResult<()>,
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
     let operation = prepare(input, column, KeyRelation::Identical, checkpoint)?;
@@ -72,16 +82,16 @@ pub(super) fn hashes(
         .ok_or_else(|| invariant(ValueViolation::Bounds))?;
     let mut work = |_| checkpoint();
     let bound = operation
-        .bind_observed(array, KeyRows::Selected(input.input.selected()), &mut work)
+        .bind_observed(array, key_rows(input.input), &mut work)
         .map_err(original)?;
     let algorithm = ByteHashAlgorithm::Fnv1a64 { seed };
-    for (ordinal, &row) in rows.iter().enumerate() {
+    for (ordinal, row) in rows.enumerate() {
         let facts = with_key_work(input, || {
             operation.hash_with_variant(&bound, row, &mut work, &mut |value, work| {
                 relation::hash_in(value, algorithm, &input.allocator, work)
             })
         })?;
-        consume(ordinal, facts)?;
+        consume(ordinal, row, facts)?;
     }
     Ok(())
 }

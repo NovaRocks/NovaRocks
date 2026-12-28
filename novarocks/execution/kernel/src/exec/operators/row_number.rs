@@ -312,7 +312,9 @@ impl RowNumberOperator {
                 owner.storage_lifetime(),
                 |layout| owner.request(layout),
             )?;
-            Some(Chunk::try_new_typed_with_columns_owned_observed::<
+            let inputs = payload.chunk_schema().slots();
+            let transferred = &self.binding.output;
+            Some(Chunk::try_new_typed_with_transferred_columns_observed::<
                 ConstructionFailure,
                 _,
             >(
@@ -320,6 +322,7 @@ impl RowNumberOperator {
                 columns,
                 len,
                 storage,
+                |index| transferred[index].and_then(|input| inputs.get(input)),
                 |step| owner.observe(0, &[], step),
             )?)
         };
