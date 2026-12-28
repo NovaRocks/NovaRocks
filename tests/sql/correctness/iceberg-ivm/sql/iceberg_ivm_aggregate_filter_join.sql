@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: aggregate over a FILTERED inner join (Aggregate(Filter(Join)))
 -- refreshes incrementally. The WHERE sits between the aggregate and the join,

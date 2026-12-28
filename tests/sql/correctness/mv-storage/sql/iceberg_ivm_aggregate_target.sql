@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg-backed aggregate MV publishes the original COUNT, SUM, and AVG results.
 -- Method: Refresh a v3 Iceberg source after insert, delete, and update, then check the visible result schema.

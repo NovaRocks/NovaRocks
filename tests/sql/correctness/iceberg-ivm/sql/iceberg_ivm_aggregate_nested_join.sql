@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: aggregate over a three-table nested inner join refreshes from complete state.
 -- Method: fact JOIN dim JOIN dim2, GROUP BY dim2.region. Initial REFRESH,

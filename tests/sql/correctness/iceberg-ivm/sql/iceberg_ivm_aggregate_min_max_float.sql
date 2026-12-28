@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- DOUBLE extrema use complete SQL computation. Compare stored values to direct aggregation.
 

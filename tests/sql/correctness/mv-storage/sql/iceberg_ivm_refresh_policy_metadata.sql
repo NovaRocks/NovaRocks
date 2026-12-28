@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 
 -- query 1
 CREATE SCHEMA ice_rest.ns_${uuid0};

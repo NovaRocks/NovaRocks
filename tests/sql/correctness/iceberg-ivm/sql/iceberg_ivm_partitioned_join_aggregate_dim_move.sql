@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg-backed partitioned join aggregate MV correctly handles dim-side
 -- group key moves by emitting retract+append signed delta rows that span both the

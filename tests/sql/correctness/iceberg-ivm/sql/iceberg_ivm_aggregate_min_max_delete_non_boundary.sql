@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: DELETE of a non-boundary row in an Iceberg-backed MIN/MAX MV
 -- updates only COUNT; visible MIN/MAX remain unchanged because the detail-state

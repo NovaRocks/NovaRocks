@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: a two-base join MV preserves its visible bag across base deletions and inserts.
 -- Explain the eligible strategy before refreshing and verify the published rows after it.

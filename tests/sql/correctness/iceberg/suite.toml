@@ -92,7 +92,6 @@ catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_v3_optimize_row_lineage]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_v3_remove_orphan_files]
 catalogs = ["ice_rest"]
@@ -119,7 +118,6 @@ catalogs = ["ice_rest"]
 
 [case_conditions.optimize_trino_selection]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.runtime_file_pruning]
 catalogs = ["ice_rest"]

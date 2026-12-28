@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Objective:
 -- Freeze the two lake-native MV lifecycle edges that the basic smoke does not

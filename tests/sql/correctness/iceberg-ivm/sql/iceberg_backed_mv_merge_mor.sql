@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point:
 --   Validate projection/filter MV incremental refresh after a MERGE INTO

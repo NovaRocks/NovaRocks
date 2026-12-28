@@ -237,7 +237,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.writer_open_partition_limit]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [fixture_case_add_files_targets]
 connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_main_${uuid0}" }]

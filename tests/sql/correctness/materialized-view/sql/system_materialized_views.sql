@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Correctness owner: materialized-view. Trino A06/D05/D07/D09/D11/D18
 -- and E08/E12/E14 provide independent schemas, states and lookup rules.

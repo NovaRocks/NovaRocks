@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point (IVM-P5 follow-up: non-Int64 SQL coverage): MIN/MAX over a
 -- DATE (Date32) base column round-trips through Map<Date32, Int64>

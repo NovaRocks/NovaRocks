@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: zero-key aggregate refresh preserves bag multiplicity, NULL values, and both source deltas.
 -- Method: duplicate region values, a NULL amount, simultaneous changes, empty-right removal, and revival.

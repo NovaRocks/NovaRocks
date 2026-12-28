@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- PIR-8 M3 guard: SQL EXPLAIN does not expose the root Iceberg write sink yet,
 -- so this case locks the executable INSERT SELECT path through a partitioned

@@ -19,6 +19,8 @@
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
+
+[case_conditions.iceberg_backed_mv_base_recreate_and_rewrite]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_rewrite_aggregate_filter]
@@ -37,15 +39,18 @@ env_inputs = []
 env_inputs = []
 
 [case_conditions.mv_rewrite_miss]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 env_inputs = []
 
 [case_conditions.mv_rewrite_or_residual]
 env_inputs = []
 
 [case_conditions.mv_rewrite_ordered_predicate]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 env_inputs = []
 
 [case_conditions.mv_rewrite_planning_robustness]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 env_inputs = []
 
 [case_conditions.mv_rewrite_range_containment]
@@ -58,6 +63,7 @@ env_inputs = []
 env_inputs = []
 
 [case_conditions.mv_rewrite_switches]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 env_inputs = []
 
 [case_conditions.mv_rewrite_unordered_alias_expr]
