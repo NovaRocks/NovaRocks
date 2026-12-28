@@ -17,7 +17,7 @@
 
 
 -- @order_sensitive=false
--- Test Objective: JSON_TABLE with regular, ordinality and nested columns returns the rows, types and errors of Trino 484.
+-- Test Objective: JSON_TABLE with regular, ordinality and nested columns under every plan returns the rows, types and errors of Trino 484.
 
 -- query 1
 SELECT n, id, items FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' COLUMNS (n FOR ORDINALITY, id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, items VARCHAR FORMAT JSON PATH 'lax $.a')) AS jt ORDER BY n;
@@ -257,3 +257,88 @@ SELECT * FROM JSON_TABLE('{"a":["x"]}', 'lax $' COLUMNS (NESTED PATH 'lax $.a[*]
 
 -- query 71
 SELECT count(*) FROM JSON_TABLE('{"a":[1,2],"b":[3]}', 'lax $' COLUMNS (NESTED PATH 'lax $.a[*]' COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' COLUMNS (y INTEGER PATH 'lax $')));
+
+-- query 72
+SELECT id, x, y FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' AS "r" COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' AS "b" COLUMNS (y INTEGER PATH 'lax $')) PLAN ("r" OUTER ("a" CROSS "b")));
+
+-- query 73
+SELECT id, x, y FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' AS "r" COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' AS "b" COLUMNS (y INTEGER PATH 'lax $')) PLAN ("r" INNER ("b" CROSS "a")));
+
+-- query 74
+SELECT id, x, y FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' AS "r" COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' AS "b" COLUMNS (y INTEGER PATH 'lax $')) PLAN ("r" INNER ("b" UNION "a")));
+
+-- query 75
+SELECT id, x, y FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' AS "b" COLUMNS (y INTEGER PATH 'lax $')) PLAN DEFAULT (CROSS));
+
+-- query 76
+SELECT id, x, y FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' AS "b" COLUMNS (y INTEGER PATH 'lax $')) PLAN DEFAULT (INNER));
+
+-- query 77
+-- @expect_trino_error=PATH_EVALUATION_ERROR,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $[0]' AS "a" COLUMNS (x FOR ORDINALITY), NESTED PATH 'strict $[42]' AS "b" COLUMNS (y FOR ORDINALITY), NESTED PATH 'lax $[42]' AS "c" COLUMNS (z FOR ORDINALITY)) PLAN ("r" INNER (("a" UNION "b") CROSS "c")) ERROR ON ERROR);
+
+-- query 78
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $[0]' AS "a" COLUMNS (x FOR ORDINALITY), NESTED PATH 'strict $[42]' AS "b" COLUMNS (y FOR ORDINALITY), NESTED PATH 'lax $[42]' AS "c" COLUMNS (z FOR ORDINALITY)) PLAN ("r" INNER ("c" CROSS ("a" UNION "b"))) ERROR ON ERROR);
+
+-- query 79
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $[0]' AS "a" COLUMNS (x FOR ORDINALITY), NESTED PATH 'lax $' AS "b" COLUMNS (y FOR ORDINALITY), NESTED PATH 'lax $[*]' AS "c" COLUMNS (z FOR ORDINALITY)) PLAN ("r" OUTER ("c" UNION ("a" CROSS "b"))));
+
+-- query 80
+SELECT * FROM JSON_TABLE('[{"a":[]},{"a":[1]}]', 'lax $[*]' AS "r" COLUMNS (n FOR ORDINALITY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $')) PLAN ("r" INNER "a"));
+
+-- query 81
+SELECT * FROM JSON_TABLE('[{"a":[{"b":[]},{"b":[5]}],"c":[8,9]},{"a":[{"b":[]}],"c":[7]}]', 'lax $[*]' AS "r" COLUMNS (n FOR ORDINALITY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (i FOR ORDINALITY, NESTED PATH 'lax $.b[*]' AS "b" COLUMNS (x INTEGER PATH 'lax $')), NESTED PATH 'lax $.c[*]' AS "c" COLUMNS (y INTEGER PATH 'lax $')) PLAN ("r" OUTER (("a" INNER "b") CROSS "c")));
+
+-- query 82
+SELECT * FROM JSON_TABLE('[{"a":[1],"b":[]}]', 'lax $[*]' AS "r" COLUMNS (NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' AS "b" COLUMNS (y INTEGER PATH 'lax $')) PLAN ("r" OUTER ("a" CROSS "b")));
+
+-- query 83
+SELECT j.id FROM (VALUES 1) t(x) RIGHT JOIN JSON_TABLE('[{}]', 'lax $[*]' AS "r" COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $')) PLAN ("r" OUTER "a")) j ON TRUE;
+
+-- query 84
+SELECT j.id FROM (VALUES 1) t(x) RIGHT JOIN JSON_TABLE('[{}]', 'lax $[*]' AS "r" COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $')) PLAN ("r" INNER "a")) j ON TRUE;
+
+-- query 85
+SELECT j.id FROM (VALUES 1) t(x) FULL JOIN JSON_TABLE('[{}]', 'lax $[*]' AS "r" COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $')) PLAN ("r" OUTER "a")) j ON TRUE;
+
+-- query 86
+SELECT j.id FROM (VALUES 1) t(x) FULL JOIN JSON_TABLE('[{}]', 'lax $[*]' AS "r" COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' AS "a" COLUMNS (x INTEGER PATH 'lax $')) PLAN ("r" INNER "a")) j ON TRUE;
+
+-- query 87
+-- @expect_trino_error=MISSING_PATH_NAME,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (a INTEGER PATH 'lax $') PLAN ("r"));
+
+-- query 88
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (a INTEGER PATH 'lax $') PLAN ("r"));
+
+-- query 89
+-- @expect_trino_error=INVALID_PLAN,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (a INTEGER PATH 'lax $') PLAN ("s"));
+
+-- query 90
+-- @expect_trino_error=MISSING_PATH_NAME,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $' COLUMNS (a INTEGER PATH 'lax $')) PLAN ("r" OUTER "b"));
+
+-- query 91
+-- @expect_trino_error=MISSING_PATH_NAME,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (NESTED PATH 'lax $' COLUMNS (a INTEGER PATH 'lax $')) PLAN DEFAULT (INNER));
+
+-- query 92
+-- @expect_trino_error=INVALID_PLAN,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $' AS "p" COLUMNS (a INTEGER PATH 'lax $')) PLAN ("r"));
+
+-- query 93
+-- @expect_trino_error=INVALID_PLAN,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $' AS "p" COLUMNS (a INTEGER PATH 'lax $')) PLAN ("r" OUTER ("p" UNION "p")));
+
+-- query 94
+-- @expect_trino_error=INVALID_PLAN,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $' AS "p" COLUMNS (a INTEGER PATH 'lax $')) PLAN ("r" CROSS "p"));
+
+-- query 95
+-- @expect_trino_error=INVALID_PLAN,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $' AS "p" COLUMNS (NESTED PATH 'lax $' AS "q" COLUMNS (a INTEGER PATH 'lax $'))) PLAN ("r" OUTER ("p" UNION "q")));
+
+-- query 96
+-- @expect_trino_error=DUPLICATE_COLUMN_OR_PATH_NAME,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' AS "r" COLUMNS (NESTED PATH 'lax $' AS "p" COLUMNS (a INTEGER PATH 'lax $', a INTEGER PATH 'lax $')) PLAN ("s"));

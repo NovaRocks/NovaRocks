@@ -82,8 +82,9 @@ message JsonPath {
     JsonPathQuery query = 7;
     JsonPathItems items = 8;
   }
-  // The number of paths evaluated in order over each selected item, with the
-  // same policy. They follow this path, each with its own children.
+  // The number of paths evaluated over each selected item, in the order
+  // items.nested names them and with the same error behavior. They follow this
+  // path, each with its own children.
   uint32 child_count = 9;
 }
 
@@ -155,6 +156,28 @@ message JsonPathItems {
     BEHAVIOR_ERROR = 2;
   }
   Behavior on_error = 1;
+  // How the child paths combine. Present exactly when the call has children.
+  JsonPathNesting nested = 2;
+}
+
+message JsonPathNesting {
+  // Keep an item whose nested paths yield no rows.
+  bool outer = 1;
+  // The combination in preorder. The first item is the root.
+  repeated JsonPathRows rows = 2;
+}
+
+// Each KIND_PATH stands for the next child path of the enclosing call. The
+// members of the other kinds follow them, each with its own members.
+message JsonPathRows {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_PATH = 1;
+    KIND_UNION = 2;
+    KIND_CROSS = 3;
+  }
+  Kind kind = 1;
+  uint32 member_count = 2;
 }
 
 message JsonPathNode {

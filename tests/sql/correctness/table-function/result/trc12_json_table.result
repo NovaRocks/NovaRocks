@@ -250,3 +250,104 @@ NULL	NULL	9
 -- types	bigint
 _col0
 3
+
+-- query 72
+-- types	integer	integer	integer
+id	x	y
+7	1	3
+7	1	4
+7	1	5
+7	2	3
+7	2	4
+7	2	5
+-1	NULL	NULL
+
+-- query 73
+-- types	integer	integer	integer
+id	x	y
+7	1	3
+7	2	3
+7	1	4
+7	2	4
+7	1	5
+7	2	5
+
+-- query 74
+-- types	integer	integer	integer
+id	x	y
+7	NULL	3
+7	NULL	4
+7	NULL	5
+7	1	NULL
+7	2	NULL
+
+-- query 75
+-- types	integer	integer	integer
+id	x	y
+7	1	3
+7	1	4
+7	1	5
+7	2	3
+7	2	4
+7	2	5
+-1	NULL	NULL
+
+-- query 76
+-- types	integer	integer	integer
+id	x	y
+7	1	NULL
+7	2	NULL
+7	NULL	3
+7	NULL	4
+7	NULL	5
+
+-- query 78
+-- types	bigint	bigint	bigint
+X	Y	Z
+
+-- query 79
+-- types	bigint	bigint	bigint
+X	Y	Z
+NULL	NULL	1
+1	1	NULL
+
+-- query 80
+-- types	bigint	integer
+N	X
+2	1
+
+-- query 81
+-- types	bigint	bigint	integer	integer
+N	I	X	Y
+1	2	5	8
+1	2	5	9
+2	NULL	NULL	NULL
+
+-- query 82
+-- types	integer	integer
+X	Y
+NULL	NULL
+
+-- query 83
+-- types	integer
+id
+-1
+
+-- query 84
+-- types	integer
+id
+
+-- query 85
+-- types	integer
+id
+-1
+
+-- query 86
+-- types	integer
+id
+NULL
+
+-- query 88
+-- types	integer
+A
+NULL

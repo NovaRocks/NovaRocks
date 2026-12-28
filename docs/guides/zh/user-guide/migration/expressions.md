@@ -54,7 +54,7 @@ SELECT regexp_like('aaab','a{2,4}') AS in_range,
 |---|---|---|
 | `json_extract_scalar(j,'$.a[1]')` | 完全支持（限所列形式）。输入 JSON 得 VARCHAR，输入 VARCHAR(x) 得 VARCHAR(x) | [同一份输入](results.md#json_extract-和-json_extract_scalar)得到文本 2。缺键和选中整个数组都得到 SQL NULL。分别测试[坏路径和坏文档](../functions/json.md#json_extract_scalar) |
 | `json_extract(j,'$.a')` | 支持两种输入，均返回 JSON | 上例得到 JSON 数组 `[1,2]`。需要文本时再调用 `json_format`。需要整数和错误分流时用 [JSON_VALUE](results.md#json-路径与空值)，把缺键、JSON null、类型错误与 SQL NULL 分开 |
-| `JSON_TABLE` | 部分支持 | 支持值列、FORMAT JSON 列、FOR ORDINALITY、NESTED PATH、PASSING 和各列的 ON EMPTY、ON ERROR，写法见[把文档展开成行](../functions/json.md#把文档展开成行)。`PLAN` 返回 `NOT_SUPPORTED`，省略时父项始终保留，兄弟路径的行依次列出 |
+| `JSON_TABLE` | 支持 | 支持值列、FORMAT JSON 列、FOR ORDINALITY、NESTED PATH、PLAN、PASSING 和各列的 ON EMPTY、ON ERROR，写法见[把文档展开成行](../functions/json.md#把文档展开成行) |
 
 ## 格式化与生成行
 

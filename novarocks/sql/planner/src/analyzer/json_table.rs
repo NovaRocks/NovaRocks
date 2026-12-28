@@ -20,11 +20,13 @@
 //! expanded item.
 //!
 //! Design: ADR-0432 (docs/adr/ADR-0432-expand-json-table-through-path-items.md),
-//! ADR-0433 (docs/adr/ADR-0433-return-nested-json-table-rows-from-one-call.md)
+//! ADR-0433 (docs/adr/ADR-0433-return-nested-json-table-rows-from-one-call.md),
+//! ADR-0435 (docs/adr/ADR-0435-combine-json-table-paths-inside-the-call.md)
 
 use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
+use novarocks_function_types::json_path::JsonPathRows;
 use novarocks_sql_parser::{Span, ast};
 
 use crate::analysis::{
@@ -35,25 +37,12 @@ use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::binding::SqlFunctionBinding;
 
 use super::AnalyzerContext;
-use super::json_path::{NestedPath, ScalarPath, canonical_name};
+use super::json_path::{NestedPath, NestedPaths, ScalarPath, canonical_name};
 use super::resolve_expr::ScalarSite;
 use super::resolve_from::RelationAlias;
 use super::scope::AnalyzerScope;
 
-/// The first clause of `node` that is not supported.
-pub(crate) fn unsupported_clause(node: &ast::JsonTable) -> Option<AnalyzeError> {
-    node.plan.as_ref().map(|plan| {
-        let span = match plan {
-            ast::JsonTablePlan::Default(plan) => plan.span,
-            ast::JsonTablePlan::Specific(plan) => match plan {
-                ast::JsonTableSpecificPlan::Leaf(plan) => plan.span,
-                ast::JsonTableSpecificPlan::ParentChild(plan) => plan.span,
-                ast::JsonTableSpecificPlan::Siblings(plan) => plan.span,
-            },
-        };
-        AnalyzeError::unsupported_expression("PLAN in JSON_TABLE is not supported", span)
-    })
-}
+mod plan;
 
 /// The JSON_TABLE occurrence that `relation` names directly.
 pub(super) fn occurrence(relation: &ast::Relation) -> Option<&ast::JsonTable> {
@@ -81,8 +70,20 @@ struct TableColumns<'a> {
     levels: Vec<Vec<AnalyzedOutputField>>,
     /// The array and binding of each level after the root.
     nested: Vec<(TypedExpr, SqlFunctionBinding)>,
+    /// Where each path's rows appear, by declaration position.
+    paths: Vec<Option<ExpandedPath>>,
+    /// The declaration position of the path analyzed next.
+    next_path: usize,
     /// Columns in declaration order.
     columns: Vec<TableColumn>,
+}
+
+/// The hidden columns of one path in the level that expands it.
+#[derive(Clone)]
+struct ExpandedPath {
+    level: usize,
+    item: AnalyzedOutputField,
+    position: AnalyzedOutputField,
 }
 
 impl TableColumns<'_> {
@@ -107,9 +108,6 @@ impl AnalyzerContext<'_> {
         alias: Option<RelationAlias<'_>>,
         outer_scope: Option<&AnalyzerScope>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        if let Some(error) = unsupported_clause(node) {
-            return Err(error);
-        }
         let standalone;
         let input_scope = match outer_scope {
             Some(left) => left,
@@ -135,12 +133,18 @@ impl AnalyzerContext<'_> {
         let table_error = node
             .error_behavior
             .unwrap_or(ast::JsonTableErrorBehavior::Empty);
-        let nested = nested_paths(&node.columns);
+        let declared = plan::DeclaredPaths::new(&node.columns);
+        // Trino checks the plan after all columns. Analyze them under the
+        // default combination when the plan is refused.
+        let (nested, refused) = match declared.bind(node) {
+            Ok(nested) => (nested, None),
+            Err(error) => (declared.default_plan(), Some(error)),
+        };
         let rows = self.bind_json_path(
             invocation,
             ScalarPath::Items {
                 on_error: table_error,
-                nested: &nested,
+                nested: nested.as_ref(),
             },
             inputs,
             [None, None],
@@ -155,14 +159,26 @@ impl AnalyzerContext<'_> {
             input_scope,
             span: node.span,
             names: HashSet::new(),
-            levels: vec![expanded],
+            levels: vec![expanded.clone()],
             nested: Vec::new(),
+            paths: vec![None; declared.count],
+            next_path: plan::ROOT,
             columns: Vec::new(),
         };
         if let Some(name) = &invocation.path_name {
             table.declare(name)?;
         }
-        self.analyze_path_columns(&node.columns, 0, 0, &mut table)?;
+        self.expand_path(
+            plan::ROOT,
+            nested.as_ref(),
+            0,
+            &mut expanded.into_iter(),
+            &mut table,
+        )?;
+        self.analyze_path_columns(&node.columns, &mut table)?;
+        if let Some(error) = refused {
+            return Err(error);
+        }
         let TableColumns {
             levels,
             nested,
@@ -246,8 +262,7 @@ impl AnalyzerContext<'_> {
     }
 
     /// Expand an array of path rows into hidden columns. Each path of the
-    /// expanded level has an item, a position and, if other paths are nested
-    /// in it, the array of their rows.
+    /// expanded level has an item, a position and the arrays nested in it.
     fn expand_path_rows(
         &self,
         args: &[TypedExpr],
@@ -275,37 +290,91 @@ impl AnalyzerContext<'_> {
         Ok((binding, columns))
     }
 
-    /// Analyze the columns of one path, whose hidden columns start at `first`
-    /// in `level`. The rows of all its nested paths expand as one new level.
+    /// Take the hidden columns of one path from the row that holds them and
+    /// expand the arrays nested in it.
+    fn expand_path(
+        &self,
+        position: usize,
+        nested: Option<&NestedPaths>,
+        level: usize,
+        fields: &mut std::vec::IntoIter<AnalyzedOutputField>,
+        table: &mut TableColumns<'_>,
+    ) -> Result<(), AnalyzeError> {
+        let (Some(item), Some(ordinal)) = (fields.next(), fields.next()) else {
+            return Err(missing_columns());
+        };
+        table.paths[position] = Some(ExpandedPath {
+            level,
+            item,
+            position: ordinal,
+        });
+        match nested {
+            Some(nested) => self.expand_rows(&nested.nesting.rows, &nested.paths, fields, table),
+            None => Ok(()),
+        }
+    }
+
+    /// Expand the arrays of a combination, each followed by the arrays nested
+    /// in its rows. CROSS factors thus multiply with the first one outermost.
+    #[recursive::recursive]
+    fn expand_rows(
+        &self,
+        rows: &JsonPathRows,
+        mut paths: &[NestedPath],
+        arrays: &mut std::vec::IntoIter<AnalyzedOutputField>,
+        table: &mut TableColumns<'_>,
+    ) -> Result<(), AnalyzeError> {
+        let mut take = |rows: &JsonPathRows| {
+            let (own, rest) = paths.split_at(rows.paths());
+            paths = rest;
+            own
+        };
+        if let JsonPathRows::Cross(factors) = rows {
+            return factors
+                .iter()
+                .try_for_each(|factor| self.expand_rows(factor, take(factor), arrays, table));
+        }
+        let array = column_ref(&arrays.next().ok_or_else(missing_columns)?);
+        let (binding, expanded) =
+            self.expand_path_rows(std::slice::from_ref(&array), table.span)?;
+        let level = table.levels.len();
+        table.levels.push(expanded.clone());
+        table.nested.push((array, binding));
+        let mut fields = expanded.into_iter();
+        for branch in rows.branches() {
+            match (branch, take(branch)) {
+                (JsonPathRows::Path, [path]) => self.expand_path(
+                    path.position,
+                    path.nested.as_ref(),
+                    level,
+                    &mut fields,
+                    table,
+                )?,
+                (_, own) => self.expand_rows(branch, own, &mut fields, table)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Analyze the columns of the next declared path.
     #[recursive::recursive]
     fn analyze_path_columns(
         &self,
         columns: &[ast::JsonTableColumn],
-        level: usize,
-        first: usize,
         table: &mut TableColumns<'_>,
     ) -> Result<(), AnalyzeError> {
-        let hidden = |table: &TableColumns<'_>, offset: usize| {
-            table.levels[level]
-                .get(first + offset)
-                .cloned()
-                .ok_or_else(|| AnalyzeError::internal("JSON_TABLE path lacks its expanded columns"))
-        };
-        let item = hidden(table, 0)?;
-        let nested_level = table.levels.len();
-        if has_nested(columns) {
-            let array = column_ref(&hidden(table, 2)?);
-            let (binding, expanded) =
-                self.expand_path_rows(std::slice::from_ref(&array), table.span)?;
-            table.levels.push(expanded);
-            table.nested.push((array, binding));
-        }
-        let mut nested_first = 0;
+        let path = table.paths.get(table.next_path).cloned().flatten();
+        let ExpandedPath {
+            level,
+            item,
+            position,
+        } = path.ok_or_else(missing_columns)?;
+        table.next_path += 1;
         for column in columns {
             self.check_control()?;
             let (name, expr) = match column {
                 ast::JsonTableColumn::Ordinality(column) => {
-                    (table.declare(&column.name)?, column_ref(&hidden(table, 1)?))
+                    (table.declare(&column.name)?, column_ref(&position))
                 }
                 ast::JsonTableColumn::Value(column) => {
                     let name = table.declare(&column.name)?;
@@ -333,8 +402,7 @@ impl AnalyzerContext<'_> {
                     if let Some(name) = &nested.path_name {
                         table.declare(name)?;
                     }
-                    self.analyze_path_columns(&nested.columns, nested_level, nested_first, table)?;
-                    nested_first += if has_nested(&nested.columns) { 3 } else { 2 };
+                    self.analyze_path_columns(&nested.columns, table)?;
                     continue;
                 }
             };
@@ -435,24 +503,8 @@ impl AnalyzerContext<'_> {
     }
 }
 
-fn has_nested(columns: &[ast::JsonTableColumn]) -> bool {
-    columns
-        .iter()
-        .any(|column| matches!(column, ast::JsonTableColumn::Nested(_)))
-}
-
-#[recursive::recursive]
-fn nested_paths(columns: &[ast::JsonTableColumn]) -> Vec<NestedPath> {
-    columns
-        .iter()
-        .filter_map(|column| match column {
-            ast::JsonTableColumn::Nested(nested) => Some(NestedPath {
-                invocation: item_invocation(nested.json_path.clone(), nested.span),
-                nested: nested_paths(&nested.columns),
-            }),
-            _ => None,
-        })
-        .collect()
+fn missing_columns() -> AnalyzeError {
+    AnalyzeError::internal("JSON_TABLE path lacks its expanded columns")
 }
 
 fn column_ref(field: &AnalyzedOutputField) -> TypedExpr {

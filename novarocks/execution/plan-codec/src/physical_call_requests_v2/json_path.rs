@@ -256,6 +256,50 @@ fn encode_path(
     })
 }
 
+fn row_members(rows: &JsonPathRows) -> &[JsonPathRows] {
+    match rows {
+        JsonPathRows::Path => &[],
+        JsonPathRows::Union(members) | JsonPathRows::Cross(members) => members,
+    }
+}
+
+fn encode_rows(
+    rows: &JsonPathRows,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<wire::JsonPathRows>, Error> {
+    use wire::json_path_rows::Kind;
+    let rows = preorder(rows, row_members, work)?;
+    map_vec(&rows, work, |rows, _| {
+        let kind = match rows {
+            JsonPathRows::Path => Kind::Path,
+            JsonPathRows::Union(_) => Kind::Union,
+            JsonPathRows::Cross(_) => Kind::Cross,
+        };
+        Ok(wire::JsonPathRows {
+            kind: kind as i32,
+            member_count: u32::try_from(row_members(rows).len()).map_err(|_| invalid())?,
+        })
+    })
+}
+
+fn decode_rows(
+    input: &[wire::JsonPathRows],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<JsonPathRows, Error> {
+    use wire::json_path_rows::Kind;
+    from_preorder(
+        input,
+        |rows| rows.member_count,
+        work,
+        |rows, members, _| match Kind::try_from(rows.kind) {
+            Ok(Kind::Path) if members.is_empty() => Ok(JsonPathRows::Path),
+            Ok(Kind::Union) => Ok(JsonPathRows::Union(members)),
+            Ok(Kind::Cross) => Ok(JsonPathRows::Cross(members)),
+            _ => Err(invalid()),
+        },
+    )
+}
+
 fn encode_policy(
     policy: &JsonPathPolicy,
     types: &mut TypeIds<'_>,
@@ -275,8 +319,15 @@ fn encode_policy(
             on_error: value_behavior(*on_error),
             conversion: Some(encode_dispatch(conversion, types, work)?),
         }),
-        JsonPathPolicy::Items { on_error } => Out::Items(wire::JsonPathItems {
+        JsonPathPolicy::Items { on_error, nested } => Out::Items(wire::JsonPathItems {
             on_error: items_error(*on_error),
+            nested: match nested {
+                Some(nested) => Some(wire::JsonPathNesting {
+                    outer: nested.outer,
+                    rows: encode_rows(&nested.rows, work)?,
+                }),
+                None => None,
+            },
         }),
         JsonPathPolicy::Query {
             on_empty,
@@ -530,6 +581,13 @@ where
             },
             W::Items(input) => JsonPathPolicy::Items {
                 on_error: read_items_error(input.on_error)?,
+                nested: match &input.nested {
+                    Some(nested) => Some(JsonPathNesting {
+                        outer: nested.outer,
+                        rows: decode_rows(&nested.rows, work)?,
+                    }),
+                    None => None,
+                },
             },
             W::Value(input) => JsonPathPolicy::Value {
                 on_empty: read_value_behavior(input.on_empty)?,

@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use arrow::datatypes::DataType;
 use novarocks_function_types::json_path::{
     JsonPathCall, JsonPathContractError, JsonPathEncoding, JsonPathExistsError, JsonPathInput,
-    JsonPathInputFormat, JsonPathItemsError, JsonPathOutput, JsonPathPolicy, JsonPathQueryBehavior,
-    JsonPathValueBehavior, JsonPathWrapper,
+    JsonPathInputFormat, JsonPathItemsError, JsonPathNesting, JsonPathOutput, JsonPathPolicy,
+    JsonPathQueryBehavior, JsonPathValueBehavior, JsonPathWrapper,
 };
 use novarocks_functions::json_path::{path_items_type, supports_path_scalar_type};
 use novarocks_scalar_types::{
@@ -50,15 +50,24 @@ pub(in super::super) enum ScalarPath<'a> {
     /// The rows of JSON_TABLE's root path and of the paths nested in it.
     Items {
         on_error: ast::JsonTableErrorBehavior,
-        nested: &'a [NestedPath],
+        nested: Option<&'a NestedPaths>,
     },
 }
 
 /// A path read over each item of the enclosing path.
 #[derive(Debug)]
 pub(in super::super) struct NestedPath {
+    /// The path's place among the declared paths of its JSON_TABLE.
+    pub position: usize,
     pub invocation: ast::JsonPathInvocation,
-    pub nested: Vec<NestedPath>,
+    pub nested: Option<NestedPaths>,
+}
+
+/// The paths nested in one item, in the order their combination names them.
+#[derive(Debug)]
+pub(in super::super) struct NestedPaths {
+    pub nesting: JsonPathNesting,
+    pub paths: Vec<NestedPath>,
 }
 
 impl ScalarPath<'_> {
@@ -246,10 +255,11 @@ pub(super) fn path_item_type(span: Span) -> Result<FunctionValueType, PathAnalys
 
 /// The type of the rows a JSON_TABLE path returns for its nested `children`.
 pub(super) fn path_rows_type(
+    policy: &JsonPathPolicy,
     children: &[JsonPathCall],
     span: Span,
 ) -> Result<FunctionValueType, PathAnalysisError> {
-    path_items_type(children).map_err(|error| type_mismatch(error, span))
+    path_items_type(policy, children).map_err(|error| type_mismatch(error, span))
 }
 
 fn type_mismatch(error: ValueTypeError, span: Span) -> PathAnalysisError {
@@ -259,6 +269,19 @@ fn type_mismatch(error: ValueTypeError, span: Span) -> PathAnalysisError {
         None,
         error.to_string(),
     )
+}
+
+pub(super) fn items_policy(
+    on_error: ast::JsonTableErrorBehavior,
+    nested: Option<JsonPathNesting>,
+) -> JsonPathPolicy {
+    JsonPathPolicy::Items {
+        on_error: match on_error {
+            ast::JsonTableErrorBehavior::Empty => JsonPathItemsError::Empty,
+            ast::JsonTableErrorBehavior::Error => JsonPathItemsError::Error,
+        },
+        nested,
+    }
 }
 
 pub(super) struct ResultFacts {
@@ -286,16 +309,14 @@ pub(super) fn prepare_result(
             }),
             output_coercion: None,
         },
-        ScalarPath::Items { on_error, .. } => ResultFacts {
-            value_type: path_rows_type(&[], span)?,
-            policy: Some(JsonPathPolicy::Items {
-                on_error: match on_error {
-                    ast::JsonTableErrorBehavior::Empty => JsonPathItemsError::Empty,
-                    ast::JsonTableErrorBehavior::Error => JsonPathItemsError::Error,
-                },
-            }),
-            output_coercion: None,
-        },
+        ScalarPath::Items { on_error, .. } => {
+            let policy = items_policy(on_error, None);
+            ResultFacts {
+                value_type: path_rows_type(&policy, &[], span)?,
+                policy: Some(policy),
+                output_coercion: None,
+            }
+        }
         ScalarPath::Value { returning, .. } => {
             let result = returning
                 .map(|result| nullable_result(result, span))

@@ -477,7 +477,7 @@ impl AnalyzerContext<'_> {
         let has_environment = environment.iter().any(Option::is_some);
         let nested = match shape {
             super::json_path::ScalarPath::Items { nested, .. } => nested,
-            _ => &[],
+            _ => None,
         };
         let identity = path_identity(invocation, nested, &analyzed.request);
         let binding = self
@@ -507,13 +507,14 @@ impl AnalyzerContext<'_> {
 #[recursive::recursive]
 fn path_identity(
     invocation: &ast::JsonPathInvocation,
-    nested: &[super::json_path::NestedPath],
+    nested: Option<&super::json_path::NestedPaths>,
     path: &novarocks_function_types::json_path::JsonPathCall,
 ) -> crate::binding::JsonPathIdentity {
     let children = nested
-        .iter()
+        .into_iter()
+        .flat_map(|nested| &nested.paths)
         .zip(&path.parts().children)
-        .map(|(nested, path)| path_identity(&nested.invocation, &nested.nested, path))
+        .map(|(nested, path)| path_identity(&nested.invocation, nested.nested.as_ref(), path))
         .collect();
     crate::binding::JsonPathIdentity::new(&invocation.json_path.value, path, children)
 }

@@ -282,7 +282,7 @@ pub fn validate_dispatch<C>(
             JsonPathOutput::Binary { .. } => result.value_type().kind() == &ValueKind::Binary,
         },
         JsonPathPolicy::Items { .. } => {
-            let expected = super::path_items_type(&parts.children)?;
+            let expected = super::path_items_type(&parts.policy, &parts.children)?;
             expected
                 .exactly_equals_observed(result, || work.step().map_err(PathAuthorError::Control))?
         }

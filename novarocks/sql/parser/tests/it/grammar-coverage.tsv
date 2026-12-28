@@ -417,7 +417,7 @@ alternative	relationPrimary	4	lateral	0	SELECT * FROM LATERAL ( TABLE x )	suppor
 alternative	relationPrimary	5	tableFunctionInvocation	0	SELECT * FROM TABLE ( x ( ) )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	6	parenthesizedRelation	0	SELECT * FROM ( x )	supported	accept	reviewed-grammar-path	none
 optional	relationPrimary	7		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x , x x ) )	supported	accept	reviewed-grammar-path	none
-optional	relationPrimary	7		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	relationPrimary	7		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	supported	accept	reviewed-grammar-path	none
 optional	relationPrimary	7		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7	jsonTable	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	supported	accept	reviewed-grammar-path	none
 optional	relationPrimary	8		1	SELECT * FROM NEAREST ( FROM x WHERE ? MATCH ? )	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -438,19 +438,19 @@ optional	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTE
 optional	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	supported	accept	reviewed-grammar-path	none
 optional	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	4	nestedColumns	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x ) ) )	supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	1	leafPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	2	joinPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableSpecificPlan	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	3	unionPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableSpecificPlan	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	4	crossPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTablePathName	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	planPrimary	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	planPrimary	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER ( x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableDefaultPlan	1		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableDefaultPlan	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	1	leafPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	2	joinPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableSpecificPlan	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	3	unionPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableSpecificPlan	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	4	crossPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTablePathName	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	supported	accept	reviewed-grammar-path	none
+alternative	planPrimary	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	supported	accept	reviewed-grammar-path	none
+alternative	planPrimary	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER ( x ) ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableDefaultPlan	1		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	1		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableDefaultPlan	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	2		0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	supported	accept	reviewed-grammar-path	none
 optional	tableFunctionCall	1		1	SELECT * FROM TABLE ( x ( ? , ? ) )	supported	accept	reviewed-grammar-path	none
 optional	tableFunctionCall	1		2	SELECT * FROM TABLE ( x ( ? ) )	supported	accept	reviewed-grammar-path	none
 optional	tableFunctionCall	1		3	SELECT * FROM TABLE (generate_series(1, 2 COPARTITION (t, t), (u, u)))	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -2087,8 +2087,8 @@ alternative	columnAliases	1		g1.b1	SELECT ? . * AS ( x , x )	supported	accept	re
 alternative	relationPrimary	3		g1.b1	SELECT * FROM UNNEST ( ? , ? )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	3		g2.b1	SELECT * FROM UNNEST ( ? ) WITH ORDINALITY	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x , x x ) )	supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	7		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	7		g2.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	7		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	7		g2.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) ERROR ON ERROR )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
@@ -2106,20 +2106,20 @@ alternative	jsonTableColumn	3		g4.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS 
 alternative	jsonTableColumn	3		g5.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x OUTER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableSpecificPlan	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	1		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( OUTER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	1		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	1		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , UNION ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	1		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	1		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( UNION ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	2		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , OUTER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	2		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableDefaultPlan	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x OUTER x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableSpecificPlan	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x CROSS x CROSS x ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	1		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( OUTER ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	1		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	1		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , UNION ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	1		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	1		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( INNER , CROSS ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( UNION ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	2		g2.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , OUTER ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	2		g2.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableDefaultPlan	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS , INNER ) )	supported	accept	reviewed-grammar-path	none
 alternative	tableFunctionCall	1		g1.b1.g1.b1	SELECT * FROM TABLE ( x ( ? , ? ) )	supported	accept	reviewed-grammar-path	none
 alternative	tableFunctionCall	1		g1.b1	SELECT * FROM TABLE ( x ( ? ) )	supported	accept	reviewed-grammar-path	none
 alternative	tableFunctionCall	1		g2.b1.g1.b1	SELECT * FROM TABLE (generate_series(1, 2 COPARTITION (t, t), (u, u)))	parsed-not-supported	accept	reviewed-grammar-path	none

@@ -83,6 +83,14 @@ fn encode_path<F: From<Error>>(
     if let JsonPathPolicy::Value { conversion, .. } = &parts.policy {
         encode_dispatch(conversion, observe, work)?;
     }
+    if let JsonPathPolicy::Items {
+        nested: Some(nested),
+        ..
+    } = &parts.policy
+    {
+        let rows = preorder(&nested.rows, row_members, work)?;
+        observe(array::<wire::JsonPathRows>(rows.len())?, work)?;
+    }
     Ok(())
 }
 
@@ -184,8 +192,16 @@ fn decode_path<'s, F: From<Error>>(
         }
     }
     visitor.emit(DecodeFact::Type(required(input.result_value_type_id)?))?;
-    if let wire::json_path::Policy::Value(value) = required(input.policy.as_ref())? {
-        visitor.dispatch(required(value.conversion.as_ref())?)?;
+    match required(input.policy.as_ref())? {
+        wire::json_path::Policy::Value(value) => {
+            visitor.dispatch(required(value.conversion.as_ref())?)?;
+        }
+        wire::json_path::Policy::Items(items) => {
+            if let Some(nested) = &items.nested {
+                visitor.arrays::<_, JsonPathRows>(&nested.rows)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

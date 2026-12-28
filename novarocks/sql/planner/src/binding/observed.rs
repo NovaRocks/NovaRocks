@@ -21,7 +21,8 @@
 use super::{JsonPathIdentity, SqlFunctionBinding};
 use crate::compiler::SqlCompileError;
 use novarocks_function_types::json_path::{
-    JsonPathDispatch, JsonPathInputFormat, JsonPathOutput, JsonPathPolicy, JsonPathScalarRecipe,
+    JsonPathDispatch, JsonPathInputFormat, JsonPathOutput, JsonPathPolicy, JsonPathRows,
+    JsonPathScalarRecipe,
 };
 use novarocks_functions::{ConstantError, FunctionArgumentType, FunctionResultType};
 use novarocks_scalar_types::{
@@ -138,9 +139,14 @@ fn visit_path<'a, E>(
             visit(Number(*on_error as u128))?;
             visit_dispatch(conversion, visit)?;
         }
-        JsonPathPolicy::Items { on_error } => {
+        JsonPathPolicy::Items { on_error, nested } => {
             visit(Number(3))?;
             visit(Number(*on_error as u128))?;
+            visit(Number(u128::from(nested.is_some())))?;
+            if let Some(nested) = nested {
+                visit(Number(u128::from(nested.outer)))?;
+                visit_rows(&nested.rows, visit)?;
+            }
         }
         JsonPathPolicy::Query {
             on_empty,
@@ -185,6 +191,23 @@ fn visit_path<'a, E>(
     visit(Number(path.children.len() as u128))?;
     for child in &path.children {
         visit_path(child, visit)?;
+    }
+    Ok(())
+}
+
+fn visit_rows<'a, E>(
+    rows: &'a JsonPathRows,
+    visit: &mut impl FnMut(BindingField<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    let (kind, members) = match rows {
+        JsonPathRows::Path => (0, &[][..]),
+        JsonPathRows::Union(members) => (1, &members[..]),
+        JsonPathRows::Cross(members) => (2, &members[..]),
+    };
+    visit(BindingField::Number(kind))?;
+    visit(BindingField::Number(members.len() as u128))?;
+    for member in members {
+        visit_rows(member, visit)?;
     }
     Ok(())
 }

@@ -215,12 +215,6 @@ fn declarations_are_refused_at_their_own_position() {
             "default expression for JSON_TABLE column cannot contain aggregations",
         ),
         (
-            "SELECT * FROM JSON_TABLE('[1]', 'lax $' AS r COLUMNS (a INTEGER) PLAN (r))",
-            K::UnsupportedExpression,
-            "r)",
-            "PLAN in JSON_TABLE",
-        ),
-        (
             "SELECT * FROM JSON_TABLE(missing, 'lax $' COLUMNS (a INTEGER))",
             K::UnknownColumn,
             "missing",
@@ -236,6 +230,112 @@ fn declarations_are_refused_at_their_own_position() {
         error.message(),
         "Column alias list has 2 entries but 't' has 1 columns available"
     );
+}
+
+#[test]
+fn plans_name_every_path_once_at_its_own_level() {
+    use AnalyzeErrorKind as K;
+    let query = |root: &str, nested: &str, plan: &str| {
+        format!("SELECT * FROM JSON_TABLE('[1]', 'lax $'{root} COLUMNS ({nested}) PLAN {plan})")
+    };
+    let siblings = "NESTED 'lax $' AS p COLUMNS (a INTEGER, \
+        NESTED 'lax $' AS q COLUMNS (b INTEGER)), NESTED 'lax $' AS s COLUMNS (c INTEGER)";
+    let ints = |names: [&'static str; 3]| names.map(|name| (name, DataType::Int32));
+    for (root, plan) in [
+        ("", "DEFAULT (INNER)"),
+        ("", "DEFAULT (CROSS, INNER)"),
+        (" AS r", "(r OUTER ((p INNER q) UNION s))"),
+        (" AS r", "(r INNER (s CROSS (p OUTER q)))"),
+        (" AS \"R\"", "(\"R\" OUTER (\"S\" UNION (p INNER q)))"),
+    ] {
+        // The plan never moves a declared column.
+        assert_columns(&query(root, siblings, plan), &ints(["A", "B", "C"]));
+    }
+    assert_columns(
+        &query(" AS r", "a INTEGER", "(r)"),
+        &[("A", DataType::Int32)],
+    );
+
+    let named = "NESTED 'lax $' AS p COLUMNS (a INTEGER)";
+    let unnamed = "NESTED 'lax $[0]' COLUMNS (a INTEGER)";
+    let duplicate = "NESTED 'lax $' AS p COLUMNS (a INTEGER, a INTEGER)";
+    for (root, nested, plan, kind, at, message) in [
+        (
+            "",
+            "a INTEGER",
+            "(r)",
+            K::MissingPathName,
+            "'[1]'",
+            "All JSON paths must be named",
+        ),
+        (
+            " AS r",
+            unnamed,
+            "(r OUTER p)",
+            K::MissingPathName,
+            "'lax $[0]'",
+            "All JSON paths",
+        ),
+        (
+            "",
+            unnamed,
+            "DEFAULT (INNER)",
+            K::MissingPathName,
+            "'lax $[0]'",
+            "All nested JSON",
+        ),
+        (
+            " AS r",
+            "a INTEGER",
+            "(s)",
+            K::InvalidPlan,
+            "s)",
+            "Paths not included: R",
+        ),
+        (
+            " AS r",
+            named,
+            "(r)",
+            K::InvalidPlan,
+            "r)",
+            "Paths not included: P",
+        ),
+        (
+            " AS r",
+            named,
+            "(r CROSS p)",
+            K::InvalidPlan,
+            "r CROSS",
+            "must either be a single",
+        ),
+        (
+            " AS r",
+            named,
+            "(r OUTER (p UNION p))",
+            K::InvalidPlan,
+            "p))",
+            "Duplicate reference to JSON path name in sibling plan: P",
+        ),
+        (
+            " AS r",
+            siblings,
+            "(r OUTER (p UNION q UNION s))",
+            K::InvalidPlan,
+            "r OUTER",
+            "unavailable JSON path names: Q",
+        ),
+        // Column and name errors come before plan errors.
+        (
+            " AS r",
+            duplicate,
+            "(s)",
+            K::DuplicateColumnOrPathName,
+            "a INTEGER)",
+            "must be unique",
+        ),
+    ] {
+        assert_rejection(&query(root, nested, plan), kind, at, message);
+    }
 }
 
 #[test]
@@ -300,7 +400,17 @@ fn one_call_selects_all_rows_and_each_level_expands_once() {
          NESTED 'lax $.b[*]' COLUMNS (b INTEGER PATH 'lax $', \
              NESTED 'lax $.c[*]' COLUMNS (c INTEGER PATH 'lax $')), \
          NESTED 'lax $.d[*]' COLUMNS (d INTEGER PATH 'lax $'))) j";
-    for (sql, levels, columns) in [(single, 1, [1, 1]), (nested, 3, [4, 0])] {
+    // UNION shares one array, while every CROSS factor expands its own.
+    let crossed = "SELECT t.k, j.a, j.b, j.c FROM fixture t, JSON_TABLE(t.k, 'lax $[*]' AS r COLUMNS (\
+         NESTED 'lax $.a[*]' AS a_path COLUMNS (a INTEGER PATH 'lax $'), \
+         NESTED 'lax $.b[*]' AS b_path COLUMNS (b INTEGER PATH 'lax $'), \
+         NESTED 'lax $.c[*]' AS c_path COLUMNS (c INTEGER PATH 'lax $')) \
+         PLAN (r INNER (c_path CROSS (a_path UNION b_path)))) j";
+    for (sql, levels, columns) in [
+        (single, 1, [1, 1]),
+        (nested, 3, [4, 0]),
+        (crossed, 3, [3, 0]),
+    ] {
         let source = sql_source_in(
             installed![Value, Json, Collection, Conversion, Numeric],
             sql,

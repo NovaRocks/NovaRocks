@@ -21,9 +21,9 @@ use crate::{AggregateStateAllocator, KernelFailure, UnaccountedAggregateStateAll
 use arrow_schema::DataType;
 use novarocks_function_types::json_path::{
     JsonPathCall, JsonPathCallParts, JsonPathContractError, JsonPathInput, JsonPathInputFormat,
-    JsonPathItemsError, JsonPathMethod, JsonPathMode, JsonPathNode, JsonPathNodeId, JsonPathOutput,
-    JsonPathPolicy, JsonPathQueryBehavior, JsonPathRegexFlags, JsonPathStep, JsonPathSubscript,
-    JsonPathWrapper,
+    JsonPathItemsError, JsonPathMethod, JsonPathMode, JsonPathNesting, JsonPathNode,
+    JsonPathNodeId, JsonPathOutput, JsonPathPolicy, JsonPathQueryBehavior, JsonPathRegexFlags,
+    JsonPathRows, JsonPathStep, JsonPathSubscript, JsonPathWrapper,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
@@ -778,7 +778,8 @@ fn json_path_cancellation_inside_source_key_observation_refunds_row_scratch() {
     assert_eq!(ledger.live.get(), 0);
 }
 
-/// A JSON_TABLE path over a JSON document and `integers` PASSING values.
+/// A JSON_TABLE path over a JSON document and `integers` PASSING values, with
+/// the children combined as an omitted plan does.
 fn items_call(
     mode: JsonPathMode,
     nodes: Vec<JsonPathNode>,
@@ -786,6 +787,24 @@ fn items_call(
     on_error: JsonPathItemsError,
     children: Vec<JsonPathCall>,
 ) -> Result<JsonPathCall, JsonPathContractError> {
+    let rows = match children.len() {
+        0 => None,
+        1 => Some(JsonPathRows::Path),
+        count => Some(JsonPathRows::Union(vec![JsonPathRows::Path; count].into())),
+    };
+    let nested = rows.map(|rows| JsonPathNesting { outer: true, rows });
+    planned_call(mode, nodes, integers, on_error, nested, children)
+}
+
+fn planned_call(
+    mode: JsonPathMode,
+    nodes: Vec<JsonPathNode>,
+    integers: usize,
+    on_error: JsonPathItemsError,
+    nested: Option<JsonPathNesting>,
+    children: Vec<JsonPathCall>,
+) -> Result<JsonPathCall, JsonPathContractError> {
+    let policy = JsonPathPolicy::Items { on_error, nested };
     let mut work = CompileCheckpoints::try_new(
         crate::binding_test_control(),
         CompilePhase::FunctionSpecialization,
@@ -796,8 +815,10 @@ fn items_call(
             mode,
             inputs: path_inputs(integers),
             nodes: nodes.into_boxed_slice(),
-            result_type: super::path_items_type(&children).unwrap(),
-            policy: JsonPathPolicy::Items { on_error },
+            // A tree that names too many paths has no type of its own.
+            result_type: super::path_items_type(&policy, &children)
+                .unwrap_or_else(|_| FunctionValueType::new(DataType::LargeBinary, true)),
+            policy,
             children: children.into(),
         },
         ValueTypeStorageLifetime::pure(),
@@ -843,8 +864,10 @@ fn item_text(value: &[u8]) -> String {
 #[test]
 fn path_items_keep_their_boundaries_types_and_reservations() {
     let texts = |items: &super::PathItems<Grant<'_>>| -> Vec<String> {
-        let values = items.values().iter();
-        values.map(|value| item_text(value.as_bytes())).collect()
+        let values = items.rows.iter().filter_map(|row| row.value.as_ref());
+        values
+            .map(|(_, value)| item_text(value.as_bytes()))
+            .collect()
     };
     let empty_on_error = JsonPathItemsError::Empty;
     let wildcard = prepared(
@@ -872,14 +895,15 @@ fn path_items_keep_their_boundaries_types_and_reservations() {
             texts(&items),
             ["Integer(1)", "null", "String(\"x\")", "array 2", "object 1"]
         );
-        assert!(items.children().is_empty());
-        let encoded: usize = items.values().iter().map(|v| v.as_bytes().len()).sum();
+        assert!(items.rows.iter().all(|row| row.arrays.is_empty()));
+        let values = items.rows.iter().filter_map(|row| row.value.as_ref());
+        let encoded: usize = values.map(|(_, value)| value.as_bytes().len()).sum();
         assert!(ledger.live.get() >= base + encoded);
         let total = work.steps;
         let none = select(&wildcard, &[Some(json_item(&empty))], &mut work)
             .unwrap()
             .unwrap();
-        assert!(none.values().is_empty());
+        assert!(none.rows.is_empty());
         total
     };
     assert_eq!(ledger.live.get(), base);
@@ -919,26 +943,26 @@ fn path_items_keep_their_boundaries_types_and_reservations() {
     assert_eq!(ledger.live.get(), base);
 }
 
+/// Each row as `first field:position item[array|array]`.
+fn row_texts(items: &super::PathItems<Grant<'_>>) -> String {
+    let rows: Vec<_> = items
+        .rows
+        .iter()
+        .map(|row| {
+            let arrays: Vec<_> = row.arrays.iter().map(row_texts).collect();
+            let value = row
+                .value
+                .as_ref()
+                .map(|(position, value)| format!("{position} {}", item_text(value.as_bytes())));
+            let value = value.unwrap_or_default();
+            format!("{}:{value}[{}]", row.first, arrays.join("|"))
+        })
+        .collect();
+    rows.join(",")
+}
+
 #[test]
 fn nested_paths_read_each_parent_item_in_declaration_order() {
-    fn tree(items: &super::PathItems<Grant<'_>>, width: usize) -> Vec<String> {
-        items
-            .values()
-            .iter()
-            .enumerate()
-            .map(|(index, value)| {
-                let children: Vec<_> = items.children()[index * width..(index + 1) * width]
-                    .iter()
-                    .map(|child| {
-                        let width = child.children().len() / child.values().len().max(1);
-                        tree(child, width).join(",")
-                    })
-                    .collect();
-                format!("{}[{}]", item_text(value.as_bytes()), children.join("|"))
-            })
-            .collect()
-    }
-
     use JsonPathItemsError::{Empty, Error};
     let children = |on_error| {
         let leaf = items_call(JsonPathMode::Lax, wildcard_nodes(), 0, on_error, vec![]).unwrap();
@@ -978,13 +1002,14 @@ fn nested_paths_read_each_parent_item_in_declaration_order() {
         let mut work = Work::new(&ledger);
         let items = select(&lenient, &input, &mut work).unwrap().unwrap();
         assert_eq!(
-            tree(&items, 2),
-            [
-                "object 2[array 2[Integer(1)[],Integer(2)[]],null[null[]]|Integer(3)[]]",
-                "object 1[|]",
-                "object 1[Integer(4)[Integer(4)[]]|]",
-                "object 0[|]",
-            ]
+            row_texts(&items),
+            "0:1 object 2[\
+                0:1 array 2[0:1 Integer(1)[],0:2 Integer(2)[]],\
+                0:2 null[0:1 null[]],\
+                3:1 Integer(3)[]],\
+             0:2 object 1[],\
+             0:3 object 1[0:1 Integer(4)[0:1 Integer(4)[]]],\
+             0:4 object 0[]"
         );
         work.steps
     };
@@ -1020,6 +1045,81 @@ fn nested_paths_read_each_parent_item_in_declaration_order() {
                 Empty,
                 vec![child.unwrap()]
             ),
+            Err(JsonPathContractError::ChildPath)
+        ));
+    }
+}
+
+#[test]
+fn plans_drop_items_and_stop_cross_products_at_the_first_empty_factor() {
+    use JsonPathItemsError::{Empty, Error};
+    use JsonPathRows::{Cross, Path, Union};
+    let leaf = |mode, name: &str, on_error| {
+        items_call(mode, member_wildcard_nodes(name), 0, on_error, vec![]).unwrap()
+    };
+    let plan = |outer, rows, on_error, children: Vec<JsonPathCall>| {
+        let nested = Some(JsonPathNesting { outer, rows });
+        let nodes = wildcard_nodes();
+        planned_call(JsonPathMode::Lax, nodes, 0, on_error, nested, children)
+    };
+    let lax = |names: &[&str]| -> Vec<_> {
+        names
+            .iter()
+            .map(|name| leaf(JsonPathMode::Lax, name, Error))
+            .collect()
+    };
+    let ledger = Ledger::default();
+    let mut input_work = Work::new(&ledger);
+    let document = r#"[{"a":[1],"b":[2,3]},{"a":[4]},{"b":[5],"c":[6]}]"#;
+    let bytes = json_value::parse(document, &mut input_work).unwrap();
+    let base = ledger.live.get();
+    let input = [Some(json_item(&bytes))];
+    let text = |path: JsonPathCall| {
+        let mut work = Work::new(&ledger);
+        let selected = select(&prepared(path), &input, &mut work).unwrap();
+        selected.map(|items| row_texts(&items))
+    };
+
+    let cross = || Cross([Path, Path].into());
+    assert_eq!(
+        text(plan(true, cross(), Error, lax(&["a", "b"])).unwrap()).unwrap(),
+        "0:1 object 2[0:1 Integer(1)[]|0:1 Integer(2)[],0:2 Integer(3)[]],\
+         0:2 object 1[],0:3 object 2[]"
+    );
+    // INNER drops items but keeps the positions of the remaining ones.
+    let union = || Union([Path, cross()].into());
+    assert_eq!(
+        text(plan(false, union(), Error, lax(&["c", "a", "b"])).unwrap()).unwrap(),
+        "0:1 object 2[2:[0:1 Integer(1)[]|0:1 Integer(2)[],0:2 Integer(3)[]]],\
+         0:3 object 2[0:1 Integer(6)[]]"
+    );
+    // A factor after an empty one is not evaluated, so it cannot fail.
+    let strict = || leaf(JsonPathMode::Strict, "missing", Error);
+    let none = || leaf(JsonPathMode::Lax, "missing", Error);
+    assert_eq!(
+        text(plan(false, cross(), Error, vec![none(), strict()]).unwrap()),
+        Ok(String::new())
+    );
+    assert_eq!(
+        text(plan(false, cross(), Error, vec![strict(), none()]).unwrap()),
+        Err("path")
+    );
+    assert_eq!(
+        text(plan(false, union(), Error, vec![strict(), none(), none()]).unwrap()),
+        Err("path")
+    );
+    assert_eq!(ledger.live.get(), base);
+
+    // The combination names every child once and its groups are flat.
+    for (rows, children) in [
+        (Path, vec![]),
+        (cross(), lax(&["a"])),
+        (Cross([Path].into()), lax(&["a"])),
+        (Cross([cross(), Path].into()), lax(&["a", "b", "c"])),
+        (Path, vec![leaf(JsonPathMode::Lax, "a", Empty)]),
+    ] {
+        assert!(matches!(
+            plan(true, rows, Error, children),
             Err(JsonPathContractError::ChildPath)
         ));
     }

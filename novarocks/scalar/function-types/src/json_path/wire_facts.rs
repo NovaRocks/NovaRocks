@@ -57,6 +57,13 @@ impl<C> JsonPathCall<C> {
         if let JsonPathPolicy::Value { conversion, .. } = &parts.policy {
             facts.dispatch(conversion)?;
         }
+        if let JsonPathPolicy::Items {
+            nested: Some(nested),
+            ..
+        } = &parts.policy
+        {
+            facts.rows(&nested.rows)?;
+        }
         facts.array::<JsonPathCall<C>>(parts.children.len())?;
         for child in &parts.children {
             child.visit_facts(facts)?;
@@ -83,6 +90,17 @@ impl<'source, C, E> SourceVisitor<'source, '_, '_, C, E> {
         items: usize,
     ) -> Result<(), E> {
         self.fact(JsonPathSourceFact::Storage { layout, items })
+    }
+
+    fn rows(&mut self, rows: &JsonPathRows) -> Result<(), E> {
+        self.fact(JsonPathSourceFact::Visit)?;
+        if let JsonPathRows::Union(members) | JsonPathRows::Cross(members) = rows {
+            self.array::<JsonPathRows>(members.len())?;
+            for member in members {
+                self.rows(member)?;
+            }
+        }
+        Ok(())
     }
 
     fn array<T>(&mut self, len: usize) -> Result<(), E> {
