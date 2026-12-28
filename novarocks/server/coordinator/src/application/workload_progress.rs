@@ -27,6 +27,11 @@ use tokio::task::{JoinError, JoinHandle};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CoordinatorWorkloadProgressFailed;
 
+/// Callbacks delivered at once. The second slot keeps one slow callback from
+/// stranding all other waiters. A burst of deadlines needs no more: callbacks
+/// only wake their waiters, and every slot can add blocking threads.
+const NOTIFICATION_SLOTS: usize = 2;
+
 /// A late stop request must not turn an earlier return into a clean exit.
 pub(super) enum ProgressExit {
     Stopped,
@@ -89,8 +94,7 @@ impl WorkloadJob {
                 deadlines,
                 stopped,
                 runtime.jobs().clone(),
-                // A slow callback must not strand all waiters on a single worker.
-                runtime.worker_threads().max(2),
+                NOTIFICATION_SLOTS,
                 notifications,
             )
         })

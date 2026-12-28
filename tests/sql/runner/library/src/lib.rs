@@ -3005,55 +3005,16 @@ fn verify_refresh_completion(
     Ok(())
 }
 
-fn run_successful_step_domain_oracles(
+/// Check the documents a statement left in the lake. A refused statement must
+/// leave the graph it declares, so this runs after an expected error as well.
+/// Returns whether the check held and whether strict migration must stop.
+fn check_mv_rest_document_graph(
     step: &SqlStep,
-    context_and_case: (&SuiteRunContext, &SqlCase),
-    session: &mut TrinoCaseSession,
-    primary_case_db: Option<&str>,
-    epsilon: Option<f64>,
+    ctx: &SuiteRunContext,
     evidence: &mut results_record::CaseEvidence,
     log: &mut String,
 ) -> (bool, bool) {
-    let (ctx, case) = context_and_case;
     let mut failed = false;
-    // @imv_stateless_rebuild: trigger the lake-native stateless
-    // rebuild procedure for the named MV and assert its read
-    // face is unchanged. Runs before @imv_equivalence_check so
-    // that, when both directives are present on a step, the
-    // equivalence oracle below validates the rebuilt MV.
-    if let Some(directive) = step.meta.imv_stateless_rebuild.as_ref() {
-        let oracle_result = run_imv_stateless_rebuild_check(
-            directive,
-            session,
-            ctx.query_timeout,
-            step.meta.db.as_deref().or(primary_case_db),
-            epsilon,
-            log,
-        );
-        evidence.record(
-            step,
-            "imv_stateless_rebuild",
-            oracle_result.is_ok(),
-            serde_json::json!({}),
-        );
-        if let Err(reason) = oracle_result {
-            let _ = writeln!(log, "    ❌ FAIL: {reason}");
-            failed = true;
-            if ctx.convert_legacy {
-                retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
-            }
-            evidence.observe_origin(reason.failure_origin);
-            if execution_failure_is_infrastructure(reason.failure_origin) {
-                evidence.record_independent_failure(
-                    Some(step.query_number),
-                    "target infrastructure failure during the original domain oracle".into(),
-                );
-                if ctx.convert_legacy {
-                    return (false, true);
-                }
-            }
-        }
-    }
     if let Some(directive) = step.meta.mv_rest_document_graph.as_deref() {
         let graph_result = (|| -> anyhow::Result<_> {
             let (rest_uri, storage) = ctx.private_mv_rest.as_ref().context(
@@ -3143,6 +3104,63 @@ fn run_successful_step_domain_oracles(
                 }
             }
         }
+    }
+    (!failed, false)
+}
+
+fn run_successful_step_domain_oracles(
+    step: &SqlStep,
+    context_and_case: (&SuiteRunContext, &SqlCase),
+    session: &mut TrinoCaseSession,
+    primary_case_db: Option<&str>,
+    epsilon: Option<f64>,
+    evidence: &mut results_record::CaseEvidence,
+    log: &mut String,
+) -> (bool, bool) {
+    let (ctx, case) = context_and_case;
+    let mut failed = false;
+    // @imv_stateless_rebuild: trigger the lake-native stateless
+    // rebuild procedure for the named MV and assert its read
+    // face is unchanged. Runs before @imv_equivalence_check so
+    // that, when both directives are present on a step, the
+    // equivalence oracle below validates the rebuilt MV.
+    if let Some(directive) = step.meta.imv_stateless_rebuild.as_ref() {
+        let oracle_result = run_imv_stateless_rebuild_check(
+            directive,
+            session,
+            ctx.query_timeout,
+            step.meta.db.as_deref().or(primary_case_db),
+            epsilon,
+            log,
+        );
+        evidence.record(
+            step,
+            "imv_stateless_rebuild",
+            oracle_result.is_ok(),
+            serde_json::json!({}),
+        );
+        if let Err(reason) = oracle_result {
+            let _ = writeln!(log, "    ❌ FAIL: {reason}");
+            failed = true;
+            if ctx.convert_legacy {
+                retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
+            }
+            evidence.observe_origin(reason.failure_origin);
+            if execution_failure_is_infrastructure(reason.failure_origin) {
+                evidence.record_independent_failure(
+                    Some(step.query_number),
+                    "target infrastructure failure during the original domain oracle".into(),
+                );
+                if ctx.convert_legacy {
+                    return (false, true);
+                }
+            }
+        }
+    }
+    let (graph_ok, stop_conversion) = check_mv_rest_document_graph(step, ctx, evidence, log);
+    failed |= !graph_ok;
+    if stop_conversion {
+        return (false, true);
     }
     // @imv_equivalence_check: assert MV incremental contents
     // == a full recompute derived by running the MV's persisted definition
@@ -5553,6 +5571,10 @@ fn run_case_observed(
             if !expected_ok {
                 case_failed = true;
             } else {
+                let (graph_ok, stop_conversion) =
+                    check_mv_rest_document_graph(step, ctx, evidence, &mut log);
+                case_failed |= !graph_ok;
+                conversion_infrastructure_failed |= stop_conversion;
                 // A durable maintenance error can intentionally be
                 // followed by an FE restart.  In particular cleanup
                 // response-loss cases must prove startup reconciles

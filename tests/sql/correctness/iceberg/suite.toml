@@ -114,6 +114,9 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 [case_conditions.optimize_parameters]
 catalogs = ["ice_rest"]
 
+[case_conditions.optimize_schema_change]
+catalogs = ["ice_rest"]
+
 [case_conditions.optimize_trino_selection]
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }

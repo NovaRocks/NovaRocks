@@ -24,7 +24,9 @@
 -- before its base table. No candidate output is used to construct the golden.
 
 -- query 1
-SELECT * FROM system.metadata.materialized_views WHERE false;
+-- The schema bounds the listing to this case, so a damaged view elsewhere cannot fail it.
+SELECT * FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND false;
 
 -- query 2
 -- @skip_result_check=true
