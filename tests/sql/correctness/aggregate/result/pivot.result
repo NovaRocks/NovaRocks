@@ -115,3 +115,124 @@ NULL	NULL	NULL
 -- types	boolean
 _col0
 true
+
+-- query 39
+-- types	varchar(1)	bigint	bigint	bigint	bigint
+shop	n_rest	n_pos	s_rest	s_pos
+A	-2	1	NULL	0
+B	NULL	0	0	1
+NULL	-2	1	0	1
+
+-- query 40
+-- types	varchar	bigint	bigint	bigint	bigint	bigint
+REGION	'x'_1	'x'_2	Y1	null_1	'x'_null
+A	2	3	7	NULL	NULL
+B	4	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL	NULL
+
+-- query 41
+-- types	varchar	bigint	decimal(10, 2)	bigint	bigint	decimal(10, 2)	bigint
+REGION	X_S	X_P	X_C	Y_S	Y_P	Y_C
+A	5	2.50	2	7	4.00	1
+B	4	NULL	1	NULL	NULL	0
+NULL	NULL	NULL	0	NULL	5.00	1
+
+-- query 42
+-- types	varchar	bigint	bigint
+REGION	AX_C	BX_C
+A	2	0
+B	0	1
+NULL	0	0
+NULL	2	1
+
+-- query 43
+-- types	varchar	integer	bigint	bigint
+REGION	DAY	X	Y
+A	1	2	7
+A	2	3	NULL
+A	NULL	5	7
+B	1	4	NULL
+B	NULL	4	NULL
+NULL	1	6	7
+NULL	2	3	NULL
+NULL	2	NULL	NULL
+NULL	NULL	9	7
+NULL	NULL	NULL	NULL
+
+-- query 44
+-- types	varchar	bigint
+REGION	X
+A	5
+B	4
+NULL	9
+NULL	9
+NULL	NULL
+
+-- query 45
+-- types	varchar	bigint
+REGION	X
+A	5
+B	4
+NULL	9
+NULL	NULL
+
+-- query 46
+-- types	integer	varchar	integer	varchar	bigint
+odd	r1	day	r2	x
+0	A	2	A	3
+0	A	NULL	A	3
+0	NULL	2	NULL	NULL
+0	NULL	NULL	NULL	NULL
+1	A	1	A	2
+1	A	NULL	A	2
+1	B	1	B	4
+1	B	NULL	B	4
+
+-- query 47
+-- types	bigint
+X
+NULL
+
+-- query 48
+-- types	varchar	array(integer)	bigint	array(integer)	bigint
+REGION	X_A	X_C	Y_A	Y_C
+NULL	NULL	0	NULL	0
+NULL	NULL	0	NULL	0
+
+-- query 49
+-- types	varchar	array(integer)	bigint	array(integer)	bigint
+ITEM	TWO_A	TWO_C	ONE_A	ONE_C
+y	[null]	1	NULL	0
+NULL	[null]	1	NULL	0
+NULL	[null]	1	NULL	0
+
+-- query 50
+-- types	varchar	bigint	array(varchar)	bigint	array(varchar)
+REGION	ONE_S	ONE_I	TWO_S	TWO_I
+A	7	["y","x"]	3	["x"]
+B	9	["x"]	NULL	NULL
+NULL	16	["y","x","x"]	3	["x"]
+NULL	NULL	NULL	NULL	NULL
+
+-- query 51
+-- types	integer	bigint	bigint	bigint	bigint
+G	A_S	A_C	B_S	B_C
+1	11	2	21	2
+2	32	2	NULL	0
+
+-- query 52
+-- types	integer	bigint
+G	A_S
+1	11
+2	32
+NULL	NULL
+
+-- query 53
+-- types	bigint	bigint	bigint	bigint
+A_S	A_C	B_S	B_C
+5	2	4	1
+
+-- query 54
+-- types	bigint	boolean
+a_d	_col1
+0	true

@@ -2118,7 +2118,10 @@ impl<'a> super::AnalyzerContext<'a> {
                     ),
                     _ => false,
                 };
-                if self.site == ScalarSite::AggregateFilter && relation_predicate {
+                if self.site == ScalarSite::AggregateFilter
+                    && relation_predicate
+                    && !self.analyzer.projects_aggregate_inputs()
+                {
                     self.error = Some(AnalyzeError::unsupported_expression(
                         "Relational EXISTS and IN subqueries are not supported in aggregate FILTER",
                         expression.span(),
@@ -2128,11 +2131,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 let non_scalar = match expression {
                     ast::Expr::GroupingOperation(_) | ast::Expr::WindowOperation(_) => true,
                     ast::Expr::FunctionCall(call) => {
-                        let name = print_object_name(&call.name).to_ascii_lowercase();
                         call.window.is_some()
-                            || name == "grouping"
-                            || is_aggregate_function(self.analyzer.function_catalog, &name)
-                            || analyzer_aggregate_alias(&name).is_some()
+                            || self.analyzer.is_aggregate_call(call)
+                            || print_object_name(&call.name).eq_ignore_ascii_case("grouping")
                     }
                     _ => false,
                 };
@@ -3706,6 +3707,14 @@ impl<'a> super::AnalyzerContext<'a> {
                 .any(|input| self.expr_contains_aggregate(&input.parameter))
     }
 
+    /// Whether the name is an aggregate function. A call with OVER is a window
+    /// function all the same.
+    pub(super) fn is_aggregate_call(&self, call: &ast::FunctionCall) -> bool {
+        let name = print_object_name(&call.name).to_ascii_lowercase();
+        is_aggregate_function(self.function_catalog, &name)
+            || analyzer_aggregate_alias(&name).is_some()
+    }
+
     /// Recursively check if an expression contains an aggregate function call.
     /// Window functions (with OVER) are NOT counted as aggregates.
     #[recursive::recursive]
@@ -3790,10 +3799,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         return true;
                     }
                 } else {
-                    let name = print_object_name(&f.name).to_ascii_lowercase();
-                    if is_aggregate_function(self.function_catalog, &name)
-                        || analyzer_aggregate_alias(&name).is_some()
-                    {
+                    if self.is_aggregate_call(f) {
                         return true;
                     }
                 }

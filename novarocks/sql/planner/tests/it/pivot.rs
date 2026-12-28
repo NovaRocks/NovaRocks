@@ -99,6 +99,21 @@ fn every_value_filters_its_own_call_over_one_scan() {
             (0, 2, 2),
             vec!["1_N", "1_N", "null_N"],
         ),
+        // The values come before the aggregations, and every call of a slot
+        // is filtered. Repeat adds one key that tells its sets apart.
+        (
+            "SELECT * FROM t PIVOT (sum(a) - max(a) AS d, count(*) FILTER (WHERE a > 0) AS n
+             FOR (a, b) IN ((1, 2), (1, NULL) AS u) GROUP BY ROLLUP(a))",
+            (2, 6, 6),
+            vec!["A", "1_2_D", "1_2_N", "U_D", "U_N"],
+        ),
+        // A key is one output column for each place that writes it.
+        (
+            "SELECT * FROM t PIVOT (sum(a) FOR b IN (1)
+             GROUP BY a + 1, b, GROUPING SETS ((a, b), (a), ()))",
+            (4, 1, 1),
+            vec!["a + 1", "B", "A", "B", "A", "1"],
+        ),
     ] {
         assert_eq!(
             shape(sql),
@@ -110,6 +125,44 @@ fn every_value_filters_its_own_call_over_one_scan() {
             "{sql}"
         );
     }
+}
+
+/// A subquery inside a call is planned with the input, not with the copies.
+#[test]
+fn a_subquery_inside_a_call_is_planned_once() {
+    for call in [
+        "sum(a) FILTER (WHERE EXISTS (SELECT 1 FROM t WHERE a > 5))",
+        "sum(a) FILTER (WHERE a IN (SELECT b FROM t))",
+        "sum(a + (SELECT max(b) FROM t))",
+    ] {
+        // IN also reads its subquery to count the rows and the NULL values.
+        let [one, three] = ["1", "1, 2, 3"].map(|values| {
+            shape(&format!(
+                "SELECT * FROM t PIVOT ({call} FOR b IN ({values}))"
+            ))
+            .scans
+        });
+        assert!(one >= 2, "{call}");
+        assert_eq!(one, three, "{call}");
+    }
+}
+
+/// The limit counts the written sets, whatever PIVOT adds to them.
+#[test]
+fn a_pivot_has_the_grouping_set_limit_of_a_select() {
+    let query = |keys: usize| {
+        let keys = vec!["a"; keys].join(", ");
+        format!(
+            "SELECT * FROM t PIVOT (sum(a) AS s, count(*) AS n FOR b IN (1, 2)
+             GROUP BY DISTINCT CUBE ({keys}))"
+        )
+    };
+    assert_eq!(shape(&query(11)).names.len(), 11 + 4);
+    let sql = query(12).replace("FROM t ", "FROM (VALUES (1, 2)) t(a, b) ");
+    assert_eq!(
+        rejection(&sql).kind(),
+        AnalyzeErrorKind::TooManyGroupingSets
+    );
 }
 
 /// The formatted value names its column.
@@ -210,8 +263,34 @@ fn the_first_mistake_is_reported_at_its_own_text() {
             "AUTO",
         ),
         ("sum(nope) FOR k IN (1)", Kind::UnknownColumn, "nope"),
+        // The values of a tuple are read in order, before any key.
+        (
+            "sum(nope) FOR (k, m) IN ((1, 2), (1, m)) GROUP BY 1",
+            Kind::ExpressionNotConstant,
+            "m",
+        ),
+        (
+            "sum(nope) FOR (k, m) IN ((1, 2), (1, 3)) GROUP BY 1",
+            Kind::InvalidColumnReference,
+            "1",
+        ),
+        (
+            "sum(k) FOR k IN (1) GROUP BY ROLLUP(k), AUTO",
+            Kind::UnsupportedExpression,
+            "AUTO",
+        ),
+        (
+            "sum(k) + (SELECT 1) FOR k IN (1)",
+            Kind::UnsupportedExpression,
+            "(SELECT 1)",
+        ),
+        (
+            "sum(k) + grouping(k) FOR k IN (1) GROUP BY ROLLUP(k)",
+            Kind::UnsupportedExpression,
+            "grouping(k)",
+        ),
     ] {
-        let sql = format!("SELECT * FROM (VALUES 1) t(k) PIVOT ({pivot})");
+        let sql = format!("SELECT * FROM (VALUES (1, 2)) t(k, m) PIVOT ({pivot})");
         let error = rejection(&sql);
         assert_eq!(error.kind(), kind, "{pivot}: {error}");
         let span = error.span().unwrap();

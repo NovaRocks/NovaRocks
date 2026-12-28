@@ -360,30 +360,22 @@ fn assert_relation_capability(source: &str, owner: &str, gate: &str) {
 fn assert_pivot(source: &str, owner: &str) {
     // Supply the calls, values and key the grammar sample leaves open.
     let source = source
-        .replace("( ? , ? FOR", "( count(*) , count(*) FOR")
+        .replace("( ? , ? FOR", "( count(*) AS a , count(*) AS b FOR")
+        // A tuple has one value for each pivot column.
+        .replace("FOR x IN ( ( ? , ? )", "FOR ( x , x ) IN ( ( ? , ? )")
+        .replace("FOR ( x , x ) IN ( ? )", "FOR ( x , x ) IN ( ( ? , ? ) )")
         .replace("( ? FOR", "( count(*) FOR")
         .replace("GROUP BY ?", "GROUP BY x")
         .replace("x ( x )", "x ( y )")
         .replace('?', "1");
     let query = parse_query(&source).unwrap_or_else(|error| panic!("{owner}: {error:?}"));
-    let result = analyze(
+    if let Err(error) = analyze(
         sql_catalog![Numeric, Value, Aggregate],
         &query,
         &NoCatalog,
         "default",
-    );
-    let refusal = if source.contains("count(*) , count(*)") {
-        Some(AnalyzeErrorKind::MissingColumnAliases)
-    } else if source.contains("FOR ( x , x )") || source.contains("( ( 1 , 1 )") {
-        Some(AnalyzeErrorKind::InvalidArgument)
-    } else {
-        None
-    };
-    match (result, refusal) {
-        (Ok(_), None) => {}
-        (Err(error), Some(kind)) => assert_eq!(error.kind(), kind, "{owner}: {error}"),
-        (Ok(_), Some(kind)) => panic!("{owner}: expected {kind:?}"),
-        (Err(error), None) => panic!("{owner}: {source}: {error}"),
+    ) {
+        panic!("{owner}: {source}: {error}");
     }
 }
 

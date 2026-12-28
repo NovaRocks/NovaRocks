@@ -2331,6 +2331,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/correlated_scalar_subquery_cardinality`
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
+- `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
 
 **System secondary**

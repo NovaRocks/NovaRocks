@@ -123,7 +123,29 @@ B 没有 y 商品，`sum` 得 NULL，换成 `count(*)` 则得 0。结果只包�
 - 取值为 NULL 的列总是空的，因为 `item = NULL` 不成立。要统计 NULL，先用 `coalesce` 换成普通值。
 - 列名优先用取值的别名，未加引号的别名显示为大写。没有别名时用取值的文本，`'x'` 的列名包含引号，引用时写 `"'x'"`。聚合有别名时接在后面，例如 `sum(n) AS total` 得到 `X_TOTAL`。
 - GROUP BY 可以写列或表达式，不能写序号。含算式的键没有列名，可以在 PIVOT 后写 `AS p(列名, ...)` 命名。
-- 一次只能透视一列并写一个聚合调用。多个聚合、元组取值、PIVOT 内的 FILTER 与 GROUPING SETS 返回 `NOT_SUPPORTED`。
+- 聚合处可以写算式，例如 `sum(n) - max(n)`。每个聚合可带自己的 FILTER，参数、FILTER 和内部排序可含子查询，每行只算一次。子查询写在聚合之外时返回 `NOT_SUPPORTED`，相关的 EXISTS 目前也不支持。
+
+透视多列时，FOR 写成元组，每个取值也写成同样长度的元组。写多个聚合时每个都要有别名。结果先按取值、再按聚合排列。
+
+```sql
+SELECT *
+FROM (VALUES ('A','N',1,5), ('A','N',1,-2), ('B','S',1,7)) AS t(shop, region, month, v)
+PIVOT (
+    sum(v) AS total,
+    count(*) FILTER (WHERE v > 0) AS positive
+    FOR (region, month) IN (('N', 1) AS n, ('S', 1) AS s)
+    GROUP BY ROLLUP(shop)
+)
+ORDER BY shop;
+```
+
+| SHOP | N_TOTAL | N_POSITIVE | S_TOTAL | S_POSITIVE |
+|---|---:|---:|---:|---:|
+| A | 3 | 1 | NULL | 0 |
+| B | NULL | 0 | 7 | 1 |
+| NULL | 3 | 1 | 7 | 1 |
+
+元组没有别名时，列名用下划线连接各取值的文本，例如 `'N'_1`。GROUP BY 可以用 GROUPING SETS、ROLLUP 和 CUBE，不能用 AUTO。同一列写在几个集合中就输出几列，按名引用会有歧义，可用 `AS p(列名, ...)` 区分。
 
 ## 让分组键跟随输出列
 

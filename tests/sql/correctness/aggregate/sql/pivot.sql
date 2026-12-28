@@ -20,6 +20,7 @@
 -- 1. PIVOT makes one output column per value, and each reads only its own rows.
 -- 2. Column names come from the aliases or from the text of the value.
 -- 3. The written shape is checked with the errors of Trino.
+-- 4. Tuples, several aggregations and grouping sets keep every call apart.
 
 -- query 1
 -- @skip_result_check=true
@@ -167,3 +168,85 @@ SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR upper(item) IN ('X'));
 -- query 38
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR day IN (1 / 0));
+
+-- query 39
+-- Each call keeps its own FILTER, and a subtotal reads the original rows.
+SELECT * FROM (VALUES ('A','N',1,5), ('A','N',1,-2), ('B','S',1,7)) AS t("shop",r,m,v) PIVOT (sum(v) - max(v) AS "rest", count(*) FILTER (WHERE v > 0) AS "pos" FOR (r,m) IN (('N',1) AS "n", ('S',1) AS "s") GROUP BY ROLLUP("shop")) ORDER BY "shop";
+
+-- query 40
+-- A tuple matches when every column does. NULL matches nothing.
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR (item, day) IN (('x', 1), ('x', 2), ('y', 1) AS y1, (NULL, 1), ('x', NULL)) GROUP BY region) ORDER BY region;
+
+-- query 41
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) AS s, max(price) AS p, count(*) AS c FOR item IN ('x' AS x, 'y' AS y) GROUP BY region) ORDER BY region;
+
+-- query 42
+-- A column that is both a key and a pivot column still selects its rows in a subtotal.
+SELECT * FROM ${case_db}.t_sales PIVOT (count(*) AS c FOR (region, item) IN (('A', 'x') AS ax, ('B', 'x') AS bx) GROUP BY ROLLUP(region)) ORDER BY region, ax_c, bx_c;
+
+-- query 43
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR item IN ('x' AS x, 'y' AS y) GROUP BY CUBE(region, day)) ORDER BY 1, 2, 3, 4;
+
+-- query 44
+-- Every written set makes its groups, and a repeated one makes them again.
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR item IN ('x' AS x) GROUP BY GROUPING SETS ((region), (), ())) ORDER BY 1, 2;
+
+-- query 45
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR item IN ('x' AS x) GROUP BY DISTINCT GROUPING SETS ((region), (), ())) ORDER BY 1, 2;
+
+-- query 46
+-- Plain keys combine with sets, and each written key is one column.
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR item IN ('x' AS x) GROUP BY day % 2, GROUPING SETS ((region, day), (region))) AS p(odd, r1, day, r2, x) ORDER BY 1, 2, 3, 4, 5;
+
+-- query 47
+SELECT * FROM (SELECT * FROM ${case_db}.t_sales WHERE n > 100) PIVOT (sum(n) FOR item IN ('x' AS x) GROUP BY ());
+
+-- query 48
+-- An empty input still has the rows of its empty sets.
+SELECT * FROM (SELECT * FROM ${case_db}.t_sales WHERE n > 100) PIVOT (array_agg(DISTINCT n) AS a, count(*) AS c FOR item IN ('x' AS x, 'y' AS y) GROUP BY GROUPING SETS ((region), (), ()));
+
+-- query 49
+-- DISTINCT collects a NULL input, which differs from an empty cell.
+SELECT * FROM (SELECT * FROM ${case_db}.t_sales WHERE n IS NULL) PIVOT (array_agg(DISTINCT n) AS a, count(*) AS c FOR day IN (2 AS two, 1 AS one) GROUP BY GROUPING SETS ((item), (), ())) ORDER BY item;
+
+-- query 50
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(DISTINCT n) FILTER (WHERE price > 2) AS s, array_agg(item ORDER BY item DESC) FILTER (WHERE n < 9) AS i FOR day IN (1 AS one, 2 AS two) GROUP BY ROLLUP(region)) ORDER BY region, one_s;
+
+-- query 51
+-- A slot may read a key.
+SELECT * FROM (VALUES (1, 1, 10), (1, 2, 20), (2, 1, 30)) t(g, k, v) PIVOT (sum(v) + g AS s, count(*) * 2 AS c FOR k IN (1 AS a, 2 AS b) GROUP BY g) ORDER BY g;
+
+-- query 52
+SELECT * FROM (VALUES (1, 1, 10), (1, 2, 20), (2, 1, 30)) t(g, k, v) PIVOT (sum(v) + g AS s FOR k IN (1 AS a) GROUP BY ROLLUP(g)) ORDER BY g;
+
+-- query 53
+-- The outer pivot reads the columns of the inner one.
+SELECT * FROM (SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) AS s, count(*) AS c FOR item IN ('x' AS x) GROUP BY ROLLUP(region))) PIVOT (max(x_s) AS s, max(x_c) AS c FOR region IN ('A' AS a, 'B' AS b));
+
+-- query 54
+-- The copies of a call read one volatile input.
+SELECT a_d, a_s = b_s FROM (VALUES 1, 1, 1) t(k) PIVOT (sum(k) - sum(k) AS d, sum(random()) AS s FOR (k, k) IN ((1, 1) AS a, (1, 1) AS b));
+
+-- query 55
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR (item, day) IN (('x', 1), ('x')));
+
+-- query 56
+-- @expect_trino_error=EXPRESSION_NOT_CONSTANT,USER_ERROR
+SELECT * FROM (VALUES (1,2)) t(k,m) PIVOT (count(*) FOR (k,m) IN ((1,2),(1,m)) GROUP BY 1);
+
+-- query 57
+-- @expect_trino_error=INVALID_COLUMN_REFERENCE,USER_ERROR
+SELECT * FROM (VALUES (1,2)) t(k,m) PIVOT (sum(missing) FOR (k,m) IN ((1,2),(1,3)) GROUP BY 1);
+
+-- query 58
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) + grouping(region) FOR item IN ('x') GROUP BY ROLLUP(region));
+
+-- query 59
+-- @expect_trino_error=TOO_MANY_GROUPING_SETS,USER_ERROR
+SELECT * FROM ${case_db}.t_sales PIVOT (sum(n) FOR item IN ('x') GROUP BY DISTINCT CUBE(day, day, day, day, day, day, day, day, day, day, day, day));
+
+-- query 60
+-- @expect_trino_error=AMBIGUOUS_NAME,USER_ERROR
+SELECT region FROM ${case_db}.t_sales PIVOT (sum(n) FOR item IN ('x') GROUP BY GROUPING SETS ((region, day), (region)));

@@ -498,7 +498,8 @@ code-anchors:
 
 ### sql-compiler
 
-- [ADR-0441](ADR-0441-expand-pivot-into-filtered-aggregates.md) — PIVOT 为何在分析时展开成带 FILTER 的聚合，列名和易变输入怎样处理（active）
+- [ADR-0442](ADR-0442-share-pivot-inputs-below-the-aggregation.md) — PIVOT 的多个聚合、元组取值和子查询哪些要按取值复制，哪些每行只算一次，分组集合何时展开（active，部分替代 ADR-0441 裁决 2 和 4）
+- [ADR-0441](ADR-0441-expand-pivot-into-filtered-aggregates.md) — PIVOT 为何在分析时展开成带 FILTER 的聚合，列名和易变输入怎样处理（active，逐调用复制和共用输入的完整规则见 ADR-0442）
 - [ADR-0440](ADR-0440-sample-data-splits-before-assignment.md) — TABLESAMPLE SYSTEM 的一段是什么，为何在分配 Split 之前取舍，哪些关系可以抽样（active）
 - [ADR-0439](ADR-0439-sample-rows-with-a-filter-at-the-relation.md) — TABLESAMPLE BERNOULLI 为何就是关系上的易变过滤，比例怎样求值，CTE 的样本由谁共享（active）
 - [ADR-0438](ADR-0438-keep-boundary-peers-by-rank-in-topn.md) — FETCH FIRST WITH TIES 为何按 rank 保留候选，哪些 TopN 优化可以沿用、哪些必须停用（active）
