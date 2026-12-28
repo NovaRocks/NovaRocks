@@ -171,25 +171,43 @@ pub(crate) struct AccessColumns {
     views: Vec<ViewFrame>,
     ordinary_table: bool,
     policy_applied: bool,
+    physical: Vec<(usize, crate::binding::SqlTableBindingId, String)>,
     pub(super) mv_policy: Option<crate::compiler::SqlMvPolicyAnalysis>,
     /// The identity in effect outside every view body.
     root: CheckContext,
 }
 
 impl AccessColumns {
-    /// Record a scan whose rows a worker reads from a table. System and
-    /// metadata relations are answered elsewhere and do not call this.
-    pub(super) fn policy_source(&mut self, binding: Option<crate::binding::SqlTableBindingId>) {
-        if let Some(report) = &mut self.mv_policy
-            && self.views.iter().any(|frame| frame.policy_input.is_some())
-        {
-            if let Some(id) = binding {
-                report.bindings.push(id);
-            } else {
+    fn active_mv_policy(&mut self) -> Option<&mut crate::compiler::SqlMvPolicyAnalysis> {
+        self.mv_policy
+            .as_mut()
+            .filter(|_| self.views.iter().any(|frame| frame.policy_input.is_some()))
+    }
+
+    pub(super) fn policy_source(&mut self, source: &crate::planner::table::SqlScanSource) {
+        use crate::planner::table::SqlMvReadSelection;
+        if let Some(report) = self.active_mv_policy() {
+            report.bindings.push(source.binding);
+            if matches!(
+                source.mv_read_selection(),
+                SqlMvReadSelection::Branch | SqlMvReadSelection::Tag
+            ) {
+                report.named_references.push(source.binding);
                 report.unversioned = true;
             }
         }
     }
+
+    pub(super) fn unknown_policy_source(
+        &mut self,
+        kind: crate::planning::mv::SqlMvUnknownSourceKind,
+    ) {
+        if let Some(report) = self.active_mv_policy() {
+            report.unknown_sources.push(kind);
+            report.unversioned = true;
+        }
+    }
+
     pub(super) fn bind_ordinary_table(&mut self) {
         self.ordinary_table = true;
     }
@@ -307,6 +325,51 @@ impl AccessColumns {
 
     pub(super) fn leave_policy(&mut self) -> ViewFrame {
         self.views.pop().expect("policy expression frame")
+    }
+
+    pub(super) fn record_physical_input(
+        &mut self,
+        occurrence: usize,
+        binding: crate::binding::SqlTableBindingId,
+        name: &str,
+    ) {
+        if matches!(
+            name,
+            crate::common::ICEBERG_FILE_PATH_COL | crate::common::ICEBERG_ROW_POS_COL
+        ) {
+            self.physical.push((occurrence, binding, name.to_owned()));
+        }
+    }
+
+    pub(super) fn physical_definition_column(&self) -> Option<&str> {
+        self.physical.iter().find_map(|(index, _, name)| {
+            self.reads[*index]
+                .relation()?
+                .columns
+                .contains(name)
+                .then_some(name.as_str())
+        })
+    }
+
+    pub(super) fn record_physical_policy_columns(&mut self, frame: &ViewFrame) {
+        let Some(input) = frame.policy_input else {
+            return;
+        };
+        if self.mv_policy.is_none() {
+            return;
+        }
+        for (occurrence, binding, name) in &self.physical {
+            if input == *occurrence
+                && self.policy_columns(frame).contains(name)
+                && let Some(report) = &mut self.mv_policy
+                && !report
+                    .physical_columns
+                    .iter()
+                    .any(|(id, column)| id == binding && column == name)
+            {
+                report.physical_columns.push((*binding, name.clone()));
+            }
+        }
     }
 
     pub(super) fn policy_columns(&self, frame: &ViewFrame) -> &Names {

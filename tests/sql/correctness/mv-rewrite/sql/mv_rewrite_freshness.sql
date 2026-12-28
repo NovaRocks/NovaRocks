@@ -177,12 +177,14 @@ SELECT region, SUM(amount) AS s FROM orders GROUP BY region;
 
 -- query 27
 -- @skip_result_check=true
--- @result_contains=MV refresh: NoChange
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Reason: IncrementalRefreshDisabled
+-- @result_contains=Aggregate state write: Complete
 EXPLAIN REFRESH MATERIALIZED VIEW agg_mv;
 
 -- query 28
 -- @skip_result_check=true
--- @expect_update_count=0
+-- @expect_update_count=7
 REFRESH MATERIALIZED VIEW agg_mv;
 
 -- query 29
@@ -190,21 +192,31 @@ REFRESH MATERIALIZED VIEW agg_mv;
 RESET SESSION ice_rest.incremental_refresh_enabled;
 
 -- query 30
+-- @skip_result_check=true
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW agg_mv;
+
+-- query 31
+-- @skip_result_check=true
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW agg_mv;
+
+-- query 32
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv;
 
--- query 31
+-- query 33
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
 
--- query 32
+-- query 34
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
--- query 33
+-- query 35
 -- @cleanup=true
 -- @skip_result_check=true

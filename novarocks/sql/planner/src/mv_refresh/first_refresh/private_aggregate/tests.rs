@@ -1019,7 +1019,7 @@ fn public_trino_sketch_admits_only_the_exact_grouped_shape_and_selected_overload
     ] {
         let syntax = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let input = resolved_sketch_input(&syntax, &catalog, &control).unwrap();
-        let error = input.refresh_property(&control).unwrap_err().to_string();
+        let error = input.refresh_contract(&control).unwrap_err().to_string();
         assert!(
             error.contains("Iceberg IMV requires an installed persistent state author"),
             "{sql}: {error}"

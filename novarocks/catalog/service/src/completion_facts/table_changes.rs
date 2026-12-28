@@ -172,112 +172,19 @@ impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
         selectors: &TableChangesSelectors,
     ) -> Result<TableChangesFact, SqlCompileError> {
         let bindings = self.scope.access.bindings();
-        let key = QueryTableBindingKey::table_changes(selectors, need);
-        if let Some(id) = bindings
-            .known_table_changes_binding(&key)
-            .map_err(SqlCompileError::Compilation)?
-        {
-            let known = bindings.binding(id).map_err(SqlCompileError::Compilation)?;
-            let table = novarocks_sql::planning::catalog::catalog_table(&known.resolved);
-            return TableChangesFact::new(need, selectors, id, table.columns);
-        }
-        bindings
-            .require_catalog_observation_allowed()
-            .map_err(SqlCompileError::Compilation)?;
-        let context = self.scope.access.connector_context();
-        let name = &selectors.relation;
-        let (original, pin) = {
-            let mut sources = bindings.table_changes_sources.lock().await;
-            if let Some(pair) = sources.get(name) {
-                pair.clone()
-            } else {
-                let catalogs = self.owners.catalog_application.as_deref().ok_or_else(|| {
-                    SqlCompileError::InvalidRequest(
-                        "table_changes has no original catalog application".into(),
-                    )
-                })?;
-                let pin = bindings
-                    .acquire_table_changes_pin(
-                        need.catalog_binding(),
-                        catalogs,
-                        self.owners.connector_control.as_ref(),
-                    )
-                    .map_err(CatalogResolutionError::into_compile)?;
-                let identity = ConnectorTableIdentity {
-                    catalog_name: need.catalog_binding().catalog_name.clone(),
-                    namespace: Arc::from(name.namespace.as_str()),
-                    table: Arc::from(name.table.as_str()),
-                };
-                let control = pin.binding().metadata();
-                let original = schema_creation::load_coordinator_source_table_async(
-                    control.as_ref(),
-                    ConnectorTableRequest {
-                        table: identity.clone(),
-                        resolution: ConnectorTableResolution::StrictBaseTable,
-                        context: context.clone(),
-                    },
-                )
-                .await
-                .map_err(connector_failure)?;
-                if original.identity != identity {
-                    return Err(connector_failure(ConnectorError::new(
-                        ConnectorErrorKind::CorruptData,
-                        "table_changes original table observation returned another relation",
-                    )));
-                }
-                bindings
-                    .verify_table_changes_pin(need.catalog_binding(), catalogs, &pin)
-                    .map_err(CatalogResolutionError::into_compile)?;
-                sources.insert(name.clone(), (original.clone(), pin.clone()));
-                (original, pin)
-            }
-        };
-        let read = self
-            .owners
-            .connector_control
-            .read_for_planning_pin(&pin)
-            .map_err(connector_failure)?;
-        let read = novarocks_query::connector_read_facts::request_control_for(&read, context)
-            .map_err(|error| {
-                error.into_original_cause().map_or_else(
-                    |error| SqlCompileError::Compilation(error.to_string()),
-                    SqlCompileError::CompilationSource,
-                )
-            })?;
-        let metadata = read.metadata();
-        let source = original.source_read_facts().cloned().ok_or_else(|| {
-            SqlCompileError::Compilation(
-                "table_changes table observation has no original source facts".into(),
-            )
-        })?;
-        let request = ConnectorReadRelationPreparationRequest::new(
-            SchemaTableName::try_new(&name.namespace, &name.table).map_err(connector_failure)?,
-            ConnectorReadRelationPreparationKind::TableChanges {
-                window: ConnectorReadChangeWindow::new(
-                    selectors.start_snapshot_id,
-                    selectors.end_snapshot_id,
-                ),
-            },
+        let ready = prepare_change_read(
+            bindings,
+            need,
+            selectors,
+            self.scope.access.connector_context(),
+            &self.session,
+            self.owners.catalog_application.as_deref(),
+            self.owners.connector_control.as_ref(),
         )
-        .with_original_table(ConnectorReadOriginalTableObservation {
-            table: original.table.clone(),
-            source,
-        });
-        let missing = || {
-            SqlCompileError::Compilation(
-                "table_changes cannot recover its original table observation".into(),
-            )
-        };
-        let preparation = metadata
-            .prepare_relation(&self.session, &request)
-            .await
-            .map_err(connector_failure)?
-            .ok_or_else(missing)?;
-        let input = TableChangesDescriptionInput {
-            metadata,
-            preparation,
-            session: self.session.clone(),
-            context: context.clone(),
+        .await?;
+        let (input, source) = match ready {
+            PreparedChangeRead::Known(fact) => return Ok(*fact),
+            PreparedChangeRead::Source(source) => *source,
         };
         let columns = cpu
             .evaluate_with(move || input.describe(), SqlCompileError::CompilationSource)
@@ -287,6 +194,160 @@ impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
                     "table_changes description CPU failed: {health:?}"
                 ))
             })??;
+        source.install(bindings, need, selectors, columns)
+    }
+}
+
+/// The connector supplies its original observation. Column creation and
+/// installation remain on the CPU turn owned by the requesting statement.
+pub enum PreparedChangeRead {
+    Known(Box<TableChangesFact>),
+    Source(Box<(TableChangesDescriptionInput, ChangeSource)>),
+}
+
+pub struct ChangeSource {
+    original: novarocks_connector_api::connector::ConnectorTableMetadata,
+    pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+}
+
+pub async fn prepare_change_read<M: Default>(
+    bindings: &novarocks_query::preparation::bindings::BindingScope<
+        crate::query_bindings::StatementCatalog,
+        M,
+    >,
+    need: &TableChangesNeed,
+    selectors: &TableChangesSelectors,
+    context: &ConnectorRequestContext,
+    session: &ConnectorSession,
+    catalogs: Option<&dyn crate::CatalogApplicationPort>,
+    controls: &crate::ConnectorControlHost,
+) -> Result<PreparedChangeRead, SqlCompileError> {
+    let key = QueryTableBindingKey::table_changes(selectors, need);
+    if let Some(id) = bindings
+        .known_table_changes_binding(&key)
+        .map_err(SqlCompileError::Compilation)?
+    {
+        let known = bindings.binding(id).map_err(SqlCompileError::Compilation)?;
+        let table = novarocks_sql::planning::catalog::catalog_table(&known.resolved);
+        return Ok(PreparedChangeRead::Known(Box::new(TableChangesFact::new(
+            need,
+            selectors,
+            id,
+            table.columns,
+        )?)));
+    }
+    bindings
+        .require_catalog_observation_allowed()
+        .map_err(SqlCompileError::Compilation)?;
+
+    let name = &selectors.relation;
+    let (original, pin) = {
+        let mut sources = bindings.table_changes_sources.lock().await;
+        if let Some(pair) = sources.get(name) {
+            pair.clone()
+        } else {
+            let catalogs = catalogs.ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "table_changes has no original catalog application".into(),
+                )
+            })?;
+            let pin = bindings
+                .acquire_table_changes_pin(need.catalog_binding(), catalogs, controls)
+                .map_err(CatalogResolutionError::into_compile)?;
+            let identity = ConnectorTableIdentity {
+                catalog_name: need.catalog_binding().catalog_name.clone(),
+                namespace: Arc::from(name.namespace.as_str()),
+                table: Arc::from(name.table.as_str()),
+            };
+            let control = pin.binding().metadata();
+            let original = schema_creation::load_coordinator_source_table_async(
+                control.as_ref(),
+                ConnectorTableRequest {
+                    table: identity.clone(),
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                    context: context.clone(),
+                },
+            )
+            .await
+            .map_err(connector_failure)?;
+            if original.identity != identity {
+                return Err(connector_failure(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "table_changes original table observation returned another relation",
+                )));
+            }
+            bindings
+                .verify_table_changes_pin(need.catalog_binding(), catalogs, &pin)
+                .map_err(CatalogResolutionError::into_compile)?;
+            sources.insert(name.clone(), (original.clone(), pin.clone()));
+            (original, pin)
+        }
+    };
+    let read = controls
+        .read_for_planning_pin(&pin)
+        .map_err(connector_failure)?;
+    let read = novarocks_query::connector_read_facts::request_control_for(&read, context).map_err(
+        |error| {
+            error.into_original_cause().map_or_else(
+                |error| SqlCompileError::Compilation(error.to_string()),
+                SqlCompileError::CompilationSource,
+            )
+        },
+    )?;
+    let metadata = read.metadata();
+    let source = original.source_read_facts().cloned().ok_or_else(|| {
+        SqlCompileError::Compilation(
+            "table_changes table observation has no original source facts".into(),
+        )
+    })?;
+    let request = ConnectorReadRelationPreparationRequest::new(
+        SchemaTableName::try_new(&name.namespace, &name.table).map_err(connector_failure)?,
+        ConnectorReadRelationPreparationKind::TableChanges {
+            window: ConnectorReadChangeWindow::new(
+                selectors.start_snapshot_id,
+                selectors.end_snapshot_id,
+            ),
+        },
+    )
+    .with_original_table(ConnectorReadOriginalTableObservation {
+        table: original.table.clone(),
+        source,
+    });
+    let missing = || {
+        SqlCompileError::Compilation(
+            "table_changes cannot recover its original table observation".into(),
+        )
+    };
+    let preparation = metadata
+        .prepare_relation(session, &request)
+        .await
+        .map_err(connector_failure)?
+        .ok_or_else(missing)?;
+    let description = TableChangesDescriptionInput {
+        metadata,
+        preparation,
+        session: session.clone(),
+        context: context.clone(),
+    };
+    Ok(PreparedChangeRead::Source(Box::new((
+        description,
+        ChangeSource { original, pin },
+    ))))
+}
+
+impl ChangeSource {
+    pub fn install<M: Default>(
+        self,
+        bindings: &novarocks_query::preparation::bindings::BindingScope<
+            crate::query_bindings::StatementCatalog,
+            M,
+        >,
+        need: &TableChangesNeed,
+        selectors: &TableChangesSelectors,
+        columns: Vec<ColumnDef>,
+    ) -> Result<TableChangesFact, SqlCompileError> {
+        let Self { original, pin } = self;
+        let key = QueryTableBindingKey::table_changes(selectors, need);
         let id = bindings
             .resolve_or_insert_with_id(key, |id| {
                 let fact = TableChangesFact::new(need, selectors, id, columns.clone())
@@ -314,7 +375,7 @@ impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
     }
 }
 
-pub(super) struct TableChangesDescriptionInput {
+pub struct TableChangesDescriptionInput {
     metadata: Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorReadMetadata>,
     preparation: novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparation,
     session: ConnectorSession,
@@ -322,7 +383,7 @@ pub(super) struct TableChangesDescriptionInput {
 }
 
 impl TableChangesDescriptionInput {
-    pub(super) fn describe(self) -> Result<Vec<ColumnDef>, SqlCompileError> {
+    pub fn describe(self) -> Result<Vec<ColumnDef>, SqlCompileError> {
         let Self {
             metadata,
             preparation,

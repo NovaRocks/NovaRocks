@@ -41,8 +41,8 @@ pub fn incremental_refresh_enabled_declaration() -> Result<PropertyDeclaration, 
     )
 }
 
-/// Choose the preference for new work after any original recovery decision.
-pub fn new_refresh_prefers_full(
+/// Resolve mandatory source recomputation before considering any reuse.
+pub fn refresh_requires_full(
     inputs: Option<&SessionPropertyInputs>,
     target: &novarocks_connector_api::connector::ConnectorControlBinding,
     requested_full: bool,

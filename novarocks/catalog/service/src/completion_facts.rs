@@ -17,7 +17,7 @@
 
 //! Bind catalog observations to a single statement.
 pub mod system_source;
-mod table_changes;
+pub mod table_changes;
 use novarocks_query::{
     completion_custody::CoordinatorCompletionCustody, planning_cpu::CoordinatorPlanningCpuSource,
 };

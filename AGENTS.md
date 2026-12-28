@@ -428,6 +428,10 @@ SQL client
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 
+- `novarocks/maintenance/mv/src/refresh_strategy.rs` 共用刷新与解释的选择顺序。关闭增量强制全量，
+  普通刷新先判断可接续的聚合状态。`freshness.rs` 区分点名默认无限宽限和透明改写默认精确新鲜。
+  [ADR-0430](docs/adr/ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md) 说明定义、策略和上游发布的核验。
+
 - `novarocks/maintenance/mv/src/execution/refresh_preparation/io_gate/cost_evidence.rs`
   只在一次刷新成本比较内复用匹配的历史 From 准备结果和覆盖所需指标的统计。
   `refresh_cost.rs` 按各候选自己的绑定和版本登记体量，差集与精确切片使用各自范围。

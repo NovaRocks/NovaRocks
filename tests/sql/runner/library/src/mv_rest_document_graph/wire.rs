@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod binding_v6;
+mod binding_v7;
 
 pub(super) const PREFIX: &str = "novarocks.doc.";
 const V2: &str = "novarocks.doc.v2.";
@@ -539,7 +539,7 @@ pub(super) enum PublicationLayout {
 
 pub(super) struct Binding<'a> {
     format_version: u32,
-    pub view: Option<binding_v6::ViewBinding<'a>>,
+    pub view: Option<binding_v7::ViewBinding<'a>>,
     pub definition_revision: Option<[u8; 32]>,
     pub formats: Vec<DataVersionFormat>,
     pub occurrences: Vec<Occurrence<'a>>,
@@ -553,7 +553,7 @@ impl Binding<'_> {
     }
 
     pub fn view_sources(&self) -> Result<String> {
-        let view = self.view.as_ref().context("B format is not v6")?;
+        let view = self.view.as_ref().context("B format is not v7")?;
         let sources = self
             .occurrences
             .iter()
@@ -583,12 +583,13 @@ impl Binding<'_> {
             .collect::<Vec<_>>()
             .join("; ");
         Ok(format!(
-            "B6 definition={} reset={:?} policy={} sources=[{sources}] uses={:?} tree={:?}",
+            "B7 definition={} reset={:?} policy={} sources=[{sources}] unknown={:?} uses={:?} tree={:?}",
             hex(&self
                 .definition_revision
-                .context("B6 lacks its definition revision")?),
+                .context("B7 lacks its definition revision")?),
             view.reset_operation_id.map(|value| hex(&value)),
             view.policy_applied,
+            view.unknown_sources,
             view.uses,
             view.source_nodes,
         ))
@@ -613,7 +614,11 @@ impl Binding<'_> {
     }
 
     pub fn publication_layout(&self) -> PublicationLayout {
-        if self.aggregate_state.is_some() {
+        if self
+            .aggregate_state
+            .as_ref()
+            .is_some_and(|state| state.layout.is_some())
+        {
             PublicationLayout::AggregateState
         } else {
             PublicationLayout::Ordinary
@@ -623,14 +628,18 @@ impl Binding<'_> {
 
 pub(super) struct AggregateBinding {
     pub storage_uuid: String,
+    pub layout: Option<AggregateLayout>,
+}
+
+pub(super) struct AggregateLayout {
     pub layout_revision: String,
     layout_digest: [u8; 32],
 }
 
 pub(super) struct Occurrence<'a> {
     id: u32,
-    read_paths: Vec<binding_v6::ReadPath<'a>>,
-    visibility: Option<binding_v6::UnprovenAtPublicationEndpoint>,
+    read_paths: Vec<binding_v7::ReadPath<'a>>,
+    visibility: Option<binding_v7::UnprovenAtPublicationEndpoint>,
     name_mapping: Option<&'a [u8]>,
     pub catalog: &'a str,
     pub namespace: &'a str,
@@ -670,13 +679,13 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         &[3, 4, 5],
     )?;
     let format_version = match fields.first() {
-        Some((1, Field::Int(number @ (2 | 3 | 6)))) => *number as u32,
+        Some((1, Field::Int(number @ (2 | 3 | 7)))) => *number as u32,
         _ => bail!("unknown binding document format"),
     };
-    let is_v6 = format_version == 6;
-    let raw_view = binding_v6::optional_bytes(&fields, 8)?;
+    let is_v7 = format_version == 7;
+    let raw_view = binding_v7::optional_bytes(&fields, 8)?;
     ensure!(
-        raw_view.is_some() == is_v6,
+        raw_view.is_some() == is_v7,
         "binding has missing or incompatible view facts"
     );
     let aggregate_state = match format_version {
@@ -687,8 +696,12 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
             );
             None
         }
-        3 => Some(aggregate_binding(required(&fields, 7)?)?),
-        _ => binding_v6::optional_bytes(&fields, 7)?
+        3 => {
+            let state = aggregate_binding(required(&fields, 7)?)?;
+            ensure!(state.layout.is_some(), "B3 lacks its active layout");
+            Some(state)
+        }
+        _ => binding_v7::optional_bytes(&fields, 7)?
             .map(aggregate_binding)
             .transpose()?,
     };
@@ -697,7 +710,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     let mut occurrences = Vec::new();
     let mut outputs = Vec::new();
     let mut resolution =
-        binding_v6::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
+        binding_v7::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
     for (number, value) in &fields[1..] {
         match number {
             3 => {
@@ -751,27 +764,27 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         .any(|(n, value)| *n == 7 && value.int().ok() == Some(1)),
                     "binding occurrence must be a current read"
                 );
-                let name_mapping = binding_v6::optional_bytes(&occurrence, 15)?;
-                let visibility = binding_v6::optional_bytes(&occurrence, 16)?
-                    .map(binding_v6::visibility)
+                let name_mapping = binding_v7::optional_bytes(&occurrence, 15)?;
+                let visibility = binding_v7::optional_bytes(&occurrence, 16)?
+                    .map(binding_v7::visibility)
                     .transpose()?;
                 ensure!(
-                    visibility.is_some() == is_v6
-                        && name_mapping.is_none_or(|facts| is_v6 && !facts.is_empty()),
+                    visibility.is_some() == is_v7
+                        && name_mapping.is_none_or(|facts| is_v7 && !facts.is_empty()),
                     "binding has missing or incompatible Connector occurrence evidence"
                 );
                 let mut read_paths = Vec::new();
-                if is_v6 {
+                if is_v7 {
                     read_paths = occurrence
                         .iter()
                         .filter(|(tag, _)| *tag == 13)
-                        .map(|(_, field)| binding_v6::read_path(field.bytes()?))
+                        .map(|(_, field)| binding_v7::read_path(field.bytes()?))
                         .collect::<Result<Vec<_>>>()?;
                 }
-                if is_v6 {
+                if is_v7 {
                     ensure!(
                         read_paths.windows(2).all(|p| p[0].fields < p[1].fields),
-                        "B6 paths are repeated or not ordered by Connector field ID"
+                        "B7 paths are repeated or not ordered by Connector field ID"
                     );
                     let facts = [14, 9, 10, 11].map(|tag| required(&occurrence, tag));
                     let [occurrence_fact, object_fact, path_fact, type_fact] = facts;
@@ -817,13 +830,25 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         );
     }
     ensure!(
-        !formats.is_empty() && (is_v6 || formats.len() <= usize::from(u16::MAX)),
+        is_v7 || (1..=usize::from(u16::MAX)).contains(&formats.len()),
         "invalid occurrence count"
     );
     ensure!(!outputs.is_empty(), "binding lacks outputs");
     let view = raw_view
-        .map(|raw| binding_v6::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
+        .map(|raw| binding_v7::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
         .transpose()?;
+    if aggregate_state
+        .as_ref()
+        .is_some_and(|state| state.layout.is_some())
+    {
+        ensure!(
+            !formats.is_empty()
+                && view
+                    .as_ref()
+                    .is_none_or(|view| view.unknown_sources.is_empty()),
+            "active T requires comparable input occurrences"
+        );
+    }
     let definition_revision = view
         .as_ref()
         .map(|view| {
@@ -867,13 +892,21 @@ fn aggregate_binding(raw: &[u8]) -> Result<AggregateBinding> {
         state != [0; 16] && storage != [0; 16] && state != storage,
         "B3 must identify distinct T and S objects"
     );
-    let layout = proto(required(&fields, 4)?, &[(1, 2), (2, 2)], &[])?;
-    let layout_revision: [u8; 32] = required(&layout, 1)?.try_into()?;
-    let layout_digest: [u8; 32] = required(&layout, 2)?.try_into()?;
-    ensure!(
-        layout_revision != [0; 32] && layout_digest != [0; 32],
-        "B3 layout must have an exact revision and digest"
-    );
+    let layout = binding_v7::optional_bytes(&fields, 4)?
+        .map(|raw| -> Result<_> {
+            let layout = proto(raw, &[(1, 2), (2, 2)], &[])?;
+            let layout_revision: [u8; 32] = required(&layout, 1)?.try_into()?;
+            let layout_digest: [u8; 32] = required(&layout, 2)?.try_into()?;
+            ensure!(
+                layout_revision != [0; 32] && layout_digest != [0; 32],
+                "B3 layout must have an exact revision and digest"
+            );
+            Ok(AggregateLayout {
+                layout_revision: hex(&layout_revision),
+                layout_digest,
+            })
+        })
+        .transpose()?;
     let uuid = hex(&storage);
     let storage_uuid = format!(
         "{}-{}-{}-{}-{}",
@@ -885,12 +918,11 @@ fn aggregate_binding(raw: &[u8]) -> Result<AggregateBinding> {
     );
     Ok(AggregateBinding {
         storage_uuid,
-        layout_revision: hex(&layout_revision),
-        layout_digest,
+        layout,
     })
 }
 
-pub(super) fn aggregate_layout(document: &Document, binding: &AggregateBinding) -> Result<()> {
+pub(super) fn aggregate_layout(document: &Document, binding: &AggregateLayout) -> Result<()> {
     const OWNER: &str = "novarocks.mv.aggregate-state";
     ensure!(
         document.owner == OWNER
@@ -1206,7 +1238,7 @@ pub(super) fn assert_decimal_mapping(
     ensure!(
         logical.take(domain_len)? == b"novarocks.sql.mv-output-type"
             && logical.take(4)? == 1u32.to_be_bytes(),
-        "B6 has an unexpected output type format"
+        "B7 has an unexpected output type format"
     );
     let value_len = usize::try_from(u64::from_be_bytes(logical.take(8)?.try_into()?))?;
     let value_type = logical.take(value_len)?;

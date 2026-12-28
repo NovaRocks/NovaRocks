@@ -242,13 +242,36 @@ struct LogicalCatalogInput {
     session: SqlSessionContext,
     control: SqlCompileControl,
 }
-struct TableSequenceArgumentsInput {
+pub struct TableSequenceArgumentsInput {
     interpreter: Arc<crate::preparation::required_constant_eval::RequiredConstantInterpreter>,
     capacity: crate::admitted_query_context::QueryResultCapacityBinding,
     needs: Vec<novarocks_sql::compiler::TableSequenceArgumentNeed>,
 }
 
 impl TableSequenceArgumentsInput {
+    pub fn for_write(
+        sealed: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        policy: novarocks_functions::ConstantValidation,
+        capacity: Option<crate::admitted_query_context::QueryResultCapacityBinding>,
+        needs: Box<[novarocks_sql::compiler::TableSequenceArgumentNeed]>,
+    ) -> Result<Box<[novarocks_sql::compiler::TableSequenceArgumentFact]>, SqlCompileError> {
+        Self {
+            interpreter: Arc::new(
+                crate::preparation::required_constant_eval::RequiredConstantInterpreter::new(
+                    sealed, policy,
+                ),
+            ),
+            capacity: capacity.ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "MV table function requires original statement capacity".into(),
+                )
+            })?,
+            needs: needs.into_vec(),
+        }
+        .evaluate()
+        .map(Vec::into_boxed_slice)
+    }
+
     fn evaluate(
         self,
     ) -> Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError> {
@@ -327,32 +350,41 @@ impl TableChangesPreparationInput {
 
 impl TableChangesArgumentsInput {
     fn evaluate(self) -> Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError> {
-        use novarocks_sql::compiler::SqlConstantEvaluationError;
         let window = self
             .capacity
             .try_window_alias()
             .map_err(crate::preparation::required_constant_eval::work_error_to_compile)?;
         let scope = self.capacity.scope();
-        let evaluate = |prepared| {
-            self.interpreter
-                .evaluate_prepared(prepared, scope, &window)
-                .map_err(|error| match error {
-                    SqlConstantEvaluationError::Control(error) => SqlCompileError::from(error),
-                    SqlConstantEvaluationError::Constant(error) => SqlCompileError::from(error),
-                    SqlConstantEvaluationError::Source(source)
-                    | SqlConstantEvaluationError::Outer(source) => {
-                        SqlCompileError::CompilationSource(source)
-                    }
-                })
-        };
-        let [schema, table, start, end] = self.need.arguments();
-        self.need.selectors([
-            evaluate(schema)?,
-            evaluate(table)?,
-            evaluate(start)?,
-            evaluate(end)?,
-        ])
+        evaluate_change_selectors(&self.interpreter, scope, &window, &self.need)
     }
+}
+
+pub fn evaluate_change_selectors(
+    interpreter: &crate::preparation::required_constant_eval::RequiredConstantInterpreter,
+    scope: &crate::cancellation::deadlines::StatementContext,
+    window: &novarocks_query_results::ResultWindowAlias,
+    need: &novarocks_sql::compiler::TableChangesNeed,
+) -> Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError> {
+    use novarocks_sql::compiler::SqlConstantEvaluationError;
+    let evaluate = |prepared| {
+        interpreter
+            .evaluate_prepared(prepared, scope, window)
+            .map_err(|error| match error {
+                SqlConstantEvaluationError::Control(error) => SqlCompileError::from(error),
+                SqlConstantEvaluationError::Constant(error) => SqlCompileError::from(error),
+                SqlConstantEvaluationError::Source(source)
+                | SqlConstantEvaluationError::Outer(source) => {
+                    SqlCompileError::CompilationSource(source)
+                }
+            })
+    };
+    let [schema, table, start, end] = need.arguments();
+    need.selectors([
+        evaluate(schema)?,
+        evaluate(table)?,
+        evaluate(start)?,
+        evaluate(end)?,
+    ])
 }
 
 // The statement holds the typed result even if its async receiver disappears.

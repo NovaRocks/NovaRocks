@@ -42,6 +42,7 @@ pub enum SystemValue {
     Float64(f64),
     Boolean(bool),
     TimestampMillis(i64),
+    TimestampNanos(i64),
     ZonedTimestamp([u8; 14]),
     Utf8List(Vec<String>),
     /// The entries of a `map(double, double)`, whose keys are distinct.
@@ -56,6 +57,7 @@ pub enum SystemValueRef<'a> {
     Float64(f64),
     Boolean(bool),
     TimestampMillis(i64),
+    TimestampNanos(i64),
     ZonedTimestamp([u8; 14]),
     Utf8List(&'a [String]),
     Float64Map(&'a [(f64, f64)]),
@@ -77,6 +79,7 @@ impl SystemValue {
             Self::Float64(value) => SystemValueRef::Float64(*value),
             Self::Boolean(value) => SystemValueRef::Boolean(*value),
             Self::TimestampMillis(value) => SystemValueRef::TimestampMillis(*value),
+            Self::TimestampNanos(value) => SystemValueRef::TimestampNanos(*value),
             Self::ZonedTimestamp(value) => SystemValueRef::ZonedTimestamp(*value),
             Self::Utf8List(value) => SystemValueRef::Utf8List(value),
             Self::Float64Map(entries) => SystemValueRef::Float64Map(entries),

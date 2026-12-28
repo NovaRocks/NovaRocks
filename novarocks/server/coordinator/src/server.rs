@@ -338,6 +338,20 @@ async fn build_coordinator_role_products(
             Arc::clone(&mv_product_service),
         ),
     );
+    let completion = crate::query_execution::completion_facts::CompletionFactOwners::new(
+        apply_operations_bytes,
+        catalog_service.clone(),
+        Some(catalog_application.clone()),
+        connector_control_host.clone(),
+        unified_statistics.clone(),
+        mv_rewrite_index.clone(),
+        mv_storage_observation.clone(),
+        host.dispatch_executor(),
+        host.connector_blocking_io_supervisor(),
+        view_service.clone(),
+        system_relations.clone(),
+        host.required_constant_interpreter(),
+    );
     let maintenance_ports = core_capabilities::MaintenanceCommandPorts::new(
         Some(Arc::clone(&catalog_application)),
         Arc::clone(&connector_control),
@@ -345,30 +359,33 @@ async fn build_coordinator_role_products(
         Arc::clone(&mv_storage_observation),
         Arc::clone(&maintenance_service),
     )
-    .with_rewrite_runtime(novarocks_table_maintenance::kernel::MaintenanceRewriteRuntime {
-
-        blocking: host.connector_blocking_io_supervisor(),
-        writers: Arc::new(crate::query_execution::rewrite_adapter::Writers(novarocks_table_write::rewrite::RewriteServices {
-        functions:function_catalog.clone(),sealed_functions:host.required_constant_interpreter().sealed_functions(),
-        policy:host.constant_policy(),carrier:host.static_plan_carrier(),launcher:logical_execution_launcher.clone(),
-        blocking:host.connector_blocking_io_supervisor(),
-        source:{let owners=crate::query_execution::completion_facts::CompletionFactOwners::new(
-            apply_operations_bytes,
-            catalog_service.clone(),
-            Some(catalog_application.clone()),
-            connector_control_host.clone(),
-            unified_statistics.clone(),
-            mv_rewrite_index.clone(),
-            mv_storage_observation.clone(),
-            host.dispatch_executor(),
-            host.connector_blocking_io_supervisor(),
-            view_service.clone(),
-            system_relations.clone(),
-            host.required_constant_interpreter(),
-        );
-        Arc::new(move ||Arc::new(crate::query_execution::completion_facts::write::InstalledWriteFacts{custody:crate::query_execution::completion_facts::CoordinatorCompletionCustody::new(),owners:Ok(owners.clone())}))},
-        })),
-    });
+    .with_rewrite_runtime(
+        novarocks_table_maintenance::kernel::MaintenanceRewriteRuntime {
+            blocking: host.connector_blocking_io_supervisor(),
+            writers: Arc::new(crate::query_execution::rewrite_adapter::Writers(
+                novarocks_table_write::rewrite::RewriteServices {
+                    functions: function_catalog.clone(),
+                    sealed_functions: host.required_constant_interpreter().sealed_functions(),
+                    policy: host.constant_policy(),
+                    carrier: host.static_plan_carrier(),
+                    launcher: logical_execution_launcher.clone(),
+                    blocking: host.connector_blocking_io_supervisor(),
+                    source: {
+                        let owners = completion.clone();
+                        Arc::new(move || {
+                            use crate::query_execution::completion_facts::{
+                                CoordinatorCompletionCustody, write::InstalledWriteFacts,
+                            };
+                            Arc::new(InstalledWriteFacts {
+                                custody: CoordinatorCompletionCustody::new(),
+                                owners: Ok(owners.clone()),
+                            })
+                        })
+                    },
+                },
+            )),
+        },
+    );
 
     let statistics_connector_control = Arc::clone(&connector_control)
         as Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>;
@@ -448,7 +465,8 @@ async fn build_coordinator_role_products(
     let mv_execution_services = crate::query::mv_action::MvExecutionServices {
         query_memory_budget_bytes: host.optimizer_query_mem_limit_bytes(),
         launcher: logical_execution_launcher.clone(),
-        apply_operations_bytes,
+        completion: completion
+            .with_mv_view_functions(function_catalog.clone(), host.constant_policy()),
         connector_control: connector_control_host.clone(),
         blocking: host.connector_blocking_io_supervisor(),
         data: host.write_data_runtime().handle().clone(),
@@ -527,7 +545,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             host.static_plan_carrier(),
             host.required_constant_interpreter().sealed_functions(),
         ))
-        .with_runtime_metadata(runtime_metadata);
+        .with_runtime_metadata(runtime_metadata.clone());
     let session_catalog_resolver =
         core_capabilities::session_catalog_resolver(core_capabilities::SessionCatalogPorts::new(
             Arc::clone(&catalog_service),
@@ -556,6 +574,10 @@ fn build_coordinator_query_session_factory_from_role_products(
         ));
     let iceberg_ref_command_executor =
         core_capabilities::iceberg_ref_command_executor(Arc::clone(&connector_control));
+    let mut mv_execution_services = products.mv_execution_services.clone();
+    mv_execution_services.completion = mv_execution_services
+        .completion
+        .with_runtime_metadata(runtime_metadata);
     let mv_command_executor =
         core_capabilities::mv_command_executor(core_capabilities::MvCommandPorts::new(
             Arc::clone(&function_catalog),
@@ -570,7 +592,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             products.system_relations.clone(),
             host.required_constant_interpreter().sealed_functions(),
         ))
-        .with_execution_services(products.mv_execution_services.clone());
+        .with_execution_services(mv_execution_services);
     let (maintenance_command_executor, procedure_catalog) =
         core_capabilities::maintenance_command_executor(maintenance_ports);
     let product_command_router = crate::query::product_command_router(

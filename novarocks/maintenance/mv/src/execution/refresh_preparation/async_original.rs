@@ -414,6 +414,7 @@ pub(crate) async fn capture_catalog_with_source_history(
     .with_local_views(local_views)
     .with_system_relations(input.ports.system_relations().clone());
     let storage = input.ports.storage_observation_port();
+    let mut system_source = false;
     while !preparation.needs().is_empty() {
         if preparation.needs()[0].policy_request().is_some() {
             let facts = io
@@ -467,6 +468,10 @@ pub(crate) async fn capture_catalog_with_source_history(
                     }
                 }
             };
+            system_source |= matches!(
+                fact.outcome(),
+                novarocks_sql::compiler::CatalogRelationOutcome::SystemTable(Ok(_))
+            );
             facts.push(fact);
         }
         // Most definitions read no DEFINER view and need no owner lookup.
@@ -513,6 +518,9 @@ pub(crate) async fn capture_catalog_with_source_history(
             .continue_catalog(facts.into_boxed_slice())
             .map_err(MvApplicationError::from_compile)?;
     }
+    if preparation.has_table_changes() {
+        io.complete_table_changes(&mut preparation, &input).await?;
+    }
     let mut catalog = preparation
         .capture(&[])
         .map_err(MvApplicationError::from_compile)?;
@@ -526,7 +534,11 @@ pub(crate) async fn capture_catalog_with_source_history(
     } else {
         None
     };
-    input.bindings.seal_catalog_observations().await;
+    // Only a real system snapshot may need its first binding for another
+    // catalog. The definition keeps all already resolved relations pinned.
+    if !system_source || purpose != CapturePurpose::Refresh {
+        input.bindings.seal_catalog_observations().await;
+    }
     Ok(MvCatalogCaptureOutput {
         declaration,
         query: input.query,

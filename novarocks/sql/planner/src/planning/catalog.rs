@@ -771,6 +771,30 @@ pub fn register_test_connector_read_table(
     )
 }
 
+/// Register a current Iceberg data scan for MV maintenance tests.
+#[cfg(any(test, novarocks_dev_controls))]
+#[doc(hidden)]
+pub fn register_test_iceberg_data_table(
+    catalog: &mut PlannerMemoryCatalog,
+    database: &str,
+    table: &str,
+    columns: Vec<ColumnDef>,
+) -> Result<(), String> {
+    catalog.register(
+        database,
+        TableDef {
+            name: table.to_string(),
+            columns,
+            iceberg_row_lineage_metadata_columns: Vec::new(),
+            source: crate::planner::table::test_sql_scan_source(
+                crate::planner::table::SqlScanKind::Data {
+                    version: crate::planner::table::SqlTableVersionSelector::Current,
+                },
+            ),
+        },
+    )
+}
+
 /// Test-only sealed local table facts for Core behavior tests that validate
 /// catalog-visible schema changes. The planner table and scan source remain
 /// private to SQL; callers cannot construct or inspect either raw type.

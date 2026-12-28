@@ -113,6 +113,11 @@ fn private_scoped_extrema_replays_signed_apply_and_the_required_to_probe() {
         let (physical, needs) =
             crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
         let proof = scope.validate(&physical, &control).unwrap();
+        assert!(matches!(
+            &proof.join.kind,
+            crate::planner::physical::PhysicalPlanKind::HashJoin(join)
+                if join.output_hash_keys.is_none()
+        ));
         let locked_to = needs
             .iter()
             .find(|need| {

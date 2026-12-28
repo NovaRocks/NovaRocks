@@ -475,11 +475,6 @@ impl SourceFixture {
             &stored_mv_identity(&self.projection),
         )
         .unwrap();
-        let query = crate::domain::analysis::canonicalize_iceberg_mv_select_query(
-            &query,
-            Some("ice"),
-            "sales",
-        );
         let control = SqlCompileControl::unbounded();
         let preparation = SqlCapturedCatalogPreparation::try_new(
             query.clone(),
@@ -518,6 +513,7 @@ impl SourceFixture {
             true,
             context.clone(),
             MvViewBindingInput {
+                catalog: public.identity.catalog_name.as_str(),
                 target: MvViewBindingTarget {
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,
@@ -713,12 +709,10 @@ impl SourceFixture {
             |access| access.execution_mode.clone(),
         );
         if let Some(read) = &self.read {
-            if read.grace {
-                metadata.properties.push((
-                    crate::freshness::MV_GRACE_PERIOD_PROPERTY.into(),
-                    "PT10S".into(),
-                ));
-            }
+            metadata.properties.push((
+                crate::freshness::MV_GRACE_PERIOD_PROPERTY.into(),
+                if read.grace { "PT10S" } else { "PT0S" }.into(),
+            ));
             if read.changed_version {
                 public.version.version_id += 1;
                 metadata.iceberg_version = Some(public.version);
@@ -1269,7 +1263,6 @@ impl ConnectorMetadata for SourceFixture {
         to: &ConnectorExactSemanticRevision,
         _: &ConnectorRequestContext,
     ) -> Result<ConnectorMvSourceWindow, ConnectorError> {
-        let read = self.read.as_ref().unwrap();
         assert_eq!(
             self.read_selector_from_exact_revision(&observed.table, from)?,
             ConnectorReadSelector::SnapshotId(17)
@@ -1278,6 +1271,11 @@ impl ConnectorMetadata for SourceFixture {
             self.read_selector_from_exact_revision(&observed.table, to)?,
             ConnectorReadSelector::SnapshotId(18)
         );
+        let Some(read) = &self.read else {
+            // EXPLAIN observes the append from 17 to 18 on the initial table.
+            assert_eq!(observed.table.payload().as_ref(), b"original-source-18");
+            return Ok(ConnectorMvSourceWindow::Advanced);
+        };
         assert_eq!(
             observed.table.payload().as_ref(),
             if read.partial {
@@ -2360,7 +2358,7 @@ async fn named_grace_requires_matching_version_time_and_intact_publication() {
                             .next()
                             .unwrap()
                             .sources_exact,
-                        Some(true)
+                        Some(!changed)
                     );
                 },
             )

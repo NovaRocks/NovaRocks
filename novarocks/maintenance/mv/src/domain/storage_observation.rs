@@ -129,6 +129,7 @@ impl MvSourceSchemaObservation {
     pub(crate) fn selected_snapshot_id(&self) -> Option<i64> {
         self.selected_snapshot_id
     }
+    #[cfg(test)]
     pub(crate) fn selected_snapshot_has_row_range(&self) -> bool {
         self.selected_snapshot_has_row_range
     }

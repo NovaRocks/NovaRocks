@@ -111,12 +111,54 @@ n
 3
 4
 
+-- query 105
+-- types	integer
+n
+1
+2
+3
+4
+
+-- query 106
+-- types	integer
+n
+1
+2
+3
+4
+
+-- query 109
+-- types	integer
+n
+1
+2
+3
+4
+
+-- query 111
+-- types	integer
+n
+1
+2
+3
+4
+4
+
 -- query 112
+-- types	integer
+n
+1
+2
+3
+4
+4
+
+-- query 123
 -- types	integer
 marker
 3
 
--- query 123
+-- query 134
 -- types	integer
 marker
 3

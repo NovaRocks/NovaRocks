@@ -33,7 +33,9 @@ use super::{
 use crate::bindings::QueryTableBindingStore;
 use crate::domain::application::MvApplicationError;
 use crate::execution::write::PreparedMvWriteAssembly;
+use novarocks_catalog::completion_facts::install_coordinator_fact_source;
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_query::completion_custody::CoordinatorCompletionCustody;
 use novarocks_query::connector_read_facts::ConnectorReadError;
 use novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess;
 use novarocks_query::statement_workers::WorkerRequirement;
@@ -57,7 +59,7 @@ pub(crate) enum MvWritePreparationFailure {
 pub struct MvWritePreparationCustody {
     turn: MvRefreshTurnCustody,
     io: Arc<MvRefreshPreparationIo>,
-    connector: Option<novarocks_query::connector_read_facts::CoordinatorConnectorReadFacts>,
+    connector: Arc<CoordinatorCompletionCustody>,
     owners: super::MvWriteReads,
     capacity: QueryResultCapacityBinding,
     kernel: super::MvWritePlanning,
@@ -104,7 +106,7 @@ impl MvWritePreparationCustody {
         Self {
             turn,
             io,
-            connector: None,
+            connector: CoordinatorCompletionCustody::new(),
             owners,
             capacity,
             kernel,
@@ -278,8 +280,7 @@ impl MvWritePreparationCustody {
             },
         );
         self.retire_transferred()?;
-        let scope = novarocks_query::preparation::CompilationAccess::new(
-            novarocks_query::preparation::ConnectorCreatorMode::GovernedReadIo,
+        let scope = novarocks_query::read_catalog::StatementFactScope::governed_read_io(
             self.execution.view_owners(),
             self.bindings.as_ref().unwrap().clone(),
             self.context.clone(),
@@ -288,24 +289,21 @@ impl MvWritePreparationCustody {
             self.capacity.clone(),
         )
         .map_err(|error| F::Turn(MvTurnFailure::Admission(error)))?;
-        let reader = self.connector.insert(
-            novarocks_query::connector_read_facts::CoordinatorConnectorReadFacts::binding_only(
-                self.owners.apply_operations_bytes,
-                self.owners.control.clone(),
-                scope.bindings().clone(),
-                novarocks_query::preparation::request::connector_session(&self.context)
-                    .map_err(|error| F::Domain(contract_error(error)))?,
-                Arc::clone(self.execution.session_property_inputs()),
-                scope.connector_context().clone(),
-                self.owners.blocking.clone(),
-                scope.capacity().clone(),
-            )
-            .with_creator_mode(scope.creator_mode()),
-        );
-        drop(scope);
+        install_coordinator_fact_source(
+            &self.connector,
+            self.owners.clone(),
+            scope.with_snapshot_planning_owned(
+                control.clone(),
+                self.execution.cancellation().clone(),
+            ),
+            novarocks_query::preparation::request::connector_session(&self.context)
+                .map_err(|error| F::Domain(contract_error(error)))?,
+            Arc::clone(self.execution.session_property_inputs()),
+        )
+        .map_err(|error| F::Domain(contract_error(error)))?;
         self.sink = Some(ReadAccessSink::new());
         self.facts = Some(
-            reader
+            self.connector
                 .resolve_connector_reads_typed(
                     &self.connector_needs.as_ref().unwrap().needs,
                     self.sink.as_ref().unwrap(),
@@ -313,7 +311,45 @@ impl MvWritePreparationCustody {
                 .await
                 .map_err(F::Connector)?,
         );
-        self.close_reader().await.map_err(F::Health)?;
+        if let super::activation_cpu::MvWriteContinuation::First(completion) =
+            &self.connector_needs.as_ref().unwrap().continuation
+            && !completion.system_table_needs().is_empty()
+        {
+            let snapshots = self
+                .connector
+                .resolve_write_snapshots(completion.system_table_needs())
+                .await
+                .map_err(|error| F::Domain(MvApplicationError::from_compile(error)))?;
+            let needs = self.connector_needs.take().map(Box::new);
+            self.install_phase(MvWriteActivationRequest::InstallSnapshots {
+                needs,
+                facts: Some(snapshots.into_boxed_slice()),
+                control: control.clone(),
+            });
+            self.receive_phase().await?;
+            self.connector_needs = Some(
+                match self
+                    .phase_response
+                    .take()
+                    .expect("same original snapshot receiver")
+                {
+                    Ok(MvWriteActivationOutput::ConnectorNeeds(needs)) => *needs,
+                    Err(error) => return Err(F::Domain(error)),
+                    _ => {
+                        return Err(F::Domain(contract_error(
+                            "MV snapshot installation returned a foreign phase",
+                        )));
+                    }
+                },
+            );
+            self.retire_transferred()?;
+        }
+        self.bindings
+            .as_ref()
+            .unwrap()
+            .seal_catalog_observations()
+            .await;
+        self.connector.close().await.map_err(F::Health)?;
         let sink = self.sink.take().expect("same original read access sink");
         self.access = Some(match sink.try_into_access() {
             Ok(access) => access,
@@ -355,23 +391,11 @@ impl MvWritePreparationCustody {
         self.assembly_ready = true;
         Ok(())
     }
-    async fn close_reader(&mut self) -> Result<(), StatementBackendHealthFailure> {
-        if let Some(reader) = &self.connector {
-            reader.join_local_closed().await.map_err(|cause| {
-                StatementBackendHealthFailure::actual_exit_unproven(
-                    "completion Connector creator actual exit is unproven",
-                    cause,
-                )
-            })?;
-            self.connector.take();
-        }
-        Ok(())
-    }
     /// Failure retains the same job, rejected access, session and raw health.
     /// It does not authorize abort/publication; those belong to the MV Action.
     pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| self.turn.poll_closed(cx)).await?;
-        self.close_reader().await?;
+        self.connector.close().await?;
         std::future::poll_fn(|cx| self.io.poll_closed(cx)).await?;
         if let Some(sink) = self.sink.take() {
             assert!(self.returned_access.is_none());

@@ -107,6 +107,7 @@ pub(crate) struct MvNestedViewObservation {
     pub(crate) policy_applied: bool,
     /// None means this read selected a publication without checking its sources.
     pub(crate) sources_exact: Option<bool>,
+    pub(crate) changes: Option<crate::freshness::DependencyChanges>,
     pub(crate) original_metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
 }
 
@@ -129,6 +130,7 @@ impl MvNestedViewObservation {
 }
 
 pub(crate) struct MvViewBindingInput<'a> {
+    pub(crate) catalog: &'a str,
     pub(crate) target: MvViewBindingTarget,
     pub(crate) nested: &'a BTreeMap<SqlTableBindingId, MvNestedViewObservation>,
 }
@@ -348,10 +350,16 @@ pub(crate) fn observe_mv_view_binding(
             metadata.identity.table
         );
         if let std::collections::btree_map::Entry::Vacant(entry) = schemas.entry(identity) {
-            entry.insert(
-                storage::source_schema_from_spi(schema, &context)
-                    .map_err(|error| connector(error, "project MV base schema"))?,
-            );
+            let observation = storage::source_schema_from_spi(schema, &context)
+                .map_err(|error| connector(error, "project MV base schema"))?;
+            // Every definition, including a full-only rebind, crosses this
+            // boundary. Policy-only dependencies use ordinary SQL revisions.
+            crate::domain::refresh::target_apply::ensure_base_source_contract(
+                &observation,
+                entry.key(),
+            )
+            .map_err(MvApplicationError::from_compile)?;
+            entry.insert(observation);
         }
         if revisions.insert(occurrence_id, revision).is_some() {
             return Err(invalid("MV analysis repeats a source occurrence identity"));
@@ -407,6 +415,32 @@ pub(crate) fn observe_mv_view_binding(
         &observed_paths,
         &context,
     )?;
+    use crate::persistence::codec::{UnknownSource, UnknownSourceKind};
+    use novarocks_sql::planning::mv::SqlMvUnknownSourceKind as SqlKind;
+    view.unknown_sources.extend(
+        occurrences
+            .iter()
+            .filter(|source| source.catalog_at_binding != view_input.catalog)
+            .map(|source| UnknownSource {
+                occurrence_id: source.occurrence_id,
+                kind: UnknownSourceKind::CrossCatalog,
+            }),
+    );
+    view.unknown_sources.extend(
+        sql_facts
+            .unknown_sources()
+            .iter()
+            .map(|source| UnknownSource {
+                occurrence_id: source.occurrence_id,
+                kind: match source.kind {
+                    SqlKind::System => UnknownSourceKind::System,
+                    SqlKind::IcebergMetadata => UnknownSourceKind::IcebergMetadata,
+                    SqlKind::TableChanges => UnknownSourceKind::TableChanges,
+                },
+            }),
+    );
+    view.unknown_sources
+        .sort_unstable_by_key(|source| source.occurrence_id);
     view.policy_applied = inherited_policy;
     Ok(MvObservedBinding {
         relations,
@@ -428,6 +462,7 @@ pub(crate) fn observe_mv_view_binding(
 /// Only the policy expression's reads go into the private publication. The
 /// protected row itself is already represented by its definition occurrence.
 pub(crate) fn policy_sources(
+    catalog: &str,
     policy: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
     bindings: &QueryTableBindingStore,
 ) -> Result<
@@ -440,26 +475,52 @@ pub(crate) fn policy_sources(
     use crate::persistence::codec::keyed::PolicyFreshness;
     use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorMvSourceState};
     let mut sources = std::collections::BTreeSet::new();
-    let mut unversioned = policy.unversioned;
+    use novarocks_sql::planning::mv::SqlMvUnknownSourceKind as SqlKind;
+    let mut freshness = PolicyFreshness::COMPARABLE;
+    if policy.unversioned {
+        freshness |= PolicyFreshness::UNVERSIONED;
+    }
+    if policy.non_deterministic {
+        freshness |= PolicyFreshness::NON_DETERMINISTIC;
+    }
+    for kind in &policy.unknown_sources {
+        freshness |= match kind {
+            SqlKind::System => PolicyFreshness::SYSTEM,
+            SqlKind::IcebergMetadata => PolicyFreshness::ICEBERG_METADATA,
+            SqlKind::TableChanges => PolicyFreshness::TABLE_CHANGES,
+        };
+    }
     for view in &policy.views {
+        if view.identity().catalog != catalog {
+            freshness |= PolicyFreshness::CROSS_CATALOG;
+            continue;
+        }
         if let Some((uuid, version_id)) = view.iceberg_version() {
             sources.insert(ConnectorMvSourceState::View {
                 source: view_source_name(view.identity(), uuid),
                 version_id,
             });
         } else {
-            unversioned = true;
+            freshness |= PolicyFreshness::UNVERSIONED;
         }
     }
     let nested = bindings.mv.mv_nested_view_reads();
     for id in &policy.bindings {
+        if policy.named_references.contains(id) {
+            freshness |= PolicyFreshness::NAMED_REFERENCE;
+            continue;
+        }
         let binding = bindings.binding(*id).map_err(invalid)?;
         let (Some(metadata), Some(scan)) =
             (&binding.source_metadata, &binding.scan_materialization)
         else {
-            unversioned = true;
+            freshness |= PolicyFreshness::UNVERSIONED;
             continue;
         };
+        if metadata.identity.catalog_name.as_str() != catalog {
+            freshness |= PolicyFreshness::CROSS_CATALOG;
+            continue;
+        }
         let revision = match scan
             .planning_pin
             .binding()
@@ -470,7 +531,7 @@ pub(crate) fn policy_sources(
             Err(error)
                 if error.kind() == novarocks_connector_types::ConnectorErrorKind::Unsupported =>
             {
-                unversioned = true;
+                freshness |= PolicyFreshness::UNVERSIONED;
                 continue;
             }
             Err(error) => return Err(connector(error, "observe policy input revision")),
@@ -478,13 +539,13 @@ pub(crate) fn policy_sources(
         let Some(ConnectorCanonicalReadPoint::Snapshot(snapshot_id)) =
             revision.canonical_read_point()
         else {
-            unversioned = true;
+            freshness |= PolicyFreshness::UNVERSIONED;
             continue;
         };
         let Ok(uuid) = crate::persistence::publication_facts::iceberg_source_uuid(
             revision.object_identity().value(),
         ) else {
-            unversioned = true;
+            freshness |= PolicyFreshness::UNVERSIONED;
             continue;
         };
         if let Some(view) = nested.get(id) {
@@ -505,13 +566,6 @@ pub(crate) fn policy_sources(
                 .then(|| "main".to_owned()),
         });
     }
-    let freshness = if policy.non_deterministic {
-        PolicyFreshness::NonDeterministic
-    } else if unversioned {
-        PolicyFreshness::Unversioned
-    } else {
-        PolicyFreshness::Comparable
-    };
     Ok((sources.into_iter().collect(), freshness))
 }
 

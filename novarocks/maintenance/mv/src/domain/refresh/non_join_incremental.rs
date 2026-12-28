@@ -165,6 +165,9 @@ pub(crate) fn not_incremental_reason_message(
     reason: ConnectorChangeWindowNotIncrementalReason,
 ) -> String {
     match reason {
+        ConnectorChangeWindowNotIncrementalReason::AppendUnavailable { from_snapshot_id } => {
+            format!("append from snapshot {from_snapshot_id} cannot be proved")
+        }
         ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken { from_snapshot_id } => {
             format!("previous snapshot {from_snapshot_id} is not reachable")
         }

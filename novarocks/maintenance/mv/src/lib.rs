@@ -44,6 +44,7 @@ pub mod ports;
 pub mod product;
 pub mod publication;
 pub mod refresh_failure;
+pub mod refresh_strategy;
 pub mod rewrite_index;
 pub mod service;
 pub mod session_properties;

@@ -18,7 +18,7 @@ message BindingDocument {
   repeated BoundOutput outputs = 4;
   repeated BindingDependency dependencies = 5;
   optional BindingDigests digests = 6;
-  // Required for v3 and present for aggregate v6 bindings.
+  // Ownership survives suspension. Only an active binding references a layout.
   optional AggregateStateBinding aggregate_state = 7;
   optional ViewBindingFacts view = 8;
 }
@@ -30,20 +30,31 @@ message ViewBindingFacts {
   repeated FieldUse uses = 4;
   repeated SourceTreeNode source_nodes = 5;
   optional bool policy_applied = 6;
+  repeated UnknownSource unknown_sources = 7;
+}
+
+message UnknownSource {
+  optional uint32 occurrence_id = 1;
+  optional UnknownSourceKind kind = 2;
+}
+
+enum UnknownSourceKind {
+  UNKNOWN_SOURCE_KIND_UNSPECIFIED = 0;
+  UNKNOWN_SOURCE_KIND_CROSS_CATALOG = 1;
+  UNKNOWN_SOURCE_KIND_ICEBERG_METADATA = 2;
+  UNKNOWN_SOURCE_KIND_SYSTEM = 3;
+  UNKNOWN_SOURCE_KIND_TABLE_CHANGES = 4;
+  UNKNOWN_SOURCE_KIND_UNVERSIONED = 5;
 }
 
 // Ordered dependencies outside B's definition occurrences. The final required
 // field also distinguishes a complete observation from a truncated prefix.
 message PublicationPolicy {
   repeated PolicySource sources = 1;
-  optional PolicyFreshness freshness = 2;
-}
-
-enum PolicyFreshness {
-  POLICY_FRESHNESS_UNSPECIFIED = 0;
-  POLICY_FRESHNESS_COMPARABLE = 1;
-  POLICY_FRESHNESS_NON_DETERMINISTIC = 2;
-  POLICY_FRESHNESS_UNVERSIONED = 3;
+  reserved 2;
+  // Bits 0..6: non-deterministic, unversioned, cross-catalog, named
+  // reference, Iceberg metadata, system, table_changes. Zero means none.
+  optional uint32 unknown_kinds = 3;
 }
 
 message PolicySource {
@@ -84,6 +95,7 @@ enum QueryPathKind {
   QUERY_PATH_KIND_JOIN_RIGHT = 5;
   QUERY_PATH_KIND_SCALAR_SUBQUERY = 6;
   QUERY_PATH_KIND_PREDICATE_SUBQUERY = 7;
+  QUERY_PATH_KIND_CTE = 8;
 }
 
 enum UseLocationKind {
@@ -98,6 +110,8 @@ enum UseLocationKind {
   USE_LOCATION_KIND_RELATION_MARK_PROJECTION = 8;
   USE_LOCATION_KIND_RELATION_MARK_PREDICATE = 9;
   USE_LOCATION_KIND_PREDICATE_PROBE = 10;
+  USE_LOCATION_KIND_UNNEST_ARGUMENT = 11;
+  USE_LOCATION_KIND_VALUES_ITEM = 12;
 }
 
 // Nodes are interned in the first encounter's left-to-right postorder.

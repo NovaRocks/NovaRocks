@@ -64,7 +64,7 @@ pub struct MvExecutionServices {
     #[cfg(novarocks_dev_controls)]
     pub controls: Option<Arc<crate::test_controls::MvTestControls>>,
     pub launcher: Arc<dyn LogicalExecutionLauncher>,
-    pub apply_operations_bytes: usize,
+    pub completion: crate::execution::MvWriteReads,
     pub connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     pub blocking: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
     pub data: tokio::runtime::Handle,

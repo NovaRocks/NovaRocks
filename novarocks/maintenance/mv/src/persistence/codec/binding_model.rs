@@ -10,7 +10,7 @@ use prost::Message;
 
 use super::keyed::DataVersionFormat;
 use super::{QueryDialect, SourceFieldReference};
-use crate::persistence::aggregate_state::AggregateStateBinding;
+use crate::persistence::aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference};
 use crate::persistence::identity::{
     DocumentRevision, FieldIdentity, ObjectIdentity, OutputIdentity,
 };
@@ -26,8 +26,32 @@ pub struct BindingDocument {
     pub view: Option<ViewBindingFacts>,
 }
 
+impl BindingDocument {
+    pub fn active_state_layout(&self) -> Option<AggregateStateLayoutReference> {
+        self.aggregate_state.as_ref().and_then(|state| state.layout)
+    }
+}
+
+/// A definition input whose freshness is unknown. Cross-catalog inputs can
+/// also have a real binding and watermark at this occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownSource {
+    pub occurrence_id: u32,
+    pub kind: UnknownSourceKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownSourceKind {
+    CrossCatalog,
+    IcebergMetadata,
+    System,
+    TableChanges,
+    Unversioned,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewBindingFacts {
+    pub unknown_sources: Vec<UnknownSource>,
     /// Provenance of the bound content, independent of definition identity.
     pub policy_applied: bool,
     pub view_uuid: Option<[u8; 16]>,
@@ -52,6 +76,7 @@ pub enum BoundQueryPathStep {
     JoinRight,
     ScalarSubquery(u32),
     PredicateSubquery(u32),
+    Cte(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +91,8 @@ pub enum BoundUseLocation {
     RelationMarkProjection(u32, u32),
     RelationMarkPredicate(u32),
     PredicateProbe(u32),
+    UnnestArgument(u32),
+    ValuesItem(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

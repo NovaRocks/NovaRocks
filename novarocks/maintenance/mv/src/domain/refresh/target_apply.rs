@@ -42,7 +42,6 @@ fn internal_target_column(kind: SqlMvInternalTargetColumn) -> TableColumnDef {
 pub(crate) fn ensure_base_source_contract(
     observation: &crate::domain::storage_observation::MvSourceSchemaObservation,
     base_fqn: &str,
-    aggregate: bool,
 ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
     // The MV owner authors a data refusal before compilation/publication; keep
     // this original fact through the existing compile-source bridge.
@@ -56,30 +55,10 @@ pub(crate) fn ensure_base_source_contract(
     };
     use novarocks_connector_api::connector::MvSourceFormatVersion;
 
-    if !aggregate {
-        return match observation.format_version() {
-            MvSourceFormatVersion::V2 | MvSourceFormatVersion::V3 => Ok(()),
-            MvSourceFormatVersion::V1 => Err(refusal(format!(
-                "non-aggregate Iceberg materialized views require base table {base_fqn} to use Iceberg format-version=2 or 3"
-            ))),
-        };
+    match observation.format_version() {
+        MvSourceFormatVersion::V2 | MvSourceFormatVersion::V3 => Ok(()),
+        MvSourceFormatVersion::V1 => Err(refusal(format!(
+            "Iceberg materialized views require base table {base_fqn} to use Iceberg format-version=2 or 3"
+        ))),
     }
-    if observation.format_version() != MvSourceFormatVersion::V3 {
-        return Err(refusal(format!(
-            "iceberg-backed materialized views require base table {base_fqn} to be Iceberg format-version=3"
-        )));
-    }
-    if observation.selected_snapshot_id().is_some()
-        && !observation.selected_snapshot_has_row_range()
-    {
-        let snapshot = observation
-            .selected_snapshot_id()
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| "<none>".to_owned());
-        return Err(refusal(format!(
-            "base table {base_fqn} selected snapshot {snapshot} has no row lineage (no row range); \
-             perform a v3 commit, for example OPTIMIZE, then retry"
-        )));
-    }
-    Ok(())
 }

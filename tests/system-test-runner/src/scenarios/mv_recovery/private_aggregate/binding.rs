@@ -160,6 +160,7 @@ pub(super) fn interrupted(
     }
     for phase in [
         "mapping-b",
+        "mapping-forced",
         "mapping-c",
         "mapping-a",
         "group-field",
@@ -227,14 +228,33 @@ pub(super) fn interrupted(
             |context, _, conn, proxy, _| {
                 let append = phase == "mapping-a";
                 if append {
+                    let lines = mv_text_lines(&conn.execute(format!("EXPLAIN {REFRESH}"))?)?;
+                    ensure!(
+                        lines.iter().any(|(line,)| line == "MV refresh: NoChange"),
+                        "state written under mapping B cannot supersede fresh A: {lines:?}"
+                    );
                     targets.unchanged(context, conn, proxy)?;
                     ensure!(ahead == load_metadata(context, rest, "ns", &targets.state)?);
                     conn.execute(
                         "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east',30)",
                     )?;
                 }
-                let recompute = append || phase == "mapping-c";
+                let forced = phase == "mapping-forced";
+                let recompute = append || phase == "mapping-c" || forced;
                 let before = targets.counts(proxy);
+                if forced {
+                    conn.execute(
+                        "SET SESSION system_mv_external.incremental_refresh_enabled = false",
+                    )?;
+                    let lines = mv_text_lines(&conn.execute(format!("EXPLAIN {REFRESH}"))?)?;
+                    ensure!(
+                        lines
+                            .iter()
+                            .any(|(line,)| line == "Reason: IncrementalRefreshDisabled"),
+                        "forced recomputation ignored the session: {lines:?}"
+                    );
+                    targets.verify(proxy, before, [0, 0])?;
+                }
                 conn.execute(REFRESH)?;
                 targets.verify(proxy, before, [usize::from(recompute), 1])?;
                 let t = load_metadata(context, rest, "ns", &targets.state)?;
@@ -259,6 +279,9 @@ pub(super) fn interrupted(
                     ]],
                     "unexpected recovered rows for {phase}: {rows:?}"
                 );
+                if forced {
+                    conn.execute("RESET SESSION system_mv_external.incremental_refresh_enabled")?;
+                }
                 targets.unchanged(context, conn, proxy)?;
                 fs::write(
                     context

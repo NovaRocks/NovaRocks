@@ -21,7 +21,7 @@ use crate::domain::model::RefreshMode;
 pub(crate) enum BaseSnapshotPolicy {
     SingleBase,
     AllBasesRequired,
-    JoinPairPartialInitialSkip,
+    JoinPair,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +47,6 @@ impl BaseSnapshotStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefreshDecision {
-    SkipEmpty,
     FirstRefresh,
     MetadataOnly,
     Incremental,
@@ -56,7 +55,6 @@ pub(crate) enum RefreshDecision {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutableRefreshDecision {
-    SkipEmpty,
     NoChange,
     FirstRefresh,
     MetadataOnly,
@@ -66,7 +64,6 @@ pub enum ExecutableRefreshDecision {
 impl ExecutableRefreshDecision {
     pub(crate) fn from_refresh_decision(decision: RefreshDecision) -> Result<Self, String> {
         match decision {
-            RefreshDecision::SkipEmpty => Ok(Self::SkipEmpty),
             RefreshDecision::FirstRefresh => Ok(Self::FirstRefresh),
             RefreshDecision::MetadataOnly => Ok(Self::MetadataOnly),
             RefreshDecision::Incremental => Ok(Self::Incremental),
@@ -76,7 +73,7 @@ impl ExecutableRefreshDecision {
 
     pub(crate) fn mode(self) -> RefreshMode {
         match self {
-            Self::SkipEmpty | Self::NoChange | Self::MetadataOnly => RefreshMode::Noop,
+            Self::NoChange | Self::MetadataOnly => RefreshMode::Noop,
             Self::FirstRefresh => RefreshMode::Full,
             Self::Incremental => RefreshMode::Incremental,
         }
@@ -88,165 +85,33 @@ pub(crate) fn decide_refresh(
     statuses: &[BaseSnapshotStatus],
     label: &str,
 ) -> RefreshDecision {
-    match policy {
-        BaseSnapshotPolicy::SingleBase => decide_single_base_refresh(statuses, label),
-        BaseSnapshotPolicy::AllBasesRequired => decide_all_bases_required_refresh(statuses, label),
-        BaseSnapshotPolicy::JoinPairPartialInitialSkip => {
-            decide_join_pair_partial_initial_skip_refresh(statuses, label)
-        }
-    }
-}
-
-fn decide_single_base_refresh(statuses: &[BaseSnapshotStatus], label: &str) -> RefreshDecision {
-    let [status] = statuses else {
-        return fail_fast(format!(
-            "{label} refresh requires exactly one base snapshot status, got {}",
-            statuses.len()
-        ));
+    let valid = match policy {
+        BaseSnapshotPolicy::SingleBase => statuses.len() == 1,
+        BaseSnapshotPolicy::AllBasesRequired => !statuses.is_empty(),
+        BaseSnapshotPolicy::JoinPair => statuses.len() == 2,
     };
-
-    match (
-        status.previous_snapshot_id,
-        status.current_snapshot_id_before_pin,
-    ) {
-        (None, None) => RefreshDecision::SkipEmpty,
-        (None, Some(_)) => RefreshDecision::FirstRefresh,
-        (Some(_), None) => fail_fast(format!(
-            "{label} refresh cannot continue: previously-refreshed base snapshot for {} is no longer reachable",
-            status.fqn
-        )),
-        (Some(previous), Some(current)) if previous == current => RefreshDecision::MetadataOnly,
-        (Some(_), Some(_)) => RefreshDecision::Incremental,
+    if !valid {
+        return RefreshDecision::FailFast {
+            reason: format!(
+                "{label} refresh received {} base statuses for {policy:?}",
+                statuses.len()
+            ),
+        };
     }
-}
-
-fn decide_all_bases_required_refresh(
-    statuses: &[BaseSnapshotStatus],
-    label: &str,
-) -> RefreshDecision {
-    if let Some(decision) = reject_invalid_base_statuses(statuses, label) {
-        return decision;
-    }
-
-    let has_previous = statuses
+    // A missing snapshot is a valid empty relation, but cannot delimit a delta.
+    if statuses
         .iter()
-        .any(|status| status.previous_snapshot_id.is_some());
-    let all_previous = statuses
+        .any(|s| s.previous_snapshot_id.is_none() || s.current_snapshot_id_before_pin.is_none())
+    {
+        RefreshDecision::FirstRefresh
+    } else if statuses
         .iter()
-        .all(|status| status.previous_snapshot_id.is_some());
-    let any_current = statuses
-        .iter()
-        .any(|status| status.current_snapshot_id_before_pin.is_some());
-    let all_current = statuses
-        .iter()
-        .all(|status| status.current_snapshot_id_before_pin.is_some());
-
-    if has_previous && !all_previous {
-        return fail_fast(format!(
-            "{label} refresh has partial previous refresh snapshots; recreate the MV"
-        ));
-    }
-    if !has_previous && !any_current {
-        return RefreshDecision::SkipEmpty;
-    }
-    if !has_previous && !all_current {
-        return fail_fast(format!(
-            "{label} refresh cannot run first refresh because only some bases have current snapshots; load all bases or recreate the MV"
-        ));
-    }
-    if has_previous && !all_current {
-        return fail_fast(format!(
-            "{label} refresh cannot continue: previously-refreshed base snapshot for {} is no longer reachable",
-            missing_current_snapshot_fqn(statuses)
-        ));
-    }
-    if !has_previous {
-        return RefreshDecision::FirstRefresh;
-    }
-    if snapshots_are_unchanged(statuses) {
+        .all(|s| s.previous_snapshot_id == s.current_snapshot_id_before_pin)
+    {
         RefreshDecision::MetadataOnly
     } else {
         RefreshDecision::Incremental
     }
-}
-
-fn decide_join_pair_partial_initial_skip_refresh(
-    statuses: &[BaseSnapshotStatus],
-    label: &str,
-) -> RefreshDecision {
-    if statuses.len() != 2 {
-        return fail_fast(format!(
-            "{label} refresh requires exactly two base snapshot statuses, got {}",
-            statuses.len()
-        ));
-    }
-
-    let has_previous = statuses
-        .iter()
-        .any(|status| status.previous_snapshot_id.is_some());
-    let all_previous = statuses
-        .iter()
-        .all(|status| status.previous_snapshot_id.is_some());
-    let any_current = statuses
-        .iter()
-        .any(|status| status.current_snapshot_id_before_pin.is_some());
-    let all_current = statuses
-        .iter()
-        .all(|status| status.current_snapshot_id_before_pin.is_some());
-
-    if has_previous && !all_previous {
-        return fail_fast(format!(
-            "{label} refresh has partial previous refresh snapshots; recreate the MV"
-        ));
-    }
-    if !has_previous && !all_current {
-        return RefreshDecision::SkipEmpty;
-    }
-    if has_previous && !all_current {
-        return fail_fast(format!(
-            "{label} refresh cannot continue: previously-refreshed base snapshot for {} is no longer reachable",
-            missing_current_snapshot_fqn(statuses)
-        ));
-    }
-    if !has_previous && any_current {
-        return RefreshDecision::FirstRefresh;
-    }
-    if snapshots_are_unchanged(statuses) {
-        RefreshDecision::MetadataOnly
-    } else {
-        RefreshDecision::Incremental
-    }
-}
-
-fn reject_invalid_base_statuses(
-    statuses: &[BaseSnapshotStatus],
-    label: &str,
-) -> Option<RefreshDecision> {
-    if statuses.is_empty() {
-        return Some(fail_fast(format!(
-            "{label} refresh requires at least one base snapshot status"
-        )));
-    }
-    None
-}
-
-fn snapshots_are_unchanged(statuses: &[BaseSnapshotStatus]) -> bool {
-    statuses.iter().all(|status| {
-        status.previous_snapshot_id == status.current_snapshot_id_before_pin
-            && status.previous_snapshot_id.is_some()
-    })
-}
-
-fn missing_current_snapshot_fqn(statuses: &[BaseSnapshotStatus]) -> &str {
-    statuses
-        .iter()
-        .find(|status| status.current_snapshot_id_before_pin.is_none())
-        .map(|status| status.fqn.as_str())
-        .unwrap_or("<unknown>")
-}
-
-fn fail_fast(reason: String) -> RefreshDecision {
-    RefreshDecision::FailFast { reason }
 }
 
 #[cfg(test)]
@@ -254,253 +119,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn converts_raw_refresh_decisions_to_executable_decisions() {
-        let cases = [
-            (
-                RefreshDecision::SkipEmpty,
-                ExecutableRefreshDecision::SkipEmpty,
-                RefreshMode::Noop,
-            ),
-            (
-                RefreshDecision::FirstRefresh,
-                ExecutableRefreshDecision::FirstRefresh,
-                RefreshMode::Full,
-            ),
-            (
-                RefreshDecision::MetadataOnly,
-                ExecutableRefreshDecision::MetadataOnly,
-                RefreshMode::Noop,
-            ),
-            (
-                RefreshDecision::Incremental,
-                ExecutableRefreshDecision::Incremental,
-                RefreshMode::Incremental,
-            ),
-        ];
-
-        for (raw, expected, mode) in cases {
-            let executable = ExecutableRefreshDecision::from_refresh_decision(raw).unwrap();
-            assert_eq!(executable, expected);
-            assert_eq!(executable.mode(), mode);
+    fn every_delta_requires_two_concrete_endpoints_per_occurrence() {
+        let base = BaseSnapshotStatus::new("left", Some(4), Some(4));
+        for policy in [
+            BaseSnapshotPolicy::JoinPair,
+            BaseSnapshotPolicy::AllBasesRequired,
+        ] {
+            for (before, after, expected) in [
+                (None, None, RefreshDecision::FirstRefresh),
+                (None, Some(8), RefreshDecision::FirstRefresh),
+                (Some(8), None, RefreshDecision::FirstRefresh),
+                (Some(8), Some(8), RefreshDecision::MetadataOnly),
+                (Some(8), Some(9), RefreshDecision::Incremental),
+            ] {
+                let right = BaseSnapshotStatus::new("right", before, after);
+                assert_eq!(
+                    decide_refresh(policy, &[base.clone(), right], "mv"),
+                    expected
+                );
+            }
         }
-    }
-
-    #[test]
-    fn executable_decision_preserves_fail_fast_reason() {
-        let error = ExecutableRefreshDecision::from_refresh_decision(RefreshDecision::FailFast {
-            reason: "planned refresh is unsafe".to_string(),
-        })
-        .unwrap_err();
-
-        assert_eq!(error, "planned refresh is unsafe");
-    }
-
-    #[test]
-    fn single_base_empty_skips() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::SingleBase,
-            &[BaseSnapshotStatus::new("ice.db.t", None, None)],
-            "projection/filter",
-        );
-
-        assert_eq!(decision, RefreshDecision::SkipEmpty);
-    }
-
-    #[test]
-    fn single_base_first_refresh_when_current_snapshot_appears() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::SingleBase,
-            &[BaseSnapshotStatus::new("ice.db.t", None, Some(10))],
-            "projection/filter",
-        );
-
-        assert_eq!(decision, RefreshDecision::FirstRefresh);
-    }
-
-    #[test]
-    fn single_base_previous_snapshot_missing_current_fails() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::SingleBase,
-            &[BaseSnapshotStatus::new("ice.db.t", Some(10), None)],
-            "projection/filter",
-        );
-
-        assert!(matches!(decision, RefreshDecision::FailFast { .. }));
-    }
-
-    #[test]
-    fn single_base_unchanged_snapshot_is_metadata_only() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::SingleBase,
-            &[BaseSnapshotStatus::new("ice.db.t", Some(10), Some(10))],
-            "projection/filter",
-        );
-
-        assert_eq!(decision, RefreshDecision::MetadataOnly);
-    }
-
-    #[test]
-    fn single_base_changed_snapshot_is_incremental() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::SingleBase,
-            &[BaseSnapshotStatus::new("ice.db.t", Some(10), Some(11))],
-            "projection/filter",
-        );
-
-        assert_eq!(decision, RefreshDecision::Incremental);
-    }
-
-    #[test]
-    fn all_bases_required_all_empty_skips() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::AllBasesRequired,
-            &[
-                BaseSnapshotStatus::new("ice.db.t1", None, None),
-                BaseSnapshotStatus::new("ice.db.t2", None, None),
-            ],
-            "fan-in aggregate",
-        );
-
-        assert_eq!(decision, RefreshDecision::SkipEmpty);
-    }
-
-    #[test]
-    fn all_bases_required_partial_initial_current_fails() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::AllBasesRequired,
-            &[
-                BaseSnapshotStatus::new("ice.db.t1", None, Some(10)),
-                BaseSnapshotStatus::new("ice.db.t2", None, None),
-            ],
-            "fan-in aggregate",
-        );
-
-        assert!(matches!(decision, RefreshDecision::FailFast { .. }));
-    }
-
-    #[test]
-    fn all_bases_required_all_current_first_refreshes() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::AllBasesRequired,
-            &[
-                BaseSnapshotStatus::new("ice.db.t1", None, Some(10)),
-                BaseSnapshotStatus::new("ice.db.t2", None, Some(20)),
-            ],
-            "fan-in aggregate",
-        );
-
-        assert_eq!(decision, RefreshDecision::FirstRefresh);
-    }
-
-    #[test]
-    fn all_bases_required_partial_previous_metadata_fails() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::AllBasesRequired,
-            &[
-                BaseSnapshotStatus::new("ice.db.t1", Some(10), Some(10)),
-                BaseSnapshotStatus::new("ice.db.t2", None, Some(20)),
-            ],
-            "fan-in aggregate",
-        );
-
-        assert!(matches!(decision, RefreshDecision::FailFast { .. }));
-    }
-
-    #[test]
-    fn all_bases_required_previous_snapshot_missing_current_fails() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::AllBasesRequired,
-            &[
-                BaseSnapshotStatus::new("ice.db.t1", Some(10), Some(10)),
-                BaseSnapshotStatus::new("ice.db.t2", Some(20), None),
-            ],
-            "fan-in aggregate",
-        );
-
-        assert!(matches!(decision, RefreshDecision::FailFast { .. }));
-    }
-
-    #[test]
-    fn join_pair_partial_initial_current_skips() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::JoinPairPartialInitialSkip,
-            &[
-                BaseSnapshotStatus::new("ice.db.left", None, Some(10)),
-                BaseSnapshotStatus::new("ice.db.right", None, None),
-            ],
-            "join aggregate",
-        );
-
-        assert_eq!(decision, RefreshDecision::SkipEmpty);
-    }
-
-    #[test]
-    fn join_pair_all_current_first_refreshes() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::JoinPairPartialInitialSkip,
-            &[
-                BaseSnapshotStatus::new("ice.db.left", None, Some(10)),
-                BaseSnapshotStatus::new("ice.db.right", None, Some(20)),
-            ],
-            "join aggregate",
-        );
-
-        assert_eq!(decision, RefreshDecision::FirstRefresh);
-    }
-
-    #[test]
-    fn join_pair_partial_previous_metadata_fails() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::JoinPairPartialInitialSkip,
-            &[
-                BaseSnapshotStatus::new("ice.db.left", Some(10), Some(10)),
-                BaseSnapshotStatus::new("ice.db.right", None, Some(20)),
-            ],
-            "join aggregate",
-        );
-
-        assert!(matches!(decision, RefreshDecision::FailFast { .. }));
-    }
-
-    #[test]
-    fn join_pair_previous_snapshot_missing_current_fails() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::JoinPairPartialInitialSkip,
-            &[
-                BaseSnapshotStatus::new("ice.db.left", Some(10), Some(10)),
-                BaseSnapshotStatus::new("ice.db.right", Some(20), None),
-            ],
-            "join aggregate",
-        );
-
-        assert!(matches!(decision, RefreshDecision::FailFast { .. }));
-    }
-
-    #[test]
-    fn unchanged_snapshots_are_metadata_only() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::AllBasesRequired,
-            &[
-                BaseSnapshotStatus::new("ice.db.t1", Some(10), Some(10)),
-                BaseSnapshotStatus::new("ice.db.t2", Some(20), Some(20)),
-            ],
-            "fan-in aggregate",
-        );
-
-        assert_eq!(decision, RefreshDecision::MetadataOnly);
-    }
-
-    #[test]
-    fn changed_snapshots_are_incremental() {
-        let decision = decide_refresh(
-            BaseSnapshotPolicy::AllBasesRequired,
-            &[
-                BaseSnapshotStatus::new("ice.db.t1", Some(10), Some(11)),
-                BaseSnapshotStatus::new("ice.db.t2", Some(20), Some(20)),
-            ],
-            "fan-in aggregate",
-        );
-
-        assert_eq!(decision, RefreshDecision::Incremental);
+        assert!(matches!(
+            decide_refresh(BaseSnapshotPolicy::JoinPair, &[base], "mv"),
+            RefreshDecision::FailFast { .. }
+        ));
     }
 }

@@ -1,0 +1,78 @@
+-- query 9
+-- types	bigint	varchar
+__branch_id__	region
+1	seed
+1	seed
+
+-- query 11
+-- types	varchar	bigint
+region	__branch_id__
+seed	1
+seed	1
+
+-- query 12
+-- types	bigint	varchar
+id	region
+1	seed
+
+-- query 13
+-- types	varchar	bigint
+region	amount
+seed	1
+seed	1
+
+-- query 14
+-- types	varchar	bigint	bigint
+region	c	s
+seed	1	1
+seed	1	1
+
+-- query 15
+-- types	varchar	bigint	bigint
+region	c	s
+seed	1	1
+seed	1	1
+
+-- query 16
+-- types	varchar	bigint
+region	total
+seed	1
+
+-- query 18
+-- types	bigint	varchar
+id	region
+1	seed
+2	new
+
+-- query 19
+-- types	varchar	bigint
+region	amount
+new	2
+seed	1
+seed	1
+
+-- query 20
+-- types	varchar	bigint	bigint
+region	c	s
+new	1	2
+seed	1	1
+seed	1	1
+
+-- query 21
+-- types	varchar	bigint	bigint
+region	c	s
+seed	1	1
+seed	1	1
+
+-- query 22
+-- types	varchar	bigint
+region	total
+seed	1
+
+-- query 23
+-- types	varchar	bigint
+region	c
+new	1
+new	1
+seed	1
+seed	1

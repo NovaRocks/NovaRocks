@@ -276,10 +276,8 @@ async fn observe(
         )
         .into());
     };
-    let (result, state) = owned_tables(planning, public, &documents, context, activity).await?;
-    // The current binding format only represents active state. A suspended
-    // state remains owned and participates in both cleanup procedures.
-    let state_active = state.is_some();
+    let (result, state, state_active) =
+        owned_tables(planning, public, &documents, context, activity).await?;
     let ownership = Ownership::select(public.version.uuid, result, state, state_active, procedure)?;
     Ok((ownership, location))
 }
@@ -294,7 +292,7 @@ pub(crate) async fn storage_scope(
     activity: &MvActivityRegistration,
 ) -> Result<ConnectorMvStorageScope> {
     let view_metadata = view_location(public)?;
-    let (_, state) = owned_tables(planning, public, result, context, activity).await?;
+    let (_, state, _) = owned_tables(planning, public, result, context, activity).await?;
     Ok(ConnectorMvStorageScope {
         view_metadata,
         peer: state.as_ref().map(OwnedTarget::peer),
@@ -319,14 +317,14 @@ async fn owned_tables(
     result: &KeyedDocumentView,
     context: ConnectorRequestContext,
     activity: &MvActivityRegistration,
-) -> Result<(OwnedTarget, Option<OwnedTarget>)> {
+) -> Result<(OwnedTarget, Option<OwnedTarget>, bool)> {
     let context = context_for_planning_pin_typed(planning, context)?;
     context.original_operation_control().check_active()?;
     activity.protect(&result.table, &result.object_id);
     let binding = result_binding(public, result)?;
     let result = OwnedTarget::observed(result, ConnectorMvStorageRole::Result);
     let Some(binding) = binding else {
-        return Ok((result, None));
+        return Ok((result, None, false));
     };
     let metadata = load_coordinator_table_async(
         planning.binding().metadata().as_ref(),
@@ -343,7 +341,7 @@ async fn owned_tables(
         .project_keyed_documents_from_observed(&metadata, context)?;
     activity.protect(&state.table, &state.object_id);
     let state = verify_state(&result, &binding, &state)?;
-    Ok((result, Some(state)))
+    Ok((result, Some(state), binding.layout.is_some()))
 }
 
 fn result_binding(

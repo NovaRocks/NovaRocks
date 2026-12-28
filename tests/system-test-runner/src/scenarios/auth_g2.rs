@@ -246,10 +246,12 @@ impl HeldRefresh {
 }
 
 const STATE_PHASE: &str = "aggregate-state-committed";
-const STATE_HOLDS: [(&str, &str); 3] = [
+const STATE_HOLDS: [(&str, &str); 5] = [
     ("east_to_all", "alice"),
     ("all_to_east", "admin"),
     ("east_to_west", "alice"),
+    ("clean_same", "admin"),
+    ("clean_append", "admin"),
 ];
 
 /// The original statement must fail with its FE still held. A second FE

@@ -19,8 +19,7 @@
 -- @order_sensitive=true
 -- Correctness owner: materialized-view. Trino A06/D05/D07/D09/D11/D18
 -- and E08/E12/E14 provide independent schemas, states and lookup rules.
--- Accepted differences: storage is the MV's own table, last_fresh_time is
--- always NULL, and definition preserves the exact user SQL after AS.
+-- Storage is the MV's own table and definition preserves the original SQL.
 -- The suite owns a private REST fixture; this case owns and drops its MV
 -- before its base table. No candidate output is used to construct the golden.
 
@@ -56,7 +55,7 @@ WHERE catalog_name = 'ice_rest'
 INSERT INTO system_base VALUES ROW(2, 20);
 
 -- query 7
-SELECT name, freshness, last_fresh_time
+SELECT name, freshness, last_fresh_time IS NOT NULL AS change_recorded
 FROM system.metadata.materialized_views
 WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}' AND name = 'system_mv';
@@ -120,8 +119,52 @@ WHEN MATCHED THEN UPDATE SET v2 = s.v2;
 SELECT k1, v2 FROM ice_rest.${case_db}.system_base ORDER BY k1;
 
 -- query 18
--- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.${case_db};
+CREATE MATERIALIZED VIEW self_listing AS
+SELECT name FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name = 'self_listing';
+REFRESH MATERIALIZED VIEW self_listing;
+CREATE MATERIALIZED VIEW table_listing AS
+SELECT table_name FROM ice_rest.information_schema.tables
+WHERE table_schema = '${case_db}' AND table_name = 'system_base';
+REFRESH MATERIALIZED VIEW table_listing;
+CREATE MATERIALIZED VIEW history_size AS
+SELECT count(*) AS n FROM "system_base$snapshots";
+REFRESH MATERIALIZED VIEW history_size;
+
+-- query 19
+SELECT name FROM self_listing;
+
+-- query 20
+SELECT table_name FROM table_listing;
+
+-- query 21
+SELECT n FROM history_size;
+
+-- query 22
+SELECT name, freshness, last_fresh_time IS NOT NULL AS has_start
+FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
+  AND name IN ('self_listing', 'history_size', 'table_listing') ORDER BY name;
+
+-- query 23
+-- @result_contains=Reason: DependencyFreshnessUnknown
+EXPLAIN REFRESH MATERIALIZED VIEW history_size;
+
+-- query 24
+-- @skip_result_check=true
+INSERT INTO system_base VALUES (3,30);
+REFRESH MATERIALIZED VIEW history_size;
+
+-- query 25
+SELECT n FROM history_size;
+
+-- query 26
+-- @cleanup=true
+-- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS history_size;
+DROP MATERIALIZED VIEW IF EXISTS table_listing;
+DROP MATERIALIZED VIEW IF EXISTS self_listing;
 DROP MATERIALIZED VIEW IF EXISTS system_mv;
 DROP TABLE IF EXISTS system_base ;

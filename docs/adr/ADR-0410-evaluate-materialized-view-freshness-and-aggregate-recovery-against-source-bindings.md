@@ -5,6 +5,10 @@ domain: [frontend-mv]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0430
+    scope: "Separate definition bindings from policy versions and distinguish named reads from rewrites. Keep rebinding and error attribution."
+    link: "ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md"
 partially-supersedes:
   - id: ADR-0267
     scope: "Return the original stored definition analysis error on REFRESH. Preserve source and storage facts."

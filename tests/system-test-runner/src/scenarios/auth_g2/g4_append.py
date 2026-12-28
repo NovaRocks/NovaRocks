@@ -15,9 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Mixing append batches is intentional. Full recovery requires a changed input."""
-from g4_common import EAST, apply, rule, run_each
-from mvs import at, catalog, ddl, orders, refresh, rows, storage
+"""Distinguish an empty append publication from a no-op and forced recomputation."""
+from client import check
+from g4_common import EAST, apply, refresh_plan, rule, run_each
+from mvs import at, catalog, ddl, head, orders, refresh, rows, steps, storage
 
 
 def append_batches(p, c):
@@ -28,18 +29,49 @@ def append_batches(p, c):
     view = at(c, "published")
     base = at(c, "orders")
     read = f"SELECT id FROM {view} ORDER BY id"
-    apply(p, rule(where=EAST), rule("published"))
-    c.sql(sql)
+    if c.nova:
+        # Keep the shared 484 sequence independent from the same-endpoint override.
+        admin.sql(ddl(c, "forced", rows(c, "orders")))
+        forced = refresh(c, "forced")
+        table = storage(p, "forced")
+        visible = f"SELECT id FROM {at(c, 'forced')} ORDER BY id"
+        apply(p, rule(where=EAST), rule("published|forced"))
+        c.expect(forced, [[1]])
+        admin.expect(visible, [[1]])
+    else:
+        apply(p, rule(where=EAST), rule("published"))
+    c.expect(sql, [[1]])
     admin.expect(read, [[1]])
     admin.sql(f"INSERT INTO {base} VALUES (3,'west',30)")
-    admin.sql(sql)
+    admin.expect(sql, [[1]])
     admin.expect(read, [[1], [3]])
+    if c.nova:
+        refresh_plan(admin, forced, "AppendOnly", True)
+        admin.expect(forced, [[1]])
+        admin.expect(visible, [[1], [3]])
     for n, region, expected in [(4, "west", [[1], [3]]), (5, "west", [[1], [3], [5]])]:
         if n == 5:
             apply(p, rule(where="region='west'"), rule("published"))
         admin.sql(f"INSERT INTO {base} VALUES ({n},'{region}',{n*10})")
         c.sql(sql)
         admin.expect(read, expected)
+        if n == 4 and c.nova:
+            before = head(p, table)
+            refresh_plan(c, forced, "AppendOnly", True)
+            c.expect(forced, [[0]])
+            check(len(steps(p, table, before)) == 1, "filtered append did not publish progress")
+            admin.expect(visible, [[1], [3]])
+            before = head(p, table)
+            refresh_plan(admin, forced, "NoChange", True, "SourcesUnchanged")
+            admin.expect(forced, [[0]])
+            admin.expect(visible, [[1], [3]])
+            full = {"X-Trino-Session": "lake.incremental_refresh_enabled=false"}
+            refresh_plan(admin, forced, "FullReplace", True, "IncrementalRefreshDisabled", full)
+            check(head(p, table) == before, "same-endpoint no-op or EXPLAIN changed S")
+            admin.expect(forced, [[4]], full)
+            check(len(steps(p, table, before)) == 1, "forced refresh did not replace S once")
+            admin.expect(visible, [[1], [2], [3], [4]])
+            refresh_plan(admin, forced, "NoChange", False, "SourcesUnchanged")
     admin.sql(f"INSERT INTO {base} VALUES (6,'east',60)")
     full = {"X-Trino-Session": f"{catalog(c)}.incremental_refresh_enabled=false"}
     admin.sql(sql, headers=full)

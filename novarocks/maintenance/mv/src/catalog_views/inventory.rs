@@ -452,7 +452,7 @@ trait Observation {
         pin: &PinnedCatalogListing,
         public: &ConnectorCurrentView,
         current: &crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    ) -> Result<&'static str, SystemTableError>;
+    ) -> Result<(&'static str, Option<u64>), SystemTableError>;
     async fn project_mv_public_view(
         &self,
         pin: &PinnedCatalogListing,
@@ -499,7 +499,7 @@ impl Observation for CoordinatorSystemTableFacts {
         pin: &PinnedCatalogListing,
         public: &ConnectorCurrentView,
         current: &crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    ) -> Result<&'static str, SystemTableError> {
+    ) -> Result<(&'static str, Option<u64>), SystemTableError> {
         use novarocks_catalog::query_catalog::relation::project_view;
         use novarocks_sql::analyze_error::AnalyzeErrorKind;
 
@@ -523,9 +523,13 @@ impl Observation for CoordinatorSystemTableFacts {
             .await;
         self.scope.access.connector_context().check_active()?;
         match result {
-            Ok(MvReadFreshness::Exact) => Ok("FRESH"),
-            Ok(MvReadFreshness::Stale { .. } | MvReadFreshness::Ineligible(_)) => Ok("STALE"),
-            Ok(MvReadFreshness::Unavailable) => Ok("UNKNOWN"),
+            Ok((MvReadFreshness::Exact, _)) => Ok(("FRESH", None)),
+            Ok((MvReadFreshness::Stale { .. } | MvReadFreshness::Ineligible(_), time)) => {
+                Ok(("STALE", time))
+            }
+            Ok((MvReadFreshness::Unknown { .. } | MvReadFreshness::Unavailable, time)) => {
+                Ok(("UNKNOWN", time))
+            }
             Err(SqlCompileError::Analyze(cause))
                 if cause.control_error().is_none()
                     && matches!(
@@ -535,7 +539,7 @@ impl Observation for CoordinatorSystemTableFacts {
                     ) =>
             {
                 tracing::warn!(view = ?public.identity, %cause, "Cannot assess materialized view freshness");
-                Ok("UNKNOWN")
+                Ok(("UNKNOWN", None))
             }
             Err(error) => Err(inventory_compile_error(error)),
         }
@@ -585,6 +589,7 @@ impl Observation for CoordinatorSystemTableFacts {
             unavailable: false,
             manageability: None,
             qualified_freshness: None,
+            last_fresh_ms: None,
             state: None,
         };
         if let Err(error) = &public.metadata {
@@ -662,8 +667,9 @@ impl Observation for CoordinatorSystemTableFacts {
             }
         };
         if freshness {
-            row.qualified_freshness =
-                Some(self.qualified_mv_freshness(pin, &public, &current).await?);
+            let (status, time) = self.qualified_mv_freshness(pin, &public, &current).await?;
+            row.qualified_freshness = Some(status);
+            row.last_fresh_ms = time;
         }
         if states {
             if row.manageability.is_none()

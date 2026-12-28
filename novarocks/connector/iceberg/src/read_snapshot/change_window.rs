@@ -215,6 +215,7 @@ impl WindowRead<'_> {
             selected: selected.manifests,
             specs,
             inputs: Arc::new(ObservationInputs {
+                append_only: false,
                 table: self.table.clone(),
                 snapshot_id: snapshot.snapshot_id(),
                 manifest_list: snapshot.manifest_list().to_owned(),

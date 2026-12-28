@@ -46,6 +46,7 @@ pub(super) enum Schema {
     ConfigurationDocument,
     BindingDocument,
     ViewBindingFacts,
+    UnknownSource,
     PublicationPolicy,
     PolicySource,
     PolicyTable,
@@ -279,8 +280,10 @@ const VIEW_BINDING: &[Field] = &[
     repeated_message(4, Schema::FieldUse),
     repeated_message(5, Schema::SourceTreeNode),
     boolean(6),
+    repeated_message(7, Schema::UnknownSource),
 ];
-const PUBLICATION_POLICY: &[Field] = &[repeated_message(1, Schema::PolicySource), scalar(2)];
+const UNKNOWN_SOURCE: &[Field] = &[scalar(1), scalar(2)];
+const PUBLICATION_POLICY: &[Field] = &[repeated_message(1, Schema::PolicySource), scalar(3)];
 const POLICY_SOURCE: &[Field] = &[
     bytes(1),
     repeated_bytes(2),
@@ -444,6 +447,7 @@ impl Schema {
             Self::ConfigurationDocument => CONFIGURATION,
             Self::BindingDocument => BINDING,
             Self::ViewBindingFacts => VIEW_BINDING,
+            Self::UnknownSource => UNKNOWN_SOURCE,
             Self::PublicationPolicy => PUBLICATION_POLICY,
             Self::PolicySource => POLICY_SOURCE,
             Self::PolicyTable => POLICY_TABLE,

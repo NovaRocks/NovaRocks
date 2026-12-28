@@ -85,7 +85,7 @@ fn first_refresh() -> (ConnectorCurrentView, KeyedDocumentView, KeyedDocumentVie
         table_name: aggregate_state_table_name(operation),
         table_uuid: Uuid::from_bytes([4; 16]),
         storage_uuid: Uuid::from_bytes([3; 16]),
-        layout: AggregateStateLayoutReference::from_version(&layout).unwrap(),
+        layout: Some(AggregateStateLayoutReference::from_version(&layout).unwrap()),
     };
     result.object_id = object(binding.storage_uuid);
     interpretation.target.object_id =

@@ -39,7 +39,7 @@ FROM ${case_db}.show_create_base;
 -- @result_contains=partitioning = ARRAY['id']
 -- @result_not_contains=refresh_policy
 -- @result_not_contains=refresh_paused
--- @result_contains=GRACE PERIOD INTERVAL '0 0:00:00' DAY TO SECOND
+-- @result_not_contains=GRACE PERIOD
 -- @result_contains=WHEN STALE INLINE
 -- @result_contains=SELECT /* saved query body */ id,  value
 -- @result_not_contains=extra_properties
@@ -65,7 +65,7 @@ SHOW CREATE MATERIALIZED VIEW ${case_db}.missing_mv;
 -- query 7
 -- The public strategy is present even before the first S publication.
 -- @result_contains=MV_READ_RECEIPTS_STRATEGY
-shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" strategy '${iceberg_rest_uri}' '${case_db}' show_create_mv PT0S INLINE
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" strategy '${iceberg_rest_uri}' '${case_db}' show_create_mv absent INLINE
 
 -- query 8
 -- @skip_result_check=true
@@ -95,7 +95,7 @@ SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
 -- query 12
 -- @skip_result_check=true
 CREATE OR REPLACE MATERIALIZED VIEW ${case_db}.show_create_mv
-WHEN STALE FAIL
+GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL
 WITH (partitioning = ARRAY['id'], gc_enabled = false)
 AS SELECT id, value FROM ${case_db}.show_create_base;
 REFRESH MATERIALIZED VIEW ${case_db}.show_create_mv;
@@ -117,7 +117,7 @@ WITH (partitioning = ARRAY['id'], gc_enabled = false)
 AS SELECT id, value FROM ${case_db}.show_create_base;
 
 -- query 16
--- @result_contains=GRACE PERIOD INTERVAL '0 0:00:00' DAY TO SECOND
+-- @result_not_contains=GRACE PERIOD
 -- @result_contains=WHEN STALE INLINE
 SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
 
@@ -125,7 +125,7 @@ SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.route_source (amount BIGINT, stable_id BIGINT) WITH (format_version = 3);
 INSERT INTO ${case_db}.route_source VALUES ROW(10, 1), ROW(20, 2);
-CREATE MATERIALIZED VIEW ${case_db}.route_upstream WHEN STALE FAIL AS
+CREATE MATERIALIZED VIEW ${case_db}.route_upstream GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS
 SELECT sum(amount) AS total FROM ${case_db}.route_source;
 REFRESH MATERIALIZED VIEW ${case_db}.route_upstream;
 CREATE MATERIALIZED VIEW ${case_db}.route_downstream GRACE PERIOD INTERVAL '1' DAY AS
@@ -157,11 +157,11 @@ SELECT total FROM ${case_db}.route_downstream;
 
 -- query 22
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW ${case_db}.route_left WHEN STALE FAIL AS
+CREATE MATERIALIZED VIEW ${case_db}.route_left GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS
 SELECT CAST(1 AS BIGINT) AS k, total FROM ${case_db}.route_upstream;
 REFRESH MATERIALIZED VIEW ${case_db}.route_left;
 REFRESH MATERIALIZED VIEW ${case_db}.route_upstream;
-CREATE MATERIALIZED VIEW ${case_db}.route_right WHEN STALE FAIL AS
+CREATE MATERIALIZED VIEW ${case_db}.route_right GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS
 SELECT CAST(1 AS BIGINT) AS k, total FROM ${case_db}.route_upstream;
 REFRESH MATERIALIZED VIEW ${case_db}.route_right;
 CREATE MATERIALIZED VIEW ${case_db}.route_diamond GRACE PERIOD INTERVAL '1' DAY WHEN STALE FAIL AS

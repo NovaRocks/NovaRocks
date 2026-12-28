@@ -42,6 +42,11 @@ pub(crate) enum SnapshotReadKind {
         /// Only this planning read may consult historical delete-key types.
         current_from: bool,
     },
+    /// The append file set is interpreted under the pinned To schema.
+    Append {
+        domain: Arc<crate::delete_semantics::ReadDomain>,
+        snapshots: Arc<[i64]>,
+    },
     /// Preserve the original prepared domain and expose only specs actually
     /// encountered by this endpoint's same complete manifest observation.
     PreparedSource {
@@ -49,6 +54,7 @@ pub(crate) enum SnapshotReadKind {
     },
 }
 pub(crate) struct ScopedReadSnapshot {
+    pub(crate) missing_additions: bool,
     pub(crate) window: Option<[crate::read_snapshot::change_window::EndpointFiles; 2]>,
     pub(crate) files: Vec<crate::read_model::IcebergReadFile>,
     pub(crate) referenced_specs: Option<ReferencedSpecInventory>,

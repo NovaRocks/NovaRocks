@@ -275,7 +275,6 @@ async fn prepare_refresh_inner(
             })
         };
         match plan.contract.decision {
-            ExecutableRefreshDecision::SkipEmpty => PreparedMvRefreshWork::NoOp,
             ExecutableRefreshDecision::NoChange => PreparedMvRefreshWork::NoChange,
             ExecutableRefreshDecision::MetadataOnly => {
                 let (write, admitted) = prepare_metadata_only_publication(
@@ -393,21 +392,19 @@ async fn prepare_refresh_inner(
         let append =
             write.publication_intent().technique() == MvRefreshPublicationTechnique::Incremental;
         let mut dependencies = policies.sources.clone();
+        let mut freshness = policies.freshness;
         if append
             && let Some(previous) = refresh
                 .nonaggregate_definition
                 .as_ref()
                 .and_then(|projection| projection.publication())
         {
+            freshness |= previous.policy_freshness;
             dependencies.extend(previous.policy_sources.iter().cloned());
             dependencies.sort_unstable();
             dependencies.dedup();
         }
-        admitted.bind_policy_inputs(
-            policies.applied || append,
-            dependencies,
-            policies.freshness,
-        )?;
+        admitted.bind_policy_inputs(policies.applied || append, dependencies, freshness)?;
     }
     if !private_aggregate
         && let PreparedMvRefreshWork::DataProducing { admitted, .. }
@@ -617,6 +614,12 @@ pub(crate) async fn capture_visible_refresh_analysis(
         .and_then(|binding| binding.view.as_ref())
         .is_some_and(|view| view.policy_applied);
     let mut policies = None;
+    if public.is_some() {
+        io.captured_sources().retain_definition(
+            captured_catalog.catalog.clone(),
+            captured_catalog.bindings.clone(),
+        );
+    }
     if applied || previous {
         let policy = super::definition_access::policy_analysis(
             ports,
@@ -626,8 +629,9 @@ pub(crate) async fn capture_visible_refresh_analysis(
             caller,
             connector_context,
         )?;
-        if public.is_some() {
+        if let Some(public) = public {
             let (sources, freshness) = crate::domain::persistence::source_bindings::policy_sources(
+                public.identity.catalog_name.as_str(),
                 &policy,
                 &captured_catalog.bindings,
             )?;
@@ -637,6 +641,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
                 sources,
                 freshness,
                 simple_scan: policy.simple_scan,
+                physical_columns: !policy.physical_columns.is_empty(),
                 applied,
             });
         }
@@ -651,6 +656,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
     }
     io.check_definition_access(ports, &analysis.access, connector_context)
         .await?;
+    analysis.refresh_input.validate_persistent_views()?;
     Ok((analysis, captured_catalog.bindings))
 }
 
@@ -1089,6 +1095,40 @@ async fn prepare_coordinator_first_refresh_write(
         definition_has_join(query),
     )?;
     let physical = target_binding.identity();
+    // A complete public result consumes the ordinary query and its original
+    // relation bindings. No synthetic snapshot or scan is needed for a
+    // constant relation, an empty Iceberg table, or a system table.
+    if !capabilities.has_agg_state && effective_interpretation.apply_key.is_none() {
+        let resolution = &projection.definition().query.resolution;
+        let request = MvFirstRefreshWriteRequest::try_new(
+            physical.catalog_name.as_str().to_owned(),
+            physical.namespace.to_string(),
+            physical.table.to_string(),
+            Some(resolution.default_catalog.clone()),
+            resolution.default_namespace.clone(),
+            expected_target_snapshot(contract),
+            target_binding.handle().clone(),
+            target_binding.write_input_fields()?,
+            observed_binding,
+        )?;
+        let artifact =
+            novarocks_sql::planning::mv::first_refresh::SqlMvFirstRefreshArtifact::from_definition(
+                query.clone(),
+            );
+        let prepared = MvFirstRefreshWritePreparer::prepare(request, artifact, publication_intent)?;
+        let admitted = AdmittedMvDataPublication::try_new(
+            admitted_publication,
+            &candidate.current.observed.revisions,
+        )?;
+        return Ok((
+            if repartition_transition.is_some() {
+                prepared.into_full_overwrite()
+            } else {
+                prepared
+            },
+            admitted,
+        ));
+    }
     let target_arrow_schema = target_binding.physical_write_schema()?.as_ref().clone();
     let target_write_fields = target_binding.write_input_fields()?;
     let target_field_ids = target_binding.observation().field_ids().to_vec();
@@ -1625,9 +1665,8 @@ async fn prepare_aggregate_result_admission(
         AdmittedMvDataPublication::try_new(admission, &private.candidate.observed.revisions)?;
     admitted.bind_policy_inputs(
         private
-            .candidate
-            .observed
-            .document
+            .result
+            .binding()
             .view
             .as_ref()
             .is_some_and(|view| view.policy_applied),
@@ -1703,29 +1742,16 @@ async fn prepare_metadata_only_publication(
         storage.table.to_string(),
     )
     .await?;
-    let pin = pin_contract_bases(
-        io,
-        source,
-        contract,
-        &candidate.current.observed.document,
-        base_table_object_ids,
-        connector_context,
-        "MV metadata-only refresh",
-    )
-    .await?;
     let mut admitted =
-        AdmittedMvDataPublication::try_new(admitted, &pin.exact_revisions_by_occurrence())?;
-    // This publication advances progress without changing any row. Its
-    // dependencies belong to the caller that produced the previous result.
-    if let Some(previous) = projection.publication()
-        && projection
-            .binding()
-            .view
-            .as_ref()
-            .is_some_and(|view| view.policy_applied)
-    {
+        AdmittedMvDataPublication::try_new(admitted, &candidate.current.observed.revisions)?;
+    // Advancing progress does not change which policies produced the stored rows.
+    if let Some(previous) = projection.publication() {
         admitted.bind_policy_inputs(
-            true,
+            projection
+                .binding()
+                .view
+                .as_ref()
+                .is_some_and(|view| view.policy_applied),
             previous.policy_sources.clone(),
             previous.policy_freshness,
         )?;
@@ -1760,7 +1786,7 @@ async fn mv_refresh_publication_intent(
     technique: MvRefreshPublicationTechnique,
     snapshots: &BTreeMap<
         SqlMvRelationOccurrenceId,
-        (novarocks_catalog_types::naming::TableIdentity, i64),
+        (novarocks_catalog_types::naming::TableIdentity, Option<i64>),
     >,
     base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     previous_sources: &[RefreshStateBaselineSource],
@@ -1797,7 +1823,7 @@ async fn mv_refresh_publication_intent(
                         )
                     })?,
                 previous.snapshots.get(occurrence_id).copied(),
-                Some(*to_snapshot),
+                *to_snapshot,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;

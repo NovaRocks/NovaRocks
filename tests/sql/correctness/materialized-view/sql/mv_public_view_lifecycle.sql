@@ -60,7 +60,7 @@ SELECT id FROM lifecycle_mv ORDER BY id;
 -- query 8
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW lifecycle_mv;
-CREATE OR REPLACE MATERIALIZED VIEW lifecycle_mv COMMENT 'original definition' AS
+CREATE OR REPLACE MATERIALIZED VIEW lifecycle_mv GRACE PERIOD INTERVAL '0' SECOND COMMENT 'original definition' AS
 SELECT id FROM lifecycle_source;
 REFRESH MATERIALIZED VIEW lifecycle_mv;
 ALTER MATERIALIZED VIEW IF EXISTS missing_lifecycle_mv RENAME TO lifecycle_report;
@@ -134,7 +134,7 @@ SELECT id FROM lifecycle_stored_view ORDER BY id;
 DESCRIBE OUTPUT (SELECT id + 1 AS next_id FROM lifecycle_report);
 
 -- query 24
--- The stored result is now outdated, so both statements use the definition.
+-- Zero grace makes both statements use the definition after the source changes.
 -- @skip_result_check=true
 INSERT INTO lifecycle_source VALUES ROW(3);
 CREATE VIEW lifecycle_expanded_view AS SELECT id FROM lifecycle_report;
@@ -147,7 +147,7 @@ DESCRIBE OUTPUT (SELECT id + 1 AS next_id FROM lifecycle_report);
 
 -- query 27
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW lifecycle_strict WHEN STALE FAIL AS SELECT id FROM lifecycle_source;
+CREATE MATERIALIZED VIEW lifecycle_strict GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id FROM lifecycle_source;
 REFRESH MATERIALIZED VIEW lifecycle_strict;
 CREATE VIEW lifecycle_strict_view AS SELECT id FROM lifecycle_strict;
 

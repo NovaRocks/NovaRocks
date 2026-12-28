@@ -45,6 +45,7 @@ pub struct ConnectorReadSourcePreparationRequest {
     object_id: ConnectorTableObjectId,
     selection: ConnectorReadSourceSelection,
     use_current_schema: bool,
+    append_scan: Option<(bool, bool)>,
     from_revision: Option<ConnectorExactSemanticRevision>,
     to_revision: ConnectorExactSemanticRevision,
     exact_partition_slice: Option<ConnectorExactSourcePartitionSlice>,
@@ -66,6 +67,7 @@ impl ConnectorReadSourcePreparationRequest {
             object_id,
             selection: ConnectorReadSourceSelection::Snapshot(snapshot_id),
             use_current_schema: false,
+            append_scan: None,
             from_revision: None,
             to_revision: revision,
             exact_partition_slice: None,
@@ -89,6 +91,7 @@ impl ConnectorReadSourcePreparationRequest {
             object_id,
             selection: ConnectorReadSourceSelection::ChangeWindow(window),
             use_current_schema: false,
+            append_scan: None,
             from_revision: Some(from_revision),
             to_revision,
             exact_partition_slice: None,
@@ -118,6 +121,35 @@ impl ConnectorReadSourcePreparationRequest {
                 to_revision,
             )
         }
+    }
+
+    /// Request an append-file scan on an implicit current change window.
+    /// Policy-affected inputs cannot substitute a signed endpoint difference.
+    pub fn with_append_scan(
+        mut self,
+        policy_affected: bool,
+        require_physical_stability: bool,
+    ) -> Result<Self, ConnectorError> {
+        if !self.use_current_schema
+            || !matches!(
+                self.selection,
+                ConnectorReadSourceSelection::ChangeWindow(_)
+            )
+            || self.append_scan.is_some()
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "append scan requires an original current change window",
+            ));
+        }
+        self.append_scan = Some((policy_affected, require_physical_stability));
+        Ok(self)
+    }
+
+    /// Whether policy affects the window, and whether new files must retain
+    /// their physical identity through subsequent rewrites.
+    pub const fn append_scan(&self) -> Option<(bool, bool)> {
+        self.append_scan
     }
 
     pub fn current_at_snapshot(
@@ -214,6 +246,7 @@ pub struct ConnectorPreparedSourceRead {
     request: ConnectorReadSourcePreparationRequest,
     window_facts: Option<ConnectorChangeWindowFacts>,
     payload: OpaquePayload,
+    append_only: bool,
     to_metadata: Arc<ConnectorTableMetadata>,
     exact_partition_slice: Option<ConnectorExactPartitionSliceOutcome>,
 }
@@ -252,6 +285,7 @@ impl ConnectorPreparedSourceRead {
         window_facts: Option<ConnectorChangeWindowFacts>,
         to_metadata: Arc<ConnectorTableMetadata>,
         exact_partition_slice: Option<ConnectorExactPartitionSliceOutcome>,
+        append_only: bool,
         facts: T,
     ) -> Self {
         Self {
@@ -259,6 +293,7 @@ impl ConnectorPreparedSourceRead {
             request,
             window_facts,
             payload: OpaquePayload::new(facts),
+            append_only,
             to_metadata,
             exact_partition_slice,
         }
@@ -268,7 +303,12 @@ impl ConnectorPreparedSourceRead {
         self.payload.downcast_ref()
     }
 
-    pub(crate) fn permits(&self, projection: ConnectorReadSourceProjection) -> bool {
+    /// Check the actual prepared projection before opening or estimating a
+    /// read. An append-file Delta needs no readable historical lower bound.
+    pub fn permits(&self, projection: ConnectorReadSourceProjection) -> bool {
+        if projection == ConnectorReadSourceProjection::From && self.append_only {
+            return false;
+        }
         if self.exact_partition_slice == Some(ConnectorExactPartitionSliceOutcome::NotAligned) {
             return false;
         }

@@ -142,7 +142,6 @@ impl MvRefreshPublicationIntent {
             );
         }
         if expected_target_snapshot_id.is_some_and(|snapshot| snapshot < 0)
-            || bases.is_empty()
             || definition_fingerprint.is_empty()
             || target_catalog.is_empty()
             || target_namespace.is_empty()

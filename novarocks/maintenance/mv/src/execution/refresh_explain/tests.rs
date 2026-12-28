@@ -15,55 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::empty_refresh_explain_lines;
-use crate::domain::refresh::planning::{RefreshPlanningInput, decide_requested_refresh_plan};
-use crate::domain::refresh::snapshot::{
-    BaseSnapshotPolicy as Policy, BaseSnapshotStatus as Status,
-};
-
 #[test]
-fn empty_explain_preserves_the_original_single_all_and_partial_join_policy() {
-    let single = [Status::new("ice.ns.left", None, None)];
-    let mixed = [
-        Status::new("ice.ns.left", None, Some(17)),
-        Status::new("ice.ns.right", None, None),
-    ];
-    for (policy, statuses, skips) in [
-        (Policy::SingleBase, single.as_slice(), true),
-        (Policy::AllBasesRequired, mixed.as_slice(), false),
-        (Policy::JoinPairPartialInitialSkip, mixed.as_slice(), true),
+fn full_reason_and_prior_policy_are_independent() {
+    for (marker, expected) in [
+        (None, "NoPublication"),
+        (Some(true), "true"),
+        (Some(false), "false"),
     ] {
-        let original = decide_requested_refresh_plan(
-            &RefreshPlanningInput {
-                snapshot_policy: policy,
-                base_snapshots: statuses,
-                label: "EXPLAIN REFRESH",
-            },
-            false,
+        let lines = super::describe_strategy(
+            vec!["MV refresh: FullReplace".into()],
+            super::RefreshReason::IncrementalRefreshDisabled,
+            marker,
         );
-        if skips {
-            let lines = empty_refresh_explain_lines(original.unwrap().refresh).unwrap();
-            assert!(lines.iter().any(|line| line.contains("SkipEmpty")));
-            assert!(lines.iter().any(|line| line.contains("Data read: none")));
-        } else {
-            assert!(original.is_err());
-        }
-    }
-}
-
-#[test]
-fn empty_explain_never_hides_a_lost_predecessor_or_changes_full_policy() {
-    for (previous, full) in [(Some(17), false), (None, true)] {
-        let statuses = [Status::new("ice.ns.source", previous, None)];
-        let refused = decide_requested_refresh_plan(
-            &RefreshPlanningInput {
-                snapshot_policy: Policy::SingleBase,
-                base_snapshots: &statuses,
-                label: "EXPLAIN REFRESH",
-            },
-            full,
-        );
-        assert!(refused.is_err());
+        assert_eq!(lines[1], "Reason: IncrementalRefreshDisabled");
+        assert_eq!(lines[2], format!("Published policy applied: {expected}"));
     }
 }
 

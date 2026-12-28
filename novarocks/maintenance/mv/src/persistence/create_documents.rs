@@ -125,7 +125,7 @@ pub fn build_mv_create_private_aggregate_documents(
         QuerySource::try_from(input.query_definition)?,
     )
     .map_err(|error| format!("build MV definition document: {error}"))?;
-    let interpretation = build_visible_aggregate_interpretation(
+    let interpretation = build_visible_interpretation(
         &definition,
         input.sql_facts,
         &targets,
@@ -178,7 +178,7 @@ pub fn build_mv_refresh_private_aggregate_interpretation(
 ) -> Result<InterpretationDocument, String> {
     let fields = observed_target_fields(target);
     let targets = target_by_name(&fields)?;
-    build_visible_aggregate_interpretation(
+    build_visible_interpretation(
         definition,
         sql_facts,
         &targets,
@@ -228,7 +228,7 @@ pub fn build_mv_reset_interpretation(
             .collect::<Result<_, _>>()?,
     };
     if aggregate {
-        build_visible_aggregate_interpretation(input.definition, input.sql_facts, &targets, target)
+        build_visible_interpretation(input.definition, input.sql_facts, &targets, target)
     } else {
         build_interpretation(input, &targets, target)
     }
@@ -264,14 +264,14 @@ fn observed_target_facts(
     })
 }
 
-fn build_visible_aggregate_interpretation(
+fn build_visible_interpretation(
     definition: &DefinitionDocument,
     sql_facts: &SqlMvCreatePersistenceFacts,
     targets: &BTreeMap<&str, &MvCreateTargetFieldObservation>,
     mut target: RuntimeTargetFacts,
 ) -> Result<InterpretationDocument, String> {
     if targets.len() != sql_facts.outputs().len() {
-        return Err("aggregate MV result table must contain only query outputs".to_string());
+        return Err("MV result table must contain only query outputs".to_string());
     }
     let output_bindings = output_bindings(
         sql_facts,
@@ -300,6 +300,14 @@ fn build_interpretation(
     targets: &BTreeMap<&str, &MvCreateTargetFieldObservation>,
     mut target_facts: RuntimeTargetFacts,
 ) -> Result<InterpretationDocument, String> {
+    if matches!(input.target_identity, TargetIdentity::FullOnly) {
+        return build_visible_interpretation(
+            input.definition,
+            input.sql_facts,
+            targets,
+            target_facts,
+        );
+    }
     let aggregate = build_mv_aggregate_create_bindings(MvAggregateCreateBindingInput {
         sql_facts: input.sql_facts,
         runtime_layout: input.runtime_layout,
@@ -527,6 +535,7 @@ fn apply_key_bindings(
         value => value,
     };
     let (kind, semantic_outputs, label) = match inner {
+        TargetIdentity::FullOnly => return Err("full-only MV has no apply key".into()),
         TargetIdentity::BaseRowId => (ApplyKeyKind::BaseRowId, Vec::new(), "base-row-id"),
         TargetIdentity::JoinRowKey(_, _) => (ApplyKeyKind::JoinRowKey, Vec::new(), "join-row-key"),
         TargetIdentity::GroupRowId(names) => (

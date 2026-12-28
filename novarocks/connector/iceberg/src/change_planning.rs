@@ -55,8 +55,9 @@ pub(crate) enum SourceSchema {
     Current,
 }
 
-/// Preserve historical admission for exact windows and lineage-only callers.
-pub(crate) fn prepare_change_window(
+/// Exercise the same admission as an explicit historical window.
+#[cfg(test)]
+fn prepare_change_window(
     metadata: &TableMetadata,
     from_exclusive: i64,
     to_inclusive: i64,
@@ -130,6 +131,24 @@ pub(crate) enum FileChange<'a, T> {
     Visibility { from: &'a T, to: &'a T },
 }
 
+fn index_endpoint_files<T>(
+    files: &[T],
+    read: impl Fn(&T) -> &IcebergReadFile,
+    check: impl Fn() -> Result<(), ConnectorError>,
+) -> Result<BTreeMap<&str, &T>, ConnectorError> {
+    let mut indexed = BTreeMap::new();
+    for item in files {
+        check()?;
+        let path = read(item).path.as_str();
+        if indexed.insert(path, item).is_some() {
+            return Err(corrupt(format!(
+                "Iceberg endpoint contains duplicate data file {path}"
+            )));
+        }
+    }
+    Ok(indexed)
+}
+
 pub(crate) fn compare_window_files<'a, T>(
     from: &'a [T],
     to: &'a [T],
@@ -137,21 +156,8 @@ pub(crate) fn compare_window_files<'a, T>(
     check: impl Fn() -> Result<(), ConnectorError>,
     mut changed: impl FnMut(FileChange<'a, T>) -> Result<(), ConnectorError>,
 ) -> Result<(), ConnectorError> {
-    let index = |files: &'a [T]| {
-        let mut indexed = BTreeMap::new();
-        for item in files {
-            check()?;
-            let path = read(item).path.as_str();
-            if indexed.insert(path, item).is_some() {
-                return Err(corrupt(format!(
-                    "Iceberg endpoint contains duplicate data file {path}"
-                )));
-            }
-        }
-        Ok(indexed)
-    };
-    let from = index(from)?;
-    let to = index(to)?;
+    let from = index_endpoint_files(from, &read, &check)?;
+    let to = index_endpoint_files(to, &read, &check)?;
     for (&path, &file) in &to {
         check()?;
         if let Some(&previous) = from.get(path) {
@@ -352,6 +358,88 @@ fn dv_cardinality(
         )));
     }
     Ok(Some(count))
+}
+
+/// The append proof is open on the left. Only the incoming edge into
+/// From is needed, never a schema, manifest list, or body at that ID.
+#[derive(Debug)]
+pub(crate) struct AppendScan {
+    pub(crate) snapshots: Arc<[i64]>,
+    pub(crate) check_live_files: bool,
+}
+
+pub(crate) fn append_scan(
+    metadata: &TableMetadata,
+    from: i64,
+    to: i64,
+    physical_columns: bool,
+    context: &ConnectorRequestContext,
+) -> Result<Option<AppendScan>, ConnectorError> {
+    check_active(context)?;
+    if !matches!(
+        metadata.format_version(),
+        FormatVersion::V2 | FormatVersion::V3
+    ) {
+        return Err(unsupported(
+            "Iceberg change-window scans require table format v2 or v3",
+        ));
+    }
+    if metadata.snapshot_by_id(to).is_none() {
+        return Err(corrupt(format!(
+            "Iceberg change-window upper snapshot {to} is missing from metadata"
+        )));
+    }
+    let mut history = SnapshotHistory::new(metadata, to);
+    let mut snapshots = Vec::new();
+    let mut later_replace = false;
+    let mut check_live_files = false;
+    for _ in 0..metadata.snapshots().len() {
+        check_active(context)?;
+        if history.next_id() == Some(from) {
+            break;
+        }
+        let Some(step) = history.next() else {
+            return Ok(None);
+        };
+        match step.data_effect {
+            SnapshotDataEffect::Preserves => later_replace = true,
+            SnapshotDataEffect::Adds => {
+                let id = step.snapshot.snapshot_id();
+                current_window_schema(metadata, id, to)?;
+                snapshots.push(id);
+                check_live_files |= physical_columns && later_replace;
+            }
+            SnapshotDataEffect::Removes | SnapshotDataEffect::MayAddAndRemove => return Ok(None),
+        }
+    }
+    snapshots.reverse();
+    Ok((history.next_id() == Some(from)).then(|| AppendScan {
+        snapshots: snapshots.into(),
+        check_live_files,
+    }))
+}
+
+/// File paths are immutable in Iceberg. A surviving path preserves both its
+/// physical identity and absolute row positions through a rewrite of other files.
+pub(crate) fn append_files_survive(
+    additions: &[IcebergReadFile],
+    live: &[IcebergReadFile],
+    context: &ConnectorRequestContext,
+) -> Result<bool, ConnectorError> {
+    let live = index_endpoint_files(live, |file| file, || check_active(context))?;
+    for file in additions {
+        check_active(context)?;
+        let Some(current) = live.get(file.path.as_str()) else {
+            return Ok(false);
+        };
+        if !same_immutable_data_facts(file, current) {
+            return Err(corrupt(format!(
+                "Iceberg data file {} changes immutable facts across endpoints",
+                file.path
+            )));
+        }
+    }
+    Ok(true)
 }
 
 fn classify_lineage(

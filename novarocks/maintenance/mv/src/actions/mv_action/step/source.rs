@@ -1002,11 +1002,7 @@ impl Body {
                 session,
                 io: source.io.clone(),
                 turn,
-                owners: crate::execution::MvWriteReads {
-                    apply_operations_bytes: self.input.services.apply_operations_bytes,
-                    control: self.input.services.connector_control.clone(),
-                    blocking: self.input.services.blocking.clone(),
-                },
+                owners: self.input.services.completion.clone(),
                 capacity: self.capacity.clone(),
             },
         ));
@@ -1246,11 +1242,7 @@ impl Body {
                         session: self.session.as_ref().unwrap().clone(),
                         io: source.io.clone(),
                         turn,
-                        owners: crate::execution::MvWriteReads {
-                            apply_operations_bytes: self.input.services.apply_operations_bytes,
-                            control: self.input.services.connector_control.clone(),
-                            blocking: self.input.services.blocking.clone(),
-                        },
+                        owners: self.input.services.completion.clone(),
                         capacity: self.capacity.clone(),
                     },
                 ));

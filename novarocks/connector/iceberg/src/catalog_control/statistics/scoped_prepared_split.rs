@@ -308,7 +308,7 @@ impl IcebergMetadataCpuOriginal {
                     .as_ref()
                     .ok_or_else(|| invalid("prepared decision has no Delta relation"))?;
                 [
-                    Some(Arc::clone(delta.from_read_domain())),
+                    (!receipt.source.append_only).then(|| Arc::clone(delta.from_read_domain())),
                     Some(Arc::clone(delta.to_read_domain())),
                 ]
             }

@@ -223,7 +223,7 @@ impl<'r> StorageReader<'r> {
         &self,
         current: &MvKeyedObservedCurrentDocuments,
         definition: &SqlViewDefinition,
-    ) -> Result<MvReadFreshness, SqlCompileError> {
+    ) -> Result<(MvReadFreshness, Option<u64>), SqlCompileError> {
         let _round = self.resolving.lock().await;
         let control = self
             .relations
@@ -233,40 +233,51 @@ impl<'r> StorageReader<'r> {
         control.check_active().map_err(connector_error)?;
         let cache = &self.relations.access.bindings().mv.mv_inventory_reads;
         let key = &definition.identity;
-        if let Some(freshness) = cache
-            .lock()
-            .await
-            .get(key)
-            .and_then(|entry| entry.for_row(current))
-        {
+        if let Some(freshness) = cache.lock().await.get(key).and_then(|entry| {
+            entry
+                .for_row(current)
+                .map(|freshness| (freshness, entry.last_fresh_ms))
+        }) {
             return Ok(freshness);
         }
-        let freshness = if current.servable_publication().is_none()
-            || current.scan_snapshot.is_none()
-        {
-            MvReadFreshness::Ineligible(MvStorageReadCandidate::missing_publication_reason(current))
-        } else if let Some(functions) = self.functions {
-            let materializer = self.relations.materializer()?;
-            let mut active = HashSet::from([key.clone()]);
-            self.assess_sources(
-                &materializer,
-                current,
-                definition,
-                functions,
-                &mut active,
-                false,
-            )
-            .await?
-            .freshness
-        } else {
-            return Ok(MvReadFreshness::Unavailable);
-        };
+        let (freshness, last_fresh_ms) =
+            if current.servable_publication().is_none() || current.scan_snapshot.is_none() {
+                (
+                    MvReadFreshness::Ineligible(
+                        MvStorageReadCandidate::missing_publication_reason(current),
+                    ),
+                    None,
+                )
+            } else if let Some(functions) = self.functions {
+                let materializer = self.relations.materializer()?;
+                let mut active = HashSet::from([key.clone()]);
+                let assessment = self
+                    .assess_sources(
+                        &materializer,
+                        current,
+                        definition,
+                        functions,
+                        &mut active,
+                        false,
+                    )
+                    .await?;
+                let time = current
+                    .servable_publication()
+                    .and_then(|p| p.refresh_state.as_ref())
+                    .and_then(|state| {
+                        assessment
+                            .changes
+                            .last_fresh_ms(state.refresh_start_timestamp_ms)
+                    });
+                (assessment.freshness, time)
+            } else {
+                return Ok((MvReadFreshness::Unavailable, None));
+            };
         control.check_active().map_err(connector_error)?;
-        cache
-            .lock()
-            .await
-            .insert(key.clone(), MvInventoryRead::new(current, freshness));
-        Ok(freshness)
+        let mut entry = MvInventoryRead::new(current, freshness);
+        entry.last_fresh_ms = last_fresh_ms;
+        cache.lock().await.insert(key.clone(), entry);
+        Ok((freshness, last_fresh_ms))
     }
 
     fn invalidate_hit(&self, hit: &RewriteHit) {
@@ -497,6 +508,7 @@ impl<'r> StorageReader<'r> {
             ViewStorageUse::Historical(_) => matches!(
                 freshness,
                 MvReadFreshness::Exact
+                    | MvReadFreshness::Unknown { .. }
                     | MvReadFreshness::Stale {
                         reason: MvStaleReason::SourcesOlder,
                         ..
@@ -505,11 +517,14 @@ impl<'r> StorageReader<'r> {
             ViewStorageUse::NamedRead => {
                 self.apply_named_policy(&definition.identity, freshness, policy)?
             }
-            ViewStorageUse::Rewrite(..) => rewrite_eligible(
-                freshness,
-                policy.expect("rewrite has its view policy"),
-                self.mv_query_started_at(freshness)?,
-            ),
+            ViewStorageUse::Rewrite(..) => {
+                !assessment.changes.unknown
+                    && rewrite_eligible(
+                        freshness,
+                        policy.expect("rewrite has its view policy"),
+                        self.mv_query_started_at(freshness)?,
+                    )
+            }
         };
         if !serving {
             return Ok(None);
@@ -549,25 +564,28 @@ impl<'r> StorageReader<'r> {
         }?;
         // Named reads and inventory share this exact V/S observation. Policy
         // changes alone do not invalidate P. Only its recorded inputs matter.
-        if assessment.sources_exact
-            && let Some(publication) = current.servable_publication()
+        if let Some(publication) = current.servable_publication()
             && let Some(state) = &publication.refresh_state
-            && !crate::domain::policy_sources::policy_sources_current(
+        {
+            let policy = crate::domain::policy_sources::compare_policy_sources(
                 Some(publication),
                 self.relations.control,
                 self.relations.access.connector_context(),
                 None,
             )
             .await
-            .map_err(connector_error)?
-        {
-            assessment.sources_exact = false;
-            if matches!(assessment.freshness, MvReadFreshness::Exact) {
-                assessment.freshness = MvReadFreshness::Stale {
-                    reason: MvStaleReason::SourcesOlder,
-                    refreshed_at_ms: state.refresh_start_timestamp_ms,
-                };
+            .map_err(connector_error)?;
+            assessment.changes.merge(policy);
+            if matches!(assessment.freshness, MvReadFreshness::Ineligible(_)) {
+                assessment.changes.record(None);
+            } else {
+                assessment.freshness =
+                    MvStorageReadCandidate::read_freshness(current, assessment.changes);
             }
+            assessment.changes = assessment
+                .changes
+                .at_publication(state.refresh_start_timestamp_ms);
+            assessment.sources_exact = assessment.changes.exact();
         }
         Ok(assessment)
     }
@@ -696,7 +714,10 @@ impl<'r> StorageReader<'r> {
     }
 
     fn mv_query_started_at(&self, freshness: MvReadFreshness) -> Result<Duration, SqlCompileError> {
-        if !matches!(freshness, MvReadFreshness::Stale { .. }) {
+        if !matches!(
+            freshness,
+            MvReadFreshness::Stale { .. } | MvReadFreshness::Unknown { .. }
+        ) {
             return Ok(Duration::ZERO);
         }
         self.statement_start_duration()

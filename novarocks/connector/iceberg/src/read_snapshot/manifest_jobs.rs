@@ -67,6 +67,7 @@ pub(super) struct ObservationInputs {
     /// Set when the scan charges its decoded metadata to the request.
     pub(super) governed: Option<Arc<ConnectorRequestContext>>,
     pub(super) mv_content_target: bool,
+    pub(super) append_only: bool,
 }
 
 /// One live data entry before deletes are matched to it.
@@ -146,7 +147,17 @@ impl EncodedManifest {
 
 impl ObservationInputs {
     pub(super) fn source<'a>(&'a self, descriptor: &'a ManifestFile) -> ManifestSource<'a> {
-        ManifestSource::committed(self.snapshot_id, &self.manifest_list, descriptor)
+        if self.append_only {
+            let id = descriptor.added_snapshot_id;
+            let snapshot = self
+                .table
+                .metadata()
+                .snapshot_by_id(id)
+                .expect("selected append step");
+            ManifestSource::committed(id, snapshot.manifest_list(), descriptor)
+        } else {
+            ManifestSource::committed(self.snapshot_id, &self.manifest_list, descriptor)
+        }
     }
 
     /// Convert one decoded manifest. A read that charges nothing gets its
@@ -206,6 +217,13 @@ impl ObservationInputs {
             let entry = entry.map_err(|error| error.to_string())?;
             // Historical tombstones are excluded from the live read observation.
             if entry.raw.status == ManifestStatus::Deleted {
+                continue;
+            }
+            // Merged manifests can include inherited data from older snapshots.
+            if self.append_only
+                && (entry.raw.status != ManifestStatus::Added
+                    || entry.sequences.snapshot_id != Some(descriptor.added_snapshot_id))
+            {
                 continue;
             }
             let df = entry.raw.data_file();

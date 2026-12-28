@@ -67,7 +67,7 @@ SELECT id, CAST(amount AS BIGINT) AS amount FROM base_${uuid0} ORDER BY id;
 CREATE TABLE grouped (k INT, v BIGINT) WITH (format_version = 3);
 INSERT INTO grouped VALUES (1, 10);
 CREATE MATERIALIZED VIEW hidden_key AS SELECT count(*) AS n FROM grouped GROUP BY k;
-CREATE MATERIALIZED VIEW visible_key WHEN STALE FAIL AS SELECT k FROM grouped;
+CREATE MATERIALIZED VIEW visible_key GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT k FROM grouped;
 REFRESH MATERIALIZED VIEW hidden_key;
 REFRESH MATERIALIZED VIEW visible_key;
 
@@ -95,13 +95,15 @@ REFRESH MATERIALIZED VIEW visible_key;
 
 -- query 14
 -- @skip_result_check=true
--- @expect_error=layout
+-- @expect_update_count=1
 REFRESH MATERIALIZED VIEW hidden_key;
 
 -- query 15
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.hidden_key,publications=1,view=true,full-refreshes=1
-SELECT 1;
+-- @mv_rest_document_graph=ns_${uuid0}.hidden_key,publications=2,view=true,full-refreshes=2,full-refresh-last=true,binding-changes=1
+-- @result_rows_where=n=1
+-- @result_rows_count=1
+SELECT n FROM hidden_key;
 
 -- query 16
 -- @cleanup=true

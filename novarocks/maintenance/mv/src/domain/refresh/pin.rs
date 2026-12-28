@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn base_identity_reads_keep_trino_quoted_dollar_names_raw() {
-        use crate::domain::{analysis, flow};
+        use crate::domain::flow;
         use novarocks_sql_parser::ast::{Relation, SetExpr};
         for (sql, expected_table, spelling, quoted, raw_dollar_name) in [
             (
@@ -686,18 +686,6 @@ mod tests {
             assert_eq!(last.value, expected_table);
             assert_eq!(last.quoted, quoted);
             assert_eq!(&sql[last.span.start()..last.span.end()], spelling);
-            let prepared =
-                analysis::prepare_mv_select_for_catalog_connector(&query, Some("ice"), "db")
-                    .unwrap();
-            assert_eq!(
-                prepared.resolved_refs(),
-                &[analysis::ResolvedTableRef::Iceberg {
-                    catalog: "ice".into(),
-                    namespace: "db".into(),
-                    table: expected_table.into(),
-                }]
-            );
-            assert_eq!(prepared.query_for_analysis(), &original);
             let base = make_ref("ice", "db", expected_table);
             let actual = flow::validate_incremental_mv_base_ref(&query, &base);
             if raw_dollar_name {

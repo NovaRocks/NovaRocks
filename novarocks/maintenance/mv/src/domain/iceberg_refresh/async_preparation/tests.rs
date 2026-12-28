@@ -275,8 +275,11 @@ fn comparison_proof_controls_refresh_without_changing_the_candidate_mapping() {
     )
     .unwrap();
     let candidate = RefreshBindingCandidate {
-        previous_policy_current: true,
-        policy_requires_full: false,
+        policy_comparison: Default::default(),
+        simple_scan: true,
+        shape_supported: true,
+        restricted: false,
+        previous: Vec::new(),
         query: super::read_stored_mv_query(
             &projection.definition().query.effective_sql,
             &super::stored_mv_identity(&projection),
@@ -345,9 +348,9 @@ async fn prior_policy_volatility_and_unversioned_reads_prevent_a_fresh_skip() {
     .unwrap();
     let prior = fixture.publication.as_mut().unwrap();
     for (freshness, current) in [
-        (PolicyFreshness::Comparable, true),
-        (PolicyFreshness::Unversioned, false),
-        (PolicyFreshness::NonDeterministic, false),
+        (PolicyFreshness::COMPARABLE, true),
+        (PolicyFreshness::UNVERSIONED, false),
+        (PolicyFreshness::NON_DETERMINISTIC, false),
     ] {
         prior.policy_freshness = freshness;
         assert_eq!(

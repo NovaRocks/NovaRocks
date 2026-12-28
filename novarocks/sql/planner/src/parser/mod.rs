@@ -15,9 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! SQL-local typed query reference helpers.
-
-pub(crate) mod query_refs;
+//! Rendering helpers for SQL diagnostics.
 
 use novarocks_sql_parser::{ast, printer};
 

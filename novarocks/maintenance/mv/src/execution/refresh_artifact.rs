@@ -210,6 +210,10 @@ pub struct PreparedMvFirstRefreshWrite {
 }
 
 impl PreparedMvFirstRefreshWrite {
+    pub(crate) fn uses_definition(&self) -> bool {
+        matches!(&self.artifact, MvFirstRefreshExecutionArtifact::Sql(sql) if sql.is_original_definition())
+    }
+
     pub(crate) fn observed_binding(&self) -> &LocalConnectorBindingKey {
         self.request.observed_binding()
     }

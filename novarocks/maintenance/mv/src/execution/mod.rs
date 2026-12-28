@@ -32,12 +32,8 @@ pub struct MvWritePlanning {
     pub carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
 }
 
-#[derive(Clone)]
-pub(crate) struct MvWriteReads {
-    pub(crate) apply_operations_bytes: usize,
-    pub(crate) control: std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
-    pub(crate) blocking: novarocks_query::blocking_io::ConnectorBlockingIoSupervisor,
-}
+pub type MvWriteReads =
+    novarocks_catalog::completion_facts::CompletionFactOwners<crate::rewrite_index::RewriteIndex>;
 pub(crate) use activation_source::MvWritePreparationFailure;
 
 pub mod write;

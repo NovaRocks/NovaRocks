@@ -53,6 +53,7 @@ use std::sync::{
 /// Only captured SQL values and the immutable function catalog are reachable
 /// from analysis. No application catalog loader can be smuggled into this type.
 pub(crate) struct MvWriteAnalysisContext {
+    pub(crate) sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     pub(crate) catalog: SqlCapturedCatalog,
     pub(crate) functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     pub(crate) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -73,6 +74,7 @@ pub(crate) enum MvWriteAnalysisInput {
         statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     },
     FirstSql {
+        capacity: Option<novarocks_query::admitted_query_context::QueryResultCapacityBinding>,
         source: Box<SqlMvFirstRefreshArtifact>,
         context: MvWriteAnalysisContext,
         sink: DmlWritePlanInput,
@@ -305,6 +307,7 @@ impl MvWriteAnalysisInput {
                 ))
             }
             Self::FirstSql {
+                capacity,
                 source,
                 context: c,
                 sink,
@@ -314,6 +317,7 @@ impl MvWriteAnalysisInput {
                 let analyzed = analyze_mv_first_refresh_connector_write(
                     *source,
                     SqlMvFirstRefreshAnalyzeContext {
+                        sql_semantics: c.sql_semantics,
                         current_catalog: c.current_catalog,
                         current_database: c.current_database,
                         optimizer_settings: c.settings,
@@ -324,6 +328,14 @@ impl MvWriteAnalysisInput {
                         constant_policy: c.constant_policy,
                         control: c.control,
                         sink,
+                    },
+                    |needs| {
+                        novarocks_query::planning_cpu::TableSequenceArgumentsInput::for_write(
+                            c.sealed_functions,
+                            c.constant_policy,
+                            capacity,
+                            needs,
+                        )
                     },
                 )?;
                 Ok(MvWriteAnalysis::First(analyzed, required, ordinal))
@@ -677,6 +689,11 @@ pub(crate) enum MvWriteActivationRequest {
         workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     },
+    InstallSnapshots {
+        needs: Option<Box<MvWriteConnectorNeeds>>,
+        facts: Option<Box<[novarocks_sql::compiler::SystemTableSnapshotFact]>>,
+        control: SqlCompileControl,
+    },
     Finish(MvWriteFinishInput),
     PreparePublication(MvWritePreparePublicationInput),
     Create(super::create_publication::CreatePublicationInput),
@@ -752,6 +769,25 @@ impl MvWriteActivationOriginal {
                 .optimize(statistics, *workers, control.clone())
                 .map_err(MvApplicationError::from_compile)
                 .map(|needs| MvWriteActivationOutput::ConnectorNeeds(Box::new(needs))),
+            MvWriteActivationRequest::InstallSnapshots {
+                needs,
+                facts,
+                control,
+            } => {
+                let mut needs = needs
+                    .take()
+                    .expect("original MV system snapshot continuation");
+                let MvWriteContinuation::First(completion) = &mut needs.continuation else {
+                    unreachable!("MV system tables require a complete write");
+                };
+                completion
+                    .install_system_tables(
+                        facts.take().expect("original MV system snapshots"),
+                        control,
+                    )
+                    .map_err(MvApplicationError::from_compile)
+                    .map(|()| MvWriteActivationOutput::ConnectorNeeds(needs))
+            }
             MvWriteActivationRequest::Finish(input) => input
                 .finish()
                 .map(|parts| MvWriteActivationOutput::Static(Box::new(parts))),

@@ -23,12 +23,13 @@ pub(super) use conformance::AggregateConformance;
 mod distinct_all_null;
 mod distinct_fixture;
 mod distinct_present;
-mod floating_extrema_refusal;
+mod floating_extrema_full;
 mod hll_conformance;
 mod join_empty_scope;
 mod l3_cold;
 pub(super) use l3_cold::AggregateResetColdRecovery;
 mod scoped_extrema;
+mod state_pause;
 
 use super::physical_table::Compaction;
 use super::*;
@@ -41,7 +42,7 @@ use serde_json::Value;
 
 pub(super) const RESULT: &str = "aggregate_orders_mv";
 const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv";
-pub(super) const COLD_STOPS: [(&str, &str); 15] = [
+pub(super) const COLD_STOPS: [(&str, &str); 16] = [
     ("first-full", "aggregate-state-committed"),
     ("incremental", "aggregate-state-committed"),
     ("before-state", "aggregate-state-precommit"),
@@ -52,6 +53,7 @@ pub(super) const COLD_STOPS: [(&str, &str); 15] = [
     ("leading-plus-seven", "aggregate-state-committed"),
     ("published-plus-seven", "publication-committed"),
     ("mapping-b", "aggregate-state-committed"),
+    ("mapping-forced", "aggregate-state-committed"),
     ("mapping-c", "aggregate-state-committed"),
     ("mapping-a", "aggregate-state-committed"),
     ("group-field", "aggregate-state-committed"),
@@ -398,6 +400,11 @@ fn verify_cold_successors(
                     ],
                 ];
                 ensure!(read.rows == expected && oracle.rows == expected);
+                if add {
+                    conn.execute(
+                        "SET SESSION system_mv_external.incremental_refresh_enabled = true",
+                    )?;
+                }
                 let before = task_counts(peer)?;
                 let before_t_mutations = proxy.mutation_counts("ns", &state);
                 let before_s_mutations = proxy.mutation_counts("ns", &storage);
@@ -443,6 +450,8 @@ fn verify_cold_successors(
                     }))?,
                 )?;
                 if add {
+                    conn.execute("RESET SESSION system_mv_external.incremental_refresh_enabled")?;
+                    require_incremental_default(conn, false)?;
                     verify_fresh_full_refresh(context, peer, conn, rest, proxy, &state)?;
                 }
                 Ok(())
@@ -495,12 +504,8 @@ fn verify_fresh_full_refresh(
     proxy: &FixtureControl,
     state: &str,
 ) -> Result<()> {
-    execute(
-        context,
-        conn,
-        "advance the source after the successor completed its publication",
-        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 40)",
-    )?;
+    let previous_t = window_snapshot(&load_metadata(context, rest, "ns", state)?)?;
+    let previous_s = window_snapshot(&load_mv_storage_metadata(context, rest, "ns", RESULT)?)?;
     let source = window_snapshot(&load_metadata(context, rest, "ns", "aggregate_orders")?)?;
     let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
     let t_before = proxy.mutation_counts("ns", state);
@@ -533,6 +538,9 @@ fn verify_fresh_full_refresh(
     let t_snapshot = window_snapshot(&t)?;
     let s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let s_snapshot = window_snapshot(&s)?;
+    require_content_commit_count(t_before, proxy.mutation_counts("ns", state), 1)?;
+    require_content_commit_count(s_before, proxy.mutation_counts("ns", &storage), 1)?;
+    ensure!(previous_t != t_snapshot && previous_s != s_snapshot);
     ensure!(
         state_update(&t, t_snapshot)? == [2]
             && publication_points(summary(&s, s_snapshot)?)? == (t_snapshot, source),
@@ -542,7 +550,7 @@ fn verify_fresh_full_refresh(
         "SELECT orders, total FROM system_mv_external.ns.aggregate_orders_mv WHERE region = 'east'",
     )?;
     ensure!(
-        east.rows == [vec![TrinoValue::Integer(4), TrinoValue::Integer(100)]],
+        east.rows == [vec![TrinoValue::Integer(3), TrinoValue::Integer(60)]],
         "fresh complete refresh returned the wrong visible row: {:?}",
         east.rows
     );
@@ -552,7 +560,8 @@ fn verify_fresh_full_refresh(
             .join("private-aggregate-successor-full.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
             "source_snapshot": source, "state_snapshot": t_snapshot, "result_snapshot": s_snapshot,
-            "explain": explain, "strategy": strategy, "east": [4, 100],
+            "explain": explain, "strategy": strategy, "east": [3, 60],
+            "previous_state_snapshot": previous_t, "previous_result_snapshot": previous_s,
         }))?,
     )?;
     Ok(())
@@ -1664,6 +1673,10 @@ pub(super) fn data_requests<'a>(
 }
 
 pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, String)> {
+    owned_state_binding(storage, true)
+}
+
+fn owned_state_binding(storage: &Value, active: bool) -> Result<(String, String)> {
     let root = storage["properties"][ROOT]
         .as_str()
         .context("S has no binding root")?;
@@ -1673,8 +1686,11 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .context("S binding version is absent")?,
     )?;
     let body = version.bytes()?;
-    ensure!(version.id == root && version.identity()? == root && version.format.version == 6);
-    binding_view_anchor(&body)?;
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 7);
+    ensure!(
+        binding_view_anchor(&body)?.active_layout == active,
+        "B has an unexpected T layout status, expected active={active}"
+    );
     let nested = proto_fields(&body)?
         .into_iter()
         .find(|(tag, _)| *tag == 7)

@@ -18,7 +18,9 @@ use super::mv_uea7::{
 };
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use super::sql_execution_controls::SelectedStatement;
-use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
+use crate::actors::sql::{
+    SqlSession, StatementFailure, StatementResult, TrinoValue, expect_update_count,
+};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
@@ -63,8 +65,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(private_aggregate::AggregateConformance::join_empty_scope()),
         Box::new(private_aggregate::AggregateConformance::present_scope()),
         Box::new(private_aggregate::AggregateConformance::avg()),
+        Box::new(private_aggregate::AggregateConformance::state_pause()),
         Box::new(private_aggregate::AggregateConformance::extrema()),
-        Box::new(private_aggregate::AggregateConformance::floating_extrema_refusal()),
+        Box::new(private_aggregate::AggregateConformance::floating_extrema_full()),
         Box::new(private_aggregate::AggregateConformance::hll_default()),
         Box::new(private_aggregate::AggregateConformance::hll_explicit()),
         Box::new(private_aggregate::AggregateConformance::hll_explicit_p14()),
@@ -253,7 +256,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             ),
             (
                 "create the target",
-                "CREATE MATERIALIZED VIEW system_mv_external.ns.orders_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders",
+                "CREATE MATERIALIZED VIEW system_mv_external.ns.orders_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_external.ns.orders",
             ),
             ("publish the first snapshot", Self::REFRESH),
         ] {
@@ -277,25 +280,11 @@ impl Scenario for MvExternallyTriggeredRefresh {
         };
         let before_tasks = created_tasks(context)?;
         let completion = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
-        conn.execute("SET SESSION system_mv_external.incremental_refresh_enabled = false")?;
-        let complete_preferred = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
-        conn.execute("RESET SESSION system_mv_external.incremental_refresh_enabled")?;
         let after_tasks = created_tasks(context)?;
         ensure!(
             before_tasks == after_tasks,
             "NoChange admitted new BE tasks: {before_tasks:?} -> {after_tasks:?}"
         );
-        fs::write(
-            context.scenario_root().join("no-change-evidence.json"),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "before_tasks": before_tasks,
-                "after_tasks": after_tasks,
-                "pages": completion.pages,
-                "update_type": completion.update_type,
-                "update_count": completion.update_count,
-                "complete_strategy_preference_pages": complete_preferred.pages,
-            }))?,
-        )?;
         ensure!(
             counts == proxy.mutation_counts("ns", &orders_storage),
             "NoChange submitted an MV mutation"
@@ -305,6 +294,47 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "NoChange changed MV metadata"
         );
 
+        conn.execute("SET SESSION system_mv_external.incremental_refresh_enabled = false")?;
+        let forced = query(
+            context,
+            &mut conn,
+            Self::REFRESH,
+            "force a complete refresh at the same source snapshot",
+        )?;
+        expect_update_count(&forced, 2)?;
+        let forced_tasks = created_tasks(context)?;
+        ensure!(
+            forced_tasks
+                .iter()
+                .zip(&after_tasks)
+                .any(|(after, before)| after > before),
+            "the forced refresh did not execute any worker tasks"
+        );
+        let replaced = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
+        ensure!(window_snapshot(&initial)? != window_snapshot(&replaced)?);
+        require_content_commit_count(counts, proxy.mutation_counts("ns", &orders_storage), 1)?;
+        conn.execute("RESET SESSION system_mv_external.incremental_refresh_enabled")?;
+        let counts = proxy.mutation_counts("ns", &orders_storage);
+        let reset = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
+        ensure!(created_tasks(context)? == forced_tasks);
+        ensure!(counts == proxy.mutation_counts("ns", &orders_storage));
+        ensure!(replaced == load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?);
+        fs::write(
+            context.scenario_root().join("no-change-evidence.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "before_tasks": before_tasks,
+                "after_tasks": after_tasks,
+                "pages": completion.pages,
+                "update_type": completion.update_type,
+                "update_count": completion.update_count,
+                "forced_pages": forced.pages,
+                "forced_tasks": forced_tasks,
+                "before_snapshot": window_snapshot(&initial)?,
+                "after_snapshot": window_snapshot(&replaced)?,
+                "reset_pages": reset.pages,
+            }))?,
+        )?;
+        let initial = replaced;
         execute(
             context,
             &mut conn,
@@ -437,7 +467,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             context,
             &mut conn,
             "create the downstream definition",
-            "CREATE MATERIALIZED VIEW system_mv_external.ns.downstream_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders_mv",
+            "CREATE MATERIALIZED VIEW system_mv_external.ns.downstream_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_external.ns.orders_mv",
         )?;
         execute(
             context,
@@ -516,15 +546,20 @@ impl Scenario for MvExternallyTriggeredRefresh {
         }
         conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let public_read_offset = proxy.request_observations()?.len();
-        for target in targets {
-            assert_rows(
-                context,
-                &mut conn,
-                &format!("SELECT k1, v2 FROM system_mv_external.ns.{target} ORDER BY k1"),
-                &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
-                "expand the public view through its stale upstream",
-            )?;
-        }
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, v2 FROM system_mv_external.ns.downstream_mv ORDER BY k1",
+            &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
+            "expand both levels with zero grace",
+        )?;
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, v2 FROM system_mv_external.ns.downstream_peer_mv ORDER BY k1",
+            &[(1, 10), (2, 20), (3, 30), (4, 40)],
+            "read the peer's original publication with default grace",
+        )?;
         require_read_only_catalog_requests(&proxy, public_read_offset)?;
         conn.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
         let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
@@ -653,9 +688,9 @@ fn verify_nested_refresh(
         "INSERT INTO system_mv_external.ns.nested_source SELECT -(id + 20000), -(id + 20000), to_hex(sha256(to_utf8(CAST(id + 20000 AS VARCHAR)))) FROM TABLE(sequence(1, 12288)) AS filtered(id)",
         "INSERT INTO system_mv_external.ns.nested_source SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))) FROM TABLE(sequence(1, 4096)) AS cold(id)",
         "INSERT INTO system_mv_external.ns.nested_source VALUES (1, 10, 'deleted'), (2, 20, 'kept')",
-        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_upstream WITH (partitioning = ARRAY['truncate(k1, 512)']) AS SELECT k1, v2, payload FROM system_mv_external.ns.nested_source WHERE v2 > -10000",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_upstream GRACE PERIOD INTERVAL '0' SECOND WITH (partitioning = ARRAY['truncate(k1, 512)']) AS SELECT k1, v2, payload FROM system_mv_external.ns.nested_source WHERE v2 > -10000",
         "REFRESH MATERIALIZED VIEW system_mv_external.ns.nested_upstream",
-        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_downstream AS SELECT k1, v2 FROM system_mv_external.ns.nested_upstream WHERE v2 > 0",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.nested_downstream GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_external.ns.nested_upstream WHERE v2 > 0",
         REFRESH,
         "DELETE FROM system_mv_external.ns.nested_source WHERE k1 = 1",
         "INSERT INTO system_mv_external.ns.nested_source VALUES (3, 30, 'published by U')",
@@ -1061,7 +1096,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             // Match the retained source volume in the SQL fixed-main append regression.
             "INSERT INTO system_mv_concurrent.ns.orders SELECT -n, -n, sha512(to_utf8(CAST(n AS VARCHAR))), sha512(to_utf8('second-' || CAST(n AS VARCHAR))) FROM TABLE(sequence(1, 196608)) AS cold(n)",
             "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (1, 10), (2, NULL)",
-            "CREATE MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv AS SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0",
+            "CREATE MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0",
             REFRESH,
         ] {
             execute(
@@ -1514,7 +1549,7 @@ fn verify_late_definition_publication(
     rest: &str,
     catalog: &str,
 ) -> Result<()> {
-    use crate::actors::sql::{expect_update_count, single_integer};
+    use crate::actors::sql::single_integer;
     use novarocks_cluster_harness::mv_snapshot_oracle::RefreshState;
 
     let client = Client::builder()
@@ -1523,7 +1558,8 @@ fn verify_late_definition_publication(
         .build()?;
     let deadline = context.deadline();
     for (suffix, grace, expected_read) in [
-        ("zero", "", 20),
+        ("zero", " GRACE PERIOD INTERVAL '0' SECOND", 20),
+        ("default", "", 36),
         ("grace", " GRACE PERIOD INTERVAL '1' DAY", 36),
     ] {
         let name = format!("definition_race_{suffix}");
@@ -6036,8 +6072,8 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == 6 && interpretation.format.version == 5,
-        "keyed MV did not use B6/L5"
+        binding.format.version == 7 && interpretation.format.version == 5,
+        "keyed MV did not use B7/L5"
     );
     ensure!(
         optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_none(),

@@ -3179,6 +3179,15 @@ fn build_candidate(
     )
     .map_err(SqlCompileError::from)?
     .into_parts();
+    // A recursive declaration contains its anchor and a single checked
+    // step. It is not the expansion that the reading statement executes.
+    if ctes
+        .entries
+        .iter()
+        .any(|entry| entry.kind != crate::analysis::cte::CteDefinitionKind::Named)
+    {
+        return Ok(None);
+    }
     let mut returned = returned;
     let output_names = crate::analysis::schema::validate_definition_column_names(
         &resolved.output_columns,

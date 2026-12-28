@@ -17,8 +17,7 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- Non-aggregate definitions accept v2 and v3 sources. Aggregate definitions
--- still require v3, and v1 sources remain outside either refresh contract.
+-- Direct and indirect definition sources must use Iceberg v2 or v3.
 
 -- query 1
 -- @skip_result_check=true
@@ -57,15 +56,28 @@ CREATE MATERIALIZED VIEW mv_over_v3_no_lineage AS SELECT order_id, amount FROM o
 CREATE MATERIALIZED VIEW mv_over_v1 AS SELECT order_id, amount FROM orders_v1;
 
 -- query 5
--- @expect_sql_code=query.execution.invalid_data
--- @expect_error=Iceberg format-version=3
-CREATE MATERIALIZED VIEW mv_aggregate_over_v2 AS
-SELECT order_id, count(*) AS n FROM orders_v2 GROUP BY order_id;
+-- @skip_result_check=true
+CREATE VIEW through_v1 AS SELECT order_id FROM orders_v1;
+REFRESH MATERIALIZED VIEW mv_over_v2;
 
 -- query 6
+-- @expect_sql_code=query.execution.invalid_data
+-- @expect_error=Iceberg format-version=2 or 3
+CREATE MATERIALIZED VIEW indirect_v1 AS SELECT order_id FROM through_v1;
+
+-- query 7
+-- @expect_sql_code=query.execution.invalid_data
+-- @expect_error=Iceberg format-version=2 or 3
+CREATE OR REPLACE MATERIALIZED VIEW mv_over_v2 AS SELECT order_id, amount FROM orders_v1;
+
+-- query 8
+SELECT order_id, amount FROM mv_over_v2;
+
+-- query 9
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS mv_aggregate_over_v2;
+DROP MATERIALIZED VIEW IF EXISTS indirect_v1;
+DROP VIEW IF EXISTS through_v1;
 DROP MATERIALIZED VIEW IF EXISTS mv_over_v1;
 DROP MATERIALIZED VIEW IF EXISTS mv_over_v2;
 DROP MATERIALIZED VIEW IF EXISTS mv_over_v3_no_lineage;

@@ -10,6 +10,20 @@ use crate::persistence::identity::FieldIdentity;
 
 pub(super) fn encode_view(value: &ViewBindingFacts) -> proto::ViewBindingFacts {
     proto::ViewBindingFacts {
+        unknown_sources: value
+            .unknown_sources
+            .iter()
+            .map(|source| proto::UnknownSource {
+                occurrence_id: Some(source.occurrence_id),
+                kind: Some(match source.kind {
+                    UnknownSourceKind::CrossCatalog => 1,
+                    UnknownSourceKind::IcebergMetadata => 2,
+                    UnknownSourceKind::System => 3,
+                    UnknownSourceKind::TableChanges => 4,
+                    UnknownSourceKind::Unversioned => 5,
+                }),
+            })
+            .collect(),
         policy_applied: Some(value.policy_applied),
         view_uuid: value.view_uuid.map(|uuid| uuid.to_vec()),
         reset_operation_id: value.reset_operation_id.map(|operation| operation.to_vec()),
@@ -22,6 +36,28 @@ pub(super) fn decode_view(
     value: proto::ViewBindingFacts,
 ) -> Result<ViewBindingFacts, PersistenceCodecError> {
     Ok(ViewBindingFacts {
+        unknown_sources: value
+            .unknown_sources
+            .into_iter()
+            .map(|source| {
+                Ok(UnknownSource {
+                    occurrence_id: required(
+                        source.occurrence_id,
+                        "binding.view.unknown_source.occurrence_id",
+                    )?,
+                    kind: enum_value(source.kind, "binding.view.unknown_source.kind", |kind| {
+                        match kind {
+                            1 => Some(UnknownSourceKind::CrossCatalog),
+                            2 => Some(UnknownSourceKind::IcebergMetadata),
+                            3 => Some(UnknownSourceKind::System),
+                            4 => Some(UnknownSourceKind::TableChanges),
+                            5 => Some(UnknownSourceKind::Unversioned),
+                            _ => None,
+                        }
+                    })?,
+                })
+            })
+            .collect::<Result<_, PersistenceCodecError>>()?,
         policy_applied: required(value.policy_applied, "binding.view.policy_applied")?,
         view_uuid: value.view_uuid.map(fixed_bytes).transpose()?,
         reset_operation_id: value.reset_operation_id.map(fixed_bytes).transpose()?,
@@ -52,6 +88,8 @@ fn encode_use(value: &BoundFieldUse) -> proto::FieldUse {
         Location::RelationMarkProjection(index, projection) => (8, Some(index), Some(projection)),
         Location::RelationMarkPredicate(index) => (9, Some(index), None),
         Location::PredicateProbe(index) => (10, Some(index), None),
+        Location::UnnestArgument(index) => (11, Some(index), None),
+        Location::ValuesItem(index) => (12, Some(index), None),
     };
     proto::FieldUse {
         query_path: value.query_path.iter().copied().map(encode_step).collect(),
@@ -79,6 +117,8 @@ fn decode_use(value: proto::FieldUse) -> Result<BoundFieldUse, PersistenceCodecE
             }
             (9, Some(index), None) => Location::RelationMarkPredicate(index),
             (10, Some(index), None) => Location::PredicateProbe(index),
+            (11, Some(index), None) => Location::UnnestArgument(index),
+            (12, Some(index), None) => Location::ValuesItem(index),
             _ => return None,
         })
     })?;
@@ -104,6 +144,7 @@ fn encode_step(step: BoundQueryPathStep) -> proto::QueryPathStep {
         Step::JoinRight => (5, None),
         Step::ScalarSubquery(index) => (6, Some(index)),
         Step::PredicateSubquery(index) => (7, Some(index)),
+        Step::Cte(index) => (8, Some(index)),
     };
     proto::QueryPathStep {
         kind: Some(kind),
@@ -123,6 +164,7 @@ fn decode_step(value: proto::QueryPathStep) -> Result<BoundQueryPathStep, Persis
             (5, None) => Step::JoinRight,
             (6, Some(index)) => Step::ScalarSubquery(index),
             (7, Some(index)) => Step::PredicateSubquery(index),
+            (8, Some(index)) => Step::Cte(index),
             _ => return None,
         })
     })
@@ -211,11 +253,20 @@ pub(super) fn validate_view(
         .iter()
         .map(|occurrence| (occurrence.occurrence_id, occurrence))
         .collect::<BTreeMap<_, _>>();
-    if view.uses.is_empty()
-        || !view.uses.windows(2).all(|pair| {
-            (&pair[0].query_path, pair[0].location) < (&pair[1].query_path, pair[1].location)
+    if !view
+        .unknown_sources
+        .windows(2)
+        .all(|pair| pair[0].occurrence_id < pair[1].occurrence_id)
+        || view.unknown_sources.iter().any(|source| {
+            source.kind != UnknownSourceKind::CrossCatalog
+                && occurrences.contains_key(&source.occurrence_id)
         })
     {
+        return Err(malformed("invalid binding unknown source positions"));
+    }
+    if !view.uses.windows(2).all(|pair| {
+        (&pair[0].query_path, pair[0].location) < (&pair[1].query_path, pair[1].location)
+    }) {
         return Err(malformed(
             "binding must have distinct, ordered field use addresses",
         ));
@@ -344,6 +395,7 @@ mod tests {
             }
         };
         binding.view = Some(ViewBindingFacts {
+            unknown_sources: Vec::new(),
             policy_applied: false,
             view_uuid: Some([9; 16]),
             reset_operation_id: Some([11; 16]),
@@ -386,11 +438,16 @@ mod tests {
             encode_binding(&changed_mapping).unwrap().revision(),
             encoded.revision()
         );
-        println!("B4 test fixture {}", hex::encode(encoded.as_bytes()));
+        assert_eq!(
+            hex::encode(encoded.as_bytes()),
+            include_str!("../../../../../../tests/sql/runner/library/src/mv_rest_document_graph/binding-v7-source-tree.hex")
+                .lines()
+                .collect::<String>()
+        );
     }
 
     #[test]
-    fn mark_use_locations_survive_v4_and_require_refresh_when_sources_move() {
+    fn mark_use_locations_require_refresh_when_sources_move() {
         use crate::freshness::mv_read_binding_matches;
         use crate::persistence::rebuild_classification::{
             CurrentBinding, RebuildEvidence, ReplacementEvidence, classify_current_binding,

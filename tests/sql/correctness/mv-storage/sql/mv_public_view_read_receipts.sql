@@ -28,7 +28,8 @@ CREATE TABLE ice_rest.mv_reads_${uuid0}.receipt_base (
 INSERT INTO ice_rest.mv_reads_${uuid0}.receipt_base VALUES ROW(1, 10), ROW(2, 20);
 CREATE VIEW ice_rest.mv_reads_${uuid0}.receipt_source AS
 SELECT id, amount FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id = 1;
-CREATE MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_rows AS
+CREATE MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_rows
+GRACE PERIOD INTERVAL '0' SECOND AS
 SELECT id, amount AS value FROM ice_rest.mv_reads_${uuid0}.receipt_source;
 CREATE MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_count AS
 SELECT count(*) AS entries FROM ice_rest.mv_reads_${uuid0}.receipt_base;

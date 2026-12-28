@@ -158,24 +158,13 @@ async fn prepare_create_inner(
             "Catalog does not support creating Iceberg materialized views with a storage-table identifier",
         ));
     }
-    let canonical = crate::domain::analysis::canonicalize_iceberg_mv_select_query(
-        &input.statement.select_query,
-        input.current_catalog.as_deref(),
-        &input.current_database,
-    );
-    // Keep the original raw-clause admission before any analysis lookup.
-    crate::domain::analysis::prepare_mv_select_for_catalog_connector(
-        &canonical,
-        input.current_catalog.as_deref(),
-        &input.current_database,
-    )?;
     let control =
         novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
             &input.context,
         );
     let captured = capture_catalog_with_source_history(
         MvCatalogCaptureInput {
-            query: MvCatalogCaptureQuery::Query(Box::new(canonical.clone())),
+            query: MvCatalogCaptureQuery::Query(Box::new(input.statement.select_query.clone())),
             ports: input.ports.clone(),
             current_catalog: input.current_catalog.clone(),
             current_database: input.current_database.clone(),
@@ -199,7 +188,7 @@ async fn prepare_create_inner(
         input.current_catalog.as_deref(),
         captured.declaration.as_ref().unwrap_or(&captured.catalog),
         &input.current_database,
-        &canonical,
+        &input.statement.select_query,
         novarocks_sql::compiler::CheckSubject::Explicit(owner.clone()),
         input.ports.function_catalog().as_ref(),
         input.ports.sealed_functions().clone(),
@@ -211,7 +200,7 @@ async fn prepare_create_inner(
             &input.ports,
             &captured.catalog,
             &input.current_database,
-            &canonical,
+            &input.statement.select_query,
             owner.clone(),
             &input.context,
         )?
@@ -219,6 +208,7 @@ async fn prepare_create_inner(
     }
     io.check_definition_access(&input.ports, &analysis.access, &input.context)
         .await?;
+    analysis.refresh_input.validate_persistent_views()?;
     let persistence = analysis
         .refresh_input
         .create_persistence_facts()
@@ -246,6 +236,7 @@ async fn prepare_create_inner(
         false,
         input.context.clone(),
         MvViewBindingInput {
+            catalog: lease.binding().descriptor().catalog_name.as_str(),
             target: MvViewBindingTarget {
                 view_uuid: replacement
                     .as_ref()
@@ -291,7 +282,6 @@ async fn prepare_create_inner(
         persistence,
         observed.relations,
         observed.document,
-        observed.schemas,
     )?;
     Ok(PreparedNamedCreate::Apply {
         storage,

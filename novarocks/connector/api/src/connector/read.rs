@@ -193,6 +193,7 @@ impl ConnectorChangeWindowFacts {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorChangeWindowNotIncrementalReason {
+    AppendUnavailable { from_snapshot_id: i64 },
     SnapshotAncestryBroken { from_snapshot_id: i64 },
     SchemaChanged { snapshot_id: i64 },
     FromProjectionUnavailable { from_snapshot_id: i64 },

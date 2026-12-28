@@ -24,7 +24,7 @@
 -- @skip_result_check=true
 CREATE TABLE external_definition_source (id BIGINT NOT NULL) WITH (format_version = 3);
 INSERT INTO external_definition_source VALUES ROW(1), ROW(2);
-CREATE MATERIALIZED VIEW external_definition_mv AS SELECT id FROM external_definition_source;
+CREATE MATERIALIZED VIEW external_definition_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT id FROM external_definition_source;
 REFRESH MATERIALIZED VIEW external_definition_mv;
 
 -- query 2

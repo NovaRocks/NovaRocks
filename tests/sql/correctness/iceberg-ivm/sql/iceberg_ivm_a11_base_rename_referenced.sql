@@ -35,7 +35,7 @@ INSERT INTO ice_rest.ns_a11_rename_${uuid0}.base_${uuid0} VALUES
 -- query 2
 -- @skip_result_check=true
 USE ice_rest.ns_a11_rename_${uuid0};
-CREATE MATERIALIZED VIEW mv_${uuid0} AS SELECT id, region, amount FROM base_${uuid0} WHERE region = 'US';
+CREATE MATERIALIZED VIEW mv_${uuid0} GRACE PERIOD INTERVAL '0' SECOND AS SELECT id, region, amount FROM base_${uuid0} WHERE region = 'US';
 
 -- query 3
 -- @skip_result_check=true
@@ -97,8 +97,11 @@ SELECT id, region, amount FROM ice_rest.ns_a11_rename_${uuid0}.retained_${uuid0}
 -- query 11
 -- @skip_result_check=true
 CREATE TABLE recover (id INT, amount BIGINT) WITH (format_version = 3);
+-- The selective MV must beat a base scan on cost once the column name is restored.
+INSERT INTO recover SELECT CAST(-n AS INTEGER), -n FROM TABLE(sequence(1, 12000)) t(n);
 INSERT INTO recover VALUES (1, 10);
-CREATE MATERIALIZED VIEW recovered WHEN STALE FAIL AS SELECT id FROM recover WHERE amount > 0;
+-- Keep the filter's required columns available in the SPJ rewrite candidate.
+CREATE MATERIALIZED VIEW recovered GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id, amount FROM recover WHERE amount > 0;
 REFRESH MATERIALIZED VIEW recovered;
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
@@ -148,7 +151,7 @@ EXPLAIN SELECT id FROM recover WHERE amount > 0;
 -- @skip_result_check=true
 CREATE TABLE positional (id INT, a INT, b INT) WITH (format_version = 3);
 INSERT INTO positional VALUES (1, 1, 3);
-CREATE MATERIALIZED VIEW positional_mv WHEN STALE FAIL AS
+CREATE MATERIALIZED VIEW positional_mv GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS
 SELECT z FROM positional AS q(z,x,y) WHERE x < y;
 REFRESH MATERIALIZED VIEW positional_mv;
 

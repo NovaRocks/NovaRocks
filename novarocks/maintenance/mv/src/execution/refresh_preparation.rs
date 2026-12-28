@@ -31,7 +31,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use self::async_facts::PreparationError;
-use crate::domain::analysis::canonicalize_iceberg_mv_select_query;
 use crate::domain::analysis::refresh_property::derive_fragment_property;
 use crate::domain::application::MvRefreshRequest;
 use crate::domain::iceberg_refresh::{IcebergMvCorePorts, join_base_refs_for_definition};
@@ -183,17 +182,13 @@ fn canonical_mv_select_query_from_source(
     projection: &MvKeyedDocumentProjection,
     effective_sql: &str,
 ) -> Result<novarocks_sql_parser::ast::Query, PreparationError> {
-    let resolution = &projection.definition().query.resolution;
-    Ok(canonicalize_iceberg_mv_select_query(
-        &read_stored_mv_query(effective_sql, &stored_mv_identity(projection))
+    Ok(
+        read_stored_mv_query(effective_sql, &stored_mv_identity(projection))
             .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?,
-        Some(resolution.default_catalog.as_str()),
-        &resolution.default_namespace,
-    ))
+    )
 }
 
-/// D's relation shape decides whether one empty source may still refresh.
-/// A two-relation join pair may; a fan-in of independent relations may not.
+/// Match direct join operands by the qualifiers in the stored definition.
 fn definition_has_join(query: &novarocks_sql_parser::ast::Query) -> bool {
     novarocks_sql::planning::mv::extract_join_aliases(query).is_ok()
 }
@@ -213,7 +208,10 @@ fn pinned_snapshots_by_occurrence(
     contract: &RefreshPlanContract,
     context: &str,
 ) -> Result<
-    BTreeMap<SqlMvRelationOccurrenceId, (novarocks_catalog_types::naming::TableIdentity, i64)>,
+    BTreeMap<
+        SqlMvRelationOccurrenceId,
+        (novarocks_catalog_types::naming::TableIdentity, Option<i64>),
+    >,
     String,
 > {
     contract
@@ -224,7 +222,6 @@ fn pinned_snapshots_by_occurrence(
                 .snapshot_pins
                 .get(&base.occurrence_id)
                 .copied()
-                .flatten()
                 .map(|snapshot| (base.occurrence_id, (base.table.clone(), snapshot)))
                 .ok_or_else(|| format!("{context} has no pinned snapshot for {}", base.display()))
         })

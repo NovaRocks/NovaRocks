@@ -61,20 +61,6 @@ pub(crate) fn decide_requested_refresh_plan(
     explicit_full: bool,
 ) -> Result<RefreshPlanningDecision, String> {
     if explicit_full {
-        for base in input.base_snapshots {
-            if base.current_snapshot_id_before_pin.is_none() {
-                return Err(format!(
-                    "{} FULL refresh requires a current snapshot for {}",
-                    input.label, base.fqn
-                ));
-            }
-        }
-        if input.base_snapshots.is_empty() {
-            return Err(format!(
-                "{} FULL refresh has no base snapshot status",
-                input.label
-            ));
-        }
         return Ok(RefreshPlanningDecision {
             refresh: ExecutableRefreshDecision::FirstRefresh,
         });
@@ -215,12 +201,24 @@ pub(crate) async fn baseline_predecessors_original(
     let mut predecessors = BaselinePredecessors::default();
     for source in previous_sources {
         let named = occurrence_display(source.occurrence_id, &source.table);
-        if predecessors.snapshots.contains_key(&source.occurrence_id) {
+        if predecessors
+            .table_object_ids
+            .contains_key(&source.occurrence_id)
+        {
             return Err(format!(
                 "MV refresh baseline names {named} more than once; one occurrence is pinned at \
                  one source"
             )
             .into());
+        }
+        predecessors
+            .table_object_ids
+            .insert(source.occurrence_id, source.table_object_id()?);
+        if matches!(
+            source.semantic_revision.canonical_read_point(),
+            Some(novarocks_connector_types::ConnectorCanonicalReadPoint::Snapshot(None))
+        ) {
+            continue;
         }
         let snapshot_id = io
             .snapshot_from_revision(
@@ -233,9 +231,6 @@ pub(crate) async fn baseline_predecessors_original(
         predecessors
             .snapshots
             .insert(source.occurrence_id, snapshot_id);
-        predecessors
-            .table_object_ids
-            .insert(source.occurrence_id, source.table_object_id()?);
     }
     Ok(predecessors)
 }
@@ -275,8 +270,8 @@ mod tests {
     }
 
     #[test]
-    fn planning_preserves_skip_empty_vs_metadata_only() {
-        let skip = decide(
+    fn initial_empty_input_requires_publication() {
+        let initial = decide(
             BaseSnapshotPolicy::SingleBase,
             &[BaseSnapshotStatus::new("ice.db.left", None, None)],
         )
@@ -287,8 +282,8 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(skip.refresh, ExecutableRefreshDecision::SkipEmpty);
-        assert_eq!(skip.mode(), RefreshMode::Noop);
+        assert_eq!(initial.refresh, ExecutableRefreshDecision::FirstRefresh);
+        assert_eq!(initial.mode(), RefreshMode::Full);
         assert_eq!(metadata.refresh, ExecutableRefreshDecision::MetadataOnly);
         assert_eq!(metadata.mode(), RefreshMode::Noop);
     }
@@ -337,39 +332,14 @@ mod tests {
                 },
                 true,
             )
-            .unwrap_err()
-            .contains("requires a current snapshot")
+            .is_ok()
         );
     }
 
     #[test]
-    fn planning_preserves_fail_fast_reason() {
-        let error = decide(
-            BaseSnapshotPolicy::SingleBase,
-            &[BaseSnapshotStatus::new("ice.db.left", Some(10), None)],
-        )
-        .unwrap_err();
-
-        assert_eq!(
-            error,
-            "iceberg MV test refresh cannot continue: previously-refreshed base snapshot for ice.db.left is no longer reachable"
-        );
-    }
-
-    #[test]
-    fn planning_uses_explicit_snapshot_policy() {
-        let statuses = [
-            BaseSnapshotStatus::new("ice.db.left", None, Some(10)),
-            BaseSnapshotStatus::new("ice.db.right", None, None),
-        ];
-
-        assert_eq!(
-            decide(BaseSnapshotPolicy::AllBasesRequired, &statuses).unwrap_err(),
-            "iceberg MV test refresh cannot run first refresh because only some bases have current snapshots; load all bases or recreate the MV"
-        );
-        let partial = decide(BaseSnapshotPolicy::JoinPairPartialInitialSkip, &statuses).unwrap();
-        assert_eq!(partial.refresh, ExecutableRefreshDecision::SkipEmpty);
-        assert_eq!(partial.mode(), RefreshMode::Noop);
+    fn planning_preserves_invalid_arity_error() {
+        let error = decide(BaseSnapshotPolicy::SingleBase, &[]).unwrap_err();
+        assert!(error.contains(LABEL));
     }
 
     #[test]

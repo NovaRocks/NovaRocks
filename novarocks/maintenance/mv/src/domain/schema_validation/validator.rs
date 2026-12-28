@@ -40,7 +40,7 @@ pub(crate) fn validate_schema_contract(
     current_target: &MvSchemaValidationObservation,
 ) -> Result<Vec<MvOccurrenceFieldRebind>, SqlCompileError> {
     require_current_occurrence(current_binding, occurrence)?;
-    require_source_contract(projection, current_base)?;
+    require_source_contract(current_base)?;
     require_target_v3(current_target)?;
     validate_projection_target(projection, current_target)?;
     validate_relation_occurrence_schema(occurrence, current_base).map_err(Into::into)
@@ -75,7 +75,7 @@ pub(crate) fn validate_join_schema_contract(
             )
             .into());
         }
-        require_source_contract(projection, observation)?;
+        require_source_contract(observation)?;
         renames.extend(validate_relation_occurrence_schema(
             occurrence,
             observation,
@@ -121,15 +121,11 @@ fn require_current_occurrence(
     }
 }
 
-fn require_source_contract(
-    projection: &MvKeyedDocumentProjection,
-    observation: &MvSourceSchemaObservation,
-) -> Result<(), SqlCompileError> {
+fn require_source_contract(observation: &MvSourceSchemaObservation) -> Result<(), SqlCompileError> {
     let table = observation.table();
     crate::domain::refresh::target_apply::ensure_base_source_contract(
         observation,
         &format!("{}.{}", table.namespace, table.table),
-        projection.interpretation().is_aggregate(),
     )
 }
 
@@ -410,49 +406,28 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_source_requires_v3_and_selected_snapshot_row_range() {
+    fn aggregate_source_does_not_require_row_identity_for_complete_computation() {
         let projection = projection();
         let occurrence = &projection.binding().occurrences[0];
-        for (format, lineage, expected) in [
-            (MvSourceFormatVersion::V2, false, "Iceberg format-version=3"),
-            (
-                MvSourceFormatVersion::V3,
-                false,
-                "selected snapshot 1 has no row lineage",
-            ),
-        ] {
-            let source = source_observation_with_lineage(occurrence, false, format, lineage);
-            let error = crate::domain::refresh::target_apply::ensure_base_source_contract(
-                &source,
-                "sales.orders",
-                true,
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains(expected), "{error}");
-            let SqlCompileError::CompilationSource(source) = &error else {
-                panic!("lineage admission must preserve its typed MV refusal");
-            };
-            use novarocks_failure_types::FailureProjection;
-            assert_eq!(
-                source.failure_fact().class(),
-                novarocks_failure_types::FailureClass::Data
-            );
-            assert_eq!(
-                source.failure_fact().reason().domain(),
-                novarocks_failure_types::domain::METADATA.get()
-            );
-            assert_eq!(source.failure_fact().reason().code(), 920);
-            let retained =
-                crate::domain::application::MvApplicationError::from_compile(error.clone());
-            assert_eq!(
-                retained.original_failure().unwrap().failure_fact(),
-                source.failure_fact()
-            );
-
-            if format == MvSourceFormatVersion::V3 {
-                assert!(error.to_string().contains("perform a v3 commit"), "{error}");
-                assert!(error.to_string().contains("OPTIMIZE"), "{error}");
-            }
+        for format in [MvSourceFormatVersion::V2, MvSourceFormatVersion::V3] {
+            let source = source_observation_with_lineage(occurrence, false, format, false);
+            require_source_contract(&source).unwrap();
         }
+        let v1 =
+            source_observation_with_lineage(occurrence, false, MvSourceFormatVersion::V1, false);
+        let SqlCompileError::CompilationSource(source) = require_source_contract(&v1).unwrap_err()
+        else {
+            panic!("source admission must preserve its typed MV refusal");
+        };
+        use novarocks_failure_types::FailureProjection;
+        assert_eq!(
+            source.failure_fact().class(),
+            novarocks_failure_types::FailureClass::Data
+        );
+        assert_eq!(
+            source.failure_fact().reason().domain(),
+            novarocks_failure_types::domain::METADATA.get()
+        );
+        assert_eq!(source.failure_fact().reason().code(), 920);
     }
 }

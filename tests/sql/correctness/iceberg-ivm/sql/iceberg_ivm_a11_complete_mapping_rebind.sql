@@ -32,7 +32,7 @@ python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' source_rows set-proper
 
 -- query 3
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW projected WHEN STALE FAIL AS SELECT id FROM source_rows;
+CREATE MATERIALIZED VIEW projected GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT id FROM source_rows;
 CREATE MATERIALIZED VIEW counted AS SELECT count(*) AS total FROM source_rows;
 REFRESH MATERIALIZED VIEW projected;
 REFRESH MATERIALIZED VIEW counted;

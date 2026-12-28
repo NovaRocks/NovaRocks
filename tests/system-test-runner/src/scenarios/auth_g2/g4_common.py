@@ -68,3 +68,14 @@ def unchanged(p, name="orders"):
     before = p.snapshot(name, p.schema)
     yield
     check(p.snapshot(name, p.schema) == before, f"{name} unexpectedly committed")
+
+
+def refresh_plan(client, statement, strategy, marked, reason=None, headers=None):
+    """Compare the published marker before refresh with the selected action."""
+    rows = client.sql("EXPLAIN " + statement, headers=headers)
+    lines = [line.strip() for row in rows for line in row[0].splitlines()]
+    check(lines[0] == f"MV refresh: {strategy}", f"unexpected refresh strategy: {lines}")
+    if reason:
+        check(lines[1] == f"Reason: {reason}", f"unexpected refresh reason: {lines}")
+    marker = "NoPublication" if marked is None else str(marked).lower()
+    check(f"Published policy applied: {marker}" in lines, f"wrong stored marker: {lines}")

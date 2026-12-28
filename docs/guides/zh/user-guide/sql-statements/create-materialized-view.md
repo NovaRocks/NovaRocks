@@ -49,7 +49,7 @@ SELECT id, amount FROM lake.demo_shop.sales;
 SHOW CREATE MATERIALIZED VIEW lake.demo_shop.mv_sales;
 ```
 
-检查结果中的查询、宽限期、过期行为和存储属性。这里默认宽限期为零，WHEN STALE INLINE 允许读时回到原查询。看到结果正确还不足以证明已刷新。即使基表写全三段名，省略默认上下文也可能报 `missing default catalog`。
+检查结果中的查询、宽限期、过期行为和存储属性。省略 GRACE PERIOD 时，点名读取默认无限宽限。没有可用发布时，WHEN STALE INLINE 允许读时回到原查询。看到结果正确还不足以证明已刷新。即使基表写全三段名，省略默认上下文也可能报 `missing default catalog`。
 
 ## 相关操作
 

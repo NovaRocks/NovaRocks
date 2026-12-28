@@ -351,14 +351,14 @@ pub enum TrinoStatementPreparation {
 /// Effective policy of this CREATE or CREATE OR REPLACE statement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TrinoMvPolicy {
-    pub grace_period: Duration,
+    pub grace_period: Option<Duration>,
     pub when_stale: ast::MaterializedViewWhenStale,
 }
 
 impl Default for TrinoMvPolicy {
     fn default() -> Self {
         Self {
-            grace_period: Duration::ZERO,
+            grace_period: None,
             when_stale: ast::MaterializedViewWhenStale::Inline,
         }
     }
@@ -374,8 +374,9 @@ impl TrinoMvPolicy {
             .as_ref()
             .map(novarocks_sql::planning::mv::materialized_view_grace_period)
             .transpose()
-            .map_err(|error| QueryServiceError::from_user_error(error.to_user_error(Some(source))))?
-            .unwrap_or_default();
+            .map_err(|error| {
+                QueryServiceError::from_user_error(error.to_user_error(Some(source)))
+            })?;
         Ok(Self {
             grace_period,
             when_stale: statement
@@ -1229,22 +1230,22 @@ mod tests {
         for (sql, expected_grace, expected_stale) in [
             (
                 "CREATE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL '1' DAY AS SELECT 1",
-                Duration::from_secs(86_400),
+                Some(Duration::from_secs(86_400)),
                 ast::MaterializedViewWhenStale::Inline,
             ),
             (
                 "CREATE MATERIALIZED VIEW mv WHEN STALE FAIL AS SELECT 1",
-                Duration::ZERO,
+                None,
                 ast::MaterializedViewWhenStale::Fail,
             ),
             (
                 "CREATE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL '0.0000009' SECOND AS SELECT 1",
-                Duration::ZERO,
+                Some(Duration::ZERO),
                 ast::MaterializedViewWhenStale::Inline,
             ),
             (
                 "CREATE OR REPLACE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL '0.0000019' SECOND WHEN STALE FAIL AS SELECT 1",
-                Duration::from_micros(1),
+                Some(Duration::from_micros(1)),
                 ast::MaterializedViewWhenStale::Fail,
             ),
         ] {

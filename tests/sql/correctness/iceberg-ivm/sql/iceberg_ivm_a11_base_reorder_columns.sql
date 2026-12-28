@@ -78,7 +78,7 @@ INSERT INTO orders VALUES (1, 'east', 10), (2, 'east', 20);
 
 -- query 10
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW daily WHEN STALE FAIL AS SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY region;
+CREATE MATERIALIZED VIEW daily GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT region, count(*) AS n FROM orders WHERE amount > 0 GROUP BY region;
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 11
@@ -136,8 +136,8 @@ SELECT region, n FROM daily;
 
 -- query 20
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refreshes=3
--- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=4,view=true,full-refreshes=4,full-refresh-last=true
+-- @expect_update_count=1
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 21
@@ -148,7 +148,7 @@ RESET SESSION "ice_rest".incremental_refresh_enabled;
 -- @skip_result_check=true
 CREATE TABLE positional (id INT, a INT, b INT) WITH (format_version = 3);
 INSERT INTO positional VALUES (1, 1, 3);
-CREATE MATERIALIZED VIEW positional_mv WHEN STALE FAIL AS
+CREATE MATERIALIZED VIEW positional_mv GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS
 SELECT z FROM positional AS q(z,x,y) WHERE x < y;
 REFRESH MATERIALIZED VIEW positional_mv;
 
