@@ -195,19 +195,19 @@ select id, array_agg(name), array_agg(name ORDER BY name) from ss where id < 2 g
 -- ORDER BY keys following the DISTINCT value cannot affect its output order.
 -- query 38
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss group by rollup(id) order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss group by rollup(id) order by 1, id, grouping(id);
 
 -- query 39
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject) from ss group by rollup(id) order by id;
+select array_agg(distinct subject ORDER BY subject) from ss group by rollup(id) order by id, grouping(id);
 
 -- query 40
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by rollup(id) order by 1;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by rollup(id) order by 1, id, grouping(id);
 
 -- query 41
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), array_agg(distinct subject ORDER BY subject) from ss group by rollup(score) order by 1;
+select array_agg(distinct name ORDER BY name), array_agg(distinct subject ORDER BY subject) from ss group by rollup(score) order by 1, score, grouping(score);
 
 -- query 42
 USE ${case_db};

@@ -793,64 +793,64 @@ HAVING COUNT(*) > 2
 ORDER BY huge_decimal_status;
 
 -- query 153
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal, id;
 
 -- query 154
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC, id;
 
 -- query 155
-SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal;
+SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal, id;
 
 -- query 156
-SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal DESC;
+SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal DESC, id;
 
 -- query 157
-SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal;
+SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal, id;
 
 -- query 158
-SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal DESC;
+SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal DESC, id;
 
 -- query 159
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal, huge_decimal;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal, huge_decimal, id;
 
 -- query 160
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC, huge_decimal DESC;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC, huge_decimal DESC, id;
 
 -- query 161
-SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal, max_decimal;
+SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal, max_decimal, id;
 
 -- query 162
-SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal DESC, max_decimal DESC;
+SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal DESC, max_decimal DESC, id;
 
 -- query 163
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal, huge_decimal, max_decimal;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal, huge_decimal, max_decimal, id;
 
 -- query 164
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC, huge_decimal DESC, max_decimal DESC;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC, huge_decimal DESC, max_decimal DESC, id;
 
 -- query 165
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS FIRST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS FIRST, id;
 
 -- query 166
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS LAST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS LAST, id;
 
 -- query 167
-SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal NULLS FIRST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal NULLS FIRST, id;
 
 -- query 168
-SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal NULLS LAST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY huge_decimal NULLS LAST, id;
 
 -- query 169
-SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal NULLS FIRST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal NULLS FIRST, id;
 
 -- query 170
-SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal NULLS LAST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY max_decimal NULLS LAST, id;
 
 -- query 171
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS FIRST, huge_decimal NULLS LAST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS FIRST, huge_decimal NULLS LAST, id;
 
 -- query 172
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS LAST, huge_decimal NULLS FIRST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal NULLS LAST, huge_decimal NULLS FIRST, id;
 
 -- query 173
-SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC NULLS FIRST, huge_decimal ASC NULLS LAST;
+SELECT * FROM ${case_db}.decimal_test ORDER BY big_decimal DESC NULLS FIRST, huge_decimal ASC NULLS LAST, id;

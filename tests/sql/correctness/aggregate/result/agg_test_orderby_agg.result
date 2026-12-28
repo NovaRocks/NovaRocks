@@ -1,63 +1,63 @@
 -- query 4
 -- types	bigint
 v1
-NULL
 4
 2
 1
 1
+NULL
 
 -- query 5
 -- types	bigint	bigint
 v1	round_col
-NULL	NULL
 1	2
 1	2
 2	1
 4	0
+NULL	NULL
 
 -- query 6
 -- types	bigint
 v1
-NULL
 4
 2
 1
 1
+NULL
 
 -- query 7
 -- types	bigint
 v11
-NULL
 4
 2
 1
 1
+NULL
 
 -- query 8
 -- types	bigint	bigint
 v11	v1
-NULL	NULL
 4	4
 2	2
 1	1
 1	1
+NULL	NULL
 
 -- query 9
 -- types	decimal(38, 16)	bigint
 potential_customer_rate	v2
-NULL	NULL
 33.3333000000000000	3
 150.0000000000000000	2
 200.0000000000000000	1
+NULL	NULL
 
 -- query 10
 -- types	decimal(38, 16)	bigint
 potential_customer_rate	v2
-NULL	NULL
 33.3333000000000000	3
 150.0000000000000000	2
 200.0000000000000000	1
+NULL	NULL
 
 -- query 11
 -- types	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))	array(varchar(1))

@@ -1,7 +1,6 @@
 -- query 1
 -- types	varchar	varchar	varchar	varchar	decimal(7, 2)	decimal(38, 2)	decimal(38, 6)
 i_item_id	i_item_desc	i_category	i_class	i_current_price	itemrevenue	revenueratio
-AAAAAAAAOJGAAAAA	NULL	Books	NULL	NULL	2102.35	17.177592
 AAAAAAAAAAKAAAAA	Small, political activities help great, bad policies. Therefore square features provide on a machines. Rules make over me	Books	arts	2.42	9866.76	3.169167
 AAAAAAAAACKBAAAA	Clinical, inc initiatives make specially according to a activities.	Books	arts	6.92	9562.33	3.071386
 AAAAAAAAAIJCAAAA	Simply small grounds use exactly effects. Services could kill especially aware, large observers. Civil, relevant years ensure regulations; clear drawings realize actors. Products employ a	Books	arts	1.76	7565.38	2.429972
@@ -821,7 +820,7 @@ AAAAAAAAOOPBAAAA	Trees suggest in the notes. Estimates think rather common, othe
 AAAAAAAAPCCAAAAA	Tall relationships may not determine upon a relations. Again popular children would base cold, old boundaries;	Books	travel	3.30	6088.69	2.593177
 AAAAAAAAPMKAAAAA	Trying types could not follow oddly autonomous walls. Gmt different others will build maybe able parameters. Private, main dealers shall not watch unfortunately also different novel	Books	travel	2.78	840.48	0.357961
 AAAAAAAAPNMAAAAA	"Further excessive reactions will provide quickly types. Lucky colleagues seem for a "	Books	travel	8.47	90.24	0.038433
-AAAAAAAAHLPBAAAA	NULL	Home	NULL	NULL	9647.64	78.827608
+AAAAAAAAOJGAAAAA	NULL	Books	NULL	NULL	2102.35	17.177592
 AAAAAAAAAAGBAAAA	Biological moments mean cold suggestions. True stages give better long-term, busy areas. Ties ask now. Bad figures kiss. Hard, legal sales act only signals. Lives may not pretend. Leading, posi	Home	accent	1.56	6762.74	2.186561
 AAAAAAAAABDAAAAA	Goods mean so correct, legal systems. Just alternative banks tend then more concrete edges. Close, united chapters get only rus	Home	accent	1.06	370.50	0.119792
 AAAAAAAAACEEAAAA	Thus great foreigners would supervise therefore also likely developments. Crucial years could break this large	Home	accent	1.81	865.00	0.279676
@@ -1663,7 +1662,7 @@ AAAAAAAAOGDDAAAA	"Open blue farmers reach useful, old arrangements. American, sh
 AAAAAAAAOHNAAAAA	German charges destroy later s	Home	wallpaper	6.78	4219.41	1.560343
 AAAAAAAAOIMBAAAA	"All "	Home	wallpaper	1.99	2643.49	0.977566
 AAAAAAAAOMFDAAAA	"So long times will hear; "	Home	wallpaper	1.09	10446.47	3.863117
-AAAAAAAAAAMCAAAA	NULL	Sports	NULL	NULL	488.92	3.994800
+AAAAAAAAHLPBAAAA	NULL	Home	NULL	NULL	9647.64	78.827608
 AAAAAAAAACLBAAAA	Actual, grey hands giv	Sports	archery	5.67	23636.76	6.968059
 AAAAAAAAADGEAAAA	Little holy others need forward long days. Points should inform only british, silent appearances. Administrative services might not appear in full years. Babies gri	Sports	archery	3.84	1506.65	0.444157
 AAAAAAAAAGEDAAAA	Statements continue here academic members; certain students kill apparently social, available l	Sports	archery	1.64	8612.24	2.538867
@@ -2517,3 +2516,4 @@ AAAAAAAAOCMBAAAA	Others navigate projects. Democratic, experimental margins ough
 AAAAAAAAOKHAAAAA	So british cases could not know hard. Grateful, single drugs should not get secondly international levels. Considerations used to connect governments. Exact men get at a patients. Yesterday good men s	Sports	tennis	19.51	10576.76	3.648332
 AAAAAAAAOPGDAAAA	Households help minutes. C	Sports	tennis	2.37	3171.34	1.093917
 AAAAAAAAPBMDAAAA	Superior contributions speed. Areas should en	Sports	tennis	95.22	1843.31	0.635829
+AAAAAAAAAAMCAAAA	NULL	Sports	NULL	NULL	488.92	3.994800

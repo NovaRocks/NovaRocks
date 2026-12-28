@@ -71,29 +71,29 @@ _col0
 -- query 19
 -- types	array(integer)	map(timestamp(6), array(integer))
 c11	res
-NULL	NULL
 [1,2,3]	{"2024-09-01 18:00:00.000000":[1,2,3]}
 [3,4,5]	{"2024-09-02 11:00:00.000000":[3,4,5]}
 [4,1,2]	{"2024-09-03 00:00:00.000000":[4,1,2]}
 [7,7,5]	{"2024-09-04 12:00:00.000000":[7,7,5]}
+NULL	NULL
 
 -- query 20
 -- types	map(varchar, double)	map(date, map(varchar, double))
 c12	res
-NULL	NULL
 {"key":5.5}	{"2024-09-01":{"key":5.5}}
 {"key":444.4}	{"2024-09-04":{"key":444.4}}
 {"key":511.2}	{"2024-09-02":{"key":511.2}}
 {"key":666.6}	{"2024-09-03":{"key":666.6}}
+NULL	NULL
 
 -- query 21
 -- types	row(a bigint, b varchar)	map(date, row(a bigint, b varchar))
 c13	res
-NULL	NULL
 [100,"abc"]	{"2024-09-01":[100,"abc"]}
 [200,"bcd"]	{"2024-09-02":[200,"bcd"]}
 [300,"cccecd"]	{"2024-09-03":[300,"cccecd"]}
 [400,"efdg"]	{"2024-09-04":[400,"efdg"]}
+NULL	NULL
 
 -- query 23
 -- types	bigint
@@ -168,26 +168,26 @@ _col0
 -- query 37
 -- types	array(integer)	map(timestamp(6), array(integer))
 c11	res
-NULL	NULL
 [1,2,3]	{"2024-09-01 18:00:00.000000":[1,2,3]}
 [3,4,5]	{"2024-09-02 11:00:00.000000":[3,4,5]}
 [4,1,2]	{"2024-09-03 00:00:00.000000":[4,1,2]}
 [7,7,5]	{"2024-09-04 12:00:00.000000":[7,7,5]}
+NULL	NULL
 
 -- query 38
 -- types	map(varchar, double)	map(date, map(varchar, double))
 c12	res
-NULL	NULL
 {"key":5.5}	{"2024-09-01":{"key":5.5}}
 {"key":444.4}	{"2024-09-04":{"key":444.4}}
 {"key":511.2}	{"2024-09-02":{"key":511.2}}
 {"key":666.6}	{"2024-09-03":{"key":666.6}}
+NULL	NULL
 
 -- query 39
 -- types	row(a bigint, b varchar)	map(date, row(a bigint, b varchar))
 c13	res
-NULL	NULL
 [100,"abc"]	{"2024-09-01":[100,"abc"]}
 [200,"bcd"]	{"2024-09-02":[200,"bcd"]}
 [300,"cccecd"]	{"2024-09-03":[300,"cccecd"]}
 [400,"efdg"]	{"2024-09-04":[400,"efdg"]}
+NULL	NULL

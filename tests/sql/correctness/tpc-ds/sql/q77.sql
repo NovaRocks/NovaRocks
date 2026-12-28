@@ -14,6 +14,8 @@
 -- KIND, either express or implied.  See the License for the
 -- specific language governing permissions and limitations
 -- under the License.
+-- The rollup produces rows that share the whole ORDER BY key.
+-- @order_sensitive=false
 
 with ss as
  (select s_store_sk,

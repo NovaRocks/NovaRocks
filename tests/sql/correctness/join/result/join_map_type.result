@@ -62,13 +62,13 @@ NULL	NULL
 -- query 18
 -- types	map(integer, row(c integer, b varchar))	map(integer, row(c integer, b varchar))
 map5	map5
-NULL	NULL
 {"0":[1,"a"]}	{"0":[1,"a"]}
 {}	{}
 {}	{}
 {}	{}
 {}	{}
 {"3":[3,"a"]}	{"3":[3,"a"]}
+NULL	NULL
 
 -- query 19
 -- types	map(varchar, map(integer, varchar))

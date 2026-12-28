@@ -1142,13 +1142,13 @@ false	true	false	true	NULL	true	true
 -- query 119
 -- types	bigint	boolean	boolean	boolean
 v1	eq	ne	safe
-1	NULL	NULL	true
 1	true	false	true
+1	NULL	NULL	true
 2	true	false	true
 2	true	false	true
-3	NULL	NULL	true
 3	true	false	true
-4	NULL	NULL	true
+3	NULL	NULL	true
 4	true	false	true
+4	NULL	NULL	true
 5	true	false	true
 5	true	false	true
