@@ -21,7 +21,6 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import struct
@@ -35,6 +34,7 @@ from uuid import UUID, uuid4
 
 import trino_fixture as runtime
 import trino_run
+from trino_client_owner import SERVER_NETWORK, container_endpoint
 import trino_view_roundtrip
 
 # Temporal logical-type differences are owned by TRC-6c.
@@ -459,6 +459,10 @@ class Probe:
         self.sequence = 0
         self.ledger()
 
+    @property
+    def client_nova(self):
+        return container_endpoint(self.args.nova)
+
     def ledger(self):
         write_json(self.root / "resource-intents.json", {
             "schema": 1, "namespace": self.namespace, "purpose": self.purpose, "scope": self.scope,
@@ -507,18 +511,16 @@ class Probe:
                 "nova_http_verified_against": self.args.nova,
             })
             return
-        if platform.system() != "Linux":
-            raise ProbeBlocked("official client host-network execution requires a Linux Docker host")
-        # Verify the actual host-network operation; image identity was resolved by the run entry.
+        # Verify the route the clients use; image identity was resolved by the run entry.
         result = self.run_image(["curl", "--silent", "--show-error", "--fail", "--max-time", "5",
-            "-H", "Host: localhost", self.args.nova + "/v1/info"], "host-network-prerequisite", check=False)
+            self.client_nova + "/v1/info"], "client-network-prerequisite", check=False)
         if result.returncode in (7, 28):
-            raise ProbeBlocked("host network cannot reach the original FE loopback listener; see retained command output")
+            raise ProbeBlocked("a client container cannot reach the original FE listener; see retained command output")
         if result.returncode:
-            raise ProbeFailure("host-network operation failed; see retained command output")
+            raise ProbeFailure("client-network operation failed; see retained command output")
         self.ledger()
         write_json(self.root / "preflight.json", {"status": "PASS", "reference": {"trino_image": {"image_id": self.image}},
-                    "host_network_verified_against": self.args.nova})
+                    "client_network_verified_against": self.client_nova})
 
     def run_image(self, command, label, check=True):
         directory = self.root / (label + "-container")
@@ -528,7 +530,7 @@ class Probe:
         self.containers.append(record)
         self.ledger()
         try:
-            return self.command(["docker", "run", "--rm", "--pull", "never", "--network", "host", "--cidfile", cidfile,
+            return self.command(["docker", "run", "--rm", "--pull", "never", *SERVER_NETWORK, "--cidfile", cidfile,
                 "--entrypoint", command[0], self.image, *command[1:]], label, check=check)
         finally:
             if cidfile.is_file():
@@ -1079,14 +1081,14 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 "--evidence-dir", self.root / (label + "-container"), "--"]
         if mount:
             argv += ["--probe-sql-file", str(mount)]
-        argv += ["--server", self.args.nova, "--user", self.args.user, *arguments]
+        argv += ["--server", self.client_nova, "--user", self.args.user, *arguments]
         return self.command(argv, label, check=check)
 
     def interrupt_cli(self):
         from trino_client_owner import interactive_cli
 
         source = "trc9-cli-" + self.namespace
-        arguments = ["--server", self.args.nova, "--user", self.args.user, "--source", source,
+        arguments = ["--server", self.client_nova, "--user", self.args.user, "--source", source,
                      "--catalog", self.nova_catalog, "--schema", self.namespace]
         # Use the same running scalar workload as the query-observation scenario.
         interactive_cli(self.env_file, self.image, self.root / "cli-interactive-container",
@@ -1098,7 +1100,7 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
             "--env-file", self.env_file, "--image", self.image, "--remaining", str(self.timeout()),
             "--evidence-dir", self.root / (label + "-container"),
             "--source", source, "--jdbc-jar", self.args.trino_jdbc_jar,
-            "--", self.args.nova, self.args.user, *arguments], label, check=False)
+            "--", self.client_nova, self.args.user, *arguments], label, check=False)
         if result.returncode:
             owner = json.loads((self.root / (label + "-container") / "owner.json").read_text())
             # JdbcProbe reserves 42 for a completed comparison with a clean close.

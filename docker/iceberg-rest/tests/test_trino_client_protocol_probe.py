@@ -264,11 +264,11 @@ class ReferenceInputTests(unittest.TestCase):
             "POST", "/v1/statement", body=body.encode("utf-8"), headers={})
         connection.return_value.close.assert_called_once_with()
 
-    def test_encoding_preflight_checks_host_http_without_docker_host_network(self):
+    def test_encoding_preflight_checks_host_http_without_a_client_container(self):
         value = self.probe(mode="encoding-conformance")
         value.request = Mock(return_value=(200, b"", b'{"nodeVersion":{"version":"test"}}'))
         value.run_image = Mock()
-        with patch.object(probe.shutil, "which", return_value="/usr/bin/docker"), patch.object(probe.platform, "system", return_value="Darwin"), patch.object(probe, "write_json") as write:
+        with patch.object(probe.shutil, "which", return_value="/usr/bin/docker"), patch.object(probe, "write_json") as write:
             value.preflight()
         value.request.assert_called_once_with("nova", "GET", value.args.nova + "/v1/info", {})
         value.run_image.assert_not_called()
@@ -306,22 +306,23 @@ class ReferenceInputTests(unittest.TestCase):
         value = self.probe()
         value.run_image = Mock(return_value=subprocess.CompletedProcess([], 0, b"{}", b""))
         value.ledger = Mock()
-        with patch.object(probe.shutil, "which", return_value="/usr/bin/docker"), patch.object(probe.platform, "system", return_value="Linux"), patch.object(probe, "write_json") as write:
+        with patch.object(probe.shutil, "which", return_value="/usr/bin/docker"), patch.object(probe, "write_json") as write:
             value.preflight()
         self.assertEqual(value.image, "exact-entry-image")
         command = value.run_image.call_args.args[0]
         self.assertEqual(command[0], "curl")
         self.assertNotIn("command -v", " ".join(command))
+        self.assertEqual(command[-1], "http://novarocks.test:8080/v1/info")
         self.assertEqual(write.call_args.args[1]["reference"]["trino_image"]["image_id"], "exact-entry-image")
 
-    def test_host_connection_failures_are_distinct_from_actual_operation_failures(self):
+    def test_client_connection_failures_are_distinct_from_actual_operation_failures(self):
         for code, error in [(7, probe.ProbeBlocked), (28, probe.ProbeBlocked),
                             (22, probe.ProbeFailure), (125, probe.ProbeFailure),
                             (126, probe.ProbeFailure), (127, probe.ProbeFailure)]:
             value = self.probe()
             value.run_image = Mock(return_value=subprocess.CompletedProcess([], code, b"", b"original operation failure"))
             value.ledger = Mock()
-            with self.subTest(code=code), patch.object(probe.shutil, "which", return_value="/usr/bin/docker"), patch.object(probe.platform, "system", return_value="Linux"), patch.object(probe, "write_json") as write:
+            with self.subTest(code=code), patch.object(probe.shutil, "which", return_value="/usr/bin/docker"), patch.object(probe, "write_json") as write:
                 with self.assertRaises(error):
                     value.preflight()
                 write.assert_not_called()

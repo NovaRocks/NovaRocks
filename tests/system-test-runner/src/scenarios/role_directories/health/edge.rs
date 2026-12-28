@@ -20,12 +20,12 @@ use sha2::{Digest, Sha256};
 use crate::scenarios::role_directories::verify_info_fields;
 
 use super::{
-    Prepared, listener_inode, path_text, run_probe, save, split_http, split_probe_sections,
+    Prepared, Probe, path_text, process as role_process, run_probe, save, split_http,
+    split_probe_sections,
 };
 
 const EDGE_PROBE: &str = r#"
 set -eu
-readlink /proc/self/ns/net
 probe() {
     printf '\036%s\n' "$1"
     shift
@@ -200,8 +200,7 @@ fn verify_live(
         .context("BE READY HTTP port")?
         .parse::<u16>()?;
     let node_id = *fields.get("node_id").context("BE READY node ID")?;
-    let network = fs::read_link(format!("/proc/{pid}/ns/net"))?;
-    let executable = fs::read_link(format!("/proc/{pid}/exe"))?;
+    let executable = role_process::executable(pid)?;
     ensure!(
         port != 0
             && fields.get("pid").context("BE READY PID")?.parse::<u32>()? == pid
@@ -210,7 +209,7 @@ fn verify_live(
             && !prepared.installation_ids.values().any(|id| id == node_id),
         "restricted BE did not publish its own generated identity, binary, and actual port"
     );
-    let inode = listener_inode(pid, bind, port)?;
+    let listener = role_process::listener(pid, bind, port)?;
     let loopback = match TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
         Ok(_) => {
             anyhow::bail!("the restricted BE's published HTTP port unexpectedly accepted loopback")
@@ -225,17 +224,12 @@ fn verify_live(
     let body = run_probe(
         prepared,
         "edge",
-        "bridge",
+        Probe::External,
         None,
         image,
         &[EDGE_PROBE, "edge", &base],
     )?;
-    let (external_network, responses) = split_probe_sections(&body);
-    ensure!(
-        external_network.trim().starts_with("net:[")
-            && external_network.trim() != path_text(&network)?,
-        "restricted BE probe shared the host's network namespace"
-    );
+    let (_, responses) = split_probe_sections(&body);
 
     let public = split_http(
         responses
@@ -304,9 +298,7 @@ fn verify_live(
             "executable": executable,
             "installation_id": node_id,
             "actual_http_port": port,
-            "listener_socket_inode": inode,
-            "role_network_namespace": network,
-            "client_network_namespace": external_network.trim(),
+            "listener_socket": listener,
             "loopback_error_kind": format!("{:?}", loopback.kind()),
         }),
     )

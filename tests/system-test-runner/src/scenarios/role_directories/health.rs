@@ -5,7 +5,7 @@
 //! Runs the official Trino probe against the four NovaRocks processes only.
 
 use std::fs::{self, OpenOptions};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -19,15 +19,15 @@ use novarocks_test_support::{CapturedCommandOutcome, ManagedCommand, capture_com
 use serde_json::json;
 
 use super::{
-    INSTANCES, Prepared, RoleDirectories, observed_versions, path_text, primary_ports,
-    read_only_mount, save, split_http, verify_files, verify_info,
+    INSTANCES, Prepared, RoleDirectories, observed_versions, path_text, primary_ports, save,
+    split_http, verify_files, verify_info,
 };
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioHost,
-    ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
 
 mod edge;
+mod process;
 
 const TRINO_HEALTH_CHECK: &str = "/usr/lib/trino/bin/health-check";
 // trinodb/trino e2d50bb733e193607c44be84ad80ce2430ba1d01, core/docker/bin/health-check.
@@ -35,9 +35,15 @@ const TRINO_HEALTH_SHA256: &str =
     "537918f6a5e7cee2d37feb707d67bde83a8467b5058a13e16de4de65d27b9e1e";
 const RUN_LABEL: &str = "org.novarocks.test.role-health";
 
+const SERVER_HOST: &str = "novarocks.test";
+
+// The unmodified script always asks curl for localhost. curl's own
+// configuration sends that connection to the machine that runs the role, which
+// a container cannot reach through its loopback interface on Docker Desktop.
 const LOCALHOST_PROBE: &str = r#"
 set -eu
-readlink /proc/self/ns/net
+export CURL_HOME=/tmp
+printf 'connect-to = "localhost:%s:%s:%s"\n' "$2" "$3" "$2" > /tmp/.curlrc
 sha256sum "$1" /etc/trino/config.properties
 printf '\036before\n'
 curl --noproxy '*' --silent --show-error --include --max-time 3 "http://localhost:$2/v1/info"
@@ -51,7 +57,6 @@ exec curl --noproxy '*' --silent --show-error --include --max-time 3 "http://loc
 
 const EXTERNAL_PROBE: &str = r#"
 set -eu
-readlink /proc/self/ns/net
 probe() {
     printf '\036%s\n' "$1"
     shift
@@ -81,7 +86,6 @@ impl Scenario for RoleHealthTrino484 {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = super::role_declaration(ScenarioDeclaration::member(file!()))
-            .with_host(ScenarioHost::LINUX)
             .with_references(&[ReferenceInput::TrinoImage]);
         declaration.owned_inputs.extend([
             OwnedInput {
@@ -93,29 +97,20 @@ impl Scenario for RoleHealthTrino484 {
                     .into(),
                 kind: InputKind::Member,
             },
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/role_directories/health/process.rs"
+                    .into(),
+                kind: InputKind::Member,
+            },
         ]);
         declaration
     }
 
-    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
-        let roles = super::read_role_publication()
-            .context("published role directories and read-only mounts")?
-            .roles;
-        for directory in std::iter::once(&roles.coordinator).chain(&roles.backends) {
-            ensure!(
-                read_only_mount(directory)?,
-                "role health requires read-only coordinator and worker role directories"
-            );
-        }
-        Ok(())
+    fn check_static_run_inputs(&self, workers: usize) -> Result<()> {
+        self.0.check_static_run_inputs(workers)
     }
 
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
-        if !cfg!(target_os = "linux") {
-            bail!(
-                "Trino localhost health checks require Linux process and network namespace evidence"
-            );
-        }
         self.0.launch_config_until(root, deadline)
     }
 
@@ -170,18 +165,18 @@ impl Scenario for RoleHealthTrino484 {
                 .original_files
                 .get(path_text(&config_path)?)
                 .context("no config.properties identity in the fixed publication")?;
-            let executable = fs::read_link(format!("/proc/{}/exe", role.pid))?;
-            let network = fs::read_link(format!("/proc/{}/ns/net", role.pid))?;
+            let executable = process::executable(role.pid)?;
             ensure!(
                 executable == binary
                     && live.http_port == Some(port)
                     && live.etc_dir == prepared.nova_role_mount.join(&relative)
                     && live.installation_node_id == prepared.installation_ids[instance]
-                    && live.environment == prepared.deployment.environment
-                    && read_only_mount(&live.etc_dir)?,
-                "{instance} diverged from its exact executable, endpoint or read-only role publication"
+                    && live.environment == prepared.deployment.environment,
+                "{instance} diverged from its exact executable, endpoint or role publication"
             );
-            let inode = listener_inode(role.pid, Ipv4Addr::UNSPECIFIED, port)?;
+            let listener = process::listener(role.pid, Ipv4Addr::UNSPECIFIED, port)?;
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .with_context(|| format!("connect to {instance} through the host's loopback"))?;
             let mount = format!(
                 "type=bind,src={},dst=/etc/trino,readonly",
                 path_text(&live.etc_dir)?,
@@ -190,19 +185,24 @@ impl Scenario for RoleHealthTrino484 {
             let local = run_probe(
                 prepared,
                 instance,
-                "host",
+                Probe::Local,
                 Some(mount.as_str()),
                 &image,
-                &[LOCALHOST_PROBE, "health", TRINO_HEALTH_CHECK, &port_arg],
+                &[
+                    LOCALHOST_PROBE,
+                    "health",
+                    TRINO_HEALTH_CHECK,
+                    &port_arg,
+                    SERVER_HOST,
+                ],
             )?;
             let (identity, responses) = split_probe_sections(&local);
             let lines: Vec<_> = identity.lines().collect();
             ensure!(
-                lines.len() == 3
-                    && lines[0] == path_text(&network)?
-                    && lines[1].split_ascii_whitespace().next() == Some(TRINO_HEALTH_SHA256)
-                    && lines[2].split_ascii_whitespace().next() == Some(config_sha.as_str()),
-                "{instance} official probe used a different network namespace, script or config"
+                lines.len() == 2
+                    && lines[0].split_ascii_whitespace().next() == Some(TRINO_HEALTH_SHA256)
+                    && lines[1].split_ascii_whitespace().next() == Some(config_sha.as_str()),
+                "{instance} official probe used a different script or config"
             );
             let script_exit = responses
                 .get("health-exit")
@@ -246,17 +246,12 @@ impl Scenario for RoleHealthTrino484 {
             let external = run_probe(
                 prepared,
                 instance,
-                "bridge",
+                Probe::External,
                 None,
                 &image,
                 &[EXTERNAL_PROBE, "external", &base],
             )?;
-            let (external_network, responses) = split_probe_sections(&external);
-            ensure!(
-                external_network.trim().starts_with("net:[")
-                    && external_network.trim() != path_text(&network)?,
-                "{instance} externally addressed requests used the server network namespace"
-            );
+            let (_, responses) = split_probe_sections(&external);
             let body = split_http(responses.get("info").context("missing external info")?, 200)?.1;
             let external_uptime = verify_info(prepared, &versions, instance, body)?;
             let (_, head_body) = split_http(
@@ -293,9 +288,7 @@ impl Scenario for RoleHealthTrino484 {
                     "config_properties_sha256": config_sha,
                     "executable": executable,
                     "localhost_endpoint": format!("http://localhost:{port}/v1/info"),
-                    "listener_socket_inode": inode,
-                    "server_network_namespace": network,
-                    "off_node_network_namespace": external_network.trim(),
+                    "listener_socket": listener,
                     "node_version": versions[instance],
                     "external_endpoint": base,
                 }),
@@ -349,12 +342,12 @@ fn verify_restart(
             && live.etc_dir == prepared.deployment.backends[0],
         "the replacement BE did not keep its installation identity and publish a new process"
     );
-    let inode = listener_inode(replacement.pid, Ipv4Addr::UNSPECIFIED, port)?;
+    let listener = process::listener(replacement.pid, Ipv4Addr::UNSPECIFIED, port)?;
     let base = format!("http://{}:{port}", prepared.deployment.advertise_host);
     let output = run_probe(
         prepared,
         "b0r",
-        "bridge",
+        Probe::External,
         None,
         image,
         &[EXTERNAL_PROBE, "restart", &base],
@@ -378,45 +371,11 @@ fn verify_restart(
             "prior_native_id": previous_process_id.to_string(),
             "replacement": replacement,
             "replacement_native_id": replacement_process_id.to_string(),
-            "listener_socket_inode": inode,
+            "listener_socket": listener,
             "uptime_ms": uptime,
             "max_elapsed_ms_from_restart": elapsed,
         }),
     )
-}
-
-fn listener_inode(pid: u32, bind: Ipv4Addr, port: u16) -> Result<u64> {
-    let sockets = fs::read_dir(format!("/proc/{pid}/fd"))?
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter_map(|target| {
-            target
-                .to_str()?
-                .strip_prefix("socket:[")?
-                .strip_suffix(']')?
-                .parse::<u64>()
-                .ok()
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let endpoint = format!("{:08X}:{port:04X}", u32::from_ne_bytes(bind.octets()));
-    let table = fs::read_to_string(format!("/proc/{pid}/net/tcp"))?;
-    let matches: Vec<_> = table
-        .lines()
-        .skip(1)
-        .filter_map(|row| {
-            let fields: Vec<_> = row.split_ascii_whitespace().collect();
-            if fields.get(1) == Some(&endpoint.as_str()) && fields.get(3) == Some(&"0A") {
-                fields.get(9)?.parse::<u64>().ok()
-            } else {
-                None
-            }
-        })
-        .filter(|inode| sockets.contains(inode))
-        .collect();
-    ensure!(
-        matches.len() == 1,
-        "PID {pid} did not own exactly one TCP listener on {bind}:{port}"
-    );
-    Ok(matches[0])
 }
 
 fn split_probe_sections(output: &str) -> (&str, std::collections::BTreeMap<&str, &str>) {
@@ -430,22 +389,28 @@ fn split_probe_sections(output: &str) -> (&str, std::collections::BTreeMap<&str,
     )
 }
 
+#[derive(Clone, Copy)]
+enum Probe {
+    Local,
+    External,
+}
+
 fn run_probe(
     prepared: &Prepared,
     instance: &str,
-    network: &str,
+    probe_kind: Probe,
     mount: Option<&str>,
     image: &str,
     probe: &[&str],
 ) -> Result<String> {
-    let purpose = format!("{instance}{network}");
-    let network_suffix = match network {
-        "host" => "h",
-        "bridge" => "b",
-        _ => bail!("unexpected Trino probe network {network}"),
+    let kind = match probe_kind {
+        Probe::Local => "local",
+        Probe::External => "external",
     };
-    let name = format!("{}_{}{}", prepared.scope, instance, network_suffix).replace('_', "-");
+    let purpose = format!("{instance}{kind}");
+    let name = format!("{}_{purpose}", prepared.scope).replace('_', "-");
     let label = format!("{RUN_LABEL}={name}");
+    let server_host = format!("{SERVER_HOST}:host-gateway");
     let root = prepared.root.join(&purpose);
     fs::create_dir(&root)?;
     let mut registration = register(
@@ -466,7 +431,9 @@ fn run_probe(
             "--label",
             &label,
             "--network",
-            network,
+            "bridge",
+            "--add-host",
+            &server_host,
             "--no-healthcheck",
             "--env",
             "NO_PROXY=localhost,127.0.0.1,::1",
@@ -507,8 +474,8 @@ fn run_probe(
         )?;
         ensure!(
             check_command(&state, "inspect exited probe container")?.trim()
-                == format!("{image}|{network}|exited|0"),
-            "Trino probe did not actually exit successfully in the declared image and namespace"
+                == format!("{image}|bridge|exited|0"),
+            "Trino probe did not actually exit successfully in the declared image and network"
         );
         check_command(&ran, "run original probe").map(ToOwned::to_owned)
     })();

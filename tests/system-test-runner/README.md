@@ -85,7 +85,7 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 `--list-declarations` 无需启动 fixture 或集群。schema 1 的注册集合保留 default、explicit、paused/paused_reason、环境输入、重项依据及主次功能，并在各成员下列出 `owned_inputs`。专有场景定义文件是 `member`，含多场景、公共逻辑或注册的定义模块是 `container`。用途由定义处声明。纯注册表与纯 helper 不授予成员归属。
 
-`--check-run-inputs` 在启动前按所选活动实例核对程序、已供应的业务输入和参照，输出一个含 selection 与 bindings 或 issue 的 JSON。空侧和只读检查均不写调用记录。预检不拉取镜像、不创建环境。缺项时查看 unit 和 input，按[准备说明](../../docker/fixture-inputs/README.md)补齐相应回执。健康场景要求四份实际角色目录均只读，缺省发布目录与 `NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT` 替代挂载都要核对。准备方维护和回收挂载。
+`--check-run-inputs` 在启动前按所选活动实例核对程序、已供应的业务输入和参照，输出一个含 selection 与 bindings 或 issue 的 JSON。空侧和只读检查均不写调用记录。预检不拉取镜像、不创建环境。缺项时查看 unit 和 input，按[准备说明](../../docker/fixture-inputs/README.md)补齐相应回执。健康场景在 Linux 和 macOS 上使用同一套步骤，结束时核对四份角色目录的文件集合和内容均未改变。显式提供 `NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT` 时还要求该挂载只读，由准备方维护和回收。
 
 手动默认或全量先检查整组选集。全量按注册顺序包含全部未暂停实例，逐项使用 `functional-side` 监督。调用前写入 `native_argv`、外层命令和三个验证 ID。子进程只读取本次 `NOVA_SYSTEM_INPUT_BINDINGS` 指明的成员引用，若现场已变化则停止。开发验证仍按 profile 在一次原生调用内分批。各入口保留原 timeout。检查 `system-invocation.json` 的成员状态、输入及失败来源，再分别核对进程监督目录中的 `executor.json`、`cleanup-summary.json` 和场景收尾。退出 1 无法区分断言、驱动、服务和清理问题。首次清理失败即使随后回收成功仍保留。
 
