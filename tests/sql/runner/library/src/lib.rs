@@ -17,6 +17,7 @@
 
 mod be_log_directive;
 pub mod build_information;
+mod case_binding;
 mod case_conditions;
 mod case_schedule;
 mod catalog_symbol;
@@ -24,6 +25,11 @@ mod cluster;
 mod config;
 mod control_plan;
 mod dataset_fixture;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the two-engine case loop is the only consumer")
+)]
+mod difference;
 mod execution_plan;
 mod extension_manifest;
 mod failure_artifacts;
@@ -3765,102 +3771,14 @@ fn run_case_observed(
     }
 
     // --- per-case database isolation ---
-    // Databases are determined by either:
-    //   (a) ${case_db} placeholder detection in SQL (new mechanism), or
-    //   (b) suite-level auto_case_db flag (legacy materialized-view mechanism).
-    let case_dbs: Vec<String> = if !case.case_dbs.is_empty() {
-        case.case_dbs.clone()
-    } else if ctx.auto_case_db {
-        vec![case.auto_db.clone()]
-    } else {
-        vec![]
-    };
-    let primary_case_db: Option<&str> = case_dbs.first().map(|s| s.as_str());
-    let case_catalogs = ctx
-        .fixture_manifest
-        .catalogs_for_case(&case.case_id)
-        .map(|purpose| purpose.name().to_owned())
-        .collect::<std::collections::BTreeSet<_>>();
-    let case_catalog = ctx
-        .target_conn_base
-        .catalog
-        .as_ref()
-        .filter(|catalog| case_catalogs.is_empty() || case_catalogs.contains(*catalog))
-        .cloned()
-        .or_else(|| (case_catalogs.len() == 1).then(|| case_catalogs.first().unwrap().clone()));
-    let target_case_db_admin_conn = ConnectionConfig {
-        catalog: case_catalog.clone(),
-        db: None,
-        ..ctx.target_conn_base.clone()
-    };
-    let owned_case_schemas = fixture_context::case_owned_schemas(
-        case,
-        &case_catalogs,
-        case_catalog.as_deref(),
-        &case_dbs,
-    );
-    let add_files_targets = ctx
-        .fixture_manifest
-        .fixture_case_add_files_targets
-        .get(&case.case_id)
-        .into_iter()
-        .flatten()
-        .filter_map(|target| {
-            let schema = primary_case_db?;
-            let table = config::substitute_placeholders(
-                &target.table,
-                &case.expected_variables,
-                "fixture ADD FILES comparison table",
-            )
-            .ok()?;
-            Some((target.catalog.name().to_owned(), schema.to_owned(), table))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let local_views = ctx
-        .fixture_manifest
-        .fixture_case_local_views
-        .get(&case.case_id)
-        .into_iter()
-        .flatten()
-        .filter_map(|target| {
-            let schema = config::substitute_placeholders(
-                &target.schema,
-                &case.expected_variables,
-                "fixture local view schema",
-            )
-            .ok()?;
-            let view = config::substitute_placeholders(
-                &target.view,
-                &case.expected_variables,
-                "fixture local view name",
-            )
-            .ok()?;
-            Some((schema, view, target.operation))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let case_guard = |connection: &ConnectionConfig, cleanup| {
-        let guard = ctx.namespace_guard(connection, cleanup);
-        if case_catalogs.is_empty() {
-            return guard;
-        }
-        guard
-            .with_case_scope(owned_case_schemas.clone())
-            .with_add_files_targets(add_files_targets.clone())
-            .with_local_views(local_views.clone())
-    };
-    let cleanup_guard = case_guard(&target_case_db_admin_conn, true);
+    let binding = case_binding::CaseBinding::new(ctx, case);
+    let case_dbs = &binding.databases;
+    let primary_case_db = case_dbs.first().map(String::as_str);
 
     // Helper closure: drop all case databases (best-effort).
     let drop_all_case_dbs = |ctx: &SuiteRunContext, dbs: &[String], log: &mut String| {
         for db in dbs {
-            if let Err(error) = session::drop_case_database_until(
-                &target_case_db_admin_conn,
-                ctx.query_timeout,
-                db,
-                "target",
-                Some(ctx.cleanup_deadline()),
-                Some(cleanup_guard.clone()),
-            ) {
+            if let Err(error) = binding.drop_database(ctx, db, "target") {
                 let _ = writeln!(
                     log,
                     "    case cleanup failure target database={db}: {error:#}"
@@ -3869,17 +3787,10 @@ fn run_case_observed(
         }
     };
 
-    for db_name in &case_dbs {
-        if let Err(exc) = session::reset_case_database_scoped_until(
-            &target_case_db_admin_conn,
-            ctx.query_timeout,
-            db_name,
-            "target",
-            Some(ctx.work_deadline()),
-            Some(case_guard(&target_case_db_admin_conn, false)),
-        ) {
+    for db_name in case_dbs {
+        if let Err(exc) = binding.reset_database(ctx, db_name, "target") {
             preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-            drop_all_case_dbs(ctx, &case_dbs, &mut log);
+            drop_all_case_dbs(ctx, case_dbs, &mut log);
             let _ = writeln!(
                 log,
                 "    ❌ failed to prepare target case database {}: {:#}",
@@ -3899,13 +3810,7 @@ fn run_case_observed(
     }
 
     // --- Trino session ---
-    let case_target_conn = ConnectionConfig {
-        catalog: case_catalog,
-        db: primary_case_db
-            .map(|db| Some(db.to_string()))
-            .unwrap_or_else(|| ctx.target_conn_base.db.clone()),
-        ..ctx.target_conn_base.clone()
-    };
+    let case_target_conn = binding.session.clone();
 
     let mut target_session = match TrinoCaseSession::new_with_session_defaults(
         &case_target_conn,
@@ -3915,7 +3820,7 @@ fn run_case_observed(
         Ok(s) => s,
         Err(exc) => {
             preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-            drop_all_case_dbs(ctx, &case_dbs, &mut log);
+            drop_all_case_dbs(ctx, case_dbs, &mut log);
             let _ = writeln!(
                 log,
                 "    ❌ failed to create target Trino session: {:#}",
@@ -3935,7 +3840,7 @@ fn run_case_observed(
     };
 
     target_session.set_conversion_mode(ctx.convert_legacy);
-    target_session.set_namespace_guard(case_guard(&case_target_conn, false));
+    target_session.set_namespace_guard(binding.guard(ctx, &case_target_conn, false));
 
     if let Err(error) = execute_target_session_sql_with(
         &mut target_session,
@@ -3947,7 +3852,7 @@ fn run_case_observed(
         },
     ) {
         preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-        drop_all_case_dbs(ctx, &case_dbs, &mut log);
+        drop_all_case_dbs(ctx, case_dbs, &mut log);
         let _ = writeln!(log, "    ❌ {error}");
         if ctx.fail_fast {
             abort.store(true, Ordering::Relaxed);
@@ -4227,7 +4132,7 @@ fn run_case_observed(
         let orphan_fixture = match step.meta.iceberg_orphan_fixture.as_deref() {
             Some(table) => match iceberg_orphan_fixture::install(
                 table,
-                &case_guard(&case_target_conn, step.meta.cleanup),
+                &binding.guard(ctx, &case_target_conn, step.meta.cleanup),
                 step_deadline,
             ) {
                 Ok(fixture) => {
@@ -5953,15 +5858,8 @@ fn run_case_observed(
         &mut log,
     );
 
-    for db_name in &case_dbs {
-        if let Err(exc) = session::drop_case_database_until(
-            &target_case_db_admin_conn,
-            ctx.query_timeout,
-            db_name,
-            "target",
-            Some(ctx.cleanup_deadline()),
-            Some(cleanup_guard.clone()),
-        ) {
+    for db_name in case_dbs {
+        if let Err(exc) = binding.drop_database(ctx, db_name, "target") {
             case_failed = true;
             evidence.record_case_cleanup_failure(
                 None,

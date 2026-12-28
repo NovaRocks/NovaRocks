@@ -34,7 +34,14 @@ pub(crate) mod replay;
 
 const QUERY_MAX_RUN_TIME: &str = "query_max_run_time";
 
+/// Consulted after every statement of a step, including a refused one.
+pub(crate) trait StatementGate: Send {
+    /// Whether the next statement of the same step may be submitted.
+    fn after_statement(&mut self, facts: &SqlStatementOutcome) -> bool;
+}
+
 pub struct TrinoCaseSession {
+    gate: Option<std::sync::Arc<std::sync::Mutex<dyn StatementGate>>>,
     namespace_guard: Option<crate::namespace_guard::NamespaceGuard>,
     client: TrinoClient,
     pub state: ClientSession,
@@ -73,6 +80,7 @@ impl TrinoCaseSession {
             Self::set_database_context(&mut state, database)?;
         }
         Ok(Self {
+            gate: None,
             namespace_guard: None,
             client,
             state,
@@ -160,6 +168,24 @@ impl TrinoCaseSession {
         );
         Ok(())
     }
+    /// Without a gate the first refused statement ends its step.
+    #[expect(dead_code, reason = "the two-engine case loop is the only consumer")]
+    pub(crate) fn set_gate(
+        &mut self,
+        gate: Option<std::sync::Arc<std::sync::Mutex<dyn StatementGate>>>,
+    ) {
+        self.gate = gate;
+    }
+
+    /// Applies the database a step declares before its first statement.
+    pub(crate) fn enter_step(&mut self, db: Option<&str>) -> Result<()> {
+        if let Some(db) = db.filter(|value| !value.is_empty()) {
+            Self::set_database_context(&mut self.state, db)?;
+        }
+        self.sync_guard();
+        Ok(())
+    }
+
     pub(crate) fn finish(self) -> Result<()> {
         drop(self);
         Ok(())
@@ -244,6 +270,8 @@ impl TrinoCaseSession {
             let retry = !outcome.0
                 && ordinal == 0
                 && !self.conversion_mode
+                // Another engine has already followed the statements of this step.
+                && self.gate.is_none()
                 && allow_transient_commit_retries
                 && outcome.failure_is_statement()
                 && crate::runner::is_transient_iceberg_commit_error(&outcome.2);
@@ -427,14 +455,11 @@ impl TrinoCaseSession {
             message: String::new(),
             succeeded: false,
         };
-        if let Some(db) = db.filter(|value| !value.is_empty())
-            && let Err(error) = Self::set_database_context(&mut self.state, db)
-        {
+        if let Err(error) = self.enter_step(db) {
             attempt.message = format!("ERROR (runner database context): {error:#}");
             attempt.local_failures.push(format!("{error:#}"));
             return attempt;
         }
-        self.sync_guard();
         let mut results = Vec::new();
         let mut result_statements = Vec::new();
         let mut messages = Vec::new();
@@ -446,30 +471,45 @@ impl TrinoCaseSession {
                 syntax_refusal == Some(index),
                 |query_id, submitted, cancel| before(index, query_id, submitted, cancel),
             );
+            let may_continue = match self.gate.clone() {
+                Some(gate) => gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .after_statement(&facts),
+                None => {
+                    facts.failures.is_empty()
+                        || (self.conversion_mode && facts.is_statement_failure())
+                }
+            };
             if facts.failures.is_empty() {
                 if let Some(result) = facts.result.as_ref().filter(|r| r.is_result_set()) {
                     result_statements.push(statement.clone());
                     results.push(result.clone());
                 }
-                attempt.statements.push(facts);
-                continue;
+                if !may_continue && index + 1 < statements.len() {
+                    messages.push(format!(
+                        "step stopped after statement {}/{} by the comparison with the script and the other engine",
+                        index + 1,
+                        statements.len(),
+                    ));
+                }
+            } else {
+                messages.push(format_statement_failure(
+                    started.elapsed(),
+                    index,
+                    statements.len(),
+                    statement,
+                    &facts.failure_text(),
+                ));
             }
-            let is_statement = facts.is_statement_failure();
-            messages.push(format_statement_failure(
-                started.elapsed(),
-                index,
-                statements.len(),
-                statement,
-                &facts.failure_text(),
-            ));
             attempt.statements.push(facts);
-            if !self.conversion_mode {
-                attempt.message = messages.join("\n");
-                return attempt;
-            }
-            if !is_statement {
+            if !may_continue {
                 break;
             }
+        }
+        if !messages.is_empty() && !self.conversion_mode {
+            attempt.message = messages.join("\n");
+            return attempt;
         }
         // Per-statement facts retain raw typed results even when projection or
         // a later statement fails. Conversion cannot bless this partial batch.

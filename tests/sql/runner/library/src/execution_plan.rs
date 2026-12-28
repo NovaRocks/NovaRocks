@@ -35,6 +35,15 @@ pub(crate) enum Engine {
     Trino,
 }
 
+impl std::fmt::Display for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NovaRocks => "novarocks",
+            Self::Trino => "trino",
+        })
+    }
+}
+
 /// The additional NovaRocks configuration a verification compares against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
