@@ -56,6 +56,10 @@ impl Output<'_, '_, '_> {
     }
 
     pub fn text(&mut self, spec: Spec, text: &str) -> Result<(), RowFailure> {
+        self.character(spec, text, 0)
+    }
+
+    pub fn character(&mut self, spec: Spec, text: &str, spaces: usize) -> Result<(), RowFailure> {
         let upper = spec.kind.is_ascii_uppercase();
         let mut units = spec.precision.unwrap_or(usize::MAX);
         let mut end = 0;
@@ -81,7 +85,8 @@ impl Output<'_, '_, '_> {
                 ch.len_utf16()
             };
         }
-        let padding = spec.width.saturating_sub(width);
+        let spaces = if split { 0 } else { spaces.min(units) };
+        let padding = spec.width.saturating_sub(width + spaces);
         if !spec.has(LEFT) {
             self.pad(false, padding)?
         }
@@ -97,6 +102,7 @@ impl Output<'_, '_, '_> {
         if split {
             self.push("?")?
         }
+        self.pad(false, spaces)?;
         if spec.has(LEFT) {
             self.pad(false, padding)?
         }

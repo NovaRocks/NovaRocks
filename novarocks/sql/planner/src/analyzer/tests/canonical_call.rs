@@ -524,7 +524,9 @@ fn format_preserves_the_template_and_every_row_operand() {
             &query,
             &source,
             "default",
-            sql_catalog![Collection, Text, Value, Numeric, Aggregate, Conversion],
+            sql_catalog![
+                Collection, Text, Value, Numeric, Aggregate, Conversion, Temporal, Json
+            ],
             &settings,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -546,7 +548,35 @@ fn format_preserves_the_template_and_every_row_operand() {
         assert_eq!(values[1].value_type.data_type(), &DataType::Boolean);
         assert_eq!(values[3].value_type.data_type(), &DataType::Null);
     }
+    let query = parse("SELECT format('%1$s %<s', JSON '42', CAST('x' AS CHAR(3)), DATE '2006-07-04', TIME '12:00:00', TIMESTAMP '2000-01-01 02:03:04 UTC', TIME '16:17:13 -05:00', INTERVAL '3' DAY)").unwrap();
+    let (_, _, args) = call(project(&query, 0));
+    let (_, _, fields) = call(&args[1]);
+    use novarocks_scalar_types::{TemporalType, ValueKind};
+    let kind = |i: usize| fields[i].value_type.value_type().kind();
+    assert_eq!(fields.len(), 7);
+    assert_eq!(call(&fields[0]).0, "json_format");
+    assert!(matches!(kind(1),ValueKind::BoundedCharacter(c) if c.length()==3));
+    assert!(matches!(kind(2), ValueKind::Scalar(DataType::Date32)));
+    assert!(matches!(
+        kind(3),
+        ValueKind::Temporal(TemporalType::Time(_))
+    ));
+    assert!(matches!(
+        kind(4),
+        ValueKind::Temporal(TemporalType::TimestampWithTimeZone(_))
+    ));
+    for i in [0, 5, 6] {
+        assert!(matches!(kind(i), ValueKind::String), "{:?}", kind(i));
+    }
     for (sql, kind) in [
+        (
+            "SELECT TRY(format('%s', 1, ARRAY[1]))",
+            AnalyzeErrorKind::UnsupportedExpression,
+        ),
+        (
+            "SELECT format('%s', X'FF')",
+            AnalyzeErrorKind::UnsupportedExpression,
+        ),
         ("SELECT format(7, 1)", AnalyzeErrorKind::TypeMismatch),
         ("SELECT format(NULL, 1)", AnalyzeErrorKind::TypeMismatch),
         (
