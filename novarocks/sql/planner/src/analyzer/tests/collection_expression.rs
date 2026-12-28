@@ -1240,6 +1240,13 @@ fn row_unnest_names_and_ambiguity_survive_scope_reconstruction() {
     let authors = sql_catalog![Collection, Numeric, Value, Conversion];
     let rows = "CAST(ARRAY[ROW(1),ROW(2)] AS ARRAY(ROW(x INTEGER)))";
     let span = novarocks_sql_parser::Span::new(0, 1);
+    for name in ["x", "u.x"] {
+        let sql = format!("SELECT {name} FROM UNNEST({rows}) u");
+        let sql = format!("SELECT ({sql}) FROM UNNEST({rows},{rows}) u");
+        context(authors, &control)
+            .analyze_query(&query(&sql))
+            .unwrap();
+    }
     for (from, qualifier, name, expected) in [
         (format!("UNNEST({rows})"), None, "x", None),
         (

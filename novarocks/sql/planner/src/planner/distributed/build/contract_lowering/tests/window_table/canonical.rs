@@ -623,6 +623,16 @@ fn canonical_table_struct_relation_retains_nested_field_identity() {
         vec![Arc::new(Int64Array::from(vec![999, 7, 8]))],
         None,
     );
+    let children = arrow::array::StructArray::new(
+        vec![Arc::new(arrow::datatypes::Field::new(
+            "payload",
+            children.data_type().clone(),
+            false,
+        ))]
+        .into(),
+        vec![Arc::new(children)],
+        None,
+    );
     let item = Arc::new(arrow::datatypes::Field::new(
         "item",
         children.data_type().clone(),
@@ -673,7 +683,10 @@ fn canonical_table_struct_relation_retains_nested_field_identity() {
     let DataType::Struct(authored_fields) = authored_item.data_type() else {
         unreachable!()
     };
-    assert!(Arc::ptr_eq(&fields[0], &authored_fields[0]));
+    let DataType::Struct(nested) = authored_fields[0].data_type() else {
+        unreachable!()
+    };
+    assert!(Arc::ptr_eq(&fields[0], &nested[0]));
     let DataType::List(selected_item) = &cv.value_type().data_type() else {
         unreachable!()
     };

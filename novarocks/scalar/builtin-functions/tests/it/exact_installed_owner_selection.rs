@@ -466,7 +466,7 @@ fn installed_exact_window_owners_keep_ranking_offset_value_and_ntile_declaration
 }
 
 #[test]
-fn installed_exact_unnest_preserves_whole_relation_and_nested_full_type() {
+fn installed_exact_unnest_expands_top_level_and_preserves_nested_full_type() {
     let catalog = catalog();
     let original = [list(false)];
     let field = Arc::new(
@@ -475,9 +475,16 @@ fn installed_exact_unnest_preserves_whole_relation_and_nested_full_type() {
             "retained-é".into(),
         )])),
     );
-    let element = DataType::Struct(vec![field.clone()].into());
+    let nested = DataType::Struct(vec![field.clone()].into());
+    let element = DataType::Struct(
+        vec![
+            field.clone(),
+            Arc::new(Field::new("nested", nested.clone(), false)),
+        ]
+        .into(),
+    );
     let late = [value(
-        DataType::List(Arc::new(Field::new("item", element.clone(), true))),
+        DataType::List(Arc::new(Field::new("item", element, true))),
         true,
     )];
     // Changing a generic child's carrier is lawful at the SAME declared
@@ -496,11 +503,12 @@ fn installed_exact_unnest_preserves_whole_relation_and_nested_full_type() {
     };
     assert_eq!(
         results.as_ref(),
-        &[FunctionValueType::from_legacy_declared_projection(
-            element, true
-        )]
+        &[
+            FunctionValueType::new(DataType::Utf8, true),
+            FunctionValueType::from_legacy_declared_projection(nested, true),
+        ]
     );
-    let DataType::Struct(fields) = results[0].data_type() else {
+    let DataType::Struct(fields) = results[1].data_type() else {
         unreachable!()
     };
     assert_eq!(fields[0].name(), field.name());

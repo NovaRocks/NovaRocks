@@ -661,7 +661,14 @@ fn table_occurrences_installed_unnest_keeps_nested_metadata_relation_and_left_ho
     let t = ty(
         DataType::List(Arc::new(Field::new(
             "item",
-            DataType::Struct(vec![child.clone()].into()),
+            DataType::Struct(
+                vec![Arc::new(Field::new(
+                    "payload",
+                    DataType::Struct(vec![child.clone()].into()),
+                    true,
+                ))]
+                .into(),
+            ),
             true,
         ))),
         true,
