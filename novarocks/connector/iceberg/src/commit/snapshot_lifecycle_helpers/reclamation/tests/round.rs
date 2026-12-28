@@ -381,8 +381,10 @@ async fn missing_live_manifest_withholds_content_but_reclaims_exclusive_metadata
 #[tokio::test]
 async fn a_lost_tag_protects_its_files_while_unrelated_statistics_are_deleted() {
     let mut f = Fixture::new(Current::LateTag).await;
+    // The table root is canonical, and a temporary directory can be a symlink.
+    let root = std::fs::canonicalize(f.dir.path()).unwrap();
     for name in ["tag.puffin", "other.puffin"] {
-        let path = f.dir.path().join(name);
+        let path = root.join(name);
         std::fs::write(&path, b"unused").unwrap();
         let uri = url::Url::from_file_path(&path).unwrap().to_string();
         f.retention
