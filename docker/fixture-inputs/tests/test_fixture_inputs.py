@@ -445,6 +445,28 @@ else: sys.exit(13)
         self.assertEqual({Path(name).parent.name for name in selected['artifacts']},
                          {'oss-python', 'trino-python'})
 
+    def test_python_consumers_default_to_the_host_and_images_to_linux(self):
+        with mock.patch.object(inputs.host_platform, 'system', return_value='Darwin'), \
+             mock.patch.object(inputs.host_platform, 'machine', return_value='arm64'):
+            self.assertEqual(inputs.native_platform('python:trino-client'), 'darwin/arm64')
+            self.assertEqual(inputs.native_platform('artifact:trino-jdbc-484.jar'), 'linux/arm64')
+            self.assertEqual(inputs.native_platform(), 'linux/arm64')
+
+    def test_platform_wheels_replace_only_their_own_packages(self):
+        recipe = inputs.platform_recipe({
+            'python_version': '3.14',
+            'package_artifacts': {'pure': 'pure-any.whl'},
+            'variants': {
+                'linux/amd64': {'platform': 'linux/amd64', 'package_artifacts': {'native': 'native-linux.whl'}},
+                'darwin/arm64': {'platform': 'darwin/arm64', 'package_artifacts': {'native': 'native-mac.whl'}},
+            },
+        }, 'darwin/arm64')
+        self.assertEqual(recipe, {
+            'python_version': '3.14', 'platform': 'darwin/arm64',
+            'package_artifacts': {'pure': 'pure-any.whl', 'native': 'native-mac.whl'},
+            'artifacts': ['pure-any.whl', 'native-mac.whl'],
+        })
+
     def test_recipe_cycle_is_an_input_error(self):
         recipe = {'images': {}, 'artifacts': {}, 'derived_images': {
             'one': {'bases': {}, 'derived_bases': {'BASE': 'two'}, 'artifacts': []},

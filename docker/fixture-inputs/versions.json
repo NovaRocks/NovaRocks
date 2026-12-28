@@ -612,6 +612,54 @@
       "bytes": 45571,
       "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
       "sha1": "d3dfc208036fc224134f213181f5f809dec86686"
+    },
+    "oss-python/charset_normalizer-3.5.2-cp314-cp314-macosx_10_15_universal2.whl": {
+      "url": "https://files.pythonhosted.org/packages/7c/8a/40db9aa9f5907bb0e6f8b6d64064bf8852fb33d4b813ff9414911df7647c/charset_normalizer-3.5.2-cp314-cp314-macosx_10_15_universal2.whl",
+      "bytes": 367815,
+      "sha256": "fcff63213e8e6e47770541a4607175404f47cbb3ebea7b6058cc82d524a0e424",
+      "sha1": "3de29dfdafce7d1d5bd0cb9177cbd27681124561"
+    },
+    "oss-python/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl": {
+      "url": "https://files.pythonhosted.org/packages/7f/72/9c5e7707b57c8ddfa9ddf7b0b1d009d7fbab9e9e887d5b721060f37e307d/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+      "bytes": 247095,
+      "sha256": "8d86d6fc60743dc916eb79e2eb1ec4818e21e427731543af40a3021851174a13",
+      "sha1": "9f58d1af469437ba3a5e338e1db62f247819983a"
+    },
+    "trino-python/lz4-4.4.5-cp314-cp314-macosx_11_0_arm64.whl": {
+      "url": "https://files.pythonhosted.org/packages/b6/cb/bfead8f437741ce51e14b3c7d404e3a1f6b409c440bad9b8f3945d4c40a7/lz4-4.4.5-cp314-cp314-macosx_11_0_arm64.whl",
+      "bytes": 207161,
+      "sha256": "c8e71b14938082ebaf78144f3b3917ac715f72d14c076f384a4c062df96f9df6",
+      "sha1": "15a333f5bf9b130bf3498eeaa5997c11ac53fe15"
+    },
+    "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl": {
+      "url": "https://files.pythonhosted.org/packages/67/79/a4e91872ab60f5e89bfad3e996ea7dc74a30f27253faf95865771225ccba/lz4-4.4.5-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+      "bytes": 1279920,
+      "sha256": "3b84a42da86e8ad8537aabef062e7f661f4a877d1c74d65606c49d835d36d668",
+      "sha1": "a6f15b37321c76b1a0bb163511caa66bf1329fa2"
+    },
+    "trino-python/orjson-3.11.5-cp314-cp314-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl": {
+      "url": "https://files.pythonhosted.org/packages/c2/60/77d7b839e317ead7bb225d55bb50f7ea75f47afc489c81199befc5435b50/orjson-3.11.5-cp314-cp314-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl",
+      "bytes": 245252,
+      "sha256": "e446a8ea0a4c366ceafc7d97067bfd55292969143b57e3c846d87fc701e797a0",
+      "sha1": "60aa58bcb76a29dcc6cae4e7c496e02b17edb044"
+    },
+    "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl": {
+      "url": "https://files.pythonhosted.org/packages/30/94/9eabf94f2e11c671111139edf5ec410d2f21e6feee717804f7e8872d883f/orjson-3.11.5-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+      "bytes": 132050,
+      "sha256": "82cd00d49d6063d2b8791da5d4f9d20539c5951f965e45ccf4e96d33505ce68f",
+      "sha1": "13a357d56b033c32f764a121cab11419d6adece7"
+    },
+    "trino-python/zstandard-0.25.0-cp314-cp314-macosx_11_0_arm64.whl": {
+      "url": "https://files.pythonhosted.org/packages/8d/09/d0a2a14fc3439c5f874042dca72a79c70a532090b7ba0003be73fee37ae2/zstandard-0.25.0-cp314-cp314-macosx_11_0_arm64.whl",
+      "bytes": 640658,
+      "sha256": "05df5136bc5a011f33cd25bc9f506e7426c0c9b3f9954f056831ce68f3b6689f",
+      "sha1": "9575d4d1cd5ac13988fdf6cdc256de07ad7ba806"
+    },
+    "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl": {
+      "url": "https://files.pythonhosted.org/packages/a4/86/a48e56320d0a17189ab7a42645387334fba2200e904ee47fc5a26c1fd8ca/zstandard-0.25.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+      "bytes": 5058095,
+      "sha256": "223415140608d0f0da010499eaa8ccdb9af210a543fac54bce15babbcfc78439",
+      "sha1": "9d33fb8d7cc5eb4b2b7fa13672353862690db78d"
     }
   },
   "derived_directories": {
@@ -1024,10 +1072,7 @@
       },
       "package_artifacts": {
         "certifi": "oss-python/certifi-2026.10.23-py3-none-any.whl",
-        "charset-normalizer": "oss-python/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
         "idna": "oss-python/idna-3.20-py3-none-any.whl",
-        "lz4": "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
-        "orjson": "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
         "pip": "oss-python/pip-26.2.2-py3-none-any.whl",
         "python-dateutil": "trino-python/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
         "pytz": "trino-python/pytz-2025.2-py2.py3-none-any.whl",
@@ -1035,32 +1080,39 @@
         "six": "oss-python/six-1.17.0-py2.py3-none-any.whl",
         "trino": "trino-python/trino-0.340.0-py3-none-any.whl",
         "tzlocal": "oss-python/tzlocal-5.4.5-py3-none-any.whl",
-        "urllib3": "oss-python/urllib3-2.8.0-py3-none-any.whl",
-        "zstandard": "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+        "urllib3": "oss-python/urllib3-2.8.0-py3-none-any.whl"
       },
-      "artifacts": [
-        "oss-python/certifi-2026.10.23-py3-none-any.whl",
-        "oss-python/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
-        "oss-python/idna-3.20-py3-none-any.whl",
-        "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
-        "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
-        "oss-python/pip-26.2.2-py3-none-any.whl",
-        "trino-python/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
-        "trino-python/pytz-2025.2-py2.py3-none-any.whl",
-        "oss-python/requests-2.34.2-py3-none-any.whl",
-        "oss-python/six-1.17.0-py2.py3-none-any.whl",
-        "trino-python/trino-0.340.0-py3-none-any.whl",
-        "oss-python/tzlocal-5.4.5-py3-none-any.whl",
-        "oss-python/urllib3-2.8.0-py3-none-any.whl",
-        "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
-      ],
       "bootstrap_artifacts": [
         "oss-python/pip-26.2.2-py3-none-any.whl"
       ],
       "pip_artifact": "oss-python/pip-26.2.2-py3-none-any.whl",
       "variants": {
         "linux/amd64": {
-          "platform": "linux/amd64"
+          "platform": "linux/amd64",
+          "package_artifacts": {
+            "charset-normalizer": "oss-python/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+            "lz4": "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+            "orjson": "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+            "zstandard": "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+          }
+        },
+        "linux/arm64": {
+          "platform": "linux/arm64",
+          "package_artifacts": {
+            "charset-normalizer": "oss-python/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+            "lz4": "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+            "orjson": "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+            "zstandard": "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl"
+          }
+        },
+        "darwin/arm64": {
+          "platform": "darwin/arm64",
+          "package_artifacts": {
+            "charset-normalizer": "oss-python/charset_normalizer-3.5.2-cp314-cp314-macosx_10_15_universal2.whl",
+            "lz4": "trino-python/lz4-4.4.5-cp314-cp314-macosx_11_0_arm64.whl",
+            "orjson": "trino-python/orjson-3.11.5-cp314-cp314-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl",
+            "zstandard": "trino-python/zstandard-0.25.0-cp314-cp314-macosx_11_0_arm64.whl"
+          }
         }
       }
     },

@@ -234,11 +234,6 @@ impl ScenarioDeclaration {
         self
     }
 
-    pub fn with_host(mut self, host: ScenarioHost) -> Self {
-        self.conditions.host = Some(host);
-        self
-    }
-
     pub fn with_environment(mut self, inputs: &[ScenarioEnv]) -> Self {
         self.env_inputs.extend(inputs.iter().map(|env| env.input));
         self.conditions.environment.extend_from_slice(inputs);
@@ -261,9 +256,6 @@ impl ScenarioDeclaration {
                 workers == required,
                 "requires {required} workers, got {workers}"
             );
-        }
-        if let Some(host) = self.conditions.host {
-            host.check()?;
         }
         for input in &self.conditions.environment {
             if input.requirement == ScenarioEnvRequirement::Required {
@@ -318,39 +310,8 @@ impl ScenarioFixture {
 pub struct ScenarioConditions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workers: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host: Option<ScenarioHost>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<ScenarioEnv>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct ScenarioHost {
-    pub os: &'static str,
-    pub architecture: Option<&'static str>,
-}
-
-impl ScenarioHost {
-    pub const LINUX: Self = Self {
-        os: "linux",
-        architecture: None,
-    };
-
-    fn check(self) -> Result<()> {
-        anyhow::ensure!(
-            std::env::consts::OS == self.os
-                && self
-                    .architecture
-                    .is_none_or(|arch| arch == std::env::consts::ARCH),
-            "requires {}{} host, got {}/{}",
-            self.os,
-            self.architecture
-                .map_or(String::new(), |arch| format!("/{arch}")),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-        );
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

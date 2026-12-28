@@ -9,8 +9,21 @@ import re
 import signal
 import subprocess
 import time
+import urllib.parse
 
 import trino_fixture as runtime
+
+# Docker maps host-gateway to the machine that runs NovaRocks on native Linux
+# and Docker Desktop alike. A container on the host network only shares the
+# loopback interface of that machine on native Linux.
+SERVER_HOST = "novarocks.test"
+SERVER_NETWORK = ("--add-host", SERVER_HOST + ":host-gateway")
+
+
+def container_endpoint(endpoint):
+    """Address the host's NovaRocks listener from a client container."""
+    parsed = urllib.parse.urlsplit(endpoint)
+    return urllib.parse.urlunsplit(parsed._replace(netloc=f"{SERVER_HOST}:{parsed.port}"))
 
 
 def _wait_for_container_id(cidfile, child, budget):
@@ -37,10 +50,10 @@ def run(env_file, image, directory, command, *, mounts=(), interact=None, remain
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     cidfile = directory / "container-id"
-    intent = {"schema": 1, "image_id": image, "network": "host", "cidfile": str(cidfile), "container_id": None,
+    intent = {"schema": 1, "image_id": image, "server_host": SERVER_HOST, "cidfile": str(cidfile), "container_id": None,
               "state": "registered", "env_file": str(env_file)}
     runtime.atomic_json(directory / "owner.json", intent)
-    argv = ["docker", "run", "--rm", "--pull", "never", "--network", "host", "--user", str(os.getuid()) + ":" + str(os.getgid()), "--cidfile", str(cidfile)]
+    argv = ["docker", "run", "--rm", "--pull", "never", *SERVER_NETWORK, "--user", str(os.getuid()) + ":" + str(os.getgid()), "--cidfile", str(cidfile)]
     for source, target in mounts:
         argv += ["--mount", "type=bind,src=" + str(Path(source).resolve(strict=True)) + ",dst=" + target + ",readonly"]
     argv += ["--entrypoint", command[0], image, *command[1:]]
