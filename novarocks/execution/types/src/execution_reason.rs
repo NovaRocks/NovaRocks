@@ -143,7 +143,7 @@ pub enum ExecutionReason {
     WindowRangeOffset = 220,
     // 221 is reserved for the retired window gather operation.
     ChangeEventPredicateType = 222,
-    ChangeEventAssignmentType = 223,
+    // 223 retired with the repeated assignment type check and must not be reused.
     ChangeEventAlreadyFailed = 224,
     FilterMissingSession = 225,
     FilterUnauthorizedBinding = 226,

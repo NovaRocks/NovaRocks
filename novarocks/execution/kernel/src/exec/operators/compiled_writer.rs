@@ -27,7 +27,8 @@
 //!   complete execution projection. There is no expression arena, no
 //!   name dispatch and no `arrow::cast`: the connector-link law already proved
 //!   every carrier equal. A nullable value feeding a NOT NULL connector field
-//!   is the writer's row obligation, checked here before any connector I/O;
+//!   is the writer's row obligation, found when the projection is bound and
+//!   checked on each page before any connector I/O;
 //! * both relations are the program's positional layouts, carried by its own
 //!   slots rather than by the SPI's reserved relation slot IDs.
 //!
@@ -51,7 +52,7 @@ use crate::exec::node::table_finish::TableFinishRuntimeBinding;
 use crate::exec::node::table_write_relation::{
     RootWriteResultRelationTemplate, WriterMultiplexRelationTemplate,
 };
-use crate::exec::node::table_writer::TableWriterRuntimeBinding;
+use crate::exec::node::table_writer::{BoundAssignment, TableWriterRuntimeBinding, TargetColumn};
 use crate::exec::operators::compiled_expression::{
     RuntimeKernelControl, chunk_evaluation_batch, evaluate_rows, instances,
 };
@@ -244,19 +245,12 @@ pub(crate) struct CompiledWriterProjection {
     node: ProgramNodeId,
     program: Arc<LocalProgram>,
     sites: Arc<[ProgramRootRef]>,
-    value_types: Arc<[WriterProjectionValueTypes]>,
+    assignments: Arc<[BoundAssignment]>,
     /// The complete execution projection. Connector requiredness remains an
     /// independent per-row obligation below.
     schema: SchemaRef,
     layout: novarocks_local_program::StaticLayout,
-    /// Ordinals of NOT NULL connector fields: each is a row obligation.
     error: Arc<RuntimeErrorState>,
-}
-
-struct WriterProjectionValueTypes {
-    source: novarocks_scalar_types::FunctionValueType,
-    requirement: novarocks_scalar_types::FunctionValueType,
-    storage: Option<novarocks_scalar_types::FunctionValueType>,
 }
 
 impl CompiledWriterProjection {
@@ -306,7 +300,7 @@ impl CompiledWriterProjection {
             ));
         }
         let mut sites = Vec::with_capacity(fields.len());
-        let mut value_types = Vec::with_capacity(fields.len());
+        let mut assignments = Vec::with_capacity(fields.len());
         for (ordinal, required) in recipe.draft().input().fields_iter().enumerate() {
             let site = projection.expressions[ordinal];
             let source = super::compiled_expression::root_value_type_ref(&program, site)
@@ -324,11 +318,23 @@ impl CompiledWriterProjection {
                     "writer projection storage declaration differs from its original Connector recipe",
                 ));
             }
-            value_types.push(WriterProjectionValueTypes {
-                source: source.clone(),
-                requirement: requirement.clone(),
-                storage: required.storage_type().cloned(),
-            });
+            let output = projection
+                .layout
+                .value_binding_at(ordinal)
+                .ok_or_else(|| failure::contract("writer output lost its complete declaration"))?;
+            assignments.push(
+                BoundAssignment::try_new(
+                    source.typed_binding(),
+                    requirement.typed_binding(),
+                    storage.as_ref().map(|ty| ty.typed_binding()),
+                    output,
+                )
+                .ok_or_else(|| {
+                    failure::contract(
+                        "writer projection source or output differs from its Connector input",
+                    )
+                })?,
+            );
             sites.push(site);
         }
         let schema = Arc::new(arrow::datatypes::Schema::new(fields));
@@ -337,7 +343,7 @@ impl CompiledWriterProjection {
             node: id,
             program,
             sites: Arc::from(sites),
-            value_types: Arc::from(value_types),
+            assignments: Arc::from(assignments),
             schema,
             layout,
             error,
@@ -350,7 +356,7 @@ impl WriterProjectionFactory for CompiledWriterProjection {
         Box::new(CompiledWriterProjector {
             program: Arc::clone(&self.program),
             sites: Arc::clone(&self.sites),
-            value_types: Arc::clone(&self.value_types),
+            assignments: Arc::clone(&self.assignments),
             schema: Arc::clone(&self.schema),
             layout: self.layout.clone(),
             chunk_schema: None,
@@ -366,7 +372,7 @@ impl WriterProjectionFactory for CompiledWriterProjection {
 struct CompiledWriterProjector {
     program: Arc<LocalProgram>,
     sites: Arc<[ProgramRootRef]>,
-    value_types: Arc<[WriterProjectionValueTypes]>,
+    assignments: Arc<[BoundAssignment]>,
     schema: SchemaRef,
     layout: novarocks_local_program::StaticLayout,
     chunk_schema: Option<ChunkSchemaRef>,
@@ -422,11 +428,13 @@ pub(crate) fn source_loan_test_projector(
     let mut projector = CompiledWriterProjector {
         program,
         sites: Arc::from([site]),
-        value_types: Arc::from([WriterProjectionValueTypes {
-            source: value_type.clone(),
-            requirement: value_type,
-            storage: None,
-        }]),
+        assignments: Arc::from([BoundAssignment::try_new(
+            value_type.typed_binding(),
+            value_type.typed_binding(),
+            None,
+            value_type.typed_binding(),
+        )
+        .unwrap()]),
         schema,
         layout,
         chunk_schema: None,
@@ -482,10 +490,10 @@ impl WriterPageProjection for CompiledWriterProjector {
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.sites.len());
         let batch = chunk_evaluation_batch(chunk, &self.control);
-        for (ordinal, ((instance, site), value_types)) in instances
+        for (ordinal, ((instance, site), assignment)) in instances
             .iter_mut()
             .zip(self.sites.iter())
-            .zip(self.value_types.iter())
+            .zip(self.assignments.iter())
             .enumerate()
         {
             let array = evaluate_rows(
@@ -499,17 +507,11 @@ impl WriterPageProjection for CompiledWriterProjector {
                 .layout
                 .value_binding_at(ordinal)
                 .ok_or_else(|| failure::contract("writer output lost its complete declaration"))?;
-            columns.push(crate::exec::node::table_writer::materialize_target_value(
+            columns.push(assignment.materialize(
                 &array,
-                value_types.source.typed_binding().borrowed(),
-                crate::exec::node::table_writer::TargetValueDeclaration {
+                TargetColumn {
                     column: ordinal,
                     name: self.schema.field(ordinal).name(),
-                    requirement: value_types.requirement.typed_binding(),
-                    storage: value_types
-                        .storage
-                        .as_ref()
-                        .map(|ty| ty.typed_binding().borrowed()),
                     output,
                     input_rows: None,
                 },

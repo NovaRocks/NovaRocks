@@ -27,10 +27,11 @@
 //! channels carry their root's values, unassigned channels are NULL, and the
 //! effect channel carries the event's frozen mutation effect code.
 //!
-//! Assignments retain their source declarations. Only NULL requirements may
-//! differ from the output: those values are checked before the existing value
-//! owner constructs the exact output carrier. There is no value cast here;
-//! expressions are evaluated only through compiled roots.
+//! Binding compares each assignment's source with its requirement. Only the
+//! positions where the requirement alone excludes NULL are checked per batch,
+//! before the existing value owner constructs the exact output carrier. There
+//! is no value cast here; expressions are evaluated only through compiled
+//! roots.
 
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
@@ -46,6 +47,7 @@ use super::compiled_expression::{
     RuntimeKernelControl, evaluate_rows, instances, record_evaluation_batch,
 };
 use crate::exec::chunk::{Chunk, ChunkBatchProjection, ChunkSchemaRef};
+use crate::exec::node::table_writer::{BoundAssignment, TargetColumn};
 use crate::exec::pipeline::operator::{
     ConstructionFailure, InputConstructionFactory, InputEncodingPolicy, Operator,
 };
@@ -65,8 +67,7 @@ use novarocks_functions::Selection;
 #[derive(Clone)]
 struct AssignedValue {
     root: usize,
-    expression: ProgramRootRef,
-    write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
+    assignment: BoundAssignment,
 }
 
 #[derive(Clone)]
@@ -75,7 +76,7 @@ struct EventPlan {
     predicate: Option<usize>,
     /// The effect code written to the effect channel.
     effect: i8,
-    /// The root and its original source type remain separate from the target.
+    /// The value assigned to each output channel, if the event has one.
     assigned: Vec<Option<AssignedValue>>,
 }
 
@@ -162,51 +163,36 @@ impl ChangeEventOperatorFactory {
                     )));
                 }
                 if let Some(expression) = assignment.expr {
-                    if layout.is_typed() {
-                        let Some(source) =
-                            super::compiled_expression::root_value_type_ref(&program, expression)
-                        else {
-                            return Err(invalid(
-                                "has an assignment without a complete value declaration".into(),
-                            ));
-                        };
-                        let target = layout.value_binding_at(ordinal).ok_or_else(|| {
-                            invalid("has an output without a complete value binding".into())
-                        })?;
-                        let requirement = assignment
-                            .write_input
-                            .as_ref()
-                            .map_or(target, |declaration| declaration.input.typed_binding());
-                        let storage = assignment.write_input.as_ref().and_then(|declaration| {
-                            declaration
-                                .storage
-                                .as_ref()
-                                .map(|ty| ty.typed_binding().borrowed())
-                        });
-                        if novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
-                            source.typed_binding().borrowed(),
-                            requirement.borrowed(),
-                            storage,
-                            || Ok::<(), ExecutionFailure>(()),
-                        )?
-                        .is_none()
-                            || !target
-                                .borrowed()
-                                .same_physical_binding_ignoring_root_nullability_observed(
-                                    requirement.borrowed(),
-                                    || Ok::<(), ExecutionFailure>(()),
-                                )?
-                        {
-                            return Err(invalid(format!(
-                                "event {event_ordinal} assignment differs from its complete output binding"
-                            )));
-                        }
-                    }
+                    let source =
+                        super::compiled_expression::root_value_type_ref(&program, expression)
+                            .ok_or_else(|| {
+                                invalid(
+                                    "has an assignment without a complete value declaration".into(),
+                                )
+                            })?;
+                    let target = layout.value_binding_at(ordinal).ok_or_else(|| {
+                        invalid("has an output without a complete value binding".into())
+                    })?;
+                    // Global event slots are nullable for unassigned placeholders.
+                    // A selected assignment retains its independent strict W.
+                    let write_input = assignment.write_input.as_ref();
+                    let bound = BoundAssignment::try_new(
+                        source.typed_binding(),
+                        write_input.map_or(target, |declaration| declaration.input.typed_binding()),
+                        write_input
+                            .and_then(|declaration| declaration.storage.as_ref())
+                            .map(|storage| storage.typed_binding()),
+                        target,
+                    )
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "event {event_ordinal} assignment differs from its complete output binding"
+                        ))
+                    })?;
                     sites.push(expression);
                     assigned[ordinal] = Some(AssignedValue {
                         root: sites.len() - 1,
-                        expression,
-                        write_input: assignment.write_input.clone(),
+                        assignment: bound,
                     });
                 }
             }
@@ -273,14 +259,7 @@ struct ChangeEventOperator {
 
 #[derive(Debug)]
 enum ChangeEventFailure {
-    PredicateType {
-        event: usize,
-    },
-    AssignmentType {
-        event: usize,
-        channel: usize,
-        detail: novarocks_failure_types::BoundedDetail,
-    },
+    PredicateType { event: usize },
     AlreadyFailed,
 }
 impl std::fmt::Display for ChangeEventFailure {
@@ -289,14 +268,6 @@ impl std::fmt::Display for ChangeEventFailure {
             Self::PredicateType { event } => {
                 write!(f, "compiled change-event predicate {event} is not Boolean")
             }
-            Self::AssignmentType {
-                event,
-                channel,
-                detail,
-            } => write!(
-                f,
-                "compiled change-event {event} assignment channel {channel}: {detail}"
-            ),
             Self::AlreadyFailed => f.write_str("compiled change-event instance has already failed"),
         }
     }
@@ -307,7 +278,6 @@ impl novarocks_failure_types::FailureProjection for ChangeEventFailure {
         use crate::runtime::task::ExecutionReason;
         let reason = match self {
             Self::PredicateType { .. } => ExecutionReason::ChangeEventPredicateType,
-            Self::AssignmentType { .. } => ExecutionReason::ChangeEventAssignmentType,
             Self::AlreadyFailed => ExecutionReason::ChangeEventAlreadyFailed,
         };
         novarocks_failure_types::FailureFact::new(
@@ -392,8 +362,8 @@ impl ChangeEventOperator {
         for (ordinal, field) in schema.fields().iter().enumerate() {
             let column = if ordinal == self.effect_ordinal {
                 Arc::new(Int8Array::from_value(event.effect, rows.len())) as ArrayRef
-            } else if let Some(assignment) = event.assigned[ordinal].as_ref() {
-                let root = assignment.root;
+            } else if let Some(assigned) = event.assigned[ordinal].as_ref() {
+                let root = assigned.root;
                 let values = evaluate_rows(
                     &mut instances[root],
                     self.sites[root],
@@ -401,59 +371,18 @@ impl ChangeEventOperator {
                     rows.selection(),
                     &self.control,
                 )?;
-                let Some(source_type) = super::compiled_expression::root_value_type_ref(
-                    &self.program,
-                    assignment.expression,
-                ) else {
-                    return Err(program_binding_failure(
-                        PlanBindingKind::InvalidAssignment,
-                        "compiled change-event assignment lost its original source binding",
-                    ));
-                };
-                let target = output.slots()[ordinal].typed_binding();
-                // Global event slots are nullable for unassigned placeholders.
-                // A selected assignment retains its independent strict W.
-                let requirement = assignment
-                    .write_input
-                    .as_ref()
-                    .map_or(target, |declaration| declaration.input.typed_binding());
-                let storage = assignment.write_input.as_ref().and_then(|declaration| {
-                    declaration
-                        .storage
-                        .as_ref()
-                        .map(|ty| ty.typed_binding().borrowed())
-                });
-                let values = crate::exec::node::table_writer::materialize_target_value(
+                assigned.assignment.materialize(
                     &values,
-                    source_type.typed_binding().borrowed(),
-                    crate::exec::node::table_writer::TargetValueDeclaration {
+                    TargetColumn {
                         column: ordinal,
                         name: field.name(),
-                        requirement,
-                        storage,
-                        output: target,
+                        output: output.slots()[ordinal].typed_binding(),
                         input_rows: Some(rows.as_slice()),
                     },
                     &mut conversions,
                     owner.as_ref(),
                     &mut |_| self.control.checkpoint_execution(),
-                )?;
-                if values.data_type() != field.data_type() {
-                    return Err(ChangeEventFailure::AssignmentType {
-                        event: event_ordinal,
-                        channel: ordinal,
-                        detail: novarocks_failure_types::BoundedDetail::truncating_display(
-                            format_args!(
-                                "{} has type {:?}, not {:?}",
-                                field.name(),
-                                values.data_type(),
-                                field.data_type()
-                            ),
-                        ),
-                    }
-                    .into());
-                }
-                values
+                )?
             } else {
                 new_null_array(field.data_type(), rows.len())
             };

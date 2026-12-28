@@ -27,9 +27,8 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-#[cfg(test)]
-use arrow::array::Array;
-use arrow::array::ArrayRef;
+use arrow::array::{Array, ArrayRef, AsArray};
+use arrow::buffer::NullBuffer;
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::{BorrowedTypedValueBinding, TypedValueBinding, ValueKind};
 use novarocks_value_arrays::{ValueError, ValueFailure, ValueViolation};
@@ -94,225 +93,279 @@ impl TableWriterPhysicalContextTemplate {
     }
 }
 
-/// Original target facts and the output declaration after their value check.
-/// The output may keep the source's root NULL declaration; nested declarations
-/// and all other physical/semantic facts remain those of the target.
-pub(crate) struct TargetValueDeclaration<'a> {
+/// The channel one materialized column is published to.
+pub(crate) struct TargetColumn<'a> {
     pub(crate) column: usize,
     pub(crate) name: &'a str,
-    pub(crate) requirement: &'a TypedValueBinding,
-    pub(crate) storage: Option<BorrowedTypedValueBinding<'a>>,
+    /// The output may keep the source's root NULL declaration. Its nested
+    /// declarations and physical layout are those of the requirement.
     pub(crate) output: &'a TypedValueBinding,
+    /// Original input row of each value, when only some rows were assigned.
     pub(crate) input_rows: Option<&'a [usize]>,
 }
 
-/// Fulfil the checked assignment using the original construction owner.
-/// This preserves licensed byte strings and never relabels its source promise. The checked
-/// source and the target requirement remain separate through materialization.
-pub(crate) fn materialize_target_value(
-    array: &ArrayRef,
-    source: BorrowedTypedValueBinding<'_>,
-    target: TargetValueDeclaration<'_>,
-    context: &mut novarocks_value_arrays::decode::ValueConversionContext,
-    owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
-    work: &mut impl FnMut(usize) -> crate::runtime::task::ExecutionResult<()>,
-) -> crate::runtime::task::ExecutionResult<ArrayRef> {
-    use crate::exec::chunk::ArrayNormalizationStep;
-    use crate::runtime::task::ExecutionFailure;
-    use novarocks_value_arrays::hydrate::{HydrateOptions, HydratePlan, HydrateProjection};
-    let mut observed_work = |units| {
-        work(units)?;
-        owner
-            .observe(
-                target.column,
-                &[],
-                ArrayNormalizationStep::ValueWork { units },
-            )
-            .map_err(ExecutionFailure::from)
-    };
-    let proof = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
-        source,
-        target.requirement.borrowed(),
-        target.storage,
-        || observed_work(1),
-    )?
-    .ok_or_else(|| target_value_contract(ValueViolation::Layout))?;
-    if !target
-        .output
-        .borrowed()
-        .same_physical_binding_ignoring_root_nullability_observed(
-            target.requirement.borrowed(),
-            || observed_work(1),
-        )?
-    {
-        return Err(target_value_contract(ValueViolation::Layout));
-    }
-    novarocks_value_arrays::carrier::validate_engine_carrier_observed(
-        array.data_type(),
-        &mut |_| observed_work(1),
-    )
-    .map_err(|failure| match failure {
-        ValueFailure::Caller(cause) => cause,
-        ValueFailure::Value(cause) => ExecutionFailure::from_domain(cause),
-    })?;
-    let mut growth = |layout| owner.request(layout).map_err(ExecutionFailure::from);
-    validate_target_requiredness(array, &target, &mut growth, &mut observed_work)?;
-    if array.data_type() == target.output.data_type() {
-        return Ok(Arc::clone(array));
-    }
-    let original = |failure| match failure {
-        ValueFailure::Caller(cause) => cause,
-        ValueFailure::Value(cause) => ExecutionFailure::from_domain(cause),
-    };
-    let mut observe = |event: novarocks_value_arrays::hydrate::HydrateEvent<'_>| {
-        novarocks_functions::array_projection::observe_value_hydration(event, &mut |step| {
-            owner
-                .observe(target.column, &[], step)
-                .map_err(ExecutionFailure::from)
+/// The facts of one assignment that do not change per batch: its converted
+/// source V, required input W, optional storage T, and where W excludes a NULL
+/// that V allows.
+#[derive(Clone)]
+pub(crate) struct BoundAssignment {
+    source: TypedValueBinding,
+    requirement: TypedValueBinding,
+    storage: Option<TypedValueBinding>,
+    tightened: Option<Tightening>,
+}
+
+impl BoundAssignment {
+    /// None means that the declarations do not form a writer assignment, or
+    /// that the output layout differs from the requirement.
+    pub(crate) fn try_new(
+        source: &TypedValueBinding,
+        requirement: &TypedValueBinding,
+        storage: Option<&TypedValueBinding>,
+        output: &TypedValueBinding,
+    ) -> Option<Self> {
+        let observe = || Ok::<(), std::convert::Infallible>(());
+        let Ok(proof) = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
+            source.borrowed(),
+            requirement.borrowed(),
+            storage.map(TypedValueBinding::borrowed),
+            observe,
+        );
+        proof?;
+        let Ok(same_layout) = output
+            .borrowed()
+            .same_physical_binding_ignoring_root_nullability_observed(
+                requirement.borrowed(),
+                observe,
+            );
+        same_layout.then(|| Self {
+            source: source.clone(),
+            requirement: requirement.clone(),
+            storage: storage.cloned(),
+            tightened: Tightening::between(source.borrowed(), requirement.borrowed()),
         })
-    };
-    let plan = if target.storage.is_some() {
-        HydratePlan::plan_assignment_projection_with_storage_observed(
-            array,
-            target.requirement,
-            proof,
-            context,
-            &owner.storage_lifetime(),
-            &mut growth,
-            &mut observed_work,
-            &mut observe,
-        )
-    } else {
-        HydratePlan::plan_with_options_and_storage_observed(
-            array,
-            target.output,
-            HydrateOptions {
-                dictionary_value_layout: None,
-                projection: HydrateProjection::FrozenNamesAndNullability,
-            },
-            context,
-            &owner.storage_lifetime(),
-            &mut |_, _| false,
-            &mut growth,
-            &mut observed_work,
-            &mut observe,
-        )
     }
-    .map_err(original)?;
-    plan.require_complete()
-        .map_err(ExecutionFailure::from_domain)?;
-    let output = plan
-        .execute_observed(context, &mut growth, &mut observed_work, &mut observe)
-        .map_err(original)?;
-    let output = if target.storage.is_some() {
-        // Hydrate normalizes raw annotations. The exact W layout, rather than
-        // a source Field or storage T, authors the published wrapper metadata.
-        novarocks_functions::array_projection::rebuild_array_observed::<ExecutionFailure, _>(
-            &output,
-            target.output.data_type(),
-            &mut |step| {
+
+    /// Check the assigned rows and construct the output layout using the
+    /// original construction owner.
+    pub(crate) fn materialize(
+        &self,
+        array: &ArrayRef,
+        target: TargetColumn<'_>,
+        context: &mut novarocks_value_arrays::decode::ValueConversionContext,
+        owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
+        work: &mut impl FnMut(usize) -> crate::runtime::task::ExecutionResult<()>,
+    ) -> crate::runtime::task::ExecutionResult<ArrayRef> {
+        use crate::exec::chunk::ArrayNormalizationStep;
+        use crate::runtime::task::ExecutionFailure;
+        use novarocks_value_arrays::hydrate::{HydrateOptions, HydratePlan, HydrateProjection};
+        let mut observed_work = |units| {
+            work(units)?;
+            owner
+                .observe(
+                    target.column,
+                    &[],
+                    ArrayNormalizationStep::ValueWork { units },
+                )
+                .map_err(ExecutionFailure::from)
+        };
+        let original = |failure| match failure {
+            ValueFailure::Caller(cause) => cause,
+            ValueFailure::Value(cause) => ExecutionFailure::from_domain(cause),
+        };
+        observed_work(1)?;
+        let converted = array.data_type() != target.output.data_type();
+        if converted {
+            novarocks_value_arrays::carrier::validate_engine_carrier_observed(
+                array.data_type(),
+                &mut |_| observed_work(1),
+            )
+            .map_err(original)?;
+        }
+        self.check_tightened(array, &target, &mut observed_work)?;
+        if !converted {
+            return Ok(Arc::clone(array));
+        }
+        let mut growth = |layout| owner.request(layout).map_err(ExecutionFailure::from);
+        let mut observe = |event: novarocks_value_arrays::hydrate::HydrateEvent<'_>| {
+            novarocks_functions::array_projection::observe_value_hydration(event, &mut |step| {
                 owner
                     .observe(target.column, &[], step)
                     .map_err(ExecutionFailure::from)
-            },
-        )?
-    } else {
-        output
-    };
-    if output.data_type() != target.output.data_type() {
-        return Err(target_value_contract(ValueViolation::Layout));
+            })
+        };
+        let plan = if let Some(storage) = &self.storage {
+            // The projection borrows these declarations and says nothing about
+            // values, so each real conversion takes its own.
+            let proof = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
+                self.source.borrowed(),
+                self.requirement.borrowed(),
+                Some(storage.borrowed()),
+                || observed_work(1),
+            )?
+            .ok_or_else(|| target_value_contract(ValueViolation::Layout))?;
+            HydratePlan::plan_assignment_projection_with_storage_observed(
+                array,
+                &self.requirement,
+                proof,
+                context,
+                &owner.storage_lifetime(),
+                &mut growth,
+                &mut observed_work,
+                &mut observe,
+            )
+        } else {
+            HydratePlan::plan_with_options_and_storage_observed(
+                array,
+                target.output,
+                HydrateOptions {
+                    dictionary_value_layout: None,
+                    projection: HydrateProjection::FrozenNamesAndNullability,
+                },
+                context,
+                &owner.storage_lifetime(),
+                &mut |_, _| false,
+                &mut growth,
+                &mut observed_work,
+                &mut observe,
+            )
+        }
+        .map_err(original)?;
+        plan.require_complete()
+            .map_err(ExecutionFailure::from_domain)?;
+        let output = plan
+            .execute_observed(context, &mut growth, &mut observed_work, &mut observe)
+            .map_err(original)?;
+        let output = if self.storage.is_some() {
+            // Hydrate normalizes raw annotations. The exact W layout, rather than
+            // a source Field or storage T, authors the published wrapper metadata.
+            novarocks_functions::array_projection::rebuild_array_observed::<ExecutionFailure, _>(
+                &output,
+                target.output.data_type(),
+                &mut |step| {
+                    owner
+                        .observe(target.column, &[], step)
+                        .map_err(ExecutionFailure::from)
+                },
+            )?
+        } else {
+            output
+        };
+        if output.data_type() != target.output.data_type() {
+            return Err(target_value_contract(ValueViolation::Layout));
+        }
+        Ok(output)
     }
-    Ok(output)
+
+    /// Reject the first assigned NULL that the source allows and the
+    /// requirement does not. Every other required position is already promised
+    /// by the source.
+    fn check_tightened(
+        &self,
+        array: &ArrayRef,
+        target: &TargetColumn<'_>,
+        work: &mut impl FnMut(usize) -> crate::runtime::task::ExecutionResult<()>,
+    ) -> crate::runtime::task::ExecutionResult<()> {
+        let Some(tightened) = &self.tightened else {
+            return Ok(());
+        };
+        if target
+            .input_rows
+            .is_some_and(|rows| rows.len() != array.len())
+        {
+            return Err(target_value_contract(ValueViolation::Bounds));
+        }
+        if tightened.excluded_by_validity(array, None)? {
+            return Ok(());
+        }
+        let callback = std::cell::RefCell::new(work);
+        let observed_work = |units| (callback.borrow_mut())(units);
+        // Requiredness names one step per logical binding edge. Map entries and
+        // encoding wrappers are handled by the reachability and NULL owners.
+        let mut path = [RequirementPathStep::Item; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];
+        for row in 0..array.len() {
+            check_tightened_row(
+                array,
+                self.requirement.borrowed(),
+                tightened,
+                row,
+                row,
+                target,
+                &mut path,
+                0,
+                &observed_work,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn target_value_contract(violation: ValueViolation) -> crate::runtime::task::ExecutionFailure {
     crate::runtime::task::ExecutionFailure::from_domain(ValueError::Invariant(violation))
 }
 
-fn has_required_children(
-    binding: BorrowedTypedValueBinding<'_>,
-    work: &mut impl FnMut(usize) -> crate::runtime::task::ExecutionResult<()>,
-) -> crate::runtime::task::ExecutionResult<bool> {
-    work(1)?;
-    let mut index = 0;
-    while let Some(child) = binding.child_at(index) {
-        if !child.value_type().nullable() || has_required_children(child, work)? {
-            return Ok(true);
-        }
-        index += 1;
-    }
-    Ok(false)
+/// A position where the requirement excludes a NULL that the source allows, or
+/// that has such positions below it.
+#[derive(Clone)]
+struct Tightening {
+    required: bool,
+    /// Logical child ordinals, in declaration order.
+    children: Box<[(usize, Tightening)]>,
 }
 
-struct RequiredValueBranch {
-    needed: bool,
-    children: std::ops::Range<usize>,
-}
-struct RequiredValuePlan {
-    branches: Vec<RequiredValueBranch>,
-    children: Vec<usize>,
-}
-impl RequiredValuePlan {
-    fn new(
-        binding: BorrowedTypedValueBinding<'_>,
-        growth: &mut impl FnMut(std::alloc::Layout) -> crate::runtime::task::ExecutionResult<()>,
-        work: &mut impl FnMut(usize) -> crate::runtime::task::ExecutionResult<()>,
-    ) -> crate::runtime::task::ExecutionResult<Self> {
-        fn storage<T>(
-            count: usize,
-            growth: &mut impl FnMut(std::alloc::Layout) -> crate::runtime::task::ExecutionResult<()>,
-        ) -> crate::runtime::task::ExecutionResult<Vec<T>> {
-            let layout = std::alloc::Layout::array::<T>(count)
-                .map_err(|_| target_value_contract(ValueViolation::Bounds))?;
-            if count != 0 {
-                growth(layout)?;
-            }
-            let mut output = Vec::new();
-            output.try_reserve_exact(count).map_err(|source| {
-                crate::runtime::task::ExecutionFailure::from_domain(ValueError::Allocation {
-                    requested: layout.size(),
-                    source,
-                })
-            })?;
-            Ok(output)
+impl Tightening {
+    fn between(
+        source: BorrowedTypedValueBinding<'_>,
+        requirement: BorrowedTypedValueBinding<'_>,
+    ) -> Option<Self> {
+        if !requirement.value_type().requires_values() {
+            return None;
         }
-        let nodes = binding.value_type().expanded_nodes();
-        let mut plan = Self {
-            branches: storage(nodes, growth)?,
-            children: storage(nodes.saturating_sub(1), growth)?,
-        };
-        plan.build(binding, work)?;
-        Ok(plan)
+        let required = !requirement.value_type().nullable() && source.value_type().nullable();
+        let children = (0..requirement.value_type().child_count())
+            .filter_map(|index| {
+                let child = Self::between(source.child_at(index)?, requirement.child_at(index)?)?;
+                Some((index, child))
+            })
+            .collect::<Box<[_]>>();
+        (required || !children.is_empty()).then_some(Self { required, children })
     }
-    fn build(
-        &mut self,
-        binding: BorrowedTypedValueBinding<'_>,
-        work: &mut impl FnMut(usize) -> crate::runtime::task::ExecutionResult<()>,
-    ) -> crate::runtime::task::ExecutionResult<usize> {
-        work(1)?;
-        let node = self.branches.len();
-        self.branches.push(RequiredValueBranch {
-            needed: !binding.value_type().nullable(),
-            children: 0..0,
-        });
-        let mut count = 0;
-        while binding.child_at(count).is_some() {
-            count += 1;
+
+    /// Prove from NULL counts and bitmaps that no tightened position holds a
+    /// NULL. Unreferenced slots count as well, so false only means that the
+    /// assigned rows have to be visited in order. `parent` is the validity of
+    /// the enclosing struct over the same rows.
+    fn excluded_by_validity(
+        &self,
+        array: &ArrayRef,
+        parent: Option<&NullBuffer>,
+    ) -> crate::runtime::task::ExecutionResult<bool> {
+        let valid = |nulls: Option<&NullBuffer>| {
+            nulls.is_none_or(|nulls| {
+                nulls.null_count() == 0 || parent.is_some_and(|parent| parent.contains(nulls))
+            })
+        };
+        if self.required
+            && !match array.data_type() {
+                DataType::Null | DataType::Union(..) => array.is_empty(),
+                DataType::Dictionary(..) => {
+                    let dictionary = array.as_any_dictionary();
+                    valid(dictionary.keys().nulls()) && dictionary.values().null_count() == 0
+                }
+                _ => valid(array.nulls()),
+            }
+        {
+            return Ok(false);
         }
-        let start = self.children.len();
-        self.children.resize(start + count, 0);
-        self.branches[node].children = start..start + count;
-        for ordinal in 0..count {
-            let child = self.build(
-                binding
-                    .child_at(ordinal)
-                    .ok_or_else(|| target_value_contract(ValueViolation::Layout))?,
-                work,
-            )?;
-            self.children[start + ordinal] = child;
-            self.branches[node].needed |= self.branches[child].needed;
+        let parent = matches!(array.data_type(), DataType::Struct(_))
+            .then(|| array.nulls())
+            .flatten();
+        for (index, child) in &self.children {
+            if !child.excluded_by_validity(required_child(array, *index)?, parent)? {
+                return Ok(false);
+            }
         }
-        Ok(node)
+        Ok(true)
     }
 }
 
@@ -324,6 +377,21 @@ fn logical_null(
     if row >= array.len() {
         return Err(target_value_contract(ValueViolation::Bounds));
     }
+    // Null and Union have no validity bitmap. A union takes the NULL of its
+    // active branch.
+    if let DataType::Union(fields, _) = array.data_type() {
+        let union = array
+            .as_any()
+            .downcast_ref::<arrow::array::UnionArray>()
+            .ok_or_else(|| target_value_contract(ValueViolation::Structure))?;
+        let id = union.type_id(row);
+        let child = fields
+            .iter()
+            .position(|(candidate, _)| candidate == id)
+            .and_then(|index| binding.child_at(index))
+            .ok_or_else(|| target_value_contract(ValueViolation::Structure))?;
+        return logical_null(union.child(id), child, union.value_offset(row));
+    }
     if matches!(array.data_type(), DataType::Dictionary(..)) {
         let layout = novarocks_value_arrays::ByteLayout::from_data_type(binding.data_type())
             .ok_or_else(|| target_value_contract(ValueViolation::Layout))?;
@@ -334,7 +402,7 @@ fn logical_null(
             .map(|row| row.is_none_or(|row| source.values().is_null(row)))
             .map_err(crate::runtime::task::ExecutionFailure::from_domain);
     }
-    Ok(array.is_null(row))
+    Ok(*array.data_type() == DataType::Null || array.is_null(row))
 }
 
 #[derive(Clone, Copy)]
@@ -418,64 +486,20 @@ fn required_child(
     }
 }
 
-fn validate_target_requiredness(
-    array: &ArrayRef,
-    target: &TargetValueDeclaration<'_>,
-    growth: &mut impl FnMut(std::alloc::Layout) -> crate::runtime::task::ExecutionResult<()>,
-    work: &mut impl FnMut(usize) -> crate::runtime::task::ExecutionResult<()>,
-) -> crate::runtime::task::ExecutionResult<()> {
-    if target
-        .input_rows
-        .is_some_and(|rows| rows.len() != array.len())
-    {
-        return Err(target_value_contract(ValueViolation::Bounds));
-    }
-    let nested = has_required_children(target.requirement.borrowed(), work)?;
-    if !nested && target.requirement.value_type().nullable() {
-        return Ok(());
-    }
-    if !nested && array.null_count() == 0 && !matches!(array.data_type(), DataType::Dictionary(..))
-    {
-        return Ok(());
-    }
-    let plan = nested
-        .then(|| RequiredValuePlan::new(target.requirement.borrowed(), growth, work))
-        .transpose()?;
-    let callback = std::cell::RefCell::new(work);
-    let observed_work = |units| (callback.borrow_mut())(units);
-    // Requiredness names one step per logical binding edge. Map entries and
-    // encoding wrappers are handled by the reachability and NULL owners.
-    let mut path = [RequirementPathStep::Item; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];
-    for row in 0..array.len() {
-        validate_target_row(
-            array,
-            target.requirement.borrowed(),
-            row,
-            row,
-            target,
-            plan.as_ref().map(|plan| (plan, 0)),
-            &mut path,
-            0,
-            &observed_work,
-        )?;
-    }
-    Ok(())
-}
-
-fn validate_target_row<'a>(
+fn check_tightened_row<'a>(
     array: &ArrayRef,
     binding: BorrowedTypedValueBinding<'a>,
+    tightened: &Tightening,
     row: usize,
     root_row: usize,
-    target: &TargetValueDeclaration<'_>,
-    plan: Option<(&RequiredValuePlan, usize)>,
+    target: &TargetColumn<'_>,
     path: &mut [RequirementPathStep<'a>],
     depth: usize,
     work: &impl Fn(usize) -> crate::runtime::task::ExecutionResult<()>,
 ) -> crate::runtime::task::ExecutionResult<()> {
     work(1)?;
     if logical_null(array, binding, row)? {
-        if !binding.value_type().nullable() {
+        if tightened.required {
             return Err(crate::runtime::task::ExecutionFailure::from_domain(
                 WriterRequiredValue {
                     column: target.column,
@@ -489,12 +513,12 @@ fn validate_target_row<'a>(
                 },
             ));
         }
-        return Ok(());
+        // A NULL union still has an active branch with its own declaration.
+        if !matches!(array.data_type(), DataType::Union(..)) {
+            return Ok(());
+        }
     }
-    let Some((plan, node)) = plan else {
-        return Ok(());
-    };
-    if plan.branches[node].children.is_empty() {
+    if tightened.children.is_empty() {
         return Ok(());
     }
     if depth >= path.len() {
@@ -505,18 +529,16 @@ fn validate_target_row<'a>(
         [row],
         &mut |units| work(units),
         &mut |index, rows| {
+            let Some((_, tightened)) = tightened
+                .children
+                .iter()
+                .find(|(ordinal, _)| *ordinal == index)
+            else {
+                return Ok(());
+            };
             let child_binding = binding
                 .child_at(index)
                 .ok_or_else(|| target_value_contract(ValueViolation::Layout))?;
-            let children = &plan.branches[node].children;
-            let child_plan = *plan
-                .children
-                .get(children.start + index)
-                .filter(|_| index < children.len())
-                .ok_or_else(|| target_value_contract(ValueViolation::Bounds))?;
-            if !plan.branches[child_plan].needed {
-                return Ok(());
-            }
             path[depth] = match binding.value_type().kind() {
                 ValueKind::Struct(fields) => RequirementPathStep::Field(
                     fields
@@ -542,13 +564,13 @@ fn validate_target_row<'a>(
             };
             let child = required_child(array, index)?;
             for child_row in rows {
-                validate_target_row(
+                check_tightened_row(
                     child,
                     child_binding,
+                    tightened,
                     child_row,
                     root_row,
                     target,
-                    Some((plan, child_plan)),
                     path,
                     depth + 1,
                     work,
@@ -594,12 +616,21 @@ mod required_value_source_properties {
     fn assignment_owner(
         required: &novarocks_scalar_types::FunctionValueType,
     ) -> Box<dyn crate::exec::pipeline::operator::InputConstructionOwner> {
+        tracked_assignment_owner(required).1
+    }
+
+    fn tracked_assignment_owner(
+        required: &novarocks_scalar_types::FunctionValueType,
+    ) -> (
+        Arc<crate::runtime::layout_probe::LayoutProbe>,
+        Box<dyn crate::exec::pipeline::operator::InputConstructionOwner>,
+    ) {
         use arrow::datatypes::{Field, Schema};
         let tracker =
             crate::runtime::layout_probe::LayoutProbe::new("checked assignment materializer");
         tracker.reject_above(64 * 1024 * 1024);
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker,
+            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();
         let layout = crate::exec::chunk::typed_fixture::layout(
@@ -612,7 +643,35 @@ mod required_value_source_properties {
             std::slice::from_ref(required),
         );
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
-        factory.begin_typed_construction(&schema).unwrap()
+        let owner = factory.begin_typed_construction(&schema).unwrap();
+        (tracker, owner)
+    }
+
+    fn bound(
+        source: &novarocks_scalar_types::FunctionValueType,
+        requirement: &novarocks_scalar_types::FunctionValueType,
+        storage: Option<&novarocks_scalar_types::FunctionValueType>,
+        output: &novarocks_scalar_types::FunctionValueType,
+    ) -> BoundAssignment {
+        BoundAssignment::try_new(
+            source.typed_binding(),
+            requirement.typed_binding(),
+            storage.map(|ty| ty.typed_binding()),
+            output.typed_binding(),
+        )
+        .expect("related assignment declarations")
+    }
+
+    fn payload<'a>(
+        output: &'a novarocks_scalar_types::FunctionValueType,
+        input_rows: Option<&'a [usize]>,
+    ) -> TargetColumn<'a> {
+        TargetColumn {
+            column: 0,
+            name: "payload",
+            output: output.typed_binding(),
+            input_rows,
+        }
     }
 
     #[test]
@@ -631,43 +690,28 @@ mod required_value_source_properties {
         );
         let owner = assignment_owner(&input);
         let mut context = novarocks_value_arrays::decode::ValueConversionContext::default();
-        let output = materialize_target_value(
-            &array,
-            source.typed_binding().borrowed(),
-            TargetValueDeclaration {
-                column: 0,
-                name: "payload",
-                requirement: input.typed_binding(),
-                storage: Some(storage.typed_binding().borrowed()),
-                output: input.typed_binding(),
-                input_rows: None,
-            },
-            &mut context,
-            owner.as_ref(),
-            &mut |_| Ok(()),
-        )
-        .unwrap();
+        let output = bound(&source, &input, Some(&storage), &input)
+            .materialize(
+                &array,
+                payload(&input, None),
+                &mut context,
+                owner.as_ref(),
+                &mut |_| Ok(()),
+            )
+            .unwrap();
         let bytes = output.as_any().downcast_ref::<BinaryArray>().unwrap();
         assert_eq!(bytes.value(0), &[0, 255, 128, 1]);
         assert!(bytes.is_null(1));
         assert_eq!(output.data_type(), input.data_type());
-        let failure = materialize_target_value(
-            &array,
-            source.typed_binding().borrowed(),
-            TargetValueDeclaration {
-                column: 0,
-                name: "payload",
-                requirement: input.typed_binding(),
-                storage: None,
-                output: input.typed_binding(),
-                input_rows: None,
-            },
-            &mut context,
-            owner.as_ref(),
-            &mut |_| Ok(()),
-        )
-        .unwrap_err();
-        assert_eq!(failure.failure_fact().class(), FailureClass::Invariant);
+        assert!(
+            BoundAssignment::try_new(
+                source.typed_binding(),
+                input.typed_binding(),
+                None,
+                input.typed_binding(),
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -706,42 +750,29 @@ mod required_value_source_properties {
         };
         let owner = assignment_owner(&input);
         let mut context = novarocks_value_arrays::decode::ValueConversionContext::default();
-        let failure = materialize_target_value(
-            &build(true),
-            source.typed_binding().borrowed(),
-            TargetValueDeclaration {
-                column: 0,
-                name: "payload",
-                requirement: input.typed_binding(),
-                storage: Some(storage.typed_binding().borrowed()),
-                output: input.typed_binding(),
-                input_rows: Some(&[23]),
-            },
-            &mut context,
-            owner.as_ref(),
-            &mut |_| Ok(()),
-        )
-        .unwrap_err();
+        let assignment = bound(&source, &input, Some(&storage), &input);
+        let failure = assignment
+            .materialize(
+                &build(true),
+                payload(&input, Some(&[23])),
+                &mut context,
+                owner.as_ref(),
+                &mut |_| Ok(()),
+            )
+            .unwrap_err();
         assert_eq!(failure.failure_fact().class(), FailureClass::Data);
         assert_eq!(failure.failure_fact().reason().code(), 498);
         assert!(failure.detail().contains("payload.f"), "{failure}");
         assert!(failure.detail().contains("row=Some(23)"), "{failure}");
-        let output = materialize_target_value(
-            &build(false),
-            source.typed_binding().borrowed(),
-            TargetValueDeclaration {
-                column: 0,
-                name: "payload",
-                requirement: input.typed_binding(),
-                storage: Some(storage.typed_binding().borrowed()),
-                output: input.typed_binding(),
-                input_rows: Some(&[23]),
-            },
-            &mut context,
-            owner.as_ref(),
-            &mut |_| Ok(()),
-        )
-        .unwrap();
+        let output = assignment
+            .materialize(
+                &build(false),
+                payload(&input, Some(&[23])),
+                &mut context,
+                owner.as_ref(),
+                &mut |_| Ok(()),
+            )
+            .unwrap();
         let values = output.as_any().downcast_ref::<StructArray>().unwrap();
         assert!(values.is_null(0));
         assert_eq!(values.column(0).null_count(), 0);
@@ -755,22 +786,15 @@ mod required_value_source_properties {
                 .unwrap(),
         );
         let owner = assignment_owner(&global);
-        let failure = materialize_target_value(
-            &null,
-            source.typed_binding().borrowed(),
-            TargetValueDeclaration {
-                column: 0,
-                name: "payload",
-                requirement: strict.typed_binding(),
-                storage: Some(storage.typed_binding().borrowed()),
-                output: global.typed_binding(),
-                input_rows: Some(&[23]),
-            },
-            &mut context,
-            owner.as_ref(),
-            &mut |_| Ok(()),
-        )
-        .unwrap_err();
+        let failure = bound(&source, &strict, Some(&storage), &global)
+            .materialize(
+                &null,
+                payload(&global, Some(&[23])),
+                &mut context,
+                owner.as_ref(),
+                &mut |_| Ok(()),
+            )
+            .unwrap_err();
         assert_eq!(failure.failure_fact().class(), FailureClass::Data);
         assert_eq!(failure.failure_fact().reason().code(), 498);
     }
@@ -785,20 +809,19 @@ mod required_value_source_properties {
         let column: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), None]));
         let column_owner = Arc::downgrade(&column);
         let required = novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false);
-        let failure = validate_target_requiredness(
-            &column,
-            &TargetValueDeclaration {
-                column: 0,
-                name: field.name(),
-                requirement: required.typed_binding(),
-                storage: None,
-                output: required.typed_binding(),
-                input_rows: None,
-            },
-            &mut |_| Ok(()),
-            &mut |_| Ok(()),
-        )
-        .unwrap_err();
+        let nullable = novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true);
+        let failure = bound(&nullable, &required, None, &required)
+            .check_tightened(
+                &column,
+                &TargetColumn {
+                    column: 0,
+                    name: field.name(),
+                    output: required.typed_binding(),
+                    input_rows: None,
+                },
+                &mut |_| Ok(()),
+            )
+            .unwrap_err();
         assert_eq!(failure.failure_fact().class(), FailureClass::Data);
         assert_eq!(failure.failure_fact().reason().code(), 498);
         let crate::runtime::task::ExecutionFailureCause::Domain(source) = failure.cause() else {
@@ -827,17 +850,16 @@ mod required_value_source_properties {
         required: &novarocks_scalar_types::FunctionValueType,
         input_rows: Option<&[usize]>,
     ) -> crate::runtime::task::ExecutionResult<()> {
-        validate_target_requiredness(
+        let source =
+            novarocks_scalar_types::FunctionValueType::new(array.data_type().clone(), true);
+        bound(&source, required, None, required).check_tightened(
             array,
-            &TargetValueDeclaration {
+            &TargetColumn {
                 column: 2,
                 name: "payload",
-                requirement: required.typed_binding(),
-                storage: None,
                 output: required.typed_binding(),
                 input_rows,
             },
-            &mut |_| Ok(()),
             &mut |_| Ok(()),
         )
     }
@@ -952,6 +974,232 @@ mod required_value_source_properties {
         assert_eq!(failure.failure_fact().class(), FailureClass::Data);
         assert!(failure.detail().contains("payload.value"));
         assert!(failure.detail().contains("row=Some(0)"));
+    }
+
+    /// Counts work requests, the only place where a repeated visit of
+    /// already guaranteed rows is visible.
+    #[test]
+    fn only_a_tightened_position_that_may_hold_a_null_visits_rows() {
+        use arrow::array::{Int64Array, StructArray};
+        use arrow::datatypes::Field;
+        use novarocks_scalar_types::FunctionValueType;
+        let row_type = |left, right| {
+            FunctionValueType::new(
+                DataType::Struct(
+                    vec![
+                        Field::new("left", DataType::Int64, left),
+                        Field::new("right", DataType::Int64, right),
+                    ]
+                    .into(),
+                ),
+                true,
+            )
+        };
+        let build = |ty: &FunctionValueType, rows: usize| -> ArrayRef {
+            let DataType::Struct(fields) = ty.data_type() else {
+                unreachable!()
+            };
+            let children = (0..2)
+                .map(|_| {
+                    Arc::new(Int64Array::from_iter(
+                        (0..rows as i64).map(|value| (value % 2 == 0).then_some(value)),
+                    )) as ArrayRef
+                })
+                .collect();
+            Arc::new(StructArray::new(
+                fields.clone(),
+                children,
+                Some(NullBuffer::from_iter((0..rows).map(|row| row % 2 == 0))),
+            ))
+        };
+        let strict = row_type(false, false);
+        let half = row_type(false, true);
+        // The same declaration, and a new requirement whose only NULLs are
+        // below NULL parents.
+        for source in [&strict, &half] {
+            let owner = assignment_owner(&strict);
+            let assignment = bound(source, &strict, None, &strict);
+            let work = |rows| {
+                let array = build(&strict, rows);
+                let mut context = novarocks_value_arrays::decode::ValueConversionContext::default();
+                let mut work = 0;
+                let output = assignment
+                    .materialize(
+                        &array,
+                        payload(&strict, None),
+                        &mut context,
+                        owner.as_ref(),
+                        &mut |units| {
+                            work += units;
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                assert!(Arc::ptr_eq(&output, &array));
+                work
+            };
+            assert_eq!(work(4), work(4096));
+        }
+    }
+
+    #[test]
+    fn a_tightened_sibling_reports_its_own_path_and_first_assigned_row() {
+        use arrow::array::{Int64Array, StructArray};
+        use arrow::datatypes::Field;
+        use novarocks_scalar_types::FunctionValueType;
+        let fields: arrow::datatypes::Fields = vec![
+            Field::new("kept", DataType::Int64, true),
+            Field::new("strict", DataType::Int64, true),
+        ]
+        .into();
+        let array: ArrayRef = Arc::new(StructArray::new(
+            fields.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![None, None, None, Some(1)])),
+                Arc::new(Int64Array::from(vec![Some(1), None, None, None])),
+            ],
+            Some(NullBuffer::from(vec![true, false, true, true])),
+        ));
+        let required = FunctionValueType::new(
+            DataType::Struct(
+                vec![
+                    Field::new("kept", DataType::Int64, true),
+                    Field::new("strict", DataType::Int64, false),
+                ]
+                .into(),
+            ),
+            true,
+        );
+        let failure = requiredness(&array, &required, Some(&[4, 5, 9, 11])).unwrap_err();
+        assert_eq!(failure.failure_fact().class(), FailureClass::Data);
+        assert!(failure.detail().contains("payload.strict"), "{failure}");
+        assert!(failure.detail().contains("row=Some(9)"), "{failure}");
+        requiredness(&array.slice(0, 2), &required, Some(&[4, 5])).unwrap();
+    }
+
+    #[test]
+    fn tightening_uses_the_logical_null_of_dictionaries_and_unions() {
+        use arrow::array::{DictionaryArray, Int32Array, Int64Array, StringArray, UnionArray};
+        use arrow::buffer::ScalarBuffer;
+        use arrow::datatypes::{Field, Int32Type, UnionFields, UnionMode};
+        use novarocks_scalar_types::FunctionValueType;
+        // Every key is valid, but the second one selects a NULL value.
+        let dictionary = |keys: Vec<i32>| -> ArrayRef {
+            Arc::new(
+                DictionaryArray::<Int32Type>::try_new(
+                    Int32Array::from(keys),
+                    Arc::new(StringArray::from(vec![Some("kept"), None])),
+                )
+                .unwrap(),
+            )
+        };
+        let nullable = FunctionValueType::new(DataType::Utf8, true);
+        let required = FunctionValueType::new(DataType::Utf8, false);
+        let assignment = bound(&nullable, &required, None, &required);
+        let check = |assignment: &BoundAssignment,
+                     required: &FunctionValueType,
+                     array: &ArrayRef| {
+            assignment.check_tightened(array, &payload(required, Some(&[6, 8])), &mut |_| Ok(()))
+        };
+        check(&assignment, &required, &dictionary(vec![0, 0])).unwrap();
+        let failure = check(&assignment, &required, &dictionary(vec![0, 1])).unwrap_err();
+        assert_eq!(failure.failure_fact().class(), FailureClass::Data);
+        assert!(failure.detail().contains("row=Some(8)"), "{failure}");
+
+        let fields =
+            UnionFields::from_iter([(3, Arc::new(Field::new("n", DataType::Int64, true)))]);
+        let union = |values: Vec<Option<i64>>| -> ArrayRef {
+            Arc::new(
+                UnionArray::try_new(
+                    fields.clone(),
+                    ScalarBuffer::from(vec![3_i8; values.len()]),
+                    None,
+                    vec![Arc::new(Int64Array::from(values))],
+                )
+                .unwrap(),
+            )
+        };
+        let layout = DataType::Union(fields.clone(), UnionMode::Sparse);
+        let nullable = FunctionValueType::new(layout.clone(), true);
+        let required = FunctionValueType::new(layout, false);
+        let assignment = bound(&nullable, &required, None, &required);
+        check(&assignment, &required, &union(vec![Some(1), Some(2)])).unwrap();
+        let failure = check(&assignment, &required, &union(vec![Some(1), None])).unwrap_err();
+        assert_eq!(failure.failure_fact().class(), FailureClass::Data);
+        assert!(failure.detail().contains("row=Some(8)"), "{failure}");
+    }
+
+    #[test]
+    fn cancellation_stops_unchanged_values_and_the_row_visit_with_its_own_cause() {
+        use arrow::array::Int64Array;
+        use novarocks_scalar_types::FunctionValueType;
+        let cancelled = crate::runtime::task::ExecutionFailure::from(
+            novarocks_functions::KernelFailure::Cancelled,
+        );
+        let nullable = FunctionValueType::new(DataType::Int64, true);
+        let required = FunctionValueType::new(DataType::Int64, false);
+        let owner = assignment_owner(&required);
+        let array: ArrayRef = Arc::new(Int64Array::from(vec![Some(1), Some(2), None]));
+        // The first request precedes any value. Later ones are the row visit,
+        // which must stop before it reaches the NULL in the last row.
+        for (assignment, output, allowed) in [
+            (bound(&nullable, &nullable, None, &nullable), &nullable, 0),
+            (bound(&nullable, &required, None, &required), &required, 2),
+        ] {
+            let mut context = novarocks_value_arrays::decode::ValueConversionContext::default();
+            let mut calls = 0;
+            let failure = assignment
+                .materialize(
+                    &array,
+                    payload(output, None),
+                    &mut context,
+                    owner.as_ref(),
+                    &mut |_| {
+                        calls += 1;
+                        if calls > allowed {
+                            Err(cancelled.clone())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+                .unwrap_err();
+            assert!(failure.same_occurrence(&cancelled), "{failure}");
+        }
+    }
+
+    #[test]
+    fn a_refused_conversion_keeps_the_resource_failure() {
+        use arrow::array::FixedSizeBinaryArray;
+        use novarocks_scalar_types::FunctionValueType;
+        let source = FunctionValueType::new(DataType::FixedSizeBinary(4), true);
+        let input = FunctionValueType::new(DataType::Binary, false);
+        let storage = FunctionValueType::new(DataType::FixedSizeBinary(4), false);
+        let array: ArrayRef = Arc::new(
+            FixedSizeBinaryArray::try_from_iter([[0, 255, 128, 1], [1, 2, 3, 4]].into_iter())
+                .unwrap(),
+        );
+        let (tracker, owner) = tracked_assignment_owner(&input);
+        tracker.reject_above(tracker.current());
+        let mut context = novarocks_value_arrays::decode::ValueConversionContext::default();
+        let failure = bound(&source, &input, Some(&storage), &input)
+            .materialize(
+                &array,
+                payload(&input, None),
+                &mut context,
+                owner.as_ref(),
+                &mut |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                failure.cause(),
+                crate::runtime::task::ExecutionFailureCause::Construction(
+                    crate::exec::pipeline::operator::ConstructionFailure::Memory(_)
+                )
+            ),
+            "{failure}"
+        );
     }
 }
 

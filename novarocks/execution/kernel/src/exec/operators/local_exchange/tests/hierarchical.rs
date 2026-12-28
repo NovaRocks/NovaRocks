@@ -253,6 +253,65 @@ fn conditional_local_uses_explicit_l_when_actual_string_is_dictionary() {
 }
 
 #[test]
+fn conditional_key_rejects_a_selected_null_and_routes_alike_for_both_declarations() {
+    use arrow::array::BooleanArray;
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+    let rt = RuntimeState::default();
+    let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        LayoutProbe::new("conditional key declarations"),
+        rt.error_state(),
+    ).unwrap();
+    let route = |nullable, keys: Vec<Option<i32>>, applies: Vec<bool>| {
+        let ty = FunctionValueType::new(DataType::Int32, nullable);
+        let rows = keys.len();
+        let source = crate::exec::chunk::typed_fixture::columns(
+            &["key", "applies"],
+            &[SlotId::new(1), SlotId::new(2)],
+            &[ty.clone(), FunctionValueType::new(DataType::Boolean, false)],
+            vec![
+                Arc::new(Int32Array::from(keys)) as ArrayRef,
+                Arc::new(BooleanArray::from(applies)),
+            ],
+            rows,
+        );
+        let exchange = LocalExchange::with_watermark(
+            4,
+            1,
+            LocalExchangePartitionSpec::ConditionalKey {
+                applies: SlotId::new(2),
+                keys: vec![(SlotId::new(1), ty)],
+            },
+            1 << 30,
+        );
+        let mut cursor = 0;
+        with_test_step(&rt, |step| {
+            exchange.partition_chunk_created(&source, factory.as_ref(), step, &mut cursor)
+        })
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|(partition, chunk)| {
+                    let keys = chunk.columns()[0]
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap();
+                    (*partition, keys.iter().collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let keys = (0..64).map(Some).collect::<Vec<_>>();
+    assert_eq!(
+        route(false, keys.clone(), vec![true; 64]).unwrap(),
+        route(true, keys, vec![true; 64]).unwrap()
+    );
+    route(true, vec![Some(1), None], vec![true, false]).unwrap();
+    let failure = route(true, vec![Some(1), None], vec![false, true]).unwrap_err();
+    assert_eq!(failure.failure_fact().class(), FailureClass::Invariant);
+}
+
+#[test]
 fn one_producer_keeps_each_destination_subsequence_across_batches() {
     let rt = RuntimeState::default();
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
