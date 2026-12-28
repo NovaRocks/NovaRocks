@@ -1,0 +1,4 @@
+-- query 10
+-- types	bigint	bigint
+row_count	id_sum
+20	54400

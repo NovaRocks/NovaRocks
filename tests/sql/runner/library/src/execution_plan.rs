@@ -24,7 +24,7 @@ use crate::parser::CaseSourceStep;
 use crate::types::QueryMeta;
 use anyhow::{Result, ensure};
 use clap::ValueEnum;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ValueEnum)]
@@ -45,7 +45,7 @@ impl std::fmt::Display for Engine {
 }
 
 /// The additional NovaRocks configuration a verification compares against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum VerifyProfile {
     GlobalRuntimeFilterOff,
@@ -174,6 +174,15 @@ pub(crate) fn row_owner(sql: &str, meta: &QueryMeta) -> Option<Engine> {
     (!candidate_rows(sql, meta).is_empty()).then(|| StepPolicy::from_meta(meta).owner)
 }
 
+/// Makes script text parse before its names are known. Any identifier has the
+/// same effect on framing and on the kind of the statement.
+pub(crate) fn bind_placeholders(sql: &str) -> std::borrow::Cow<'_, str> {
+    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\$\{[A-Za-z0-9_]+\}").expect("placeholder regex")
+    });
+    PLACEHOLDER.replace_all(sql, "placeholder")
+}
+
 /// Statements of a step that may produce rows for the result file.
 ///
 /// A step may run a SELECT and then a SET, so its last statement cannot speak
@@ -186,12 +195,7 @@ fn candidate_rows(sql: &str, meta: &QueryMeta) -> Vec<usize> {
     {
         return Vec::new();
     }
-    // Case names are still placeholders here. Any identifier has the same
-    // effect on framing and on the kind of the statement.
-    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\$\{[A-Za-z0-9_]+\}").expect("placeholder regex")
-    });
-    let sql = PLACEHOLDER.replace_all(sql, "placeholder");
+    let sql = bind_placeholders(sql);
     let Ok(statements) = crate::session::split_trino_sql_statements(&sql) else {
         return vec![0];
     };
@@ -276,15 +280,6 @@ pub(crate) fn case_engines(cli: &crate::Cli, plan: Option<&CasePlan>) -> BTreeSe
             plan.map(|plan| plan.engines.clone()).unwrap_or_default()
         }
     }
-}
-
-/// Requests the execution loop does not serve yet.
-pub(crate) fn ensure_connected(cli: &crate::Cli) -> Result<()> {
-    ensure!(
-        cli.verify_profile.is_none(),
-        "--verify-profile is not connected to execution"
-    );
-    Ok(())
 }
 
 #[cfg(test)]

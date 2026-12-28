@@ -72,6 +72,7 @@ pub mod statement_stats_directive;
 mod suite_manifest;
 mod types;
 mod verified_step;
+mod verify_profile;
 
 pub use parser::{CaseSourceDefinition, CaseSourceStep, extract_case_source_definition};
 pub use types::QueryMeta;
@@ -495,7 +496,7 @@ fn annotate_failure_with_engine_error_code(message: &str, source: &str) -> Strin
 // CLI
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(
     name = "novarocks-sql-test",
     about = "Run SQL correctness tests for suite directories under tests/sql/correctness/"
@@ -618,6 +619,10 @@ pub(crate) struct Cli {
     /// Also verify the declared members under this NovaRocks configuration.
     #[arg(long, value_enum)]
     verify_profile: Option<execution_plan::VerifyProfile>,
+
+    /// Set by the runner itself for each half of a profile comparison.
+    #[arg(skip)]
+    profile_side: Option<verify_profile::Side>,
 
     #[arg(long)]
     sql_dir: Option<String>,
@@ -3672,6 +3677,7 @@ fn run_case_observed(
         &ctx.target_session_sql,
         |session, statement| {
             let outcome = session.execute_query(ctx.query_timeout, statement, None);
+            verify_profile::record_setting(statement, &outcome, evidence);
             let (ok, _, message) = outcome.into_summary();
             if ok { Ok(()) } else { Err(message) }
         },
@@ -5060,6 +5066,7 @@ fn run_case_observed(
                 .context("exact statement lifecycle observation disappeared after the step")
                 .and_then(|guard| await_lifecycle_statement_observation(guard, assertion_deadline))
                 .and_then(|after| {
+                    verify_profile::record_channels(step, &after, evidence);
                     verify_lifecycle_structured_assertion(&step.meta, &after)?;
                     Ok(after.execution_id)
                 });
@@ -6890,7 +6897,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         }
         return Ok(0);
     }
-    execution_plan::ensure_connected(&cli)?;
+    if let Some(profile) = cli.verify_profile {
+        return verify_profile::run(
+            &cli,
+            profile,
+            &base_dir,
+            &selected_sources,
+            &suite_configs,
+            &meta_re,
+            &marker_re,
+        );
+    }
     ensure!(
         !cli.convert_legacy || cli.mode == Mode::Record,
         "--convert-legacy requires --mode record"
@@ -7047,6 +7064,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         run_record["selection"]["functional"] = serde_json::to_value(&selected.report)?;
     }
     run_record["run_id"] = serde_json::json!(run_id);
+    if let Some(side) = cli.profile_side {
+        run_record["verify_profile"] = side.record();
+    }
     if let Some((peer, _, _)) = &peer_names {
         run_record["reference_run_id"] = serde_json::json!(peer);
     }
@@ -7428,6 +7448,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         match loaded {
                             Ok(Some(mut case)) => {
                                 case.sequential = requirements[stem].exclusive;
+                                verify_profile::request_observation(
+                                    cli.profile_side,
+                                    &suite.manifest,
+                                    &mut case,
+                                )?;
                                 cases.push(case);
                             }
                             Ok(None) => load_failures.push(CaseLoadFailure {
@@ -8513,7 +8538,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             suite_exit = suite_exit.max(code);
             // No consumer of the batch environment remains after its owners join.
             // A failed join ends the invocation without starting another batch.
-            if multiple_launches {
+            if multiple_launches || cli.profile_side.is_some() {
                 ensure!(
                     all_writers_exited && fixture_writers_settled.load(Ordering::Acquire),
                     "batch writer exit is unconfirmed; refusing to start a new role batch"

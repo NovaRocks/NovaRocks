@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::case_conditions::{CaseConditions, CaseRequirements};
+use crate::execution_plan::VerifyProfile;
 use crate::types::SuiteConfig;
 use anyhow::{Context, Result, bail};
 use novarocks_test_functional_catalog::{Member, Selection, catalog};
@@ -44,7 +45,25 @@ pub struct SuiteManifest {
     pub fixture_case_add_files_targets: BTreeMap<String, Vec<AddFilesTarget>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fixture_case_local_views: BTreeMap<String, Vec<LocalViewTarget>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<VerifyProfile, ProfileMembers>,
     pub disabled_reason: Option<String>,
+}
+
+/// The cases of this suite that `--verify-profile` runs twice.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileMembers {
+    /// Cases whose results must not depend on the setting.
+    pub cases: BTreeSet<String>,
+    /// The case whose query shows that the setting took effect.
+    pub observation: String,
+}
+
+impl ProfileMembers {
+    pub(crate) fn contains(&self, case: &str) -> bool {
+        self.observation == case || self.cases.contains(case)
+    }
 }
 
 #[derive(
@@ -157,6 +176,16 @@ pub(crate) fn functional_members(
                     "{} [case_selection_groups.{case}]: no such case",
                     manifest_path.display()
                 ));
+            }
+        }
+        for (profile, declared) in &manifest.profiles {
+            for case in declared.cases.iter().chain([&declared.observation]) {
+                if !cases.contains_key(case) {
+                    violations.push(format!(
+                        "{} [profiles.{profile}] {case}: no such case",
+                        manifest_path.display()
+                    ));
+                }
             }
         }
         members.insert(name.as_str(), cases);
@@ -743,6 +772,8 @@ heavy = { reason = "cost", detail = "" }
             "[functional]\nprimarry = 'cte'",
             "[functional]\nsecondary = ['limit']",
             "[case_functions.example]\nsecondaries = ['cte']",
+            "[profiles.unknown-profile]\ncases = []\nobservation = 'a'",
+            "[profiles.global-runtime-filter-off]\ncases = ['a']",
         ] {
             assert!(SuiteManifest::parse(input).is_err(), "accepted {input:?}");
         }
@@ -763,7 +794,9 @@ heavy = { reason = "cost", detail = "" }
             "[functional]\nprimary = 'cte'\n\
              [case_functions.broken]\nsecondary = ['cte', 'unknown-s1-fixture', 'limit', 'limit']\n\
              [case_functions.stale]\nprimary = 'limit'\n\
-             [case_selection_groups]\n missing_case = ['smoke']",
+             [case_selection_groups]\n missing_case = ['smoke']\n\
+             [profiles.global-runtime-filter-off]\ncases = ['broken', 'absent']\n\
+             observation = 'missing_probe'",
         )
         .unwrap();
         let error = functional_members(&suites).unwrap_err().to_string();
@@ -774,6 +807,8 @@ heavy = { reason = "cost", detail = "" }
             "broken.sql: duplicate feature \"limit\"",
             "suite.toml [case_functions.stale]: no such case",
             "suite.toml [case_selection_groups.missing_case]: no such case",
+            "suite.toml [profiles.global-runtime-filter-off] absent: no such case",
+            "suite.toml [profiles.global-runtime-filter-off] missing_probe: no such case",
         ] {
             assert!(error.contains(expected), "{error}");
         }
