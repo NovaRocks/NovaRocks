@@ -2210,6 +2210,7 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         if is_distinct
+            && func.window.is_none()
             && let Some(leaf) = args_typed
                 .iter()
                 .find_map(|arg| arg.value_type.value_type().non_comparable_leaf())
@@ -4693,6 +4694,26 @@ pub(super) fn resolve_aggregate_function_call_with_order(
         .aggregate_semantics()
         .is_some_and(novarocks_functions::AggregateSemantics::ignores_input_order);
     let mut order = analyze_order(ignores_order)?;
+    // The public overload determines comparability. Resolve even a discarded
+    // ordering expression before diagnosing an invalid DISTINCT domain.
+    if window
+        && distinct
+        && let Some(leaf) = logical
+            .selected
+            .argument_types
+            .iter()
+            .find_map(|arg| match arg {
+                novarocks_functions::FunctionArgumentType::Value(ty) => {
+                    ty.value_type().non_comparable_leaf()
+                }
+                _ => None,
+            })
+    {
+        return Err(AnalyzeError::type_mismatch(
+            format!("DISTINCT requires comparable arguments, but {leaf} is not comparable"),
+            span,
+        ));
+    }
     // A window's order expressions still contribute to grouping, even
     // when the selected aggregate needs no physical sorting channels.
     if ignores_order && !window {

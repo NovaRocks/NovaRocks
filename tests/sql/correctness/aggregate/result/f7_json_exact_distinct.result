@@ -9,6 +9,12 @@ grp	all_rows	counted	collected	has_one	has_json_null	sql_nulls
 counted	collected
 2	3
 
+-- query 5
+-- types	bigint
+n
+1
+1
+
 -- query 9
 -- types	array(json)
 items

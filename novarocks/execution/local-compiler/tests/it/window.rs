@@ -436,7 +436,8 @@ fn unsupported_window_shapes_are_refused_by_feature() {
         } if node == WINDOW => feature,
         other => panic!("expected a window refusal, got {other}"),
     };
-    let mut distinct = Call::aggregate("count", &[x]);
+    // A whole-row count has no logical argument to use as a DISTINCT key.
+    let mut distinct = Call::aggregate("count", &[]);
     distinct.distinct = true;
     assert_eq!(feature(refused(distinct)), "DISTINCT window call");
     let mut ordered = Call::aggregate("count", &[x]);

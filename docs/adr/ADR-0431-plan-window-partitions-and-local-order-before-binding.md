@@ -1,5 +1,5 @@
 ---
-id: ADR-0430
+id: ADR-0431
 title: "Plan window partitions and local order before binding"
 domain: [sql-compiler, pipeline-execution]
 status: active

@@ -78,7 +78,7 @@ impl Scenario for OrderedWindow {
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PRIVATE_REST)
             .with_observation(ScenarioObservation::Prelaunch(
-                "actual receivers of the selected window hash exchanges",
+                "actual senders and receivers of the selected window exchanges",
             ))
     }
     fn is_explicit_stage(&self) -> bool {
@@ -361,7 +361,14 @@ struct Case {
     sql: String,
     expected: Vec<Value>,
     exchanges: usize,
-    distributed: bool,
+    distribution: Distribution,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Distribution {
+    Hash,
+    DistributedHash,
+    Singleton,
 }
 
 impl Case {
@@ -393,7 +400,7 @@ fn queries() -> Vec<Case> {
                     .flat_map(|tag| vec![json!([tag, 2 * REPEATS, 1]); REPEATS as usize])
                     .collect(),
                 exchanges: 1,
-                distributed: false,
+                distribution: Distribution::Hash,
             });
         }
     }
@@ -405,7 +412,7 @@ fn queries() -> Vec<Case> {
         ),
         expected: vec![json!(["a", 2 * REPEATS, 1]); (2 * REPEATS) as usize],
         exchanges: 1,
-        distributed: false,
+        distribution: Distribution::Hash,
     });
     for (third, compatible) in [(false, false), (true, false), (false, true)] {
         let prefix = if compatible { "tenant, " } else { "" };
@@ -443,7 +450,39 @@ fn queries() -> Vec<Case> {
             sql,
             expected,
             exchanges: if compatible { 1 } else { 2 },
-            distributed: true,
+            distribution: Distribution::DistributedHash,
+        });
+    }
+    // Within each tenant the four files supply A, A, B, NULL. The two A
+    // events are independent inputs. Only the second event is a payment.
+    for grouped in [true, false] {
+        let partition = if grouped { "PARTITION BY tenant " } else { "" };
+        let sql = format!(
+            "SELECT id,
+                count(DISTINCT visitor) OVER ({partition}ORDER BY id ROWS UNBOUNDED PRECEDING),
+                count(DISTINCT visitor) OVER w, count_if(DISTINCT paid) OVER w
+             FROM (SELECT id, tenant, IF(v = 8, NULL, account_id % 2) visitor, v = 2 paid FROM {LEDGER}) s
+             WINDOW w AS ({partition}ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+             ORDER BY id"
+        );
+        let expected = (0..4 * TENANTS)
+            .map(|id| {
+                let pos = if grouped { id % 4 } else { id };
+                let cumulative = if pos < 2 { 1 } else { 2 };
+                let rolling = if pos == 0 || pos % 4 == 1 { 1 } else { 2 };
+                json!([id, cumulative, rolling, i64::from(pos % 4 != 0)])
+            })
+            .collect();
+        cases.push(Case {
+            sort: "Full",
+            sql,
+            expected,
+            exchanges: 1,
+            distribution: if grouped {
+                Distribution::DistributedHash
+            } else {
+                Distribution::Singleton
+            },
         });
     }
     // Final TopN establishes a single, ordered producer without an H.
@@ -456,12 +495,12 @@ fn queries() -> Vec<Case> {
             let merchant=[5,10,5,10][id%4];
             json!([id,account,merchant])
         }).collect(),
-        exchanges:0,distributed:false,
+        exchanges:0,distribution: Distribution::Hash,
     });
     cases.push(Case {
         sort:"None",
         sql:format!("SELECT tenant,n FROM (SELECT tenant,row_number() OVER (PARTITION BY tenant) AS n FROM {LEDGER}) s WHERE n <= 2 ORDER BY tenant,n"),
-        expected:(0..TENANTS).flat_map(|t|[json!([t,1]),json!([t,2])]).collect(),exchanges:1,distributed:true,
+        expected:(0..TENANTS).flat_map(|t|[json!([t,1]),json!([t,2])]).collect(),exchanges:1,distribution: Distribution::DistributedHash,
     });
     // Even tenants have 100,95,95,90. Odd tenants have 100,100,95,90.
     for function in ["rank", "dense_rank", "row_number"] {
@@ -485,7 +524,7 @@ fn queries() -> Vec<Case> {
                 (SELECT tenant,id,{function}() OVER (PARTITION BY tenant ORDER BY score DESC{suffix}) AS r FROM
                  (SELECT tenant,id,CASE WHEN v=1 OR (v=2 AND tenant%2=1) THEN 100 WHEN v=8 THEN 90 ELSE 95 END AS score
                   FROM {LEDGER}) scores) s WHERE r<=2 ORDER BY tenant,id"),
-            expected,exchanges:1,distributed:true,
+            expected,exchanges:1,distribution: Distribution::DistributedHash,
         });
     }
     cases.push(Case {
@@ -499,7 +538,7 @@ fn queries() -> Vec<Case> {
             .flat_map(|t| [json!([t, 1, 7]), json!([t, 2, 5]), json!([t, 4, 9])])
             .collect(),
         exchanges: 1,
-        distributed: true,
+        distribution: Distribution::DistributedHash,
     });
     for (direction, sort, prev) in [
         ("ASC", "Direct", [None, Some(1), None, Some(4)]),
@@ -509,7 +548,7 @@ fn queries() -> Vec<Case> {
             sort,
             sql:format!("SELECT id,lag(v) OVER (PARTITION BY tenant,account_id ORDER BY id {direction})
                 FROM (SELECT * FROM {LEDGER} ORDER BY tenant,account_id,id LIMIT 100) s ORDER BY id"),
-            expected:(0..100).map(|id|json!([id,prev[id%4]])).collect(),exchanges:0,distributed:false,
+            expected:(0..100).map(|id|json!([id,prev[id%4]])).collect(),exchanges:0,distribution: Distribution::Hash,
         });
     }
     cases
@@ -521,7 +560,11 @@ struct Route {
     node: String,
 }
 
-fn window_routes(plan: &str) -> Result<Vec<Route>> {
+fn window_routes(plan: &str, distribution: Distribution) -> Result<Vec<Route>> {
+    let expected = match distribution {
+        Distribution::Singleton => "destination-distribution=singleton",
+        Distribution::Hash | Distribution::DistributedHash => "destination-distribution=hash",
+    };
     let mut fragments = BTreeMap::new();
     let mut edges = Vec::new();
     let mut id = 0_u32;
@@ -533,9 +576,7 @@ fn window_routes(plan: &str) -> Result<Vec<Route>> {
         if let Some(lines) = fragments.get_mut(&id) {
             lines.push(line);
         }
-        if line.trim_start().starts_with("inbound edge")
-            && line.contains("destination-distribution=hash")
-        {
+        if line.trim_start().starts_with("inbound edge") && line.contains(expected) {
             let field = |name: &str| {
                 line.split_whitespace()
                     .find_map(|entry| entry.strip_prefix(name))
@@ -556,15 +597,19 @@ fn window_routes(plan: &str) -> Result<Vec<Route>> {
             let lines = &fragments[&destination];
             let window = lines
                 .iter()
-                .position(|line| line.contains(":WINDOW") || line.contains(":ROW NUMBER"))
-                .context("expected a window after hash exchange")?;
+                .position(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("WINDOW [fragment=")
+                        || line.starts_with("ROW NUMBER [fragment=")
+                })
+                .context("expected a window after exchange")?;
             ensure!(
                 lines[window..]
                     .iter()
                     .any(|line| line.contains("sort=Direct") || line.contains("sort=None"))
                     || lines[window + 1..]
                         .iter()
-                        .any(|line| line.contains(":SORT BY")),
+                        .any(|line| line.trim_start().starts_with("SORT [fragment=")),
                 "missing sort above window exchange"
             );
             ensure!(fragments.contains_key(&source));
@@ -620,7 +665,7 @@ impl OrderedWindow {
             }),
             "wrong width: {plan}"
         );
-        let routes = window_routes(&plan)?;
+        let routes = window_routes(&plan, case.distribution)?;
         ensure!(
             routes.len() == case.exchanges,
             "wrong number of window exchanges: {plan}"
@@ -651,7 +696,13 @@ impl OrderedWindow {
             .collect::<Result<Vec<_>>>()?
             .join("\n");
         fs::write(root.join("analyze.txt"), &profile)?;
-        verify_lanes(context, &analyze, dop, &root, &profile, &case)?;
+        // An unpartitioned window consumes a single stream even in a wider Task.
+        let consumer_dop = if case.distribution == Distribution::Singleton {
+            1
+        } else {
+            dop
+        };
+        verify_lanes(context, &analyze, consumer_dop, &root, &profile, &case)?;
         if routes.is_empty() {
             return Ok(());
         }
@@ -668,7 +719,7 @@ impl OrderedWindow {
                 &selected,
                 (&route.source, &route.destination, &route.node),
                 &edge,
-                case.distributed,
+                case.distribution == Distribution::DistributedHash,
             )?;
             for (process, task) in tasks {
                 receivers.insert((
@@ -679,7 +730,7 @@ impl OrderedWindow {
             }
         }
         // The detail belongs to this exact POST. Sum only the original
-        // receiving Tasks on the hash edges, excluding the final gather.
+        // receiving Tasks on the edges that feed window evaluation.
         loop {
             let response = detail.read(Some(false))?;
             ensure!(
@@ -736,8 +787,9 @@ impl OrderedWindow {
             }
             if pending.is_empty() {
                 ensure!(bytes > 0, "no exchange data recorded");
+                fs::write(root.join("execution.json"), serde_json::to_vec(&snapshot)?)?;
                 context.action(format!(
-                    "Window {index} returned {} rows after {} hash exchanges. {} receivers read {bytes} bytes",
+                    "Window {index} returned {} rows after {} exchanges. {} receivers read {bytes} bytes",
                     rows.len(), case.exchanges, receivers.len()
                 ));
                 return Ok(());
@@ -853,7 +905,7 @@ fn verify_lanes(
     }
     if dop > 1 {
         ensure!(
-            spread == (case.distributed || case.exchanges == 0),
+            spread == (case.distribution == Distribution::DistributedHash || case.exchanges == 0),
             "unexpected number of nonempty lanes"
         );
     }

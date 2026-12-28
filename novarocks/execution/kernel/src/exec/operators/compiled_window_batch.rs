@@ -336,6 +336,7 @@ impl WindowBatchCursor {
         }
         let rows = self.extent.rows;
         let mut columns = creation.vector(plan.columns.len(), owner)?;
+        let mut input_layout_changed = false;
         let output_storage = owner.storage_lifetime();
         let independent = SourceBackingOwner::try_from_owned(
             output_storage.clone(),
@@ -347,6 +348,7 @@ impl WindowBatchCursor {
             let value = match source {
                 OutputSource::Input(ordinal) => {
                     let value = &self.source.columns()[*ordinal];
+                    input_layout_changed |= value.data_type() != schema.slots()[index].data_type();
                     owner.observe(
                         index,
                         &[],
@@ -364,13 +366,48 @@ impl WindowBatchCursor {
             };
             columns.push(value);
         }
-        let mut chunk = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-            schema.clone(),
-            columns,
-            rows,
-            output_storage,
-            |step| owner.observe(0, &[], step),
-        )?;
+        let mut chunk = if input_layout_changed {
+            // A projected ROW may carry nullable children beneath a null parent.
+            // Pass the original field through the window, keeping the declared
+            // logical binding and the kernel's own result columns separate.
+            use crate::exec::operators::project_processor::{
+                ProjectEncodingSource, materialize_project_output_owned,
+            };
+            let inputs = self.source.chunk_schema().slots();
+            materialize_project_output_owned(
+                columns,
+                rows,
+                schema.clone(),
+                |index| {
+                    Ok(match plan.columns[index] {
+                        OutputSource::Input(i) => inputs[i].typed_binding(),
+                        OutputSource::Call(i) => plan.calls[i]
+                            .kernel
+                            .contract()
+                            .result_type()
+                            .typed_binding(),
+                    })
+                },
+                |index| {
+                    Ok(match plan.columns[index] {
+                        OutputSource::Input(i) => {
+                            ProjectEncodingSource::OriginalField(inputs[i].field())
+                        }
+                        OutputSource::Call(_) => ProjectEncodingSource::Plain,
+                    })
+                },
+                output_storage,
+                owner,
+            )?
+        } else {
+            Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+                schema.clone(),
+                columns,
+                rows,
+                output_storage,
+                |step| owner.observe(0, &[], step),
+            )?
+        };
         if chunk
             .columns()
             .iter()

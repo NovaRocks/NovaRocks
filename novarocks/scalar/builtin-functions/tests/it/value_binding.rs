@@ -394,19 +394,22 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
         }
     }
 
-    let args = [
-        value(physical(DataType::Utf8View)),
-        value(physical(DataType::Utf8View)),
-    ];
-    assert!(matches!(
-        catalog.resolve_bound_user(
-            "json_extract",
-            FunctionKind::Scalar,
-            request(&args),
-            control
-        ),
-        Err(FunctionBindingError::UnknownFunction)
-    ));
+    let path = logical(DataType::LargeBinary, ValueLogicalType::JsonPath);
+    let [text, native] = [physical(DataType::Utf8View), json()].map(|source| {
+        let args = [value(source.clone()), value(path.clone())];
+        let bound = resolve("json_extract", FunctionKind::Scalar, &args);
+        assert_eq!(
+            bound.selected.argument_types[0],
+            FunctionArgumentType::Value(source)
+        );
+        assert_eq!(
+            bound.selected.argument_types[1],
+            FunctionArgumentType::Value(path.clone())
+        );
+        assert_eq!(output(&bound), &json());
+        bound
+    });
+    assert_ne!(text.selected.overload, native.selected.overload);
     let invalid_document = [
         value(physical(DataType::BinaryView)),
         value(physical(DataType::Utf8View)),

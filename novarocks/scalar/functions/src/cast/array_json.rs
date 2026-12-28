@@ -612,7 +612,7 @@ fn number_facts<'a>(raw: &'a str, work: &mut dyn LexWork) -> Result<NumberFacts<
 // strip trailing zeros, round HALF_UP to 200 significant digits, strip again,
 // then encode the signed 15-bit scale. This fixed decimal scratch is a property
 // of the frozen NUMBER representation, not a limit on original input text.
-const NUMBER_PRECISION: usize = 200;
+pub(crate) const NUMBER_PRECISION: usize = 200;
 struct Number {
     digits: [u8; NUMBER_PRECISION],
     len: usize,
@@ -772,7 +772,7 @@ fn parse_double(facts: &NumberFacts<'_>, work: &mut dyn LexWork) -> Result<f64, 
     parse_double_decimal(facts, false, work)
 }
 
-pub(super) fn parse_varchar_double(value: &str, work: &mut dyn LexWork) -> Result<f64, LeafError> {
+pub(crate) fn parse_varchar_double(value: &str, work: &mut dyn LexWork) -> Result<f64, LeafError> {
     parse_double_decimal(&number_facts(value, work)?, true, work)
 }
 

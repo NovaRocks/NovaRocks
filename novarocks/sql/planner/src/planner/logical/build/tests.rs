@@ -3863,6 +3863,23 @@ fn bitwise_aggregate_keeps_grouping_before_discarding_local_order() {
 }
 
 #[test]
+fn count_preserves_distinct_and_only_over_ordering() {
+    let plan = plan_test_query(
+        sql_catalog![Aggregate],
+        "SELECT count(DISTINCT o_custkey ORDER BY o_orderkey DESC)
+        OVER (ORDER BY o_orderkey ASC) FROM orders",
+    );
+    let windows = first_window_exprs(&plan);
+    let [window] = windows.as_slice() else {
+        panic!("one window");
+    };
+    assert!(window.distinct);
+    assert!(window.function_order_by.is_empty());
+    assert_eq!(window.args.len(), 1);
+    assert!(window.order_by[0].asc);
+}
+
+#[test]
 fn bitwise_aggregate_preserves_distinct_and_only_over_ordering() {
     let plan = plan_test_query(
         sql_catalog![Aggregate],

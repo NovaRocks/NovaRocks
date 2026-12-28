@@ -337,6 +337,8 @@
 | [`json_array_get`](json.md#json_array_get) | scalar | `varchar(x), bigint` | `json` |
 | [`json_array_length`](json.md#json_array_length) | scalar | `json` | `bigint` |
 | [`json_array_length`](json.md#json_array_length) | scalar | `varchar(x)` | `bigint` |
+| [`json_extract`](json.md#json_extract) | scalar | `json, jsonpath` | `json` |
+| [`json_extract`](json.md#json_extract) | scalar | `varchar(x), jsonpath` | `json` |
 | [`json_extract_scalar`](json.md#json_extract_scalar) | scalar | `json, jsonpath` | `varchar` |
 | [`json_extract_scalar`](json.md#json_extract_scalar) | scalar | `varchar(x), jsonpath` | `varchar(x)` |
 | [`json_format`](json.md#json_format) | scalar | `json` | `varchar` |

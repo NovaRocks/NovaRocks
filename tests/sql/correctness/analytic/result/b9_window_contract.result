@@ -12,6 +12,12 @@ seq	n	both_values	every_value	variance	deviation
 2	1	true	true	0.0	0.0
 3	0	NULL	NULL	0.0	0.0
 
+-- query 5
+-- types	bigint
+n
+1
+1
+
 -- query 6
 -- types	integer	bigint	integer
 seq	count_of_keys	first_key

@@ -43,6 +43,7 @@ pub(crate) enum Source<'a> {
     InlineString(super::FixedText<96>),
     Base64(&'a [u8]),
     NumberToken(LexNumber),
+    ExtractedInteger(&'a str),
     PresentedNumber(super::FixedText<96>),
     Encoded(Node<'a>),
 }
@@ -61,6 +62,21 @@ pub(crate) trait Scan<'a, W: JsonWork> {
 pub fn parse(raw: &str, work: &mut impl JsonWork) -> Result<Vec<u8>, JsonError> {
     let layouts = measure(TextScanner::new(raw), work)?;
     emit(TextScanner::new(raw), layouts, work)
+}
+
+/// Copy a selected legacy text value using the reference generator's
+/// number conversions, independently of json_parse's typed decimals.
+pub fn parse_extracted(raw: &str, work: &mut impl JsonWork) -> Result<Vec<u8>, JsonError> {
+    encode_scan(work, |_| Ok(Extracted(TextScanner::new(raw))))
+}
+
+/// Direct array elements may still carry the original numeric token.
+/// All other native nodes can be copied without rendering their siblings.
+pub fn encode_extracted(node: Node<'_>, work: &mut impl JsonWork) -> Result<Vec<u8>, JsonError> {
+    if let Some(token) = node.number_token()? {
+        return parse_extracted(token, work);
+    }
+    encode(Input::Encoded(node), work)
 }
 
 pub fn encode(value: Input<'_>, work: &mut impl JsonWork) -> Result<Vec<u8>, JsonError> {
@@ -92,20 +108,66 @@ pub(super) mod tokens;
 use tokens::{TextScanner, Token, project_text};
 impl<'a, R, W: JsonWork<Reservation = R>> Scan<'a, W> for TextScanner<'a, R> {
     fn advance(&mut self, work: &mut W) -> Result<Option<Event<'a>>, JsonError> {
-        Ok(Some(match self.next_token(work)? {
-            None => return Ok(None),
-            Some(Token::Start(object)) => Event::Start(object),
-            Some(Token::End) => Event::End,
-            Some(Token::Key(text, len)) => Event::Key(Source::StringToken(text, len)),
-            Some(Token::String(text, len)) => Event::Item(Source::StringToken(text, len)),
-            Some(Token::Null) => Event::Item(Source::Null),
-            Some(Token::Boolean(b)) => Event::Item(Source::Scalar(Scalar::Boolean(b))),
-            Some(Token::Number(raw)) => Event::Item(Source::NumberToken(
-                lex_number(raw, &mut WorkStep(work))
-                    .map_err(|e| project_text(e, self.position()))?,
-            )),
-        }))
+        text_event(self, work, false)
     }
+}
+
+struct Extracted<'a, R>(TextScanner<'a, R>);
+
+impl<'a, R, W: JsonWork<Reservation = R>> Scan<'a, W> for Extracted<'a, R> {
+    fn advance(&mut self, work: &mut W) -> Result<Option<Event<'a>>, JsonError> {
+        text_event(&mut self.0, work, true)
+    }
+}
+
+fn text_event<'a, W: JsonWork>(
+    scan: &mut TextScanner<'a, W::Reservation>,
+    work: &mut W,
+    extracted: bool,
+) -> Result<Option<Event<'a>>, JsonError> {
+    Ok(Some(match scan.next_token(work)? {
+        None => return Ok(None),
+        Some(Token::Start(object)) => Event::Start(object),
+        Some(Token::End) => Event::End,
+        Some(Token::Key(text, len)) => Event::Key(Source::StringToken(text, len)),
+        Some(Token::String(text, len)) => Event::Item(Source::StringToken(text, len)),
+        Some(Token::Null) => Event::Item(Source::Null),
+        Some(Token::Boolean(b)) => Event::Item(Source::Scalar(Scalar::Boolean(b))),
+        Some(Token::Number(raw)) => {
+            let source = if extracted {
+                extracted_number(raw, scan.position(), work)?
+            } else {
+                Source::NumberToken(
+                    lex_number(raw, &mut WorkStep(work))
+                        .map_err(|e| project_text(e, scan.position()))?,
+                )
+            };
+            Event::Item(source)
+        }
+    }))
+}
+
+fn extracted_number<'a>(
+    raw: &'a str,
+    offset: usize,
+    work: &mut impl JsonWork,
+) -> Result<Source<'a>, JsonError> {
+    for chunk in raw.as_bytes().chunks(256) {
+        work.step()?;
+        if chunk.iter().any(|b| matches!(b, b'.' | b'E' | b'e')) {
+            let value = crate::cast::array_json::parse_varchar_double(raw, &mut WorkStep(work))
+                .map_err(|e| project_text(e, offset))?;
+            return Ok(Source::Scalar(Scalar::Double(value)));
+        }
+    }
+    // Preserve integer spelling when NUMBER would round it. Beyond the
+    // existing presentation domain, keep the ordinary typed JSON value.
+    if super::presented_number::can_present_integer(raw) {
+        return Ok(Source::ExtractedInteger(raw));
+    }
+    Ok(Source::NumberToken(
+        lex_number(raw, &mut WorkStep(work)).map_err(|e| project_text(e, offset))?,
+    ))
 }
 
 struct InputScanner<'a, R> {
@@ -261,6 +323,9 @@ fn item_size(source: Source<'_>) -> Result<usize, JsonError> {
         }
         Source::Scalar(scalar) => scalar_layout(scalar)?.1,
         Source::NumberToken(number) => with_scalar(number, |scalar| Ok(scalar_layout(scalar)?.1))?,
+        Source::ExtractedInteger(raw) => {
+            super::presented_number::PreparedNumber::new(raw)?.encoded_len()
+        }
         Source::PresentedNumber(text) => {
             super::presented_number::PreparedNumber::new(text.as_str())?.encoded_len()
         }
@@ -448,6 +513,9 @@ fn write_item(
         }
         Source::NumberToken(number) => {
             with_scalar(number, |scalar| Ok(write_scalar(scalar, dst)?))?
+        }
+        Source::ExtractedInteger(raw) => {
+            super::presented_number::PreparedNumber::new(raw)?.write(dst)
         }
         Source::PresentedNumber(text) => {
             super::presented_number::PreparedNumber::new(text.as_str())?.write(dst)

@@ -13,3 +13,34 @@ i	n	present_n	total
 2	3	1	-2
 3	2	1	-2
 4	1	0	NULL
+
+-- query 5
+-- types	time(0)	varchar(1)	bigint	bigint	bigint
+event_time	user_id	cumulative_uv	rolling_uv	has_payment
+09:00:00	A	1	1	1
+09:10:00	B	2	2	1
+09:20:00	A	2	2	1
+09:30:00	C	3	3	1
+09:40:00	C	3	2	0
+09:50:00	NULL	3	1	1
+
+-- query 6
+-- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint
+j	all_n	grouped_n	peers_n	dynamic_n	range_n	excluded_n	suffix_n
+1	2	1	1	1	1	0	2
+2	2	2	2	1	2	1	2
+3	2	2	2	2	2	1	1
+4	2	0	2	0	2	2	0
+
+-- query 7
+-- types	integer	bigint	bigint	bigint	bigint
+i	n	row_n	prev_n	paid
+1	1	1	0	0
+2	1	1	1	0
+
+-- query 10
+-- types	bigint	bigint
+present_rows	distinct_rows
+2	1
+2	1
+2	1

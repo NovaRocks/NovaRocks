@@ -18,6 +18,7 @@
 //! COUNT OVER reuses the installed aggregate's state contribution and emitter.
 //! Frames belong to the original partition owner; host memory grants are external.
 
+pub(crate) mod distinct;
 mod stream;
 use super::aggregate_count::CountKernel;
 use super::aggregate_count_core::{self as core, CountObservation, CountValue};
@@ -43,6 +44,9 @@ pub(super) fn prepare(
     contract: Arc<WindowCallContract>,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
+    if aggregate.contract.distinct() {
+        return distinct::prepare(&aggregate.contract, contract, false, control);
+    }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
         .map_err(compile_failure)?;
     let result = (|| {
@@ -50,7 +54,6 @@ pub(super) fn prepare(
             .aggregate()
             .is_some_and(|source| Arc::ptr_eq(source, aggregate.contract()))
             && aggregate.contract.phase() == AggregateKernelPhase::Single
-            && !aggregate.contract.distinct()
             && aggregate.contract.order_keys().is_empty()
             && aggregate.contract.call().logical_argument_count() <= 1;
         work.step().map_err(compile_failure)?;

@@ -45,9 +45,9 @@ under the License.
 | `FETCH FIRST ... WITH TIES`、`INTERSECT ALL`、`EXCEPT ALL` | 不支持原写法 | [保留并列和重复次数](queries.md#窗口分页和集合)。去掉 ALL 可能改变收入或计费 |
 | `= ANY`、`WITH ORDINALITY` | 不支持且有替代（限所列输入） | [按输入限制改写](results.md)。只有能保持空值、行数与位置的场景才能切换 |
 | 窗口 `FILTER` | 两端共同限制 | [条件求和](results.md#窗口与数组序号)可在聚合参数中用 CASE |
-| `COUNT(DISTINCT x) OVER (...)` | 484 支持，目标拒绝 | [固定范围可预聚合](../functions/window-frame.md#比较分组与逐行求和)。滑动窗口不能套用 |
+| `COUNT(DISTINCT x) OVER (...)` | 两端均支持单实参 | 保留原窗口帧，按[累计与滚动去重计数](../functions/window-frame.md#累计与滚动去重计数)核对重复值和 NULL |
 | [json_extract_scalar](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/json.md) | <!-- ref:function (json, jsonpath) / (varchar(x), jsonpath) -->`json_extract_scalar` 已安装 | [JSON 与 VARCHAR 两种输入](../functions/json.md#json_extract_scalar)均返回文本，注意宽度和路径 |
-| `json_extract` | 不支持 | 需要子文档时对照 [JSON_QUERY](results.md#json_extract-和-json_extract_scalar) 的路径、包装与输出格式 |
+| [json_extract](../functions/json.md#json_extract) | 支持 JSON 和 VARCHAR 输入，返回 JSON | [同一文档的两种提取方式](results.md#json_extract-和-json_extract_scalar)可用于核对数组、字符串引号与缺失路径 |
 | [TIMESTAMP(p)](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/language/types.md)、DECIMAL | 受表达式、传输和表类型约束 | 核对[小数秒](results.md#时间精度)和[金额舍入](../sql-language/conversion.md)，区分列精度和显示精度 |
 | [CREATE TABLE LIKE](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/create-table.md) | 受限 | [复制一张表](cutover.md)，核实属性、格式版本和初始行数 |
 | [Iceberg](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md) 的 HMS 写入、修改表数据 | HMS 只读，REST 的行级写另有版本条件 | 按 [Catalog 要求](../connectors/iceberg/catalog.md)选择部署，查 [UPDATE](../sql-statements/update.md)、[MERGE](../sql-statements/merge-into.md) 的目标条件 |

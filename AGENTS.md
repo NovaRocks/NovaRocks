@@ -591,10 +591,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   SQL 省略 NULL 位置时取 LAST。分区前缀可以继承已有排列和方向，组内顺序仍按原调用。
   `novarocks/sql/planner/src/planner/logical/build/window.rs` 按来源归组，优化器负责远端共置。
   `planner/physical/local_window.rs` 在 FE 按 Task 宽度选择本地交换、补排或独立编号。
-  `exec/operators/row_number.rs` 按完整分区键计数。见 [ADR-0430](docs/adr/ADR-0430-plan-window-partitions-and-local-order-before-binding.md)。
+  `exec/operators/row_number.rs` 按完整分区键计数。见 [ADR-0431](docs/adr/ADR-0431-plan-window-partitions-and-local-order-before-binding.md)。
   `novarocks/sql/planner/src/optimizer/window_inputs.rs` 为存活组投影实参和帧端点。
   `novarocks/execution/kernel/src/exec/operators/compiled_window/lane.rs` 按行和物理调用推进，
   同目录 `history.rs` 保管分段历史，`../compiled_window_batch.rs` 在展开前选段。见 [ADR-0427](docs/adr/ADR-0427-advance-windows-by-row-and-frame-readiness.md)。
+  窗口 COUNT 与 COUNT_IF 的 DISTINCT 由 `novarocks/scalar/aggregate-functions/src/aggregate_count_window/distinct.rs`
+  按当前帧维护。共享键写入和可删除次数表分别在 `aggregate_distinct_key.rs` 与 `aggregate_window_distinct.rs`。
+  见 [ADR-0430](docs/adr/ADR-0430-count-distinct-values-in-retained-window-frames.md)。
   `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
   见 [ADR-0406](docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)。
 
