@@ -438,6 +438,8 @@ pub(crate) struct SelectedSources {
     pub available_case_ids: std::collections::HashSet<String>,
     pub requirements: BTreeMap<String, BTreeMap<String, CaseRequirements>>,
     pub publication_steps: BTreeMap<(String, String), Vec<CaseSourceStep>>,
+    /// Engines and write authority of each selected case, by suite and case.
+    pub plans: BTreeMap<String, BTreeMap<String, crate::execution_plan::CasePlan>>,
     source_digests: BTreeMap<PathBuf, String>,
     pub excluded_explicit: BTreeMap<String, Vec<String>>,
 }
@@ -583,6 +585,7 @@ pub(crate) fn filter_selected_sources(
     let mut available = std::collections::HashSet::new();
     let mut requirements = BTreeMap::new();
     let mut publication_steps = BTreeMap::new();
+    let mut plans = BTreeMap::<String, BTreeMap<_, _>>::new();
     let mut source_digests = BTreeMap::new();
     let mut excluded_explicit = BTreeMap::<String, Vec<String>>::new();
     for (suite, files) in sources {
@@ -627,6 +630,14 @@ pub(crate) fn filter_selected_sources(
                 {
                     executable.push(file.clone());
                     source_digests.insert(file.clone(), digest);
+                    plans.entry(suite.clone()).or_default().insert(
+                        id.to_owned(),
+                        crate::execution_plan::CasePlan::new(
+                            &definition.steps,
+                            cli.mode,
+                            cli.engine,
+                        ),
+                    );
                     let publication: Vec<_> = definition
                         .steps
                         .into_iter()
@@ -655,6 +666,7 @@ pub(crate) fn filter_selected_sources(
         available_case_ids: available,
         requirements,
         publication_steps,
+        plans,
         source_digests,
         excluded_explicit,
     })

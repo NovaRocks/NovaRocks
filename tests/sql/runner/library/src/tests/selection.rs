@@ -313,3 +313,59 @@ oss_sk = "fixture-test-secret"
     );
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn listing_reports_the_engine_plan_that_execution_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let sql = directory.path().join("sql");
+    std::fs::create_dir(&sql).unwrap();
+    std::fs::write(
+        sql.join("mixed.sql"),
+        "-- query 1\nSELECT 1;\n-- query 2\n-- @non_trino=accepted difference\nSELECT 2;\n",
+    )
+    .unwrap();
+    let root = crate::resolve_repo_root().unwrap();
+    let configs = crate::build_suite_configs(&root).unwrap();
+    let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
+    let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+    let select = |mode: &[&str]| {
+        let cli = Cli::try_parse_from(
+            [
+                "runner",
+                "--suite",
+                "project",
+                "--sql-dir",
+                sql.to_str().unwrap(),
+            ]
+            .iter()
+            .chain(mode),
+        )
+        .unwrap();
+        let suites = ["project".to_owned()];
+        let sources =
+            crate::fixture_context::selected_sources(&cli, &root, &suites, &configs).unwrap();
+        crate::fixture_context::filter_selected_sources(
+            &cli, &sources, &configs, None, &meta, &marker,
+        )
+        .unwrap()
+    };
+    let selected = select(&["--mode", "record"]);
+    let plan = &selected.plans["project"]["mixed"];
+    assert_eq!(plan.writable, [1, 2]);
+    let declared = plan.declaration();
+    assert_eq!(
+        declared["engines"],
+        serde_json::json!(["novarocks", "trino"])
+    );
+    assert_eq!(declared["writable_steps"], serde_json::json!([1, 2]));
+    assert_eq!(declared["exceptions"][0]["step"], 2);
+    assert_eq!(
+        declared["exceptions"][0]["policy"]["reason"],
+        "accepted difference"
+    );
+    let verified = select(&[]).plans["project"]["mixed"].declaration();
+    assert_eq!(verified["engines"], serde_json::json!(["novarocks"]));
+    assert_eq!(verified["writable_steps"], serde_json::json!([]));
+    // Reading the selection leaves the case directory as the author wrote it.
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}

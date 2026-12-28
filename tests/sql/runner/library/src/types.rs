@@ -280,6 +280,13 @@ pub enum IcebergViewFixtureAssertion {
 #[derive(Debug, Default, Clone)]
 pub struct QueryMeta {
     pub order_sensitive: Option<bool>,
+    /// Why this step's expectation comes from NovaRocks instead of Trino.
+    /// It skips no engine and waives no NovaRocks check.
+    pub non_trino: Option<String>,
+    /// Why Trino cannot execute this step. Its expectation belongs to NovaRocks.
+    pub skip_trino: Option<String>,
+    /// Execute this step on Trino only.
+    pub only_trino: Option<bool>,
     pub float_epsilon: Option<f64>,
     pub db: Option<String>,
     pub expect_error: Option<String>,

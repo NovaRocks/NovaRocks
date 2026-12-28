@@ -554,6 +554,11 @@ pub(crate) fn declarations(
                 &owned_requirements
             };
             value["conditions"] = json!(requirements);
+            if let Some(plan) =
+                selected.and_then(|selection| selection.plans.get(&suite.name)?.get(case))
+            {
+                value["execution"] = plan.declaration();
+            }
             if selected.is_some() && manifest.disabled_reason.is_none() {
                 let key = (
                     suite.name.clone(),

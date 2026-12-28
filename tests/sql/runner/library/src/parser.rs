@@ -105,6 +105,9 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                     | "expect_update_count"
                     | "iceberg_view_fixture"
                     | "iceberg_view_fixture_unchanged"
+                    | "non_trino"
+                    | "skip_trino"
+                    | "only_trino"
             ) {
                 return Some((bare_key, String::new()));
             }
@@ -116,6 +119,9 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                     | "iceberg_view_fixture"
                     | "iceberg_view_fixture_unchanged"
                     | "native_observation_attempts"
+                    | "non_trino"
+                    | "skip_trino"
+                    | "only_trino"
                     | "publication_catalog_fault_target"
                     | "publication_catalog_fault_timing"
                     | "be_log_contains"
@@ -565,6 +571,18 @@ fn parse_meta_with_name_binding(
         match key.as_str() {
             "order_sensitive" => {
                 meta.order_sensitive = Some(parse_bool(&raw_value)?);
+            }
+            "non_trino" | "skip_trino" => {
+                ensure!(!raw_value.is_empty(), "@{key} requires a nonempty reason");
+                if key == "non_trino" {
+                    meta.non_trino = Some(raw_value);
+                } else {
+                    meta.skip_trino = Some(raw_value);
+                }
+            }
+            "only_trino" => {
+                meta.only_trino =
+                    Some(parse_bool(&raw_value).context("@only_trino expects true or false")?);
             }
             "float_epsilon" => {
                 let value: f64 = raw_value
@@ -1083,6 +1101,51 @@ fn validate_result_rows_assertion(meta: &QueryMeta) -> Result<()> {
     Ok(())
 }
 
+/// Every step needs an engine that can own its expectation.
+fn validate_engine_directives(meta: &QueryMeta) -> Result<()> {
+    if meta.only_trino == Some(true) {
+        ensure!(
+            meta.skip_trino.is_none(),
+            "@only_trino and @skip_trino cannot apply to the same step"
+        );
+        ensure!(
+            meta.non_trino.is_none(),
+            "@only_trino and @non_trino cannot apply to the same step: \
+             NovaRocks would own an expectation it never executes"
+        );
+    }
+    Ok(())
+}
+
+/// File-level metadata as the steps inherit it.
+///
+/// A file with at most one query marker has always read its defaults up to the
+/// first SQL line. The engine directives stop at a marker, so a directive that
+/// belongs to that step never becomes the default for the steps after it.
+fn extract_file_meta(
+    source: &str,
+    frames: &CaseSourceFrames,
+    meta_re: &Regex,
+    name_binding: MetadataNameBinding,
+) -> Result<QueryMeta> {
+    let extract = |range: std::ops::Range<usize>| {
+        let lines = source[range]
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        extract_meta_and_sql_with_name_binding(&lines, meta_re, name_binding, Some(1))
+            .map(|(meta, _)| meta)
+    };
+    let mut meta = extract(frames.file_preface.clone())?;
+    if frames.engine_preface != frames.file_preface {
+        let preface = extract(frames.engine_preface.clone())?;
+        meta.non_trino = preface.non_trino;
+        meta.skip_trino = preface.skip_trino;
+        meta.only_trino = preface.only_trino;
+    }
+    Ok(meta)
+}
+
 pub(crate) fn validate_trino_error_expectation(meta: &QueryMeta, sql: Option<&str>) -> Result<()> {
     let Some(expected) = &meta.expect_trino_error else {
         return Ok(());
@@ -1229,6 +1292,15 @@ fn merge_lifecycle_structured_assertion(
 pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
     QueryMeta {
         order_sensitive: override_meta.order_sensitive.or(base.order_sensitive),
+        non_trino: override_meta
+            .non_trino
+            .clone()
+            .or_else(|| base.non_trino.clone()),
+        skip_trino: override_meta
+            .skip_trino
+            .clone()
+            .or_else(|| base.skip_trino.clone()),
+        only_trino: override_meta.only_trino.or(base.only_trino),
         float_epsilon: override_meta.float_epsilon.or(base.float_epsilon),
         db: override_meta.db.clone().or_else(|| base.db.clone()),
         expect_error: override_meta
@@ -1496,6 +1568,8 @@ pub fn extract_query_number(line: &str, marker_re: &Regex) -> Option<usize> {
 /// Ranges refer to the supplied bytes; no SQL or metadata is rewritten here.
 pub(crate) struct CaseSourceFrames {
     pub file_preface: std::ops::Range<usize>,
+    /// Where engine directives are file defaults: the text before any marker.
+    engine_preface: std::ops::Range<usize>,
     pub sections: Vec<(usize, std::ops::Range<usize>)>,
 }
 
@@ -1541,6 +1615,7 @@ pub(crate) fn frame_case_source(source: &str, marker_re: &Regex) -> Result<CaseS
             .collect();
         return Ok(CaseSourceFrames {
             file_preface: 0..markers[0].0,
+            engine_preface: 0..markers[0].0,
             sections,
         });
     }
@@ -1569,6 +1644,7 @@ pub(crate) fn frame_case_source(source: &str, marker_re: &Regex) -> Result<CaseS
     }
     Ok(CaseSourceFrames {
         file_preface: 0..source.len(),
+        engine_preface: 0..markers.first().map_or(source.len(), |(start, _)| *start),
         sections,
     })
 }
@@ -1605,15 +1681,11 @@ pub fn extract_case_source_definition(
     marker_re: &Regex,
 ) -> Result<CaseSourceDefinition> {
     let frames = frame_case_source(source, marker_re)?;
-    let file_meta_lines = source[frames.file_preface.clone()]
-        .lines()
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    let (file_meta, _) = extract_meta_and_sql_with_name_binding(
-        &file_meta_lines,
+    let file_meta = extract_file_meta(
+        source,
+        &frames,
         meta_re,
         MetadataNameBinding::LiteralDefinition,
-        Some(1),
     )
     .context("invalid file-level metadata for query 1")?;
     let mut steps = Vec::with_capacity(frames.sections.len());
@@ -1630,6 +1702,8 @@ pub fn extract_case_source_definition(
         )
         .with_context(|| format!("invalid metadata for query {query_number}"))?;
         let meta = merge_meta(&file_meta, &section_meta);
+        validate_engine_directives(&meta)
+            .with_context(|| format!("invalid engine directives in query {query_number}"))?;
         validate_statement_observations(&meta, &sql, MetadataNameBinding::LiteralDefinition)
             .with_context(|| format!("invalid statement observation in query {query_number}"))?;
         steps.push(CaseSourceStep {
@@ -1769,14 +1843,13 @@ fn prepare_sql_case(
         .lines()
         .map(ToString::to_string)
         .collect();
-    let (file_meta, _) =
-        extract_meta_and_sql_with_name_binding(&file_meta_lines, meta_re, name_binding, Some(1))
-            .with_context(|| {
-                format!(
-                    "{}: invalid file-level metadata for query 1",
-                    sql_path.display()
-                )
-            })?;
+    let file_meta =
+        extract_file_meta(&content, &frames, meta_re, name_binding).with_context(|| {
+            format!(
+                "{}: invalid file-level metadata for query 1",
+                sql_path.display()
+            )
+        })?;
     ensure!(
         frames.sections.len() <= 1
             || (file_meta.iceberg_view_fixture.is_none()
@@ -1813,6 +1886,13 @@ fn prepare_sql_case(
             )
         })?;
         let mut merged_meta = merge_meta(&file_meta, &section_meta);
+        validate_engine_directives(&merged_meta).with_context(|| {
+            format!(
+                "{} ({}): invalid engine directives in query {query_number}",
+                sql_path.display(),
+                section_id
+            )
+        })?;
         let sql = crate::fixture_context::rewrite_metadata_filters(&sql, &namespace_rewrites);
         validate_statement_observations(&merged_meta, &sql, name_binding).with_context(|| {
             format!(

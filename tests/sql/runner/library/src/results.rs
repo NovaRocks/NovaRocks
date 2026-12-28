@@ -687,14 +687,18 @@ pub fn normalize_explain_output_rows(step: &SqlStep, rows: &[Vec<String>]) -> Ve
     rows
 }
 
+/// The author declared an outcome that replaces recorded rows.
+pub(crate) fn step_declares_no_recorded_result(meta: &QueryMeta) -> bool {
+    meta.has_error_expectation()
+        || meta.skip_result_check
+        || !meta.result_contains.is_empty()
+        || !meta.result_contains_any.is_empty()
+        || !meta.result_not_contains.is_empty()
+        || meta.result_rows_count.is_some()
+}
+
 pub fn step_allows_missing_expected_result(step: &SqlStep) -> bool {
-    step.meta.has_error_expectation()
-        || step.meta.skip_result_check
-        || !step.meta.result_contains.is_empty()
-        || !step.meta.result_contains_any.is_empty()
-        || !step.meta.result_not_contains.is_empty()
-        || step.meta.result_rows_count.is_some()
-        || step_has_implicit_skip_result(step)
+    step_declares_no_recorded_result(&step.meta) || step_has_implicit_skip_result(step)
 }
 
 pub fn step_requires_recorded_result(step: &SqlStep) -> bool {
@@ -708,9 +712,13 @@ pub fn step_has_implicit_skip_result(step: &SqlStep) -> bool {
         // Invalid SQL must not silently waive the result assertion.
         return false;
     };
-    let Some(statement) = statements.last() else {
-        return false;
-    };
+    statements
+        .last()
+        .is_some_and(|statement| statement_returns_no_rows(statement))
+}
+
+/// Whether the kind of one statement rules out a relation in its response.
+pub(crate) fn statement_returns_no_rows(statement: &str) -> bool {
     // These table procedures return metric rows. Preserve the implicit
     // completion handling for the other table procedures.
     use novarocks_sql_parser::ast::TrinoStatement::*;

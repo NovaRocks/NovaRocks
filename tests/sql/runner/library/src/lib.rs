@@ -24,6 +24,7 @@ mod cluster;
 mod config;
 mod control_plan;
 mod dataset_fixture;
+mod execution_plan;
 mod extension_manifest;
 mod failure_artifacts;
 mod fault_injection;
@@ -173,8 +174,12 @@ fn resolve_effective_target_port(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Mode {
+    /// Check one engine against the recorded expectations.
     Verify,
+    /// Write recorded rows from the engine that owns each step.
     Record,
+    /// Compare NovaRocks, Trino and the recorded expectations with each other.
+    Diff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,7 +495,7 @@ fn annotate_failure_with_engine_error_code(message: &str, source: &str) -> Strin
 )]
 pub(crate) struct Cli {
     /// Suite name(s), comma-separated. Use "all" for all active suite containers.
-    #[arg(long, required_unless_present_any = ["list_extensions", "list_suites", "list_declarations", "list_legacy_goldens", "feature", "member"])]
+    #[arg(long, required_unless_present_any = ["list_extensions", "list_suites", "list_declarations", "list_legacy_goldens", "feature", "member", "sql"])]
     suite: Option<String>,
 
     /// Include explicitly enabled members in this suite selection.
@@ -585,6 +590,27 @@ pub(crate) struct Cli {
 
     #[arg(long, value_enum, default_value_t = Mode::Verify)]
     mode: Mode,
+
+    /// Run one engine only. Verify defaults to NovaRocks; record defaults to
+    /// every engine that owns a selected result.
+    #[arg(long, value_enum)]
+    engine: Option<execution_plan::Engine>,
+
+    /// Compare one SQL statement on both engines without a case file.
+    #[arg(long, value_name = "SQL", conflicts_with_all = [
+        "suite", "include_explicit", "selection_group", "feature", "member", "only", "skip",
+        "limit", "sql_dir", "result_dir", "sql_glob", "list_extensions", "list_suites",
+        "list_declarations", "list_legacy_goldens"
+    ])]
+    sql: Option<String>,
+
+    /// Use a running Trino at this URL instead of starting one.
+    #[arg(long, value_name = "URL")]
+    reference_url: Option<String>,
+
+    /// Also verify the declared members under this NovaRocks configuration.
+    #[arg(long, value_enum)]
+    verify_profile: Option<execution_plan::VerifyProfile>,
 
     #[arg(long)]
     sql_dir: Option<String>,
@@ -700,6 +726,7 @@ fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Verify => "verify",
         Mode::Record => "record",
+        Mode::Diff => "diff",
     }
 }
 
@@ -4970,6 +4997,7 @@ fn run_case_observed(
                     }
                 }
             }
+            Mode::Diff => unreachable!("a comparison never enters the single-engine case loop"),
             Mode::Record => {
                 // Optional ordinary-record oracles may still have an
                 // original Legacy section that migration must prove.
@@ -7354,6 +7382,7 @@ fn check_selected_run_inputs(
 }
 
 pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
+    execution_plan::validate_invocation(&cli)?;
     let base_dir = resolve_repo_root()?;
     let corpus_session = config::load_corpus_session(&base_dir)?;
     let suite_configs = build_suite_configs(&base_dir)?;
@@ -7387,6 +7416,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     }
     if cli.list_legacy_goldens {
         return golden_commands::inventory(&cli, &suite_configs);
+    }
+    if cli.sql.is_some() {
+        execution_plan::ensure_connected(&cli)?;
     }
     if cli.suite.is_none() && feature_selection.is_none() {
         ensure!(
@@ -7483,6 +7515,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         eprintln!("{}", selected_sources.empty_reason());
         return Ok(0);
     }
+    execution_plan::ensure_connected(&cli)?;
     ensure!(
         !cli.convert_legacy || cli.mode == Mode::Record,
         "--convert-legacy requires --mode record"
