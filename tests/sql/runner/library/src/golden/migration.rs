@@ -19,7 +19,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_test_trino_client::{StatementResult, TrinoValue};
 
-use super::execution::{blocks_from_results, compare_blocks};
+use super::execution::{blocks_from_results, compare_result_blocks};
 use super::grammar::{render_template_text, validate_section_pair};
 use super::legacy::{OldComparePolicy, OldRenderContext, old_equivalent, read_legacy};
 use super::{Block, GoldenFile, Section};
@@ -89,13 +89,10 @@ pub fn convert_legacy_section_pair(
         .iter()
         .any(|block| matches!(block, Block::Legacy { .. }))
     {
-        let (equal, detail) = compare_blocks(
-            &expanded.blocks,
-            &actual_blocks,
-            policy.order_sensitive,
-            policy.float_epsilon,
-        );
-        ensure!(equal, "existing typed expectation mismatch: {detail}");
+        let rules = vec![policy.typed_rules(); actual_blocks.len()];
+        if let Err(detail) = compare_result_blocks(&expanded.blocks, &actual_blocks, &rules) {
+            bail!("existing typed expectation mismatch: {detail}");
+        }
         return Ok(ConvertedSection {
             source: original.clone(),
             expanded: expanded.clone(),
@@ -131,13 +128,13 @@ pub fn convert_legacy_section_pair(
             }
             Block::Typed { .. } => {
                 let observed = blocks_from_results(std::slice::from_ref(actual))?;
-                let (equal, detail) = compare_blocks(
+                if let Err(detail) = compare_result_blocks(
                     std::slice::from_ref(expanded),
                     &observed,
-                    policy.order_sensitive,
-                    policy.float_epsilon,
-                );
-                ensure!(equal, "existing typed expectation mismatch: {detail}");
+                    &[policy.typed_rules()],
+                ) {
+                    bail!("existing typed expectation mismatch: {detail}");
+                }
                 source_blocks.push(source.clone());
                 expanded_blocks.push(expanded.clone());
             }

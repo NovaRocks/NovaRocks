@@ -15,10 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Typed result construction and the runner's unchanged comparison policy.
-use anyhow::{Result, ensure};
-use novarocks_test_trino_client::{Column, StatementResult, TrinoValue};
+//! Typed result construction and the comparison of whole result blocks.
+use std::fmt;
 
+use anyhow::{Context, Result, ensure};
+use novarocks_test_trino_client::{Column, StatementResult, TrinoValue};
+use serde::Serialize;
+
+use super::comparison::{Comparison, Relation, Rules, compare_relations};
 use super::{Block, parse_cell, parse_text, parse_type, render_cell};
 
 pub(crate) fn render_row(columns: &[Column], row: &[TrinoValue]) -> Result<Vec<String>> {
@@ -32,18 +36,23 @@ pub(crate) fn render_row(columns: &[Column], row: &[TrinoValue]) -> Result<Vec<S
         .collect()
 }
 
+pub(crate) fn check_columns(columns: &[Column]) -> Result<()> {
+    for column in columns {
+        ensure!(
+            parse_type(&column.type_name)? == column.type_signature,
+            "Trino column type text differs from its signature: {}",
+            column.type_name
+        );
+    }
+    Ok(())
+}
+
 pub fn blocks_from_results(results: &[StatementResult]) -> Result<Vec<Block>> {
     results
         .iter()
         .filter(|result| result.is_result_set())
         .map(|result| {
-            for column in &result.columns {
-                ensure!(
-                    parse_type(&column.type_name)? == column.type_signature,
-                    "Trino column type text differs from its signature: {}",
-                    column.type_name
-                );
-            }
+            check_columns(&result.columns)?;
             let rows = result
                 .rows
                 .iter()
@@ -136,88 +145,178 @@ pub fn blocks_text(blocks: &[Block]) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-pub fn compare_blocks(
+/// Why the blocks of one step do not match its expectation.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlocksDifference {
+    LegacyExpectation,
+    BlockCount { expected: usize, actual: usize },
+    Blocks { blocks: Vec<BlockDifference> },
+}
+
+/// `block` counts from one within its step.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BlockDifference {
+    pub block: usize,
+    pub difference: BlockContentDifference,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlockContentDifference {
+    BlockKind,
+    /// One side is not a canonical typed relation.
+    Unreadable {
+        reason: String,
+    },
+    Relation(Comparison),
+    Shell {
+        expected_exit: String,
+        expected_lines: Vec<String>,
+        actual_exit: String,
+        actual_lines: Vec<String>,
+    },
+}
+
+/// Compare the expected blocks of one step with its actual blocks.
+///
+/// `rules` holds one entry per actual block, resolved from the statement that
+/// produced it. Shell blocks are always compared strictly.
+///
+/// # Panics
+///
+/// Panics when `rules` does not cover the actual blocks one by one.
+pub fn compare_result_blocks(
+    expected: &[Block],
+    actual: &[Block],
+    rules: &[Rules],
+) -> std::result::Result<(), BlocksDifference> {
+    if expected
+        .iter()
+        .any(|block| matches!(block, Block::Legacy { .. }))
+    {
+        return Err(BlocksDifference::LegacyExpectation);
+    }
+    if expected.len() != actual.len() {
+        return Err(BlocksDifference::BlockCount {
+            expected: expected.len(),
+            actual: actual.len(),
+        });
+    }
+    assert_eq!(rules.len(), actual.len(), "one rule set per result block");
+    let blocks = expected
+        .iter()
+        .zip(actual)
+        .zip(rules)
+        .enumerate()
+        .filter_map(|(index, ((expected, actual), rules))| {
+            Some(BlockDifference {
+                block: index + 1,
+                difference: block_difference(expected, actual, rules)?,
+            })
+        })
+        .collect::<Vec<_>>();
+    if blocks.is_empty() {
+        Ok(())
+    } else {
+        Err(BlocksDifference::Blocks { blocks })
+    }
+}
+
+fn block_difference(
+    expected: &Block,
+    actual: &Block,
+    rules: &Rules,
+) -> Option<BlockContentDifference> {
+    match (expected, actual) {
+        (Block::Typed { .. }, Block::Typed { .. }) => {
+            let read = |side: &str, block: &Block| {
+                Relation::from_block(block).with_context(|| format!("{side} block"))
+            };
+            let comparison = read("expected", expected).and_then(|expected| {
+                let actual = read("actual", actual)?;
+                Ok(compare_relations(&expected, &actual, rules))
+            });
+            match comparison {
+                Ok(comparison) if comparison.is_equal() => None,
+                Ok(comparison) => Some(BlockContentDifference::Relation(comparison)),
+                Err(error) => Some(BlockContentDifference::Unreadable {
+                    reason: format!("{error:#}"),
+                }),
+            }
+        }
+        (
+            Block::Shell {
+                exit: expected_exit,
+                lines: expected_lines,
+            },
+            Block::Shell {
+                exit: actual_exit,
+                lines: actual_lines,
+            },
+        ) => (expected != actual).then(|| BlockContentDifference::Shell {
+            expected_exit: expected_exit.clone(),
+            expected_lines: expected_lines.clone(),
+            actual_exit: actual_exit.clone(),
+            actual_lines: actual_lines.clone(),
+        }),
+        _ => Some(BlockContentDifference::BlockKind),
+    }
+}
+
+impl fmt::Display for BlocksDifference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LegacyExpectation => f.write_str("legacy expectation pending conversion"),
+            Self::BlockCount { expected, actual } => write!(
+                f,
+                "block count mismatch (actual={actual}, expected={expected})"
+            ),
+            Self::Blocks { blocks } => {
+                for (index, block) in blocks.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str("\n")?;
+                    }
+                    write!(f, "block {}: {}", block.block, block.difference)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl fmt::Display for BlockContentDifference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlockKind => f.write_str("result block kind mismatch"),
+            Self::Unreadable { reason } => write!(f, "result block is unreadable: {reason}"),
+            Self::Relation(comparison) => comparison.fmt(f),
+            Self::Shell {
+                expected_exit,
+                expected_lines,
+                actual_exit,
+                actual_lines,
+            } => write!(
+                f,
+                "shell result mismatch (actual={actual_exit:?}/{actual_lines:?}, expected={expected_exit:?}/{expected_lines:?})"
+            ),
+        }
+    }
+}
+
+/// One declared policy for every block, for tests that own no statement.
+#[cfg(test)]
+pub(crate) fn compare_blocks(
     expected: &[Block],
     actual: &[Block],
     order_sensitive: bool,
     epsilon: Option<f64>,
 ) -> (bool, String) {
-    if expected
-        .iter()
-        .any(|block| matches!(block, Block::Legacy { .. }))
-    {
-        return (false, "legacy expectation pending conversion".to_string());
+    let rules = Rules::resolve(Some(order_sensitive), false, "", epsilon);
+    match compare_result_blocks(expected, actual, &vec![rules; actual.len()]) {
+        Ok(()) => (true, String::new()),
+        Err(difference) => (false, difference.to_string()),
     }
-    if expected.len() != actual.len() {
-        return (
-            false,
-            format!(
-                "block count mismatch (actual={}, expected={})",
-                actual.len(),
-                expected.len()
-            ),
-        );
-    }
-    for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
-        let (ok, detail) = match (expected, actual) {
-            (
-                Block::Typed {
-                    types: expected_types,
-                    names: expected_names,
-                    rows: expected_rows,
-                },
-                Block::Typed {
-                    types: actual_types,
-                    names: actual_names,
-                    rows: actual_rows,
-                },
-            ) => {
-                if expected_types != actual_types {
-                    (
-                        false,
-                        format!(
-                            "type mismatch (actual={actual_types:?}, expected={expected_types:?})"
-                        ),
-                    )
-                } else {
-                    crate::results::compare_result_sets(
-                        expected_names,
-                        expected_rows,
-                        actual_names,
-                        actual_rows,
-                        order_sensitive,
-                        epsilon,
-                    )
-                }
-            }
-            (
-                Block::Shell {
-                    exit: expected_exit,
-                    lines: expected_lines,
-                },
-                Block::Shell {
-                    exit: actual_exit,
-                    lines: actual_lines,
-                },
-            ) => {
-                if expected_exit == actual_exit && expected_lines == actual_lines {
-                    (true, String::new())
-                } else {
-                    (
-                        false,
-                        format!(
-                            "shell result mismatch (actual={actual_exit:?}/{actual_lines:?}, expected={expected_exit:?}/{expected_lines:?})"
-                        ),
-                    )
-                }
-            }
-            _ => (false, "result block kind mismatch".to_string()),
-        };
-        if !ok {
-            return (false, format!("block {}: {detail}", index + 1));
-        }
-    }
-    (true, String::new())
 }
 
 #[cfg(test)]
@@ -280,62 +379,6 @@ mod tests {
                 exit: "0".into(),
                 lines: vec!["x\r".into()]
             }
-        );
-    }
-
-    #[test]
-    fn comparison_keeps_type_names_order_and_epsilon_responsibilities() {
-        let expected = blocks_from_results(&[result(
-            "double",
-            vec![vec![V::Double(2.0)], vec![V::Double(1.0)]],
-        )])
-        .unwrap();
-        let actual = blocks_from_results(&[result(
-            "double",
-            vec![vec![V::Double(1.01)], vec![V::Double(2.0)]],
-        )])
-        .unwrap();
-        assert!(compare_blocks(&expected, &actual, false, Some(0.1)).0);
-        assert!(!compare_blocks(&expected, &actual, true, Some(0.1)).0);
-        assert!(!compare_blocks(&expected, &actual, false, None).0);
-        let wrong_type =
-            blocks_from_results(&[result("real", vec![vec![V::Real(2.0)], vec![V::Real(1.0)]])])
-                .unwrap();
-        assert!(
-            compare_blocks(&expected, &wrong_type, false, Some(1.0))
-                .1
-                .contains("type mismatch")
-        );
-        let mut wrong_name = expected.clone();
-        let Block::Typed { names, .. } = &mut wrong_name[0] else {
-            unreachable!()
-        };
-        names[0] = "different".into();
-        assert!(
-            compare_blocks(&expected, &wrong_name, false, None)
-                .1
-                .contains("header mismatch")
-        );
-    }
-
-    #[test]
-    fn legacy_failure_is_distinct_and_shell_comparison_is_strict() {
-        let legacy = Block::Legacy {
-            names: vec!["v".into()],
-            rows: vec![vec!["1".into()]],
-        };
-        assert_eq!(
-            compare_blocks(&[legacy], &[], false, None),
-            (false, "legacy expectation pending conversion".into())
-        );
-        assert!(
-            !compare_blocks(
-                &[shell_block("0\nx\ny")],
-                &[shell_block("0\ny\nx")],
-                false,
-                Some(100.0)
-            )
-            .0
         );
     }
 

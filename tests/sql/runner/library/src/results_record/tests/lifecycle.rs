@@ -1298,7 +1298,7 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
                 );
                 assert_eq!(
                     case["oracle"]["executed"],
-                    json!([{"step":1,"kind":"result_set","outcome":status,"policy":{"float_epsilon":policy,"order_sensitive":false,"explain_rewritten":false}}])
+                    json!([{"step":1,"kind":"result_set","outcome":status,"policy":{"float_epsilon":policy,"order_sensitive":false,"rules":[{"ordered":false,"order_basis":"none","epsilon":policy}],"explain_rewritten":false}}])
                 );
                 if expected_code != 0 {
                     assert_eq!(case["failure"]["source"], "assertion");

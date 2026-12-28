@@ -17,11 +17,11 @@
 
 //! Record conversion retains the original oracle and its placeholder author.
 // Design: ADR-0210.
-use crate::golden::execution::{blocks_from_results, compare_blocks};
+use crate::golden::execution::{blocks_from_results, compare_result_blocks};
 use crate::golden::legacy::{OldComparePolicy, OldRenderContext};
 use crate::golden::migration::convert_legacy_section_pair;
 use crate::types::{GoldenSection, QueryExecution, ResultSet, SqlStep};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use novarocks_test_trino_client::{StatementResult, TrinoValue};
 
 /// Convert only against the paired original source and validated expansion.
@@ -52,13 +52,12 @@ pub(crate) fn record_result(
     })?;
     let converted = if crate::shell::is_shell_step(&step.sql) {
         let actual = crate::results::execution_golden(step, execution)?;
-        let (equal, detail) = compare_blocks(
-            &golden.expanded.blocks,
-            &actual.expanded.blocks,
-            policy.order_sensitive,
-            policy.float_epsilon,
-        );
-        ensure!(equal, "existing shell expectation mismatch: {detail}");
+        let rules = vec![policy.typed_rules(); actual.expanded.blocks.len()];
+        if let Err(detail) =
+            compare_result_blocks(&golden.expanded.blocks, &actual.expanded.blocks, &rules)
+        {
+            bail!("existing shell expectation mismatch: {detail}");
+        }
         golden.clone()
     } else {
         let actual = normalized_results(step, &execution.typed_results)?;

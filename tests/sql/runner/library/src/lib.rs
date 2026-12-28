@@ -88,10 +88,10 @@ use crate::config::{
 use crate::failure_artifacts::{FailureArtifactContext, FailureArtifactRecorder};
 use crate::parser::load_suite_hook;
 use crate::results::{
-    MismatchArtifacts, case_result_path, compare_result_sets, find_legacy_result_paths,
-    normalize_explain_timing_rows, step_allows_missing_expected_result,
-    step_has_implicit_skip_result, step_requires_recorded_result, step_retry_count,
-    step_retry_interval, verify_text_assertions, write_mismatch_artifacts, write_result_file,
+    MismatchArtifacts, case_result_path, find_legacy_result_paths, normalize_explain_timing_rows,
+    step_allows_missing_expected_result, step_has_implicit_skip_result,
+    step_requires_recorded_result, step_retry_count, step_retry_interval, verify_text_assertions,
+    write_mismatch_artifacts, write_result_file,
 };
 use crate::run_variant::RunVariant;
 use crate::runner::{
@@ -982,21 +982,9 @@ fn imv_equivalence_failure(
     full: &crate::types::QueryExecution,
     epsilon: Option<f64>,
 ) -> Option<String> {
-    let (same, reason) = compare_result_sets(
-        &inc.header,
-        &inc.rows,
-        &full.header,
-        &full.rows,
-        false,
-        epsilon,
-    );
-    if same {
-        None
-    } else {
-        Some(format!(
-            "@imv_equivalence_check: incremental result != full recompute for `{mv}`\n{reason}"
-        ))
-    }
+    results::view_reads_difference(inc, full, epsilon).map(|reason| {
+        format!("@imv_equivalence_check: incremental result != full recompute for `{mv}`\n{reason}")
+    })
 }
 
 // Query failure provenance is captured before a later oracle can use the
@@ -1304,15 +1292,7 @@ fn run_imv_stateless_rebuild_check(
     }
 
     let after = execute_required_oracle_query(session, query_timeout, &select)?;
-    let (same, reason) = compare_result_sets(
-        &before.header,
-        &before.rows,
-        &after.header,
-        &after.rows,
-        false,
-        epsilon,
-    );
-    if !same {
+    if let Some(reason) = results::view_reads_difference(&before, &after, epsilon) {
         return Err(format!(
             "@imv_stateless_rebuild: SELECT result changed after lake rebuild for `{fqn}`\n{reason}"
         )
@@ -3965,13 +3945,12 @@ fn run_case_observed(
         if step.meta.cleanup {
             evidence.mark_cleanup_step();
         }
-        let order_sensitive = query_order_sensitive(step, ctx.order_sensitive_default);
         let epsilon = query_float_epsilon(step, ctx.float_epsilon);
 
         let _ = writeln!(
             log,
-            "  step {} (order_sensitive={}, epsilon={:?})",
-            step.query_number, order_sensitive, epsilon
+            "  step {} (order_sensitive={:?}, epsilon={:?})",
+            step.query_number, step.meta.order_sensitive, epsilon
         );
 
         if let Some(directive) = &step.meta.iceberg_view_fixture {
@@ -4473,6 +4452,12 @@ fn run_case_observed(
                                     continue;
                                 }
                             };
+                            let rules = results::execution_rules(
+                                step,
+                                &execution,
+                                ctx.order_sensitive_default,
+                                ctx.float_epsilon,
+                            );
                             let pending_legacy = expected.golden.as_ref().is_some_and(|golden| {
                                 golden
                                     .expanded
@@ -4492,7 +4477,7 @@ fn run_case_observed(
                             {
                                 last_failure =
                                     format!("VERIFY FAILED: expected metadata binding: {error:#}");
-                                evidence.record_failure(serde_json::json!({"class":"mismatch","error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_actual_digest(&actual_golden.expanded,order_sensitive).expect("rendered golden digest")}));
+                                evidence.record_failure(serde_json::json!({"class":"mismatch","error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_digest_by_rules(&actual_golden.expanded,&rules).expect("rendered golden digest")}));
                                 break;
                             }
                             let Some(expected_golden) = expected.golden.as_ref() else {
@@ -4508,16 +4493,20 @@ fn run_case_observed(
                                     }
                                 }
                             }
-                            let (same, reason) = golden::execution::compare_blocks(
+                            let compared = golden::execution::compare_result_blocks(
                                 &expected_blocks,
                                 &actual_golden.expanded.blocks,
-                                order_sensitive,
-                                epsilon,
+                                &rules,
                             );
-                            evidence.record(step, "result_set", same, serde_json::json!({"float_epsilon":epsilon,"order_sensitive":order_sensitive,"explain_rewritten":false}));
+                            let same = compared.is_ok();
+                            let reason = compared
+                                .err()
+                                .map(|difference| difference.to_string())
+                                .unwrap_or_default();
+                            evidence.record(step, "result_set", same, serde_json::json!({"float_epsilon":epsilon,"order_sensitive":rules.iter().any(|rules| rules.ordered),"rules":rules,"explain_rewritten":false}));
                             if !same {
                                 evidence.record_failure(
-                                    serde_json::json!({"class":if pending_legacy {"error"}else{"mismatch"},"reason":if pending_legacy {Some("legacy_pending_conversion")}else{None},"error":reason,"error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_actual_digest(&actual_golden.expanded,order_sensitive).expect("rendered golden has a digest")}),
+                                    serde_json::json!({"class":if pending_legacy {"error"}else{"mismatch"},"reason":if pending_legacy {Some("legacy_pending_conversion")}else{None},"error":reason,"error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_digest_by_rules(&actual_golden.expanded,&rules).expect("rendered golden has a digest")}),
                                 );
                             }
                             if same {
@@ -11196,10 +11185,33 @@ mod tests {
     }
 
     fn exec(header: &[&str], rows: &[&[&str]]) -> crate::types::QueryExecution {
+        use novarocks_test_trino_client::{Column, StatementResult, TrinoValue};
         crate::types::QueryExecution {
             shell_result: None,
             result_statements: Vec::new(),
-            typed_results: Vec::new(),
+            typed_results: vec![StatementResult {
+                columns: header
+                    .iter()
+                    .map(|name| Column {
+                        name: name.to_string(),
+                        type_name: "varchar".into(),
+                        type_signature: crate::golden::parse_type("varchar").unwrap(),
+                    })
+                    .collect(),
+                rows: rows
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|s| TrinoValue::Text(s.to_string()))
+                            .collect()
+                    })
+                    .collect(),
+                query_id: "query".into(),
+                pages: 1,
+                update_type: None,
+                update_count: None,
+                terminal_stats: None,
+            }],
             header: header.iter().map(|s| s.to_string()).collect(),
             rows: rows
                 .iter()

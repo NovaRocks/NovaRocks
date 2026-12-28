@@ -17,6 +17,7 @@
 
 //! Legacy text is retained only until G10c. Conversion accepts the old oracle.
 use super::Block;
+use super::comparison::Rules;
 use crate::types::ResultSet;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Datelike, LocalResult, NaiveDateTime, TimeZone, Timelike, Utc};
@@ -30,6 +31,12 @@ pub struct OldRenderContext {
 pub struct OldComparePolicy {
     pub order_sensitive: bool,
     pub float_epsilon: Option<f64>,
+}
+impl OldComparePolicy {
+    /// The same declared policy for blocks that are already typed.
+    pub fn typed_rules(&self) -> Rules {
+        Rules::resolve(Some(self.order_sensitive), false, "", self.float_epsilon)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowMapping {
@@ -340,33 +347,92 @@ pub fn old_equivalent(
     legacy: &ResultSet,
     actual: &[StatementResult],
 ) -> Result<RowMapping> {
-    let actual = old_render_step(ctx, actual)?;
-    let (ok, detail) = crate::results::compare_result_sets(
-        &legacy.header,
-        &legacy.rows,
-        &actual.header,
-        &actual.rows,
-        policy.order_sensitive,
-        policy.float_epsilon,
-    );
-    ensure!(ok, "legacy rendering mismatch: {detail}");
-    if policy.order_sensitive {
-        return Ok(RowMapping {
-            actual_rows: (0..actual.rows.len()).collect(),
-        });
-    }
-    let mut expected_order = (0..legacy.rows.len()).collect::<Vec<_>>();
-    let mut actual_order = (0..actual.rows.len()).collect::<Vec<_>>();
-    let key = |row: &[String]| {
-        row.iter()
-            .map(|s| crate::results::normalized_cell_for_sort(s, policy.float_epsilon))
-            .collect::<Vec<_>>()
+    let rendered = old_render_step(ctx, actual)?;
+    // Flattened legacy rows do not name their result, so a column is a float
+    // column only when every result says so.
+    let is_float = |column: usize| {
+        actual
+            .iter()
+            .filter(|result| result.is_result_set())
+            .all(|result| {
+                result.columns.get(column).is_some_and(|column| {
+                    matches!(column.type_signature.raw_type.as_str(), "real" | "double")
+                })
+            })
     };
-    expected_order.sort_by_key(|i| key(&legacy.rows[*i]));
-    actual_order.sort_by_key(|i| key(&actual.rows[*i]));
+    let tolerated = |column: usize, text: &str| {
+        text.parse::<f64>()
+            .ok()
+            .filter(|value| policy.float_epsilon.is_some() && value.is_finite() && is_float(column))
+            // Negative zero sorts as zero.
+            .map(|value| value + 0.0)
+    };
+    ensure!(
+        legacy.header == rendered.header,
+        "legacy rendering mismatch: header (actual={:?}, expected={:?})",
+        rendered.header,
+        legacy.header
+    );
+    ensure!(
+        legacy.rows.len() == rendered.rows.len(),
+        "legacy rendering mismatch: row count (actual={}, expected={})",
+        rendered.rows.len(),
+        legacy.rows.len()
+    );
+    let rows = |set: &ResultSet| {
+        let mut rows = set
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let floats = row
+                    .iter()
+                    .enumerate()
+                    .map(|(column, text)| tolerated(column, text))
+                    .collect::<Vec<_>>();
+                let exact = row
+                    .iter()
+                    .zip(&floats)
+                    .map(|(text, float)| float.is_none().then(|| text.clone()))
+                    .collect::<Vec<_>>();
+                (exact, floats, index)
+            })
+            .collect::<Vec<_>>();
+        if !policy.order_sensitive {
+            rows.sort_by(|left, right| {
+                left.0.cmp(&right.0).then_with(|| {
+                    left.1
+                        .iter()
+                        .flatten()
+                        .zip(right.1.iter().flatten())
+                        .map(|(left, right)| left.total_cmp(right))
+                        .find(|ordering| ordering.is_ne())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+        }
+        rows
+    };
     let mut mapping = vec![0; legacy.rows.len()];
-    for (expected, actual) in expected_order.into_iter().zip(actual_order) {
-        mapping[expected] = actual;
+    for (expected, actual) in rows(legacy).into_iter().zip(rows(&rendered)) {
+        let equal = expected.0 == actual.0
+            && expected
+                .1
+                .iter()
+                .flatten()
+                .zip(actual.1.iter().flatten())
+                .all(|(expected, actual)| {
+                    policy
+                        .float_epsilon
+                        .is_some_and(|epsilon| (expected - actual).abs() <= epsilon)
+                });
+        ensure!(
+            equal,
+            "legacy rendering mismatch: value (actual={:?}, expected={:?})",
+            rendered.rows[actual.2],
+            legacy.rows[expected.2]
+        );
+        mapping[expected.2] = actual.2;
     }
     Ok(RowMapping {
         actual_rows: mapping,
@@ -666,6 +732,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn epsilon_never_accepts_another_decimal_or_number_like_text() {
+        for ty in ["decimal(3,2)", "varchar"] {
+            let expected = ResultSet {
+                golden: None,
+                header: vec!["v".into()],
+                rows: vec![vec!["1.00".into()]],
+            };
+            let convert = |text: &str| {
+                old_equivalent(
+                    &OldRenderContext {
+                        variant_offset_seconds: 0,
+                    },
+                    &OldComparePolicy {
+                        order_sensitive: false,
+                        float_epsilon: Some(0.1),
+                    },
+                    &expected,
+                    &[result(ty, "v", vec![TrinoValue::Text(text.into())])],
+                )
+            };
+            assert!(convert("1.00").is_ok(), "{ty}");
+            assert!(convert("1.01").is_err(), "{ty}");
+        }
     }
     #[test]
     fn variant_reconstruction_refuses_the_lost_original_primitive_tags() {
