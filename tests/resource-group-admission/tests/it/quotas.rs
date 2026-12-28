@@ -19,7 +19,7 @@ use novarocks_query_admission::{
     AdmissionError, QueryAdmission, QueryPriority, QueueLimit, SelectionCriteria, StatementClaim,
     StatementPlace, StatementScheduling, Usage, UsageSource,
 };
-use novarocks_server_application::deployment_config::resource_group_manager_for_test;
+use novarocks_server_process::deployment_config::resource_group_manager_for_test;
 use std::{
     sync::{Arc, Mutex},
     task::Waker,

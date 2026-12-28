@@ -15,33 +15,32 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen Task graphs, Backend intents and jobs for one logical execution.
-//!
-//! The writer in `crate::coordination` drives both protocol cores and orders
-//! their effects. Jobs here perform I/O and return facts to that writer.
-//! The enclosing supervisor retains the original joins and node cleanup
-//! requests so it can finish outstanding work if the writer fails.
-//!
+//! Install the coordinator's wire services for Query and the execution host.
 // Design: ADR-0370 (docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
 pub(crate) mod activation;
-pub(crate) mod blocking_io;
+pub(crate) use novarocks_query::blocking_io;
 pub(crate) mod clock;
 pub(crate) mod creation;
 #[cfg(test)]
 pub(crate) mod diagnostics;
 #[cfg(test)]
 mod error;
+#[cfg(test)]
 pub(crate) mod filters;
-pub(crate) mod manifest_projection;
+
+#[cfg(test)]
 pub(crate) use novarocks_coordination::diagnostics::profile as profile_diagnostics;
-pub(crate) mod publish;
+#[cfg(test)]
+mod publish;
+#[cfg(test)]
 pub(crate) mod send;
-pub(crate) mod sources;
+#[cfg(test)]
+mod sources;
 #[cfg(test)]
 pub(crate) mod statement;
-pub(crate) mod statement_plan;
+
 #[cfg(test)]
 mod subscription;
 

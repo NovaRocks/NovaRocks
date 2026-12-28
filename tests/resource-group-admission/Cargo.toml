@@ -13,5 +13,5 @@ env-inputs = []
 
 [dev-dependencies]
 novarocks-query-admission.workspace = true
-novarocks-server-application.workspace = true
+novarocks-server-process.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }

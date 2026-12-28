@@ -146,7 +146,7 @@ fn request() -> SinkRequest {
         ),
         None,None,
         contribution.contract_digest(),
-        novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain::All.encode_task_result(4096).unwrap(),
+        novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::All.encode_task_result(4096).unwrap(),
     )
     .unwrap();
     SinkRequest {

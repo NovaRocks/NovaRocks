@@ -17,10 +17,10 @@
 
 //! A live governed statement that receives final counters and operator details.
 
-use crate::query_execution::logical_execution::StatementExecutionProjection;
 use futures::FutureExt;
 use novarocks_execution_types::{FinalTaskInfo, TaskIdentity};
 use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::preparation::manifest_projection::StatementExecutionProjection;
 use novarocks_query::{
     query_control::{
         ClientQueryDetailLookup, ClientQueryLifecyclePort, ClientQueryRegistration,

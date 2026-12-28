@@ -75,10 +75,13 @@ impl ResultHandoffControl {
             state: Mutex::new(HandoffState::default()),
         })))
     }
+}
 
+#[async_trait::async_trait]
+impl novarocks_query::service::statement_session::ResultHandoff for ResultHandoffControl {
     /// Nomination supplies identity only. The independent original grant is
     /// the authority; unrelated statements keep the ordinary eager handoff.
-    pub(crate) async fn before_protocol(
+    async fn before_protocol(
         &self,
         actual: StatementToken,
         nominated: Option<(String, StatementToken)>,
@@ -156,7 +159,8 @@ impl ResultHandoffControl {
         Ok(())
     }
 }
-
+#[cfg(all(test, unix))]
+use novarocks_query::service::statement_session::ResultHandoff;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

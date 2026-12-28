@@ -1,0 +1,115 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Server-owned production compiled-package interpreter.
+//!
+//! Every role uses the same compiled package and pure-function composition.
+//! The coordinator freezes packages under the limits used by the backend.
+
+// Design: ADR-0185 (docs/adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md)
+
+use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_worker_server::worker_application::CompiledStaticPlan;
+
+use crate::compiled_composition::CompiledPackage;
+use crate::connector_manifest::ConnectorManifest;
+
+/// Composed once before either role starts.
+pub struct ServerStaticPlan {
+    compiled: CompiledPackage,
+}
+
+impl ServerStaticPlan {
+    pub fn compose(
+        function_set: &SealedExecutionFunctionSet,
+        connector_manifest: &ConnectorManifest,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            compiled: CompiledPackage::compose(function_set, connector_manifest)?,
+        })
+    }
+
+    pub fn backend_interpreter(&self) -> CompiledStaticPlan {
+        self.compiled.backend_interpreter()
+    }
+
+    pub fn coordinator_carrier(
+        &self,
+    ) -> novarocks_query::preparation::package_freeze::CompiledPackageCarrier {
+        self.compiled.coordinator_carrier()
+    }
+
+    pub fn coordinator_required_constant_interpreter(
+        &self,
+    ) -> novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter {
+        self.compiled.coordinator_required_constant_interpreter()
+    }
+}
+
+/// Startup composition runs once, before any listener opens, over statically
+/// sized inputs; nothing could cancel it, so this control never refuses.
+pub(crate) struct CompositionControl;
+
+impl PureCompileControl for CompositionControl {
+    fn checkpoint(&self, _phase: CompilePhase, _units: u32) -> Result<(), CompileControlError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_binary_composes_compiled_in_both_roles_with_one_receiver_model() {
+        let functions = crate::composition::compose_process_function_set().expect("function set");
+        let manifest = ConnectorManifest::seal().expect("connector manifest");
+        let plan = ServerStaticPlan::compose(&functions, &manifest).expect("static plan");
+        plan.backend_interpreter();
+        let carrier = plan.coordinator_carrier();
+        let another_carrier = plan.coordinator_carrier();
+        assert!(std::sync::Arc::ptr_eq(
+            carrier.receiver_model(),
+            another_carrier.receiver_model()
+        ));
+        let actual = carrier.receiver_limits();
+        let expected = novarocks_plan_codec::physical_package_v2::PackageDecodeLimits::FROZEN.wire;
+        assert_eq!(
+            [
+                actual.max_input_bytes,
+                actual.max_requested_heap_bytes,
+                actual.max_message_occurrences,
+                actual.max_scalar_elements,
+                actual.max_field_occurrences,
+                actual.max_copied_bytes,
+                actual.max_initialization_bytes,
+                actual.max_wire_depth
+            ],
+            [
+                expected.max_input_bytes,
+                expected.max_requested_heap_bytes,
+                expected.max_message_occurrences,
+                expected.max_scalar_elements,
+                expected.max_field_occurrences,
+                expected.max_copied_bytes,
+                expected.max_initialization_bytes,
+                expected.max_wire_depth
+            ]
+        );
+    }
+}

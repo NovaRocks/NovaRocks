@@ -23,8 +23,9 @@
 //! exercised rather than mocked.
 
 use super::wire::*;
-use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::Client};
+use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordinator_rpc::transport::Client;
 use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
 use novarocks_rpc_codec::rpc::RpcEndpointDomain;
 use std::{
@@ -2391,7 +2392,7 @@ impl Loopback {
         runtime: &CoordinatorDataRuntime,
         backend: WorkerProcessId,
     ) {
-        let client = Client::for_backend(self.descriptor(backend), runtime.clone());
+        let client = Client::for_backend(self.descriptor(backend), runtime.calls.clone());
         let _original = runtime.apply_send_port().enter().unwrap();
         let method = RpcMethod::ApplyTaskOperations;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -2500,8 +2501,10 @@ impl Loopback {
         node: NodeExecutionRef,
     ) -> impl std::future::Future<Output = novarocks_coordination::intent::OperationAcknowledgement>
     + use<> {
-        let client =
-            Client::for_backend(self.descriptor(node.worker_process_id()), runtime.clone());
+        let client = Client::for_backend(
+            self.descriptor(node.worker_process_id()),
+            runtime.calls.clone(),
+        );
         let active = runtime.apply_send_port().enter().unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let call = client
@@ -2635,8 +2638,8 @@ impl Drop for Loopback {
 }
 
 mod fixtures;
-use crate::rpc::transport::ChannelAcquisitionError;
 use fixtures::*;
+use novarocks_coordinator_rpc::transport::ChannelAcquisitionError;
 mod governed_wire;
 mod message_limits;
 mod root_frontier;
@@ -2763,11 +2766,11 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
 
     // Deliberately bypass the frozen client selector to prove each actual
     // peer rejects the other socket's method, before consuming its grammar.
-    let mut data = super::super::transport::Client::for_endpoint(
+    let mut data = novarocks_coordinator_rpc::transport::Client::endpoint_for_test(
         fixture.loopback.endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerData,
         backend,
-        fixture.runtime.clone(),
+        fixture.runtime.calls.clone(),
     )
     .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskOperations)
     .await
@@ -2780,11 +2783,11 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    let mut control = super::super::transport::Client::for_endpoint(
+    let mut control = novarocks_coordinator_rpc::transport::Client::endpoint_for_test(
         fixture.loopback.control_endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerControl,
         backend,
-        fixture.runtime.clone(),
+        fixture.runtime.calls.clone(),
     )
     .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskControlOperations)
     .await
@@ -2862,11 +2865,11 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
     };
     assert_eq!(observed, descriptor);
     assert_eq!(loopback.peer.state.lock().unwrap().heartbeats.len(), 1);
-    let exact = Client::for_endpoint(
+    let exact = Client::endpoint_for_test(
         loopback.control_endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerControl,
         backend,
-        runtime.clone(),
+        runtime.calls.clone(),
     );
     let (_client, _acquired) = exact
         .grpc_with_channel_identity_for_test(RpcMethod::FetchCatalogManifestPage)
@@ -2881,11 +2884,11 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         1,
     );
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let mut data = Client::for_endpoint(
+    let mut data = Client::endpoint_for_test(
         loopback.endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerData,
         backend,
-        runtime.clone(),
+        runtime.calls.clone(),
     )
     .grpc_with_channel_error_for_test(RpcMethod::ApplyTaskOperations)
     .await

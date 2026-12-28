@@ -28,8 +28,23 @@ workspace = true
 doctest = false
 
 [features]
+test-support = []
 
 [dependencies]
+serde_json.workspace = true
+chrono.workspace = true
+novarocks-query-results.workspace = true
+bytes.workspace = true
+novarocks-functions.workspace = true
+novarocks-user-error.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-coordination.workspace = true
+novarocks-query.workspace = true
+novarocks-sql.workspace = true
+novarocks-sql-parser.workspace = true
+novarocks-scalar-types.workspace = true
+arrow.workspace = true
+async-trait.workspace = true
 novarocks-coordination-runtime.workspace = true
 novarocks-access-control-rules.workspace = true
 novarocks-access-control.workspace = true
@@ -47,11 +62,17 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+url.workspace = true
+novarocks-mv.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-aggregate-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-value-functions.workspace = true
+novarocks-query = { workspace = true, features = ["test-support"] }
 novarocks-access-control-testkit.workspace = true
-serde_json.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true
-bytes.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

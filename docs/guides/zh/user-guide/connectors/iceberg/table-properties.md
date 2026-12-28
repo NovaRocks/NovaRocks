@@ -43,7 +43,7 @@ VARCHAR。CREATE 和 CTAS 默认 `'PARQUET'`，只支持 Parquet，名称不区�
 
 <!-- doc:table 公开 -->
 
-INTEGER，CREATE 和 CTAS 默认为 2，可选 1、2、3。它决定[读写能力](format-versions.md)，保存在表元数据的格式版本字段中。已有表先核实所有读写方，再考虑升级。在 V2 上设为 3 后，DEFAULT 指向 2，会因降级被拒绝。恢复旧数据快照也不会降级格式版本。
+INTEGER，CREATE 和 CTAS 默认为 2，可选 1、2、3。它决定[读写能力](format-versions.md)，保存在表元数据的格式版本字段中。已有表先核实所有读写方，再按[版本升级](format-versions.md#版本升级)核对 V2 升 V3。不要将 `format-version` 当作可写的扩展属性。在 V2 上设为 3 后，DEFAULT 指向 2，会因降级被拒绝。恢复旧数据快照也不会降级格式版本。
 
 ### `partitioning`
 
@@ -97,7 +97,7 @@ BOOLEAN。CREATE、CTAS 默认无表级覆盖，可改。DEFAULT 移除 `novaroc
 
 <!-- doc:table 公开 -->
 
-BOOLEAN，CREATE 与 CTAS 默认没有原始键。可改，DEFAULT 删除 `gc.enabled`，快照清理逻辑缺省按 true 判断。false 会阻止需要 GC 的清理过程。设为 true 不会自行调度清理，也不表示目录已独占。先读[维护前检查](maintenance.md)。
+BOOLEAN，CREATE 与 CTAS 默认没有原始键。可改，DEFAULT 删除 `gc.enabled`，快照清理逻辑缺省按 true 判断。false 会阻止快照过期，但不会阻止 `remove_orphan_files` 扫描删除。设为 true 不会自行调度清理，也不表示目录已独占。先读[维护前检查](maintenance.md)。
 
 ### `maintenance_enabled`
 
@@ -126,7 +126,7 @@ SHOW CREATE TABLE sales;
 SELECT count(*), sum(record_count) FROM "sales$files" WHERE content=0;
 ```
 
-第一次看到 V2 和 PARQUET。第二次能看到 0 次重试和两个字节值。INSERT 写入 20,000 行，数据文件多于一个，记录数之和 20,000，表内 id 合计 200,010,000。恢复 DEFAULT 后显式覆盖消失，数据文件数和记录数保持不变。文件个数不作固定预期。
+第一次看到 V2 和 PARQUET。第二次能看到 0 次重试和两个字节值。INSERT 用表函数[生成整数行](../../functions/table.md#sequence-表函数)，写入 20,000 行，数据文件多于一个，记录数之和 20,000，表内 id 合计 200,010,000。恢复 DEFAULT 后显式覆盖消失，数据文件数和记录数保持不变。文件个数不作固定预期。
 
 ### 新表与版本
 

@@ -51,6 +51,7 @@ pub mod property_admit;
 mod maintenance_call;
 /// Declared DDL-property evaluation through the original required-constant port.
 pub mod property_evaluation;
+pub mod table_operation;
 pub mod table_procedure;
 
 /// Typed table and statistics command lowering after Trino parsing.
@@ -70,8 +71,8 @@ pub mod catalog;
 /// this boundary.
 #[derive(Clone)]
 pub struct ProductCommandRouter {
-    catalog: Arc<dyn CatalogCommandConsumer>,
-    statistics: Arc<dyn StatisticsCommandConsumer>,
+    pub catalog: Arc<dyn CatalogCommandConsumer>,
+    pub statistics: Arc<dyn StatisticsCommandConsumer>,
 }
 
 impl ProductCommandRouter {
@@ -83,19 +84,6 @@ impl ProductCommandRouter {
             catalog,
             statistics,
         }
-    }
-
-    /// The closed product dispatcher selects the statistics author under the
-    /// admitted caller's original statement source.
-    pub fn prepare_statistics_statement_action(
-        &self,
-        command: StatisticsSqlCommand,
-        request_context: RequestContext,
-        command_context: CommandContext,
-    ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, crate::api::CommandError>
-    {
-        self.statistics
-            .prepare_statement_action(command, request_context, command_context)
     }
 
     pub fn acquire_namespace_property_binding(
@@ -619,3 +607,5 @@ SELECT 'a;b' AS \"label;part\" /* trailing ; comment */",
         );
     }
 }
+
+pub mod materialized_view;

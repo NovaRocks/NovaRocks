@@ -141,7 +141,7 @@ async fn timed_out_join_retains_original_task_and_first_error_until_catalog_can_
             Ok(())
         });
         let id = task.id();
-        products.reconciliation.join = Some(task);
+        *products.reconciliation.test_join() = Some(task);
         let mut release = Some(release);
         if release_between_passes {
             products.release_before_second_pass = release.take();
@@ -161,14 +161,17 @@ async fn timed_out_join_retains_original_task_and_first_error_until_catalog_can_
             usize::from(release_between_passes)
         );
         if let Some(release) = release {
-            assert_eq!(products.reconciliation.join.as_ref().unwrap().id(), id);
+            assert_eq!(
+                products.reconciliation.test_join().as_ref().unwrap().id(),
+                id
+            );
             release.send(()).unwrap();
             products
                 .shutdown_until(Instant::now() + Duration::from_secs(5))
                 .await
                 .unwrap();
         }
-        assert!(products.reconciliation.join.is_none());
+        assert!(products.reconciliation.test_join().is_none());
         assert_eq!(products.catalog_shutdown_calls, 1);
         host.shutdown().await.unwrap();
     }

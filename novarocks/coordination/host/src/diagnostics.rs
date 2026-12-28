@@ -88,3 +88,12 @@ pub trait TaskDetails: Send + Sync {
         result: &Result<Arc<FinalTaskInfo>, profile::ProfileDiagnosticMissing>,
     );
 }
+
+#[cfg(novarocks_dev_controls)]
+pub trait RootReadObserver: Send + Sync + 'static {
+    fn observe_first_root_read(
+        &self,
+        request: &novarocks_execution_types::root_result::RootResultRead,
+    );
+    fn observe_root_delivery(&self, root: novarocks_execution_types::TaskIdentity, sequence: u64);
+}

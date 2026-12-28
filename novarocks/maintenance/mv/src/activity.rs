@@ -142,3 +142,6 @@ impl Drop for Registration {
 
 #[cfg(test)]
 mod tests;
+
+mod target;
+pub(crate) use target::canonical_mv_target;

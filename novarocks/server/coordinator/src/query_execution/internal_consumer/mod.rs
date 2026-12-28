@@ -18,11 +18,17 @@
 //! Fixed application-owned internal computation consumers.
 
 pub(crate) mod attempt_handoff;
-pub(crate) mod decoded;
-pub(crate) mod domain_cpu;
-pub(crate) mod domain_state;
-pub(crate) mod profile;
-pub(crate) mod write;
+#[cfg(all(test, novarocks_dev_controls))]
+pub(crate) use novarocks_query::internal_consumer::domain_cpu;
+#[cfg(test)]
+pub(crate) use novarocks_statistics::decoded;
+#[cfg(test)]
+mod domain_state;
+#[cfg(test)]
+pub(crate) use novarocks_query::preparation::profile;
+#[cfg(all(test, novarocks_dev_controls))]
+#[path = "write/tests.rs"]
+mod write_component_tests;
 
 #[cfg(all(test, novarocks_dev_controls))]
 pub(crate) mod test_fixture;

@@ -20,11 +20,11 @@
 
 use super::*;
 use crate::fixtures::recipe::HoldGate;
-use crate::query_execution::lifecycle_plan::AttemptCredentialStorage;
 use crate::task_execution::activation::release::ResourceExit;
 use novarocks_coordination::send::job::HeaderPause;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::TaskIdentity;
+use novarocks_query::preparation::credentials::AttemptCredentialStorage;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -49,7 +49,7 @@ pub(crate) struct OriginalInstallRow {
     pub(crate) node_executions: Vec<NodeExecutionRef>,
     pub(crate) credentials: Weak<AttemptCredentialStorage>,
     pub(crate) read_observation:
-        Arc<crate::rpc::task_result_transport::OriginalRootReadObservation>,
+        Arc<novarocks_coordinator_rpc::task_result_transport::OriginalRootReadObservation>,
     released: AtomicBool,
     changed: tokio::sync::Notify,
     actual_exit: Mutex<Option<ResourceExit>>,
@@ -82,8 +82,10 @@ impl OriginalInstallProbe {
             assert!(Weak::ptr_eq(&row.credentials, &credentials));
             return row.clone();
         }
-        let read_observation =
-            Arc::new(crate::rpc::task_result_transport::OriginalRootReadObservation::default());
+        let read_observation = Arc::new(
+            novarocks_coordinator_rpc::task_result_transport::OriginalRootReadObservation::default(
+            ),
+        );
         original_root_port
             .upgrade()
             .expect("same original Root port")
@@ -232,5 +234,45 @@ impl OriginalInstallProbe {
         });
         candidates.push(row.clone());
         row
+    }
+}
+
+use novarocks_execution_types::NodeExecutionRef;
+use novarocks_query::{
+    coordination::projection::testing::{InstallProbe, Row},
+    preparation::artifact::TaskManifestBinding,
+};
+use std::pin::Pin;
+impl InstallProbe<RpcBoundedRootReadPort> for OriginalInstallProbe {
+    fn candidate<'a>(
+        &'a self,
+        manifest: &'a Arc<TaskManifestBinding>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let candidate = self.capture_candidate(manifest);
+            std::future::poll_fn(|cx| candidate.poll_released(cx)).await;
+        })
+    }
+    fn capture<'a>(
+        &'a self,
+        activation: AttemptActivationIdentity,
+        graph: &'a novarocks_coordination::graph::TaskGraph,
+        credentials: Weak<AttemptCredentialStorage>,
+        root: Weak<RpcBoundedRootReadPort>,
+    ) -> Pin<Box<dyn Future<Output = Arc<dyn Row>> + Send + 'a>> {
+        Box::pin(async move {
+            let row = self.capture(activation, graph, credentials, root);
+            row.wait_for_release().await;
+            row as Arc<dyn Row>
+        })
+    }
+}
+impl Row for OriginalInstallRow {
+    fn install(&self, exit: ResourceExit) -> (Option<Arc<HeaderPause>>, Option<Weak<HoldGate>>) {
+        self.bind_actual_exit(exit);
+        (
+            self.original_establish_handoff(),
+            self.original_disposal_gate(),
+        )
     }
 }

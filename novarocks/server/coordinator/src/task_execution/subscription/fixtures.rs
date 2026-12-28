@@ -17,9 +17,7 @@
 
 //! Capture exactly what the reader enqueues, independently of the writer.
 
-use crate::rpc::{
-    data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
-};
+use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use novarocks_attempt::{
     AttemptCore, Core,
     config::FrozenTransportLimits,
@@ -47,6 +45,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivation, AttemptActivationIdentity, AttemptCompletionPolicy,
     AttemptLifecyclePolicy, MonotonicInstant,
 };
+use novarocks_coordinator_rpc::transport::Client;
 use novarocks_execution_types::{
     NodeExecutionReceipt, NodeExecutionRef, NodeExecutionState, OperationOutcome,
     OperationWaitCaps, operation::OperationResult,
@@ -106,8 +105,10 @@ impl Backend {
     pub async fn start(node: NodeExecutionRef, budget: TransportBudget) -> Self {
         let peer = Loopback::start().await;
         let runtime = CoordinatorDataRuntime::new_with_task_budget(Handle::current(), budget);
-        let client =
-            Client::for_backend(peer.descriptor(node.worker_process_id()), runtime.clone());
+        let client = Client::for_backend(
+            peer.descriptor(node.worker_process_id()),
+            runtime.calls.clone(),
+        );
         Self {
             node,
             peer,
@@ -125,7 +126,7 @@ impl Backend {
         let reader = self.capture.prepare(request);
         (
             reader.key(),
-            novarocks_coordinator_rpc::subscription::reader::run(reader, (*self.client).clone()),
+            novarocks_coordinator_rpc::subscription::reader::run(reader, self.client.clone()),
         )
     }
 
@@ -147,8 +148,7 @@ impl Backend {
     ) -> (ReceivedObservation, Box<OriginalSubscriptionFailure>) {
         let reader = self.capture.reception.prepare(effect, request);
         let key = reader.key();
-        let run =
-            novarocks_coordinator_rpc::subscription::reader::run(reader, (*self.client).clone());
+        let run = novarocks_coordinator_rpc::subscription::reader::run(reader, self.client.clone());
         timeout(Duration::from_secs(8), run).await.unwrap();
         let mut saw_start = false;
         let mut saw_position = false;
@@ -256,7 +256,7 @@ pub(super) fn activated(
     let response_field = |control| {
         let method = novarocks_coordinator_rpc::wire::apply_method(control);
         novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
-            crate::rpc::transport::apply_response_limit(limits, method),
+            novarocks_coordinator_rpc::transport::apply_response_limit(limits, method),
         )
     };
     let start = AttemptStart {

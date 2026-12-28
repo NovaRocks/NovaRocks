@@ -30,8 +30,6 @@ use crate::query_execution::{
         CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
         original_install_fixture::OriginalInstallProbe,
     },
-    contract::ResolvedQueryOptions,
-    lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
     logical_execution::{
         ComputationDiagnostics, LogicalExecutionLauncher, OriginalComputationStart,
         PreparedLogicalComputation,
@@ -50,6 +48,7 @@ use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifest, CatalogManifestCommitment, CatalogManifestProgress,
     CatalogManifestReader, WorkerProcessDescriptor, failure::FailureEvidence,
 };
+use novarocks_query::preparation::contract::ResolvedQueryOptions;
 use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -396,7 +395,7 @@ async fn run_original(scenario: Scenario) {
         }
     })
     .await;
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
+    let carrier = novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test();
     let (description, plan, encoded) = if distributed {
         distributed::description(&carrier)
     } else {
@@ -413,7 +412,10 @@ async fn run_original(scenario: Scenario) {
     );
     assert!(description.matches_plan_seal(plan));
     let novarocks_coordination::PlanSeal::Version(version) = plan;
-    let template = encoded.into_attempt_template(version);
+    let template =
+        novarocks_query::preparation::artifact::PreparedDistributedAttemptTemplate::from_encoding(
+            encoded, version,
+        );
     original.stage = Some(StatementStageAdmission::new(root.statement.clone()));
     let stage = original.stage.as_mut().unwrap();
     drive(
@@ -433,14 +435,12 @@ async fn run_original(scenario: Scenario) {
     let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
     original.output = Some(output);
     let options = Arc::new(ResolvedQueryOptions::from_upstream(Some(
-        novarocks_rpc_codec::lifecycle::QueryOptions::from_proto(
-            novarocks_proto::novarocks::QueryOptions {
-                pipeline_dop: 1,
-                query_max_run_time_ms: Some(QUERY_MAX_RUN_TIME_MS),
-                enable_profile: true,
-                ..Default::default()
-            },
-        ),
+        novarocks_execution_types::query_options::QueryOptions {
+            pipeline_dop: Some(1),
+            query_max_run_time_ms: Some(QUERY_MAX_RUN_TIME_MS),
+            enable_profile: true,
+            ..Default::default()
+        },
     )));
     original.prepared = Some(
         PreparedLogicalComputation::new(
@@ -782,3 +782,5 @@ async fn finish_original_run(
 async fn profile_root_disconnect_preserves_the_original_worker_failure_without_restart() {
     run_original(Scenario::Disconnect).await;
 }
+
+use novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;

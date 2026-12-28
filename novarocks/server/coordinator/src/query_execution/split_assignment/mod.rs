@@ -22,21 +22,8 @@
 
 #[cfg(test)]
 mod scheduler;
-pub(crate) mod source;
-#[cfg(novarocks_dev_controls)]
-pub(crate) mod window;
-
-use novarocks_coordination::split::{ScanNodeKey, SplitAssignmentSchedulerError};
-pub(crate) fn open_failure(
-    scan: ScanNodeKey,
-    cause: super::contract::DistributedQueryError,
-) -> SplitAssignmentSchedulerError {
-    SplitAssignmentSchedulerError::DeferredOpen {
-        scan,
-        input: cause.clone().into_execution_failure_input(),
-        cause: std::sync::Arc::new(cause),
-    }
-}
+#[cfg(test)]
+mod source;
 
 /// An installed Task with an empty queue.
 #[cfg(test)]

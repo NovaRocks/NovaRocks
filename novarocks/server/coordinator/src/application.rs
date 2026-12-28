@@ -33,7 +33,6 @@ mod quota_refresh;
 mod workload_progress;
 use workload_progress::WorkloadJob;
 
-use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::api::QueryExecutionClient;
@@ -47,38 +46,39 @@ use novarocks_query::coordination::{
 #[cfg(test)]
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_query::cpu::{CoordinatorCpuExecutorOwner, DispatchExecutor, DispatchExecutorOwner};
+use novarocks_query::internal_result_cpu::InternalResultCpu;
 use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
-use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_execution_types::QueryProcessNamespace;
+use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 
-use crate::catalog_prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
 use crate::coordination::install::Process as ExecutionProcess;
 use crate::query_execution::backend_execution_adapter::{
     CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
     CoordinatorLogicalExecutionBackendPort,
 };
-use crate::query_execution::lifecycle_diagnostics::{
-    CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
-};
-use crate::query_execution::logical_execution::LogicalExecutionLauncher;
-use crate::query_reaper::QueryReaper;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::workload_lifecycle::{
-    CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
-    CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
-    CoordinatorServingWorkloadSnapshotReader,
-};
 use novarocks_catalog::ConnectorControlHost;
+use novarocks_catalog::prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
 use novarocks_catalog::{
     CatalogApplicationService, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
 use novarocks_coordination::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
+use novarocks_query::lifecycle_diagnostics::{
+    CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
+};
+use novarocks_query::logical_execution::LogicalExecutionLauncher;
+use novarocks_query::query_reaper::QueryReaper;
+use novarocks_query::workload_lifecycle::{
+    CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
+    CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
+    CoordinatorServingWorkloadSnapshotReader,
+};
 use novarocks_rpc_trust::RpcClientTransport;
 
 const HOST_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -621,8 +621,9 @@ pub struct CoordinatorApplicationHost {
     statement_clock: StatementClock,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
-    static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
-    required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+    static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
+    required_constant_interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
 }
 
@@ -706,106 +707,9 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
     }
 }
 
-/// FE-local source for statement wall time. Deadlines keep their own
-/// monotonic clock; packages receive only the frozen statement facts.
-#[derive(Clone)]
-pub(crate) struct StatementClock {
-    default_zone: novarocks_scalar_types::TimeZoneKey,
-    sample: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>,
-}
-
-impl Default for StatementClock {
-    fn default() -> Self {
-        Self {
-            default_zone: novarocks_scalar_types::TimeZoneKey::UTC,
-            sample: Arc::new(std::time::SystemTime::now),
-        }
-    }
-}
-
-impl StatementClock {
-    pub(crate) fn capture(
-        &self,
-    ) -> Result<
-        (
-            std::time::SystemTime,
-            novarocks_scalar_types::StatementTimeEnvironment,
-        ),
-        &'static str,
-    > {
-        use std::time::UNIX_EPOCH;
-        let time = (self.sample)();
-        let nanos = match time.duration_since(UNIX_EPOCH) {
-            Ok(duration) => duration.as_nanos() as i128,
-            Err(error) => -(error.duration().as_nanos() as i128),
-        };
-        let seconds = i64::try_from(nanos.div_euclid(1_000_000_000))
-            .map_err(|_| "Statement start exceeds the signed UTC second range")?;
-        let nanos = nanos.rem_euclid(1_000_000_000) as u32;
-        let start = novarocks_scalar_types::StatementStartUtc::try_new(seconds, nanos)
-            .ok_or("Statement start is not normalized")?;
-        Ok((
-            time,
-            novarocks_scalar_types::StatementTimeEnvironment {
-                locale: novarocks_scalar_types::TemporalLocale::English,
-                start,
-                zone: self.default_zone,
-            },
-        ))
-    }
-}
-
+use novarocks_query::service::statement_clock::StatementClock;
 #[cfg(test)]
-pub(crate) fn test_statement_time() -> novarocks_scalar_types::StatementTimeEnvironment {
-    novarocks_scalar_types::StatementTimeEnvironment {
-        locale: novarocks_scalar_types::TemporalLocale::English,
-        start: novarocks_scalar_types::StatementStartUtc::try_new(1, 234_567_890).unwrap(),
-        zone: novarocks_scalar_types::TimeZoneKey::UTC,
-    }
-}
-
-#[cfg(test)]
-mod statement_clock_tests {
-    use super::StatementClock;
-    use novarocks_scalar_types::TimeZoneKey;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    use std::time::{Duration, UNIX_EPOCH};
-
-    #[test]
-    fn statement_clock_samples_once_and_normalizes_a_negative_instant() {
-        let samples = Arc::new(AtomicUsize::new(0));
-        let clock = StatementClock {
-            default_zone: TimeZoneKey::parse("America/New_York").unwrap(),
-            sample: Arc::new({
-                let samples = Arc::clone(&samples);
-                move || {
-                    let nth = samples.fetch_add(1, Ordering::Relaxed);
-                    if nth == 0 {
-                        UNIX_EPOCH - Duration::from_nanos(123)
-                    } else {
-                        UNIX_EPOCH + Duration::from_nanos(3)
-                    }
-                }
-            }),
-        };
-        let (raw, first) = clock.capture().unwrap();
-        assert_eq!(raw, UNIX_EPOCH - Duration::from_nanos(123));
-        assert_eq!(
-            (first.start.seconds(), first.start.nanos()),
-            (-1, 999_999_877)
-        );
-        assert_eq!(first.zone, clock.default_zone);
-        assert_eq!(samples.load(Ordering::Relaxed), 1);
-
-        let (_, second) = clock.capture().unwrap();
-        assert_eq!((second.start.seconds(), second.start.nanos()), (0, 3));
-        assert_eq!(second.zone, first.zone);
-    }
-}
-
+pub(crate) use novarocks_query::service::statement_clock::test_statement_time;
 #[derive(Clone)]
 pub struct CoordinatorExecutionConfig {
     memory_policy: crate::LowMemoryKillerPolicy,
@@ -818,8 +722,9 @@ pub struct CoordinatorExecutionConfig {
     /// The one static carrier every completed plan of this process is frozen
     /// into. It travels with the function catalog to every owner that
     /// encodes a plan, and is never chosen per statement.
-    static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
-    required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+    static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
+    required_constant_interpreter:
+        Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     /// Cost budget frozen from `[runtime]` and handed to statement admission.
     ///
@@ -866,8 +771,10 @@ impl CoordinatorExecutionConfig {
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
         constant_policy: novarocks_functions::ConstantValidation,
-        static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
-        required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
+        static_plan_carrier: novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
+        required_constant_interpreter: Arc<
+            novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
+        >,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     ) -> Self {
         Self {
@@ -923,9 +830,9 @@ impl CoordinatorExecutionConfig {
             function_catalog,
             CoordinatorLogicalExecutionRuntimeConfig::for_test(),
             constant_policy,
-            crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
+            novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test(),
             Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
+                novarocks_query::preparation::required_constant_eval::test_required_constant_interpreter(
                 ),
             ),
             Arc::new(
@@ -1006,7 +913,7 @@ impl CoordinatorExecutionConfig {
         mut self,
         zone: novarocks_scalar_types::TimeZoneKey,
     ) -> Self {
-        self.statement_clock.default_zone = zone;
+        self.statement_clock.set_default_zone(zone);
         self
     }
 
@@ -1437,7 +1344,7 @@ impl CoordinatorApplicationHost {
         let catalog_prune = CoordinatorCatalogPruneService::new(
             Arc::clone(&host.catalog_role_runtime().application),
             host.worker_topology_port(),
-            host.data_runtime.clone(),
+            Arc::new(host.data_runtime.clone()),
             catalog_prune.clone(),
         );
         if let Err(error) = catalog_prune.start() {
@@ -1452,7 +1359,7 @@ impl CoordinatorApplicationHost {
 
         host.executions = Some(Arc::new(ExecutionProcess {
             reaper: Arc::new(QueryReaper::new(
-                host.data_runtime.clone(),
+                host.data_runtime.handle().clone(),
                 host.termination.clone(),
                 &host.coordination,
             )),
@@ -1737,7 +1644,10 @@ impl CoordinatorApplicationHost {
         self.constant_policy
     }
 
-    pub(crate) fn required_constant_interpreter(&self) -> Arc<crate::RequiredConstantInterpreter> {
+    pub(crate) fn required_constant_interpreter(
+        &self,
+    ) -> Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>
+    {
         Arc::clone(&self.required_constant_interpreter)
     }
     pub(crate) fn session_properties(
@@ -1754,7 +1664,7 @@ impl CoordinatorApplicationHost {
     /// beside the function catalog.
     pub(crate) fn static_plan_carrier(
         &self,
-    ) -> crate::query_execution::package_freeze::CompiledPackageCarrier {
+    ) -> novarocks_query::preparation::package_freeze::CompiledPackageCarrier {
         self.static_plan_carrier.clone()
     }
 
@@ -1888,8 +1798,9 @@ impl CoordinatorApplicationHost {
 
     pub(crate) fn backend_cluster_snapshot_reader(
         &self,
-    ) -> Arc<dyn crate::topology::WorkerClusterSnapshotReader> {
-        Arc::clone(self.topology()) as Arc<dyn crate::topology::WorkerClusterSnapshotReader>
+    ) -> Arc<dyn novarocks_query::worker_snapshot::WorkerClusterSnapshotReader> {
+        Arc::clone(self.topology())
+            as Arc<dyn novarocks_query::worker_snapshot::WorkerClusterSnapshotReader>
     }
 
     pub(crate) fn rpc_trust(&self) -> Arc<RpcTrust> {
@@ -2119,22 +2030,8 @@ impl CoordinatorApplicationHost {
     }
 }
 
-/// Finite constant admission used only by explicit Coordinator unit fixtures.
 #[cfg(test)]
-pub(crate) fn test_constant_policy() -> novarocks_functions::ConstantValidation {
-    novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
-        max_rows: 1 << 20,
-        max_array_nodes: 1 << 20,
-        max_logical_elements: 1 << 24,
-        max_retained_buffer_bytes: 1 << 30,
-        max_type_depth: 64,
-        max_type_nodes: 4096,
-        max_dictionary_depth: 64,
-        max_metadata_bytes: 1 << 20,
-        max_library_validation_work: 1 << 30,
-        max_library_validation_bytes: 1 << 32,
-    })
-}
+pub(crate) use novarocks_query::preparation::testing::test_constant_policy;
 
 #[cfg(test)]
 #[path = "application/tests_host.rs"]
@@ -2145,7 +2042,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
 
-    use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+    use novarocks_query::blocking_io::ConnectorBlockingIoSupervisor;
     use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 
     use super::{
@@ -2167,7 +2064,7 @@ mod tests {
             dispatch,
         )
         .unwrap();
-        let mut cpu = crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
+        let mut cpu = novarocks_query::internal_result_cpu::InternalResultCpuOwner::try_new(
             profile.inputs().cpu_capacity(),
             &mut workload,
         )
@@ -2409,7 +2306,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_drain_retains_the_same_admitted_connector_call_until_actual_join() {
-        use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
+        use novarocks_query::preparation::connector_io::ConnectorBlockingIoResponsibility;
         let mut host = blocking_test_host().await;
         let (root, window) = host
             .execution_runtime_owner

@@ -21,9 +21,7 @@
 //! are production implementations. Statement verdict selection is tested by
 //! the completion owner, independently of these raw Source outcomes.
 use super::*;
-use crate::catalog_application::statement::external_listing_tests::{
-    FailurePoint, ListingFixture, ListingMetadataGate,
-};
+use crate::catalog_application::listing::{FailurePoint, ListingFixture, ListingMetadataGate};
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::cancellation::deadlines::StatementService;
@@ -60,8 +58,11 @@ impl Fixture {
         registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
         compile_duration: Duration,
     ) -> Self {
-        let pin = crate::connector::metadata_binding_typed(connector.registry.as_ref(), "catalog")
-            .unwrap();
+        let pin = novarocks_catalog::connector::metadata_binding_typed(
+            connector.registry.as_ref(),
+            "catalog",
+        )
+        .unwrap();
         Self::new_with_pin(pin, class, registry, compile_duration).await
     }
     async fn new_with_pin(
@@ -124,7 +125,9 @@ impl Fixture {
         let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(1000));
         let compile = novarocks_sql::compiler::SqlCompileControl::new(
             Some(Instant::now() + compile_duration),
-            crate::query_execution::planning::sql_cancellation_observation(cancellation.clone()),
+            novarocks_query::preparation::planning::sql_cancellation_observation(
+                cancellation.clone(),
+            ),
         );
         let capacity = QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
         let scope = StatementFactScope::binding_only(
@@ -144,7 +147,7 @@ impl Fixture {
         let source =
             super::source_in_registry(physical.dispatcher(), blocking, scope, registry).await;
         let pin = Arc::new(PinnedCatalogListing::new(pin, context).unwrap());
-        source.io.lock().unwrap().pins.insert(catalog, pin);
+        source.test_state().pins.insert(catalog, pin);
         Self {
             source: Some(source),
             cpu,
@@ -196,7 +199,11 @@ impl Fixture {
         drop(self.control);
     }
 }
-fn assert_original_error(response: Response, kind: ConnectorErrorKind, connector: &ListingFixture) {
+fn assert_original_error(
+    response: Response<InventoryRow>,
+    kind: ConnectorErrorKind,
+    connector: &ListingFixture,
+) {
     let Response::MetadataNames(Err(SystemTableError::Connector(error))) = response else {
         panic!("same original listing error")
     };
@@ -216,7 +223,7 @@ async fn broad_listing_charges_fe_names_until_the_original_observation_retires()
     let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
     let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
     let source = fixture.source();
-    let context = &source.scope.connector_context;
+    let context = source.scope.access.connector_context();
     let window = fixture.window.as_ref().unwrap().retain_alias();
     let schema_bytes = (2 * size_of::<String>() + "a".len() + "b".len()) as u64;
     let table_bytes = (size_of::<String>() + "existing_table".len()) as u64;
@@ -248,7 +255,7 @@ async fn cancelled_listing_borrow_and_close_retain_the_original_raw_outcome() {
         let fixture = Fixture::new(&connector, class).await;
         let source = fixture.source();
         let mut borrowed =
-            Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+            Box::pin(source.view_names("catalog", "db", source.scope.access.connector_context()));
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
         assert_eq!(connector.calls(), ["views-start"]);
         drop(borrowed);
@@ -264,12 +271,12 @@ async fn cancelled_listing_borrow_and_close_retain_the_original_raw_outcome() {
             "Root stop cannot manufacture connector exit"
         );
         drop(close);
-        assert!(source.io.lock().unwrap().future.is_some());
-        assert!(!source.io.lock().unwrap().joined);
+        assert!(source.test_state().future.is_some());
+        assert!(!source.test_state().joined);
         assert!(source.local_health_failure().is_none());
         gate.notify_one();
         assert_original_error(
-            source.receive().await,
+            source.test_receive().await,
             ConnectorErrorKind::Cancelled,
             &connector,
         );
@@ -288,12 +295,12 @@ async fn same_poll_root_stop_does_not_reclassify_the_raw_listing_error() {
     connector.stop_inside_view_poll(fixture.root.statement.clone());
     let source = fixture.source();
     let mut borrowed =
-        Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+        Box::pin(source.view_names("catalog", "db", source.scope.access.connector_context()));
     assert!(futures::poll!(borrowed.as_mut()).is_pending());
     drop(borrowed);
     gate.notify_one();
     assert_original_error(
-        source.receive().await,
+        source.test_receive().await,
         ConnectorErrorKind::CorruptData,
         &connector,
     );
@@ -332,7 +339,7 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
     }
     let error = tokio::time::timeout(
         Duration::from_secs(5),
-        source.view_names("catalog", "db", &source.scope.connector_context),
+        source.view_names("catalog", "db", source.scope.access.connector_context()),
     )
     .await
     .unwrap()
@@ -352,8 +359,8 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
         "returned Connector error does not prove actual CPU exit"
     );
     drop(close);
-    assert!(!source.io.lock().unwrap().ports.is_empty());
-    assert!(!source.io.lock().unwrap().pins.is_empty());
+    assert!(!source.test_state().ports.is_empty());
+    assert!(!source.test_state().pins.is_empty());
     assert_eq!(
         fixture
             .control
@@ -379,8 +386,8 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
         .await
         .unwrap()
         .unwrap();
-    assert!(source.io.lock().unwrap().ports.is_empty());
-    assert!(source.io.lock().unwrap().pins.is_empty());
+    assert!(source.test_state().ports.is_empty());
+    assert!(source.test_state().pins.is_empty());
     drop(source);
     fixture.finish().await;
 }
@@ -400,8 +407,11 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
             ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::DeadlineExceeded);
         let gate = Arc::new(tokio::sync::Notify::new());
         connector.hold_views(gate.clone());
-        let pin = crate::connector::metadata_binding_typed(connector.registry.as_ref(), "catalog")
-            .unwrap();
+        let pin = novarocks_catalog::connector::metadata_binding_typed(
+            connector.registry.as_ref(),
+            "catalog",
+        )
+        .unwrap();
         let fixture = Fixture::with_root_deadline(
             pin,
             class,
@@ -412,7 +422,7 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
         .await;
         let source = fixture.source();
         let mut borrowed =
-            Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+            Box::pin(source.view_names("catalog", "db", source.scope.access.connector_context()));
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
         drop(borrowed);
         let deadline = fixture
@@ -431,11 +441,11 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
         let mut close = Box::pin(source.close());
         assert!(futures::poll!(close.as_mut()).is_pending());
         drop(close);
-        assert!(!source.io.lock().unwrap().joined);
+        assert!(!source.test_state().joined);
         assert!(source.local_health_failure().is_none());
         gate.notify_one();
         assert_original_error(
-            source.receive().await,
+            source.test_receive().await,
             ConnectorErrorKind::DeadlineExceeded,
             &connector,
         );
@@ -456,20 +466,23 @@ async fn stabilized_listing_errors_keep_their_original_cause_after_a_late_root_s
             connector.hold_views(gate.clone());
             let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
             let source = fixture.source();
-            let mut borrowed =
-                Box::pin(source.view_names("catalog", "db", &source.scope.connector_context));
+            let mut borrowed = Box::pin(source.view_names(
+                "catalog",
+                "db",
+                source.scope.access.connector_context(),
+            ));
             assert!(futures::poll!(borrowed.as_mut()).is_pending());
             drop(borrowed);
             gate.notify_one();
-            std::future::poll_fn(|cx| source.poll_progress(cx)).await;
-            assert!(source.io.lock().unwrap().response.is_some());
+            std::future::poll_fn(|cx| source.test_progress(cx)).await;
+            assert!(source.test_state().response.is_some());
             if late_root {
                 fixture
                     .root
                     .statement
                     .cancel(CancellationReason::DeadlineExceeded);
             }
-            assert_original_error(source.receive().await, kind, &connector);
+            assert_original_error(source.test_receive().await, kind, &connector);
             assert!(source.local_health_failure().is_none());
             assert_eq!(connector.calls(), ["views-start", "views"]);
             drop(source);
@@ -482,12 +495,12 @@ async fn stabilized_listing_errors_keep_their_original_cause_after_a_late_root_s
 async fn original_listing_port_keeps_each_connector_error_fact_and_detail() {
     // Unsupported remains the raw port outcome; the information-schema
     // connector separately interprets view-listing Unsupported as no view rows.
-    for kind in crate::catalog_application::statement::external_listing_tests::error_kinds() {
+    for kind in crate::catalog_application::listing::error_kinds() {
         let connector = ListingFixture::new(FailurePoint::Views, kind);
         let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
         let source = fixture.source();
         let error = source
-            .view_names("catalog", "db", &source.scope.connector_context)
+            .view_names("catalog", "db", source.scope.access.connector_context())
             .await
             .unwrap_err();
         let SystemTableError::Connector(error) = error else {
@@ -541,6 +554,7 @@ async fn show_columns_restores_the_original_table_failure_before_sql_projection(
             .with_cleanup_context("private cleanup");
         connector.set_table_observation(Err(Unavailable::report(stage, original.clone())));
         let failure = source
+            .statement_show()
             .discover_show_columns("catalog", "a", "existing_table")
             .await
             .unwrap_err();

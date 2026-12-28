@@ -63,8 +63,8 @@ under the License.
 | [INSERT INTO](insert-into.md) | 从这里开始五步演练，按列顺序追加三笔订单 |
 | [UPDATE](update.md) | 修正一笔订单金额 |
 | [MERGE INTO](merge-into.md) | 用第二张表修改已有订单并添加新订单 |
-| [DELETE](delete.md) | 按键删除，核对保留行 |
-| [TRUNCATE TABLE](truncate-table.md) | 清空数据并保留表结构 |
+| [DELETE](delete.md) | 省略 WHERE 仍受行过滤约束，有列掩码时拒绝 |
+| [TRUNCATE TABLE](truncate-table.md) | **有 DELETE 权限即可清空整表，含不可见行** |
 
 ## 发现对象与检查定义
 
@@ -155,7 +155,7 @@ ALTER TABLE lake.demo_shop.sales RENAME COLUMN channel TO source_name;
 ALTER TABLE lake.demo_shop.sales DROP COLUMN source_name;
 ```
 
-示例在专用表上新增、改名并移除一列。原有行的新增列初始值为 NULL。还可按[字段演进](../connectors/iceberg/schema-evolution.md)变更列类型、解除 NOT NULL、修改表属性或重命名表。现有列的 SET DEFAULT 和 DROP DEFAULT 不支持。
+示例在专用表上新增、改名并移除一列。原有行的新增列初始值为 NULL。还可按[字段演进](../connectors/iceberg/schema-evolution.md)变更列类型、解除 NOT NULL 或修改表属性。[表改名、带存在条件的列操作和带 WHERE 的表过程](alter-table.md#选择动作)均不支持。现有列的 SET DEFAULT 和 DROP DEFAULT 不支持。
 
 `ALTER TABLE t EXECUTE 过程名(参数)` 对指定表调用过程。按[表过程速查](../connectors/iceberg/README.md#表过程速查)选择文件维护、登记 Parquet、调整列、修改属性或管理标签的入口。物化视图通过[公开名](alter-materialized-view.md#手动维护-iceberg-存储)执行四项文件维护过程。单独使用 `EXECUTE` 时执行的是预编译语句。
 
@@ -207,11 +207,11 @@ SET TIME ZONE 'UTC';
 
 | 语句族 | 形式和限制 |
 |---|---|
-| UPDATE、DELETE、MERGE INTO、TRUNCATE TABLE | [变更数据](../connectors/iceberg/dml.md)。UPDATE 与 MERGE 要求 V3。没有 WHERE 的 DELETE 和 TRUNCATE 影响整个目标。 |
+| UPDATE、DELETE、MERGE INTO、TRUNCATE TABLE | [变更数据](../connectors/iceberg/dml.md)。UPDATE 与 MERGE 要求 V3。[有行过滤时](delete.md#按两种身份核对三笔订单)，不带 WHERE 的 DELETE 只删可见行，TRUNCATE 会清空全表。 |
 | CREATE BRANCH、DROP BRANCH | [分支写入](../connectors/iceberg/branches-and-tags.md)。可用 `CREATE BRANCH dev IN TABLE t`。列举引用请查[元数据表](../connectors/iceberg/metadata-tables.md)，SHOW BRANCHES 和 FAST FORWARD 不支持。 |
 | CREATE VIEW、ALTER VIEW、SHOW CREATE VIEW、DROP VIEW | 缺省为 SECURITY DEFINER。用 SET AUTHORIZATION 更换所有者，切换模式用 CREATE OR REPLACE VIEW。普通视图不支持 ALTER VIEW RENAME 或 REFRESH。 |
 | CREATE、REFRESH、ALTER、DROP MATERIALIZED VIEW | [创建与刷新](../connectors/iceberg/materialized-views.md)。刷新从执行用户开始检查源对象权限。SET AUTHORIZATION 可更换所有者，不改变刷新身份。ALTER 的重命名、属性设置受定义和 Catalog 限制。通过 [ALTER MATERIALIZED VIEW EXECUTE](alter-materialized-view.md#手动维护-iceberg-存储) 整理文件、合并清单、过期快照或清理孤儿文件。 |
-| COMMENT ON | 可对 TABLE、COLUMN 和 MATERIALIZED VIEW 注释，如 `COMMENT ON TABLE lake.demo_shop.sales IS 'demo'`。不支持普通 VIEW。 |
+| COMMENT ON | 可对 TABLE、COLUMN 和 MATERIALIZED VIEW 注释，如 `COMMENT ON TABLE lake.demo_shop.sales IS 'demo'`。普通表和列不能用 IS NULL 清除。见[对象差异](comment-on.md#语法)。不支持普通 VIEW。 |
 | CREATE CATALOG、DROP CATALOG | [开发构建动态目录](../configuration/catalogs.md#开发动态目录)专用。发布构建部署角色文件。DROP CATALOG 不支持 CASCADE。 |
 | CALL | 只调用已注册的过程。例如 `CALL system.runtime.kill_query('查询ID')` 会中止目标，请限于自己有权停止的查询。部分维护任务有特定入口，见[物化视图运维](../administration/mv-management-continuation.md)。 |
 | DROP TABLE、DROP SCHEMA | 先删除依赖视图和本次创建的表，再删除空 Schema。不要对共享命名空间用 CASCADE。 |

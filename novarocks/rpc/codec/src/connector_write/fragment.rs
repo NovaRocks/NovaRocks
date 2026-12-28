@@ -35,6 +35,28 @@ pub struct ValidatedCommitFragment {
 }
 
 impl ValidatedCommitFragment {
+    /// Encode one connector payload as a canonical outer commit fragment.
+    pub fn encode_payload(payload: &ConnectorEncodedPayload) -> Vec<u8> {
+        dto::ConnectorCommitFragment {
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
+                payload,
+            )),
+        }
+        .encode_to_vec()
+    }
+
+    /// Decode the outer envelope inside the caller's accounted allocation.
+    pub fn decode(bytes: &[u8], path: FieldPath) -> Result<Self, ProtocolError> {
+        let raw = dto::ConnectorCommitFragment::decode(bytes).map_err(|error| {
+            ProtocolError::new(
+                path.clone(),
+                crate::ProtocolErrorKind::InvalidValue,
+                format!("invalid commit fragment protobuf: {error}"),
+            )
+        })?;
+        Self::parse(raw, path)
+    }
+
     pub fn parse(
         raw: dto::ConnectorCommitFragment,
         path: FieldPath,

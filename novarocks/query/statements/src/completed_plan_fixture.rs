@@ -113,23 +113,7 @@ fn query_scope() -> (AdmittedQuery, StatementContext) {
     (root, scope)
 }
 
-pub(crate) fn test_constant_policy() -> novarocks_sql::compiler::ConstantValidation {
-    novarocks_constant_types::ConstantValidation::bounded(
-        novarocks_constant_types::ConstantPolicy {
-            max_rows: 1 << 20,
-            max_array_nodes: 1 << 20,
-            max_logical_elements: 1 << 24,
-            max_retained_buffer_bytes: 1 << 30,
-            max_type_depth: 64,
-            max_type_nodes: 4096,
-            max_dictionary_depth: 64,
-            max_metadata_bytes: 1 << 20,
-            max_library_validation_work: 1 << 30,
-            max_library_validation_bytes: 1 << 32,
-        },
-    )
-}
-
+use crate::preparation::completion_fixture::test_constant_policy;
 /// Parse one owned query before handing test syntax to the compiler.
 pub(crate) fn parse_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {
     Box::new(novarocks_sql_parser::parser::parse_query(sql).expect("parse test query"))

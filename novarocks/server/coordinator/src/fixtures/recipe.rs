@@ -19,35 +19,25 @@
 //! This recipe has no catalog preparation, Ready or manifest-access
 //! owner. Its real protocol Sources use the sole production installer.
 
+use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
 use novarocks_coordination::{
     activation::{AttemptActivationInputs, AttemptPlanPolicy},
     header::CreationHeaderMaterialPreparation,
 };
+use novarocks_coordinator_rpc::creation_header::AttemptCreationHeaderFacts;
+use novarocks_coordinator_rpc::task_result_transport::{RpcTaskResultTransport, TaskReadGrace};
 pub(crate) mod split;
 
 use super::CoordinatorFixture;
 #[cfg(novarocks_dev_controls)]
 use super::drive_until_with_original_clock;
 use crate::coordination::install::Process;
-use crate::query_execution::{
-    artifact::{TaskManifestBinding, ValidatedSubmission},
-    lifecycle_plan::QueryCredentialLeases,
-    schedule::{SchedulingPlan, TaskPlacement},
+use crate::fixtures::static_fragments::frozen_package;
+use crate::query_execution::internal_consumer::attempt_handoff::{
+    AttemptHandoffProducer, AttemptHandoffResources,
 };
-use crate::query_execution::{
-    internal_consumer::attempt_handoff::{AttemptHandoffProducer, AttemptHandoffResources},
-    logical_binding::LogicalAttemptBindingCell,
-};
-use crate::rpc::{
-    data_runtime::CoordinatorDataRuntime,
-    fragment_encoder::frozen::tests::frozen_package,
-    task_result_transport::{RpcTaskResultTransport, TaskReadGrace},
-};
-use crate::task_execution::{
-    clock::ManualClock,
-    manifest_projection::ManifestAttemptInputs,
-    sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans},
-};
+use crate::rpc::data_runtime::CoordinatorDataRuntime;
+use crate::task_execution::clock::ManualClock;
 use novarocks_attempt::ids::IdSeed;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination::delivery::{RootRelayBinding, RootRelayFrontier};
@@ -67,6 +57,8 @@ use novarocks_query::api::{
     AttemptPreparationPort, AttemptPreparationWork, DormantAttemptOwner,
 };
 use novarocks_query::cancellation::deadlines::{CancellationView, StatementContext};
+use novarocks_query::preparation::artifact::{TaskManifestBinding, ValidatedSubmission};
+use novarocks_query::preparation::manifest_projection::ManifestAttemptInputs;
 use novarocks_query_results::ResultWindowAlias;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::TransportBudget;
@@ -110,28 +102,32 @@ pub(crate) struct RecipeObservation {
     pub(crate) profile_observer:
         Mutex<Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>>,
     /// The original statement that receives counters and operator details.
-    pub(crate) statement:
-        Mutex<Option<crate::query_execution::logical_execution::StatementExecutionProjection>>,
+    pub(crate) statement: Mutex<
+        Option<novarocks_query::preparation::manifest_projection::StatementExecutionProjection>,
+    >,
     pub(crate) graph_capture_requested: AtomicBool,
     pub(crate) graph_capture: Mutex<Option<RecipeGraphSnapshot>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) credentials_requested: AtomicBool,
     #[cfg(novarocks_dev_controls)]
     pub(crate) credentials: Mutex<
-        Option<std::sync::Weak<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
+        Option<
+            std::sync::Weak<novarocks_query::preparation::credentials::AttemptCredentialStorage>,
+        >,
     >,
     pub(crate) root: Mutex<Option<TaskIdentity>>,
     pub(crate) tasks: Mutex<Vec<TaskIdentity>>,
     pub(crate) node_executions: Mutex<Vec<novarocks_execution_types::NodeExecutionRef>>,
     pub(crate) activation: Mutex<Option<novarocks_coordination_types::AttemptActivationIdentity>>,
-    pub(crate) root_port:
-        Mutex<Option<Arc<crate::rpc::task_result_transport::RpcBoundedRootReadPort>>>,
+    pub(crate) root_port: Mutex<
+        Option<Arc<novarocks_coordinator_rpc::task_result_transport::RpcBoundedRootReadPort>>,
+    >,
     /// Holds the release of the attempt's own materials.
     pub(crate) disposal_gate: Mutex<Option<Arc<HoldGate>>>,
     /// Hold activation before its materials are prepared instead of after.
     pub(crate) hold_unprepared: AtomicBool,
     pub(crate) lifecycle:
-        Arc<crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
+        Arc<novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
     released: AtomicBool,
     changed: tokio::sync::Notify,
     configured: tokio::sync::Notify,
@@ -177,43 +173,7 @@ impl OriginalHandoffBindingGate {
     }
 }
 
-/// Blocks the caller of `wait` until the test releases it.
-#[derive(Default)]
-pub(crate) struct HoldGate {
-    entered: AtomicBool,
-    calls: std::sync::atomic::AtomicUsize,
-    released: Mutex<bool>,
-    changed: std::sync::Condvar,
-}
-impl HoldGate {
-    pub(crate) fn entered(&self) -> bool {
-        self.entered.load(Ordering::Acquire)
-    }
-    pub(crate) fn calls(&self) -> usize {
-        self.calls.load(Ordering::Acquire)
-    }
-    pub(crate) fn release(&self) {
-        *self.released.lock().unwrap() = true;
-        self.changed.notify_all();
-    }
-    pub(crate) fn release_guard(self: &Arc<Self>) -> HoldRelease {
-        HoldRelease(self.clone())
-    }
-    pub(crate) fn wait(&self) {
-        self.calls.fetch_add(1, Ordering::AcqRel);
-        self.entered.store(true, Ordering::Release);
-        let mut released = self.released.lock().unwrap();
-        while !*released {
-            released = self.changed.wait(released).unwrap();
-        }
-    }
-}
-pub(crate) struct HoldRelease(Arc<HoldGate>);
-impl Drop for HoldRelease {
-    fn drop(&mut self) {
-        self.0.release();
-    }
-}
+pub(crate) use novarocks_query::coordination::release::testing::{HoldGate, HoldRelease};
 impl RecipeObservation {
     pub(crate) fn release_activation(&self) {
         self.released.store(true, Ordering::Release);
@@ -256,7 +216,7 @@ pub(crate) enum RecipeRoot {
 }
 #[derive(Debug)]
 pub(crate) struct EncodedRecipeRoot {
-    fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+    fragment: Arc<novarocks_query::preparation::frozen::FragmentArtifact>,
     kind: RootOutputKind,
     plan: PlanSeal,
 }
@@ -266,8 +226,8 @@ pub(crate) struct ProtocolChainRecipe {
     predecessors: [u32; 2],
     plan: PlanSeal,
     kind: RootOutputKind,
-    fragments: BTreeMap<u32, Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>>,
-    edges: Vec<crate::query_execution::attempt_plan_facts::AttemptEdgeFacts>,
+    fragments: BTreeMap<u32, Arc<novarocks_query::preparation::frozen::FragmentArtifact>>,
+    edges: Vec<novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts>,
     write_roles: Option<RecipeWriteProtocolRoles>,
 }
 
@@ -287,11 +247,11 @@ impl RecipeRoot {
     pub(crate) fn from_structural_component(
         candidate: &novarocks_query::preparation::CompletedPhysicalPlanCandidate,
         seal: PlanSeal,
-        carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
+        carrier: &novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
         control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<Self, crate::query_execution::package_freeze::PackageFreezeError> {
-        use crate::query_execution::package_freeze::PackageFreezeError;
+    ) -> Result<Self, novarocks_plan_codec::physical_package_v2::PackageFreezeError> {
         use novarocks_physical_plan as p;
+        use novarocks_plan_codec::physical_package_v2::PackageFreezeError;
         fn refused(error: &(dyn std::error::Error + 'static)) -> PackageFreezeError {
             // Preserve the same typed cancellation/deadline/control cause
             // through the validators' original error/source chain.
@@ -385,7 +345,7 @@ impl RecipeRoot {
                 "pure component package extraction lost its original fragment".into(),
             )
         })?;
-        let artifact = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
+        let artifact = novarocks_query::preparation::frozen::FragmentArtifact::freeze_package(
             &package,
             plan.edges(),
             carrier,
@@ -416,7 +376,7 @@ impl RecipeRoot {
     fn fragment(
         &self,
         plan: PlanSeal,
-    ) -> Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact> {
+    ) -> Arc<novarocks_query::preparation::frozen::FragmentArtifact> {
         match self {
             Self::EmptyCountOnly | Self::EmptyClientRows => frozen_package(
                 1,
@@ -502,20 +462,20 @@ impl RecipeRoot {
             0,
         );
         let edges = vec![
-            crate::query_execution::attempt_plan_facts::AttemptEdgeFacts {
+            novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts {
                 source_fragment_id: leaf,
                 target_fragment_id: middle,
                 target_exchange_node_id: middle_node,
                 partition_kind:
-                    crate::query_execution::attempt_plan_facts::AttemptPartitionKind::Hash,
+                    novarocks_query::preparation::attempt_plan_facts::AttemptPartitionKind::Hash,
                 delivery,
             },
-            crate::query_execution::attempt_plan_facts::AttemptEdgeFacts {
+            novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts {
                 source_fragment_id: middle,
                 target_fragment_id: root,
                 target_exchange_node_id: root_node,
                 partition_kind:
-                    crate::query_execution::attempt_plan_facts::AttemptPartitionKind::Hash,
+                    novarocks_query::preparation::attempt_plan_facts::AttemptPartitionKind::Hash,
                 delivery,
             },
         ];
@@ -594,7 +554,7 @@ impl RecipeRoot {
     fn fragments_for_protocol(
         &self,
         plan: PlanSeal,
-    ) -> BTreeMap<u32, Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>> {
+    ) -> BTreeMap<u32, Arc<novarocks_query::preparation::frozen::FragmentArtifact>> {
         match self {
             Self::ProtocolChain(original) => {
                 assert_eq!(original.plan, plan);
@@ -603,7 +563,9 @@ impl RecipeRoot {
             _ => [(self.fragment_id(), self.fragment(plan))].into(),
         }
     }
-    fn protocol_edges(&self) -> Vec<crate::query_execution::attempt_plan_facts::AttemptEdgeFacts> {
+    fn protocol_edges(
+        &self,
+    ) -> Vec<novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts> {
         match self {
             Self::ProtocolChain(original) => original.edges.clone(),
             _ => Vec::new(),
@@ -686,7 +648,7 @@ impl AttemptPreparationPort for ProtocolRecipe {
 /// supplies only its original final-info/filter I/O; Root relay keeps its
 /// independent RpcBoundedRootReadPort. This creates no task/Ready/Work.
 pub(crate) struct OriginalRecipeDiagnostics {
-    pub(crate) transport: Arc<dyn crate::rpc::task_result_transport::TaskResultTransport>,
+    pub(crate) transport: Arc<dyn novarocks_coordination::diagnostics::TaskResultTransport>,
 }
 
 pub(crate) struct RecipeDormant {
@@ -701,7 +663,7 @@ pub(crate) struct RecipeDormant {
     // Optional SAME original storage drained once by the domain credential
     // author, before activation. It is moved once into the Source handoff.
     pub(crate) original_credentials:
-        Option<Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
+        Option<Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage>>,
     pub(crate) plan: PlanSeal,
     pub(crate) root: RecipeRoot,
     pub(crate) diagnostics: Option<OriginalRecipeDiagnostics>,
@@ -824,14 +786,18 @@ impl DormantAttemptOwner for RecipeDormant {
                     )
                 })
                 .collect();
-            let mut plans = SubmissionTaskPlans::index_manifest(submissions, &manifest).unwrap();
+            let mut plans = manifest.index_submissions(submissions).unwrap();
             let binding = self
                 .logical
                 .writer_binding()
                 .expect("installed before activation");
-            let mut original_inputs =
-                ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT)
-                    .unwrap();
+            let mut original_inputs = ManifestAttemptInputs::freeze(
+                &manifest,
+                &mut plans,
+                novarocks_coordinator_rpc::pricing::transport_limits(TransportBudget::DEFAULT),
+                &crate::task_execution::creation::CREATION,
+            )
+            .unwrap();
             let prices = original_inputs
                 .graph
                 .price_creations(
@@ -868,17 +834,19 @@ impl DormantAttemptOwner for RecipeDormant {
             let results = Arc::new(
                 RpcTaskResultTransport::new(
                     backends.clone(),
-                    self.data.clone(),
+                    self.data.calls.clone(),
                     TaskReadGrace::new(Duration::from_secs(1)),
                 )
                 .unwrap(),
             );
             let root_port = Arc::new(
-                crate::rpc::task_result_transport::RpcBoundedRootReadPort::new(results.clone()),
+                novarocks_coordinator_rpc::task_result_transport::RpcBoundedRootReadPort::new(
+                    results.clone(),
+                ),
             );
             let retain_diagnostics = self.diagnostics.is_some();
             let diagnostic_results: Arc<
-                dyn crate::rpc::task_result_transport::TaskResultTransport,
+                dyn novarocks_coordination::diagnostics::TaskResultTransport,
             > = self
                 .diagnostics
                 .as_ref()
@@ -968,7 +936,6 @@ impl DormantAttemptOwner for RecipeDormant {
                 CatalogSet::default(),
                 [(self.eligible[0], RuntimeFilterContribution::default())],
                 QueryOptions::default(),
-                &QueryCredentialLeases::empty(),
             )
             .unwrap();
             let split_observation = { self.observation.split.lock().unwrap().take() };
@@ -1383,8 +1350,8 @@ fn prepare_original_recipe_process_inner(
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
     );
     let process = Arc::new(Process {
-        reaper: Arc::new(crate::query_reaper::QueryReaper::new(
-            data.clone(),
+        reaper: Arc::new(novarocks_query::query_reaper::QueryReaper::new(
+            data.handle().clone(),
             termination,
             &coordination,
         )),
@@ -1488,7 +1455,7 @@ pub(crate) fn install_writer_recipe<O>(
         transport: Arc::new(
             RpcTaskResultTransport::new(
                 Arc::from([context.descriptor.clone()]),
-                context.data.clone(),
+                context.data.calls.clone(),
                 TaskReadGrace::new(Duration::from_secs(1)),
             )
             .unwrap(),
@@ -1506,7 +1473,7 @@ pub(crate) fn install_original_recipe_with_initial<O>(
     context: OriginalRecipeContext<'_>,
     originals: OriginalRecipeOperands<O>,
     initial: crate::query_execution::logical_execution::InitialComputationReservation,
-    storage: Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>,
+    storage: Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage>,
 ) -> (ActualLogicalCase, O) {
     let original_credentials = initial.credentials();
     original_credentials.verify_storage(&storage).unwrap();
@@ -1616,7 +1583,7 @@ fn install_original_recipe_parts<O>(
     diagnostics: Option<OriginalRecipeDiagnostics>,
     reserved: Option<novarocks_query::api::ReservedExecutionIdentity>,
     original_credentials: Option<
-        Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>,
+        Arc<novarocks_query::preparation::credentials::AttemptCredentialStorage>,
     >,
     split: Option<Arc<split::OriginalSplitObservation>>,
 ) -> (ActualLogicalCase, O) {
@@ -1755,3 +1722,5 @@ impl ObservedLogicalRequest {
         case
     }
 }
+
+use crate::coordination::LogicalAttemptBindingCell;

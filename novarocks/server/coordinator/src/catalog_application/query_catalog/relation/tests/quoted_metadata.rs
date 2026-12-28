@@ -19,10 +19,9 @@
 //! installed catalog application and control owners. Only Connector I/O is doubled.
 
 use super::*;
-use crate::catalog_application::{
-    CatalogRuntimeProjection, query_bindings::QueryTableBindingKey,
-    query_catalog::QueryCatalogService, query_materializer::OriginalCatalogLookup,
-};
+use crate::catalog_application::CatalogRuntimeProjection;
+use crate::catalog_application::query_catalog::QueryCatalogService;
+use crate::catalog_application::query_materializer::OriginalCatalogLookup;
 use novarocks_catalog::{
     CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
     CatalogApplicationService, CatalogConfigurationAdmission, CatalogDesiredStateEntry,
@@ -39,6 +38,7 @@ use novarocks_connector_types::{
     CatalogProperties, ConnectorControlRuntimeId, ConnectorName, LocalConnectorBinding,
     LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
+use novarocks_query::preparation::bindings::QueryTableBindingKey;
 use novarocks_sql::{
     compiler::{
         CatalogRelationFact, CatalogRelationOutcome, SqlCapturedCatalogPreparation,
@@ -345,6 +345,7 @@ async fn installed_quoted_metadata_uses_one_exact_pin_and_a_separate_statement_m
     with_gate(|gate, context| {
         Box::pin(async move {
             let installed = InstalledIcebergCatalog::new().await;
+            check_recovered_qualifications(&installed);
             let controls = CountedInstalledControls::new(&installed.controls);
             let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
             let materializer = installed.materializer(&controls, context.clone(), &bindings);
@@ -487,6 +488,9 @@ async fn original_mv_metadata_alias_preserves_resource_failure_and_can_retry() {
         .clone();
     let failed = materializer
         .finish_original_metadata_lookup(lookup, Err(original))
+        .map_err(
+            crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::catalog_error,
+        )
         .unwrap_err();
     assert_eq!(failed.original_failure(), Some(&cause));
     assert_eq!(cause.failure_fact(), fact);
@@ -708,4 +712,52 @@ async fn check_suffix_reads(gate: &Arc<MvRefreshPreparationIo>, context: &Connec
     assert_eq!(installed.counts.reference.load(Ordering::Relaxed), 0);
     assert_eq!(installed.counts.source_prepare.load(Ordering::Relaxed), 0);
     assert_eq!(bindings.captured_bindings().len(), 1);
+}
+
+fn check_recovered_qualifications(installed: &InstalledIcebergCatalog) {
+    use novarocks_catalog::{CatalogAdmission, CatalogConfigurationAdmission};
+    use novarocks_sql::compiler::CatalogQualification;
+    struct Initial(CatalogConfigurationAdmission);
+    impl CatalogApplicationPort for Initial {
+        fn admit_catalog(&self, _: &CatalogName) -> CatalogAdmission {
+            panic!("qualification must not perform runtime admission")
+        }
+        fn admit_catalog_configuration(&self, name: &CatalogName) -> CatalogConfigurationAdmission {
+            assert_eq!(name, &ice());
+            self.0.clone()
+        }
+    }
+    for (initial, expected) in [
+        (
+            CatalogConfigurationAdmission::Absent,
+            CatalogQualification::Absent,
+        ),
+        (
+            CatalogConfigurationAdmission::Unavailable {
+                reason: "catalog is unavailable".into(),
+            },
+            CatalogQualification::Unavailable,
+        ),
+    ] {
+        let scope = QueryTableBindingStore::try_new().unwrap();
+        let first = scope
+            .observe_catalog_qualifications(&[ice()], Some(&Initial(initial)))
+            .unwrap();
+        assert_eq!(first.observation(&ice()), Some(&expected));
+        let recovered = installed.application.as_ref();
+        let again = scope
+            .observe_catalog_qualifications(&[ice()], Some(recovered))
+            .unwrap();
+        assert_eq!(again.observation(&ice()), Some(&expected));
+        assert!(scope.captured_bindings().is_empty());
+        let next = QueryTableBindingStore::try_new().unwrap();
+        let fresh = next
+            .observe_catalog_qualifications(&[ice()], Some(recovered))
+            .unwrap();
+        assert!(matches!(
+            fresh.observation(&ice()),
+            Some(CatalogQualification::Ready { .. })
+        ));
+        assert!(next.captured_bindings().is_empty());
+    }
 }

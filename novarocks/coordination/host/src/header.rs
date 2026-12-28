@@ -260,3 +260,40 @@ impl AttemptCreationHeaderMaterial {
         ))
     }
 }
+
+/// Immutable request facts for the adapter that encodes the original header.
+/// Each deployment is ordered by worker ordinal and retains its declared publisher.
+pub struct FilterDeployment<C> {
+    pub declaration:
+        crate::runtime_filter::declaration::CoordinatorRuntimeFilterFeedbackDeclaration,
+    pub contributions: std::collections::BTreeMap<usize, C>,
+}
+
+pub struct HeaderInputs<'a, C> {
+    pub mode: novarocks_execution_types::CatalogManagementMode,
+    pub required: std::collections::BTreeMap<
+        novarocks_execution_types::NodeExecutionRef,
+        std::collections::BTreeSet<novarocks_connector_types::CatalogHandle>,
+    >,
+    pub catalogs: &'a [novarocks_connector_types::CatalogProperties],
+    pub filters: Vec<(novarocks_cluster_types::WorkerProcessId, C)>,
+    pub options: &'a novarocks_execution_types::query_options::QueryOptions,
+    pub descriptors: &'a [novarocks_connector_api::connector::CredentialLeaseDescriptor],
+    pub identity: novarocks_connector_types::OperationIdentity,
+    pub deadline: Option<std::time::Instant>,
+}
+
+/// The deployment, catalog projection and header use the same adapter.
+pub trait ActivationEncoding: Send + 'static {
+    type Contribution: Default + Clone + Send + Sync + 'static;
+    type Header: NodeExecutionCreationHeaderSource;
+    fn filters(
+        view: crate::runtime_filter::schedule::RuntimeFilterScheduledView<'_>,
+    ) -> Result<FilterDeployment<Self::Contribution>, crate::runtime_filter::DeploymentError>;
+    fn project_catalogs(
+        catalogs: Vec<novarocks_connector_types::CatalogProperties>,
+    ) -> Result<std::sync::Arc<[novarocks_connector_types::CatalogProperties]>, String>;
+    fn header(
+        input: HeaderInputs<'_, Self::Contribution>,
+    ) -> Result<Self::Header, crate::error::TaskExecutionError>;
+}

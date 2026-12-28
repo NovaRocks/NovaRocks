@@ -68,18 +68,37 @@ under the License.
 
 生成器直接调用 `table_property_declarations()`，跳过隐藏声明，另外读取 `UNSUPPORTED_TABLE_PROPERTY_NAMES`。修改名称、可见性或名单后运行 `tools/ci/docs-reference.sh write` 并查看[差异](../../user-guide/connectors/iceberg/table-property-index.md)。出现未知条目时先查声明归属。不要给隐藏键加公开标记，也不要只编辑生成文件。
 
+[从公开变化追到受影响的手册与示例](README.md#功能变化时同步手册)。对照声明时保留作用域、重载、状态和对应版本。部署矩阵中的声明角色不能说明哪个角色允许显式设置，见[每节点内存限制](../../user-guide/configuration/lookup.md#声明角色和允许设置的角色)。
+
 ## 从四份声明找到五个产物
 
-定位时先分对象，再在对象内查名字。`tools/ci/docs-reference.sh` 调同一检出的服务命令和 [documentation 示例](../../../../../novarocks-server/library/examples/documentation.rs)产生四份原始 Markdown。[合成器](../../../../../tools/ci/docs-links/reference.js)读取手写条目，为每行找正文，并额外产出一份按部署键查阅的导航。
+定位时先分对象，再在对象内查名字。`tools/ci/docs-reference.sh` 调同一检出的服务命令和 [documentation 示例](../../../../../novarocks/server/process/examples/documentation.rs)产生四份原始 Markdown。[合成器](../../../../../tools/ci/docs-links/reference.js)读取手写条目，为每行找正文，并额外产出一份按部署键查阅的导航。
 
 | 对象与生成入口 | 需要核对的声明和结果 | 独立检查 |
 | --- | --- | --- |
 | 函数，`documentation functions` | [内建函数](../../../../../novarocks/scalar/builtin-functions/src/lib.rs)参与服务的实际组合。取 `public_function_overloads()`，按名称和参数列表匹配[签名索引](../../user-guide/functions/index.md)。新增返回类型差异也要看生成行 | `SHOW FUNCTIONS LIKE 'reverse'`，分别运行[文本、字节、数组](../development/functions.md)的调用，不能仅以同名为通过 |
-| 部署，`novarocks --config-support` | [支持矩阵的生成](../../../../../novarocks-server/library/src/deployment_config/effective.rs)读取文件、键、声明角色和状态。[矩阵](../../user-guide/configuration/config-support.md)保持原始内容，作用明确的项另见[按键导航](../../user-guide/configuration/keys.md) | `node.id` 在 node.properties 可用，在 config.properties 属于明确拒绝项。角色是每行要保留的事实。检查文件名和实际预检，不能因另一文件已有同名条目就给它补链接 |
-| 会话，`documentation session` | [系统注册](../../../../../novarocks/query/statements/src/sql/session/registry/declarations.rs)和[Catalog 工厂](../../../../../novarocks-server/library/src/connector_manifest.rs)按作用域形成[会话表](../../user-guide/configuration/session.md)。隐藏项跳过，生效和受限项需要解释。无执行效果和不支持的行保留状态 | 对照 `SHOW SESSION LIKE 'enable_dynamic_filtering'` 的当前值与默认值，再做[动态过滤对照](../../user-guide/performance/profile.md)。生成的公开基准不会读取读者集群的覆盖值 |
+| 部署，`novarocks --config-support` | [支持矩阵的生成](../../../../../novarocks/server/process/src/deployment_config/effective.rs)读取文件、键、声明角色和状态。[矩阵](../../user-guide/configuration/config-support.md)保持原始内容，作用明确的项另见[按键导航](../../user-guide/configuration/keys.md) | `node.id` 在 node.properties 可用，在 config.properties 属于明确拒绝项。角色是每行要保留的事实。检查文件名和实际预检，不能因另一文件已有同名条目就给它补链接 |
+| 会话，`documentation session` | [系统注册](../../../../../novarocks/query/statements/src/sql/session/registry/declarations.rs)和[Catalog 工厂](../../../../../novarocks/server/process/src/connector_manifest.rs)按作用域形成[会话表](../../user-guide/configuration/session.md)。隐藏项跳过，生效和受限项需要解释。无执行效果和不支持的行保留状态 | 对照 `SHOW SESSION LIKE 'enable_dynamic_filtering'` 的当前值与默认值，再做[动态过滤对照](../../user-guide/performance/profile.md)。生成的公开基准不会读取读者集群的覆盖值 |
 | 普通表，`documentation table` | [普通表声明](../../../../../novarocks/connector/iceberg/src/table_properties.rs)的可见项和受限名单生成[表属性索引](../../user-guide/connectors/iceberg/table-property-index.md)。匹配名称和公开或受限状态 | 用[文件大小实验](../development/iceberg-practice.md)分别验 ALTER、原始值和新文件。即使 `SET SESSION lake.target_max_file_size` 被拒绝，也不能据此从普通表索引删除该项 |
 
 返回值、属性默认值、支持状态和角色变更未必改变标题。索引行变化靠同版重建发现，错误的文字承诺还需对照消费方和示例。`function`、`config`、`session`、`table` 四种标记不能互相补缺。
+
+## 在其他页面引用声明状态
+
+迁移或选型表需要再次给出**本版声明**时，在单元格内紧挨可见对象前放 `ref:` 注释。不要把注释放在段首单独成块。检查器读取紧随其后的代码形式名称、一个空格和状态，直到单元格结束或换行标签。以下演示[迁移表](../../user-guide/migration/compatibility.md)的写法。
+
+```markdown
+| 作用域 | 本版声明 |
+|---|---|
+| 文本与 JSON | <!-- ref:function (json, jsonpath) / (varchar(x), jsonpath) -->`json_extract_scalar` 已安装 |
+| 部署文件 | <!-- ref:config config.properties -->`task.concurrency` 不支持 |
+| 系统会话 | <!-- ref:session 系统 -->`task_concurrency` 无执行效果 |
+| 普通表 | <!-- ref:table 受限 -->`sorted_by` 受限 |
+```
+
+函数按括号内的输入类型核对已安装的重载，用 ` / ` 分开多个签名。会话用索引的栏目和状态，部署用文件名和矩阵状态，`unsupported (…)` 与 `accepted-no-effect` 分别写“不支持”和“无执行效果”。普通表按“公开”或“受限”核对。遇到冲突从报错行回查对应声明和引用。公开状态变了，更新关联引用，重新核实受影响的迁移建议。
+
+多个页面可以引用同一项。`ref:` 不承担 `doc:` 的正文职责，也不从索引缺行推断对象不存在。旧版本观察、实际可设置的角色和替代方案另列条件，不加本版标记。不要给未枚举的表函数标上“不支持”。
 
 ## 让一次改名留下可复查的差异
 
@@ -122,7 +141,7 @@ JS
 [文档链接工作流](../../../../../.github/workflows/docs-links.yml)静态检查已提交的资料，并在 `docs-reference` 作业中从 Rust 声明重建后比较。重建只覆盖四份声明，正文的说法仍需人工核对。核对源码与索引是否一致时，注意注册表以外的默认值和类型来源。
 
 - `SessionExecutionSettings::default` 在 [session.rs](../../../../../novarocks/query/statements/src/sql/session.rs)。语义和优化器默认值分别看 [sql_mode.rs](../../../../../novarocks/sql/planner/src/sql_mode.rs) 与 [options.rs](../../../../../novarocks/sql/planner/src/optimizer/options.rs)。例如 `max_reordered_joins` 的默认值 8 来自 `SessionOptimizerSettings::DEFAULT_MAX_REORDERED_JOINS`。
-- [部署登记](../../../../../novarocks-server/library/src/deployment_config/declarations.rs)除自身清单外还组合 Iceberg 与 [Paimon 的声明](../../../../../novarocks/connector/paimon/src/role_binding.rs)。配置有条目不足以证明 Connector 当前能读数据。
+- [部署登记](../../../../../novarocks/server/process/src/deployment_config/declarations.rs)除自身清单外还组合 Iceberg 与 [Paimon 的声明](../../../../../novarocks/connector/paimon/src/role_binding.rs)。配置有条目不足以证明 Connector 当前能读数据。
 - 普通表除 [table_properties.rs](../../../../../novarocks/connector/iceberg/src/table_properties.rs) 和子目录外，还要查[版本默认值](../../../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)与[属性类型](../../../../../novarocks/connector/types/src/property.rs)。
 
 ## 验证一次修改
@@ -139,7 +158,7 @@ npm --prefix tools/ci/docs-links run check
 
 `gaps` 从当前索引列出缺少解释的对象。`reference` 用现有声明行更新跳转，保留部署矩阵的字节内容，单独生成[按键查阅页](../../user-guide/configuration/keys.md)。移动标题时要同时更新普通入链。重复声明、指向不存在的对象和过时的链接都需要修正。代码块里的示例不会成为条目。
 
-修改产品声明、生成逻辑或输出时，在本地执行[完整重建](README.md#维护生成资料)。它从同版产品取得四份原始结果，再与正文合成导航。例如 Iceberg 的[会话属性](../../../../../novarocks-server/library/src/connector_manifest.rs)变化也要重建。链接检查只能发现结构问题，语义、适用范围和示例结果仍要用同版运行或已有测试核对。
+修改产品声明、生成逻辑或输出时，在本地执行[完整重建](README.md#维护生成资料)。它从同版产品取得四份原始结果，再与正文合成导航。例如 Iceberg 的[会话属性](../../../../../novarocks/server/process/src/connector_manifest.rs)变化也要重建。链接检查只能发现结构问题，语义、适用范围和示例结果仍要用同版运行或已有测试核对。
 
 ## 用检查器演示缺一个重载
 

@@ -122,6 +122,8 @@ FROM report
 ORDER BY region;
 ```
 
+<!-- example:sales-table -->
+
 | region | orders_seen | invalid_amounts | revenue | goal | pct |
 |---|---:|---:|---:|---:|---:|
 | Africa | 0 | 0 | 0 | 250 | 0.0 |

@@ -23,6 +23,8 @@ under the License.
 
 为已存在的表建立一个有独立名字的快照引用。可以让试验写入和主分支分开。
 
+使用系统级文件授权时不支持此操作，先查[分支管理和写入条件](../connectors/iceberg/branches-and-tags.md)。
+
 ## 语法
 
 ```text

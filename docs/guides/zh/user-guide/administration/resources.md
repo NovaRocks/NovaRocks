@@ -19,7 +19,7 @@ under the License.
 
 # 查询队列、内存与通信资源
 
-[资源等待实操](queue.md) · [内存和压力的恢复判断](recovery.md)
+[资源等待实操](queue.md) · [用两个身份验证排队](multi-user.md) · [内存和压力的恢复判断](recovery.md)
 
 [集群运维](README.md) · [安全配置](../security/README.md)
 
@@ -63,6 +63,7 @@ resource-groups.config-file=etc/resource-groups.json
 
 将以下内容保存为 `etc/resource-groups.json`，使用不带 BOM 的 UTF-8。
 
+<!-- example:resource-groups -->
 ```json
 {
   "rootGroups": [{
@@ -97,6 +98,62 @@ coordinator 启用文件时 `state` 为 `active`，上面两个默认组参数�
 `["global","interactive"]` 和 `["global","batch"]`。撤销时移走 `resource-groups.properties`，
 核对两个默认组参数并预览，确认插件为 `absent` 后再重启。单独保留 JSON 不会启用文件模式。
 进程重启后重新创建运行组。
+
+### 为什么请求进了这个组
+
+在独立副本里把上面两条选择器对调。预检仍能通过，但重启后两种来源都会进入 `global.batch`。如果希望 JDBC 走交互组，恢复上面的顺序。调试时固定用户和 SQL，逐次只换一个请求头，在[同一查询的详情](queries.md#查询详情与历史)核对路径。
+
+同一个选择器的条件须**全部满足**。选择器之间只使用第一条命中的规则。下表中的正则均匹配整个值，空正则与省略条件相同。
+
+| 条件 | 用哪个值匹配 | 容易混淆的情形 |
+|---|---|---|
+| `user`、`userGroup` | 有效用户和其所属组。至少有一个组匹配才满足组条件 | 组列表为空时即使写 `.*` 也不满足组条件 |
+| `originalUser`、`authenticatedUser` | 分别看原用户、认证映射后的用户名 | 代理场景须区分这两者与有效用户，先[核对身份链](../security/access.md#查询和管理权限)。认证主体字符串可能不同。未提供认证用户名时按空字符串匹配 |
+| `source` | `X-Trino-Source` | 缺来源按空字符串匹配，`^$` 可选中 |
+| `clientTags` | `X-Trino-Client-Tags` 中逗号分隔的标签需包含数组内所有值 | 区分大小写，顺序和重复无关。`["bi","BI"]` 不匹配仅含 `bi` 的请求 |
+| `queryText` | 初次提交的完整 SQL，含空白 | 预备语句提交 `EXECUTE p` 时匹配这几个字符，末尾多一个空格就不匹配正则 `EXECUTE p` |
+| `queryType` | 准备后的语句类别 | 若 p 是查询，`EXECUTE p` 可同时满足上面的正文条件和 `"queryType":"SELECT"`。未分类的语句不满足显式类别条件 |
+| `selectorResourceEstimate` | 客户端声明的执行时间、CPU 时间和峰值内存 | 缺少所要求的估计值时不匹配。不能据此限制实际用量 |
+
+`queryType` 可写 `SELECT`、`EXPLAIN`、`DESCRIBE`、`INSERT`、`UPDATE`、`DELETE`、`ANALYZE`、`DATA_DEFINITION`、`ALTER_TABLE_EXECUTE` 和 `MERGE`。客户端能控制来源、标签、估计值和 SQL 文本。用它们分流时仍需[独立核对权限](../security/access.md)，特别是用户可以自行选择来源的入口。
+
+#### 从估计值分流
+
+把第一个选择器替换成下面这条，保留兜底选择器和组定义。用上文步骤预检并重启。在[提交 SQL](../clients/http.md) 的 POST 中使用下面的两个请求头，语句为 `SELECT 1`。
+
+```json
+{
+  "queryType": "SELECT",
+  "clientTags": ["bi", "daily"],
+  "selectorResourceEstimate": {
+    "executionTime": {"min":"1s", "max":"2s"},
+    "cpuTime": {},
+    "peakMemory": {"max":"64MB"}
+  },
+  "group": "global.interactive"
+}
+```
+
+```text
+X-Trino-Client-Tags: daily,bi
+X-Trino-Resource-Estimate: EXECUTION_TIME=2s,CPU_TIME=300ms,PEAK_MEMORY=64MB
+```
+
+两端都包含在范围内。保持其他值不变，执行时间填 `1s` 或 `2s` 都进交互组。改成 `3s`、去掉 `daily` 或去掉 `CPU_TIME` 任意一项都进批处理组。`"cpuTime":{}` 要求提供该值但不限制范围。请求里的时间估计值按毫秒取整后与边界比较。估计项名称或单位无效时，提交就会失败，不能指望兜底选择器接收。
+
+#### 为每个来源生成组路径
+
+在最初的示例中把子组 `interactive` 的 `name` 改为 `bi-${tool}`，把第一个选择器换成下面这条。组模板和选择器里的名字要逐段相同。
+
+```json
+{"source":"jdbc(?:#(?<tool>.*))?", "group":"global.bi-${tool}"}
+```
+
+- `jdbc#report` 选中 `["global","bi-report"]`，`jdbc#a.b` 选中 `["global","bi-a.b"]`。捕获值里的点不会再拆段。不同动态子组各有自己的并发和队列，仍共享根组限制。
+- `jdbc` 也命中，但可选捕获没有值，路径展开失败，不会退回 `global.batch`。相反，`jdbc#` 捕获的是空字符串，有前缀时可以展开为 `bi-`。若从组模板和选择器同时去掉 `bi-`，整个分段为空，才会展开失败。
+- 预定义变量是 `${USER}` 和 `${SOURCE}`。`user`、`originalUser`、`authenticatedUser`、`source` 和 `queryText` 的具名捕获可以提供其他变量。一个选择器里不能重复定义同一变量，也不能引用不存在的变量。后者在预检时即可发现。
+
+不要把可能含敏感值的查询文本捕获到组名，能查看查询详情的用户也能看到实际分段。实验后恢复原始的两个静态子组及选择器，预检、重启，重复两次来源检查。
 
 ### 文件可设置的范围
 

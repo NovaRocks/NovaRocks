@@ -705,6 +705,90 @@ mod tests {
         );
         assert!(error.message.contains("projection unavailable"));
     }
+
+    #[tokio::test]
+    async fn two_groups_share_one_publication_and_second_group_failure_aborts_the_first() {
+        struct Groups<'s> {
+            fail_second: bool,
+            events: &'s mut Vec<&'static str>,
+        }
+        impl DistributedRewriteSession for Groups<'_> {
+            fn plan_facts(&self) -> RewritePlanFacts {
+                RewritePlanFacts {
+                    noop: false,
+                    cohort_count: 2,
+                    input_bytes: 12,
+                }
+            }
+            fn execute_cohort<'a>(
+                &'a mut self,
+                ordinal: usize,
+            ) -> MaintenanceFuture<'a, Result<(), TerminalError>> {
+                Box::pin(async move {
+                    self.events.push(["first", "second"][ordinal]);
+                    if self.fail_second && ordinal == 1 {
+                        return Err(TerminalError::pre_effect_failed("second group refused"));
+                    }
+                    Ok(())
+                })
+            }
+            fn commit(&mut self) -> MaintenanceFuture<'_, Result<RewriteCommit, RewriteFailure>> {
+                Box::pin(async move {
+                    self.events.push("commit");
+                    Ok(RewriteCommit::KnownCommitted {
+                        effect: novarocks_coordination_types::ExecutionEffect::External,
+                        finalization_failed: None,
+                    })
+                })
+            }
+            fn finalize_committed(
+                &mut self,
+            ) -> MaintenanceFuture<'_, Result<RewriteReceiptFacts, RewriteFailure>> {
+                Box::pin(async move {
+                    self.events.push("finalize");
+                    Ok(RewriteReceiptFacts {
+                        output_rows: Some(7),
+                        ..Default::default()
+                    })
+                })
+            }
+            fn abort(
+                &mut self,
+                reason: String,
+            ) -> MaintenanceFuture<'_, Result<RewriteAbort, RewriteFailure>> {
+                Box::pin(async move {
+                    assert_eq!(reason, "second group refused");
+                    self.events.push("abort");
+                    Ok(RewriteAbort::KnownUncommitted)
+                })
+            }
+        }
+        for fail_second in [false, true] {
+            let mut events = Vec::new();
+            let result = TableMaintenanceProduct::run_rewrite_session_terminal(Box::new(Groups {
+                fail_second,
+                events: &mut events,
+            }))
+            .await;
+            if fail_second {
+                assert_eq!(events, ["first", "second", "abort"]);
+                let error = result.unwrap_err();
+                assert_eq!(error.state, MaintenanceJobState::KnownUncommitted);
+                assert_eq!(error.message, "second group refused");
+            } else {
+                assert_eq!(events, ["first", "second", "commit", "finalize"]);
+                assert!(matches!(
+                    result.unwrap(),
+                    AutomaticMaintenanceOutcome::KnownCommitted(
+                        MaintenanceActionOutcome::RewriteDataFiles {
+                            output_record_count: Some(7),
+                            ..
+                        }
+                    )
+                ));
+            }
+        }
+    }
     struct CompileFailureSession {
         control: novarocks_scalar_types::CompileControlError,
         execution_failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,

@@ -1,5 +1,5 @@
-use novarocks_execution::runtime_filter::contribution::{
-    CanonicalF32, CanonicalF64, MembershipValues,
+use novarocks_execution_types::{
+    filter_domain::CanonicalF32, filter_domain::CanonicalF64, filter_domain::MembershipValues,
 };
 use sha2::{Digest, Sha256};
 

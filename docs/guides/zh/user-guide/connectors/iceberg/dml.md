@@ -31,7 +31,7 @@ under the License.
 | MERGE INTO（matched UPDATE / matched DELETE / not matched INSERT） | ✅ | V3 |
 | `ALTER TABLE … EXECUTE optimize` | ✅ | 见 [maintenance](maintenance.md) |
 | CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create，格式版本 1–3，缺省 2 |
-| TRUNCATE TABLE | ✅ | 清空目标 ref，保留 schema 和历史 |
+| TRUNCATE TABLE | ✅ | 清空主分支，含不可见行，保留 schema 和历史 |
 | `add_files`（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
 | CDC sink（Flink-style 持续写入） | ❌ | |
 
@@ -47,7 +47,7 @@ under the License.
 | `add_files` | 候选路径未在准确 `main` 快照存活。快照变化时复核候选，依赖名称映射时同时保护整版 metadata |
 | 行级 DELETE / UPDATE / MERGE | 按原隔离级别与连续快照窗口核对 |
 | 主分支元数据 DELETE | 每轮核对原字段身份，按当前文件证明整文件匹配 |
-| 显式分支 TRUNCATE | 目标 ref 与源读取基线相同 |
+| 显式分支上无策略、无 WHERE 的整分支 DELETE | 目标 ref 与源读取基线相同 |
 | 主分支 TRUNCATE | 核对表与分支身份，清空获胜轮基准中的全部文件 |
 | OPTIMIZE | 核对原重写文件、实际输出规范与适用的历史依赖 |
 | 绑定基线的文档或分区演进提交 | 目标 ref 与输出基线相同 |
@@ -106,19 +106,21 @@ SELECT id,amount,order_day FROM orders ORDER BY id;
 
 ## ✅ DELETE FROM
 
+**执行前核实目标和权限。** 下面三条语句只适合无过滤、无掩码且没有并发写入的测试表。最后一条会清空表。目标有列掩码时 DELETE 被拒绝。只有行过滤时，不论主分支还是指定分支，都必须将过滤条件与用户谓词一起逐行判断，即使省略 WHERE 也一样。见[两种身份看到的结果](../../sql-statements/delete.md#按两种身份核对三笔订单)。
+
 ```sql
 EXPLAIN DELETE FROM orders WHERE order_day = DATE '2026-11-23';
 DELETE FROM orders WHERE order_day = DATE '2026-11-23';
 DELETE FROM expired_staging;
 ```
 
-当 `orders` 以 `order_day` 作 identity 分区时，示例中的日期等值条件可走主分支元数据删除。该路径适用于 Iceberg v1、v2 和 v3。无 WHERE 的主分支 DELETE 清空获胜轮基准，保留表与快照历史。没有历史快照时提交首个 `delete` 快照。
+当 `orders` 以 `order_day` 作 identity 分区时，示例中的日期等值条件可走主分支元数据删除。该路径适用于 Iceberg v1、v2 和 v3。无过滤、无掩码且无 WHERE 的主分支 DELETE 清空获胜轮基准，保留表与快照历史。没有历史快照时提交首个 `delete` 快照。
 
 带 WHERE 时，SQL 和 Connector 共同证明完整谓词由原观察中存活数据的分区 spec 保证。其余条件沿行级 DELETE 准入。行级路径要求 v2 或 v3，v2 写位置删除，v3 在并集部分覆盖时写 Puffin DV，完整覆盖时移除数据文件及其独占的旧删除项。v3 行级删除保持原行 ID。只有行级执行等待 BE。能独立证明恒假或原表无快照的带 WHERE 语句返回 0 并保留快照头。HMS 和 MV 存储表沿原守卫拒绝 DELETE。
 
 元数据 DELETE 从实际发布的 `delete` 快照计算逻辑删除行数。缺少 `deleted-records` 或差值无法表示为非负 BIGINT 时返回 NULL。元数据路径无命中文件时仍产生快照。确定的 Catalog 竞争按原预算重读基准，以原字段条件复核文件，获胜轮可以一并删除匹配的并发追加。可能部分匹配的数据文件报告 `ICEBERG_COMMIT_ERROR`。
 
-`EXPLAIN DELETE` 显示 `TableDelete`、`Values (0 rows)` 或匹配读及行级删除格式。带约束的 `TableDelete` 显示原快照和约束列。显式分支带 WHERE 沿既有行级路径。整分支 DELETE 沿既有整分支清空契约，当前不支持该形态的 EXPLAIN。
+`EXPLAIN DELETE` 显示 `TableDelete`、`Values (0 rows)` 或匹配读及行级删除格式。带约束的 `TableDelete` 显示原快照和约束列。显式分支带 WHERE 沿既有行级路径。显式分支无过滤、无掩码且省略 WHERE 时会清空该分支，当前不支持对这一形态做 EXPLAIN。
 
 实现参见 [ADR-0260](../../../../../adr/ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md)。
 
@@ -140,7 +142,7 @@ NovaRocks 的 UPDATE 与所有 MERGE 形状只走 MOR。有删除效果时按上
 `copy-on-write` 或非法值均不能改变原 v3、类型与 ref 准入。
 
 MOR 更新行的 `_last_updated_sequence_number` 写 NULL，读时继承实际提交的 data sequence；
-其他 branch 先提交也不会使它落到预测的旧版本。入口：`novarocks/server/coordinator/src/query_execution/dml/mutation_flow.rs`。
+其他 branch 先提交也不会使它落到预测的旧版本。入口：`novarocks/query/table-write/src/execution/mutation_flow.rs`。
 
 ### 赋值类型与必填约束
 
@@ -268,7 +270,9 @@ v3 的 lineage 能力由格式版本决定。
 
 ## ✅ TRUNCATE TABLE
 
-发布目标 ref 的清空 snapshot，将所有 data / delete / DV 逻辑条目标为 DELETED，保留 schema 和历史
+**有 DELETE 权限即可清空全部行，行过滤和列掩码不能保护不可见数据。** 仅在确认目标、停止其他写入且确实要清空主分支时执行。语句不接受 `@dev`，如只要变更指定分支，请先[核对分支与权限](../../sql-statements/delete.md#清空一个分支并核对主分支)。
+
+发布主分支的清空 snapshot，将所有 data / delete / DV 逻辑条目标为 DELETED，保留 schema 和历史
 snapshot。它不启动 BE 数据 writer，也不立即删除历史仍引用的物理文件。
 
 ```sql
@@ -279,4 +283,4 @@ TRUNCATE TABLE orders;
 
 ## 接入持续变更
 
-NovaRocks 没有持续消费变更流的 SQL 命令。按批次处理时，先把变更写入来源表，核对主键、变更顺序及重复数据，再选择 MERGE 或独立写入。其他引擎持续写入 Iceberg 时，先确认表版本、删除文件和字段类型均能读取。排查延迟时对照源端提交的快照 ID 和当前表的[引用清单](metadata-tables.md)。
+NovaRocks 没有持续消费变更流的 SQL 命令。按批次处理时，先[确认原始事件窗口可读](table-changes.md)并核对[更新和重放条件](order-updates.md)。把变更写入来源表后，核对主键、变更顺序及重复数据，再选择 MERGE 或独立写入。其他引擎持续写入 Iceberg 时，先确认表版本、删除文件和字段类型均能读取。排查延迟时对照源端提交的快照 ID 和当前表的[引用清单](metadata-tables.md)。

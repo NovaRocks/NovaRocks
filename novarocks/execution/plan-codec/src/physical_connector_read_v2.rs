@@ -43,6 +43,42 @@ use novarocks_scalar_types::{
 };
 use std::{alloc::Layout, fmt, mem::size_of, sync::Arc};
 
+/// Failure while measuring the encoded endpoints of a proposed read predicate.
+#[derive(Debug)]
+pub enum DomainProjectionError {
+    Original(novarocks_failure_types::SharedFailureCause),
+    SourceModel(&'static str),
+}
+
+impl From<CompileControlError> for DomainProjectionError {
+    fn from(error: CompileControlError) -> Self {
+        match error {
+            CompileControlError::Source(source) => Self::Original(source),
+            other => Self::Original(novarocks_failure_types::SharedFailureCause::new(other)),
+        }
+    }
+}
+
+/// The encoder reports cumulative prefixes. Charge the final count once,
+/// using the same compile checkpoints as the surrounding negotiation.
+pub fn domain_scalar_bytes(
+    domain: &novarocks_connector_types::Domain,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<usize, DomainProjectionError> {
+    use novarocks_rpc_codec::connector_read::{
+        DomainCodecError, domain_encode_resource_facts_admitted,
+    };
+    domain_encode_resource_facts_admitted(domain, &mut |_| Ok(()), work)
+        .map(|facts| facts.scalar_bytes)
+        .map_err(|error| match error {
+            DomainCodecError::Control(error) => error.into(),
+            DomainCodecError::Protocol(error) => DomainProjectionError::Original(
+                novarocks_failure_types::SharedFailureCause::new(error),
+            ),
+            DomainCodecError::SourceModel(reason) => DomainProjectionError::SourceModel(reason),
+        })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ConnectorReadProjectionLimits {
     pub max_definitions: usize,

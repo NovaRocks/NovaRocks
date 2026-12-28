@@ -28,14 +28,14 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
-| `ALTER TABLE ... EXECUTE optimize` | ✅ | 原语句内压缩所选文件，返回三行指标 |
+| `ALTER TABLE ... EXECUTE optimize` | ✅ | 按文件条件选择候选，不接受 WHERE，返回三行指标 |
 | `OPTIMIZE` 文件大小阈值 | ✅ | `file_size_threshold` 默认 100MB |
-| `TRUNCATE TABLE` | ✅ | 清空 `main` 的获胜提交基准，返回无计数的命令完成 |
+| `TRUNCATE TABLE` | ✅ | [清空主分支](../../sql-statements/truncate-table.md)，含不可见行，返回无计数的命令完成 |
 | `EXECUTE expire_snapshots` | ✅ | 保留期、分支与标签保留规则，可清理未使用的 schema 和 partition spec |
 | `EXECUTE remove_orphan_files` | ✅ | REST 表内扫描，按保留期与完整有效文件名集合判定 |
 | `EXECUTE optimize_manifests` | ✅ | 聚簇重写数据 manifest，实际重写时返回四行指标 |
 | 独立 deletion-vector 压实 | 已退役 | `OPTIMIZE` 仍会应用所选数据文件上的删除 |
-| V2 Parquet position delete → V3 DV 升级 | ❌ | |
+| 批量转换 V2 位置删除文件为 V3 删除向量 | ❌ | 与[升级表格式](format-versions.md#版本升级)分开判断 |
 | `REWRITE DATA FILES BY SORT ORDER` | ❌ | |
 | 自动 maintenance 调度器 | ❌ | |
 
@@ -45,6 +45,10 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 调整维护策略前核对 [`gc_enabled`](table-properties.md#gc_enabled) 和 [`maintenance_enabled`](table-properties.md#maintenance_enabled)。
 
 ## 先决定需要改动什么
+
+见[从小文件到历史保留](lifecycle.md)，先确认哪些下游仍需要旧快照，清理后如何[判断可恢复的范围](recovery.md)。
+
+[表过程](procedures.md)不接受 WHERE。只准备整理某个分区时，去掉条件会扩大候选范围，须停止并重新确认维护窗口。
 
 | 现象 | 选用的操作 | 复查与停手条件 |
 |---|---|---|
@@ -145,7 +149,7 @@ Trino `updateType` 为 `ALTER TABLE EXECUTE`，不填 `updateCount`；客户端�
 成功生成的 `replace` 快照从父链继承最近的统计登记，Puffin 副本保留 blob 原始来源。
 旧快照过期与物理回收各自取证。见 [ADR-0251](../../../../../adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
 
-实现入口为 `novarocks/server/coordinator/src/query_execution/maintenance/rewrite_job/direct.rs`，
+实现入口为 `novarocks/maintenance/tables/src/execution/rewrite_job/direct.rs`，
 共享业务算法在 `novarocks/maintenance/tables/src/product.rs`，Iceberg 选择与提交在
 `novarocks/connector/iceberg/src/distributed_rewrite/` 和
 `novarocks/connector/iceberg/src/commit/selected_rewrite.rs`。
@@ -154,6 +158,8 @@ Trino `updateType` 为 `ALTER TABLE EXECUTE`，不填 `updateCount`；客户端�
 任意 `WHERE` 尚未开放。`sorted_by` 返回 `NOT_SUPPORTED`，恢复条件是支持按指定 sort order 写出。
 
 ## ✅ TRUNCATE
+
+只在确认可以清空整表且其他写入已停止时执行。**DELETE 权限足以清空主分支全部数据，包括被行过滤隐藏的行。** 需要按可见范围删除时先看[三笔订单对照](../../sql-statements/delete.md#按两种身份核对三笔订单)。
 
 ```sql
 TRUNCATE TABLE orders;
@@ -276,10 +282,10 @@ S3 兼容存储采用递归列举。底层针对本地文件或 HDFS 的逐层�
 重新提交前先看[原查询的分离日志](../../administration/metrics-migration.md#按查询定位)，核对实际删除结果。
 重新执行时从新的表元数据和列举重新判断。详见 [ADR-0340](../../../../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
-## 旧 `CALL`、提交与其它清理
+## 提交与其他清理
 
-Spark 风格旧 `CALL` 保留其各自的参数与结果形状，其中适用的旧入口继续接收 `older_than`。
-本页的 EXECUTE 参数和显式扫描授权只适用于对应的 ALTER TABLE 过程。其它入口按各自的原删除授权工作。
+普通表维护使用 [ALTER TABLE EXECUTE](procedures.md)。过期和孤儿清理均使用 `retention_threshold`，不接受 `older_than`。不能用 Spark 风格的 CALL 直接替换。
+
 无表锚 CTAS 根扫描已退役，CTAS 改由原写会话和建表 operation 按准确对象清单清理。见
 [ADR-0262](../../../../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
 

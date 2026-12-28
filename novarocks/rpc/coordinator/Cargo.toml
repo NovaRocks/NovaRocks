@@ -8,7 +8,22 @@ build = "build.rs"
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
+arrow.workspace = true
+sha2.workspace = true
+novarocks-local-program.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-query-results.workspace = true
+novarocks-observation-markers.workspace = true
+novarocks-statement-context.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-attempt.workspace = true
@@ -20,6 +35,7 @@ novarocks-coordination-types.workspace = true
 h2.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-execution-types.workspace = true
+novarocks-result-types.workspace = true
 novarocks-proto.workspace = true
 novarocks-rpc-trust.workspace = true
 novarocks-rpc-codec.workspace = true
@@ -33,11 +49,13 @@ tracing.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+hex.workspace = true
+novarocks-query.workspace = true
+novarocks-sql.workspace = true
 novarocks-coordination = { workspace = true, features = ["test-support"] }
 loom.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 axum.workspace = true
-novarocks-result-types.workspace = true
 novarocks-secret = { workspace = true }
 tokio-stream.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -149,7 +149,7 @@ fn request(
         SqlPlanningEnvironment::Distributed,
         novarocks_sql::compiler::SqlFunctionCatalog::snapshot(functions.metadata()),
         functions,
-        crate::completed_plan_fixture::test_constant_policy(),
+        crate::preparation::completion_fixture::test_constant_policy(),
         control,
         novarocks_physical_plan::PipelineDopRequest {
             requested: 1,

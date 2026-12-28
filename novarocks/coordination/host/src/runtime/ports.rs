@@ -66,6 +66,7 @@ pub trait MemoryObserver: Send + Sync + 'static {
 }
 #[cfg(novarocks_dev_controls)]
 pub trait ControlObserver: Send + Sync + 'static {
+    fn terminal_split_progress(&self, status: &novarocks_execution_types::TaskStatus);
     fn panic_after_acceptance(&self, observation: &novarocks_attempt::input::OperationObservation);
 }
 pub trait StatementObservation: Clone + Send + Sync + 'static {

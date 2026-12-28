@@ -28,7 +28,7 @@ pub(in crate::query) fn request(
     host: &novarocks_catalog::ConnectorControlHost,
 ) -> StatementSessionRequest {
     StatementSessionRequest::new(
-        service.query_control.mint_client_query_id(),
+        service.query_control().mint_client_query_id(),
         novarocks_query::identity::StatementIdentity::declared("alice").unwrap(),
         novarocks_query::session_value::SessionValue::try_new(
             None,
@@ -48,7 +48,7 @@ pub(in crate::query) async fn execute(
     session: &Arc<CoordinatorQuerySession>,
     sql: &str,
 ) -> Result<(), QueryServiceError> {
-    let (output, terminal) = session.execute_trino_one_statement(sql).await?.into_parts();
+    let (output, terminal) = session.execute_statement(sql).await?.into_parts();
     let result = match output {
         StatementResult::GovernedCompletion(result) => {
             let (_, mut owner) = result.into_parts();
@@ -127,12 +127,12 @@ async fn invisible_use_keeps_the_original_catalog_and_schema() {
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         host.clone(),
         async |mut service, workload, _| {
-            service.session_catalog_resolver = Arc::new(Catalog);
+            service.set_test_catalogs(Arc::new(Catalog));
             let session = service
                 .open_coordinator_statement_session(request(&service, &host))
                 .unwrap();
             let initial = || {
-                let state = session.state.lock().unwrap();
+                let state = session.session_state();
                 (
                     state.explicit_catalog().map(str::to_owned),
                     state.explicit_database().map(str::to_owned),
@@ -288,7 +288,7 @@ async fn denied_statement_never_reaches_the_connector_or_the_mutation_owner() {
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         host.clone(),
         async |mut service, workload, _| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             for sql in [
                 "INSERT INTO lake.db.t SELECT 1",
                 "UPDATE lake.db.t SET v=7 WHERE id=1",
@@ -358,9 +358,9 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
         Default::default(),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, _, request| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             let manager = selection::Selections::install(&mut service);
-            let workload = service.statement_service.clone();
+            let workload = service.statement_service().clone();
             let snapshot = PreparedStatementSnapshot::new(vec![(
                 "p".into(),
                 PreparedStatementDefinition::new(Arc::from(
@@ -382,7 +382,7 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
                     }
                     _ => Ok(()),
                 });
-                let (id, identity, value) = request(&service.query_control, "alice").into_parts();
+                let (id, identity, value) = request(service.query_control(), "alice").into_parts();
                 let input = StatementSessionRequest::new(
                     id,
                     identity,
@@ -403,7 +403,7 @@ async fn resource_selection_borrows_the_whole_submission_and_the_prepared_type()
                 session.close();
             }
             let session = service
-                .open_coordinator_statement_session(request(&service.query_control, "alice"))
+                .open_coordinator_statement_session(request(service.query_control(), "alice"))
                 .unwrap();
             assert!(session.execute_statement("EXECUTE missing").await.is_err());
             assert!(manager.take_calls().is_empty());
@@ -431,11 +431,11 @@ async fn only_execute_queues_with_the_target_query_priority() {
         },
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, _, request| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             let manager = selection::Selections::install(&mut service);
-            let workload = service.statement_service.clone();
+            let workload = service.statement_service().clone();
             let holder = service
-                .open_coordinator_statement_session(request(&service.query_control, "alice"))
+                .open_coordinator_statement_session(request(service.query_control(), "alice"))
                 .unwrap();
             // Keep the sole running place until all submissions have settled.
             let held = holder
@@ -463,7 +463,7 @@ async fn only_execute_queues_with_the_target_query_priority() {
                 ] {
                     let policy = Arc::new(TestPolicy::default());
                     let (id, identity, value) =
-                        request(&service.query_control, "alice").into_parts();
+                        request(service.query_control(), "alice").into_parts();
                     let value = SessionValue::try_new(
                         None,
                         None,
@@ -550,7 +550,7 @@ fn claimed_session(
     request: StatementSessionRequest,
     policy: Arc<TestPolicy>,
 ) -> (ClientQueryRegistration, Arc<CoordinatorQuerySession>) {
-    let control = &service.query_control;
+    let control = service.query_control();
     let (id, identity, value) = request.into_parts();
     let registration = control
         .register_client_query(
@@ -582,10 +582,10 @@ async fn claimed_property_failures_keep_selection_inputs_without_admission_event
         Default::default(),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, _, request| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             let manager = selection::Selections::install(&mut service);
-            let workload = service.statement_service.clone();
-            let control = &service.query_control;
+            let workload = service.statement_service().clone();
+            let control = service.query_control();
             for (sql, expected_property) in [
                 ("WITH SESSION required_workers_count = NULL SELECT 1", None),
                 (
@@ -670,10 +670,10 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
         },
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, _, request| {
-            service.topology = crate::query::tests::ready_statement_topology();
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
             let manager = selection::Selections::install(&mut service);
-            let workload = service.statement_service.clone();
-            let control = &service.query_control;
+            let workload = service.statement_service().clone();
+            let control = service.query_control();
             for (sql, blocked) in [
                 ("WITH SESSION query_priority = 7 SELECT 1", "query_priority"),
                 (
@@ -706,7 +706,7 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                 assert_eq!(workload.admission.snapshot().queued_queries, 0);
                 let checked = control
                     .authorize_query_cancellation(
-                        &session.access,
+                        session.access(),
                         registration.id().as_str(),
                         ManagementCancellationRequest::Cancel {
                             user: "alice".into(),
