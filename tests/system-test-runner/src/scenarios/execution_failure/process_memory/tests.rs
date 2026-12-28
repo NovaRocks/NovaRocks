@@ -4,16 +4,26 @@ use super::*;
 #[test]
 fn pressure_list_includes_the_fixed_metadata_and_checks_both_sums() {
     let p = 369 * MIB;
-    let action = page_window(PagePlan::Normal, 0, p, p, 145 * MIB).unwrap();
-    assert_eq!(action.chunks, [1, 16, 32, 64, 256].map(|v| v * MIB));
-    assert_eq!(action.budget_bytes, p + 6 * PAGE);
-    assert!(page_window(PagePlan::Normal, 0, p, p - 1, 0).is_err());
-    assert!(page_window(PagePlan::Normal, 0, p, p, u64::MAX).is_err());
-    let max = u64::MAX / PAGE * PAGE;
-    assert!(page_window(PagePlan::Normal, 0, max, max, 0).is_err());
-    assert!(page_window(PagePlan::Correction, 1, 100 * MIB, 89 * MIB, MIB).is_err());
-    assert!(page_window(PagePlan::Overlap, 0, 100 * MIB, 90 * MIB, 10 * MIB).is_err());
-    assert!(page_window(PagePlan::Overlap, 0, 100 * MIB, 90 * MIB, MIB).is_ok());
+    for page in [4096, 16384] {
+        let window = |plan, node, process, requested, other| {
+            window_of(page, plan, node, process, requested, other)
+        };
+        let action = window(PagePlan::Normal, 0, p, p, 145 * MIB).unwrap();
+        assert_eq!(action.chunks, [1, 16, 32, 64, 256].map(|v| v * MIB));
+        assert_eq!(action.page_bytes, page);
+        assert_eq!(action.budget_bytes, p + 6 * page);
+        assert!(window(PagePlan::Normal, 0, p, p - 1, 0).is_err());
+        assert!(window(PagePlan::Normal, 0, p, p, u64::MAX).is_err());
+        let max = u64::MAX / page * page;
+        assert!(window(PagePlan::Normal, 0, max, max, 0).is_err());
+        assert!(window(PagePlan::Correction, 1, 100 * MIB, 89 * MIB, MIB).is_err());
+        assert!(window(PagePlan::Overlap, 0, 100 * MIB, 90 * MIB, 10 * MIB).is_err());
+        assert!(window(PagePlan::Overlap, 0, 100 * MIB, 90 * MIB, MIB).is_ok());
+        let layout = budget::overlap_layout(page);
+        let process = layout.0 * MIB * 9 / 10;
+        let resident = process * 9 / 10 / page * page;
+        assert!(window(PagePlan::Overlap, 0, process, resident, UNIT_BYTES).is_ok());
+    }
 }
 
 fn cycles() -> [Value; 3] {

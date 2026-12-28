@@ -32,12 +32,31 @@ use novarocks_execution_types::QueryExecutionId;
 use serde_json::{Value, json};
 use std::{
     io,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
 };
 use tokio::task::JoinHandle;
 
 mod allocation;
 type Submission = (QueryExecutionId, Instant);
+/// What the original sampler tells the page monitor. It never waits for it.
+pub(super) struct SamplerReport {
+    submissions: Sender<Submission>,
+    cycles: Arc<AtomicU64>,
+}
+
+impl SamplerReport {
+    pub(super) fn submitted(&self, target: QueryExecutionId, at: Instant) {
+        let _ = self.submissions.send((target, at));
+    }
+
+    pub(super) fn completed_cycle(&self) {
+        self.cycles.fetch_add(1, Ordering::Release);
+    }
+}
+
 type ReleaseBackings = Arc<dyn Fn(&std::path::Path) -> io::Result<()> + Send + Sync>;
 
 pub(super) struct Owner {
@@ -77,7 +96,7 @@ pub(super) fn install(
     layout: WorkerMemoryLayout,
     origin: Instant,
     memory: &Arc<LocalMemoryManager>,
-) -> (Option<Owner>, Option<Sender<Submission>>) {
+) -> (Option<Owner>, Option<SamplerReport>) {
     let Some((scope, release_backings)) = host.memory_page_scope() else {
         return (None, None);
     };
@@ -86,13 +105,15 @@ pub(super) fn install(
         return (None, None);
     }
     let (request, local) = role_stop_channel();
-    let (sender, submitted) = mpsc::channel();
+    let (submissions, submitted) = mpsc::channel();
+    let cycles = Arc::new(AtomicU64::new(0));
     let monitor = Monitor {
         scope,
         release_backings,
         layout,
         origin,
         submitted,
+        cycles: cycles.clone(),
         tasks: host.memory_task_control(),
         memory: memory.clone(),
         stop: super::Stop {
@@ -108,7 +129,13 @@ pub(super) fn install(
             )
         })
     });
-    (Some(Owner { request, join }), Some(sender))
+    (
+        Some(Owner { request, join }),
+        Some(SamplerReport {
+            submissions,
+            cycles,
+        }),
+    )
 }
 
 struct Monitor {
@@ -117,6 +144,7 @@ struct Monitor {
     layout: WorkerMemoryLayout,
     origin: Instant,
     submitted: Receiver<Submission>,
+    cycles: Arc<AtomicU64>,
     tasks: WorkerTaskControl,
     memory: Arc<LocalMemoryManager>,
     stop: super::Stop,
@@ -371,7 +399,22 @@ impl Monitor {
         preparing()?;
         let mut claim = grant.claim_once(self.scope.process())?;
         details["initial"] = participants.initial(&self.memory)?;
-        let _backing = layout.allocate(preparing, current)?;
+        // jemalloc counts a whole extent as resident before its pages are
+        // written. Write the extent that crosses the limit between two
+        // samples. A purge can fill most of the first interval, so take the
+        // second.
+        let between_samples = || -> io::Result<()> {
+            if matches!(window.plan, PagePlan::Correction | PagePlan::Overlap) {
+                return Ok(());
+            }
+            let first = self.cycles.load(Ordering::Acquire);
+            while self.cycles.load(Ordering::Acquire) < first + 2 {
+                preparing()?;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        };
+        let _backing = layout.allocate(preparing, current, between_samples)?;
         let ready = Instant::now();
         claim.record_hit()?;
         details["ready_ns"] = json!(self.time(ready));

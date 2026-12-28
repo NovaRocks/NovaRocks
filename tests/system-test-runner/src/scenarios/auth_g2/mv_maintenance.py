@@ -62,7 +62,7 @@ def verify_read(c):
     c.expect(f"SELECT region, total FROM {at(c, VIEW)} ORDER BY region", [["east", 30], ["west", 7]])
 
 
-def execute(c, procedure, *, headers=None, error=None, detail=None, empty=False, name=VIEW):
+def execute(c, procedure, *, headers=None, error=None, detail=None, report=None, name=VIEW):
     """Read all pages. Compare shape and metric order, never one table's counts to two."""
     p = c.probe
     offset = len(p.observations)
@@ -83,9 +83,11 @@ def execute(c, procedure, *, headers=None, error=None, detail=None, empty=False,
     if not rows:
         check(all("data" not in page for page in pages), "fabricated empty data page")
     kind = procedure.split("(")[0]
-    if kind == "optimize":
+    if report is not None:
+        check(rows == report, f"unexpected {kind} report: {rows}")
+    elif kind == "optimize":
         check(rows == [[metric, 0] for metric in REWRITE], "unexpected rewrite work")
-    elif kind == "expire_snapshots" or empty:
+    elif kind == "expire_snapshots":
         check(rows == [], "expected a zero-row report")
     else:
         names = CLEANUP if kind == "remove_orphan_files" else MANIFESTS
@@ -156,9 +158,14 @@ def minimum(p, c):
 
 def wire(p, c):
     setup(p, c)
-    for procedure in ("optimize", "optimize(file_size_threshold => '1.5MB')",
-                      "optimize_manifests", "expire_snapshots", "remove_orphan_files"):
-        execute(c, procedure, empty=True)
+    for procedure in ("optimize", "optimize(file_size_threshold => '1.5MB')"):
+        execute(c, procedure)
+    for procedure in ("optimize_manifests", "expire_snapshots"):
+        execute(c, procedure, report=[])
+    # NovaRocks has no snapshot before the first refresh. With a visible storage
+    # table, Trino commits an empty one on CREATE and scans its two metadata files.
+    execute(c, "remove_orphan_files", report=[] if c.nova else [
+        [metric, count] for metric, count in zip(CLEANUP, [0, 2, 2, 0, 0], strict=True)])
     c.as_user("etl").sql(refresh(c, VIEW))
     for procedure in ("expire_snapshots('7d', 1, true)", "expire_snapshots(retain_last => 1)",
                       "remove_orphan_files(retention_threshold => '7d')"):

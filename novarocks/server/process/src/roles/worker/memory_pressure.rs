@@ -279,7 +279,7 @@ pub(super) fn install(
     #[cfg(novarocks_dev_controls)]
     let (origin, controls) = host.memory_test_observation();
     #[cfg(novarocks_dev_controls)]
-    let (pages, submissions) = pages::install(role, host, layout, origin, &worker.memory);
+    let (pages, sampler) = pages::install(role, host, layout, origin, &worker.memory);
     #[cfg(novarocks_dev_controls)]
     let mut cycle = 0u64;
     let supervisor = Supervisor::start(role, move |stop| {
@@ -313,10 +313,10 @@ pub(super) fn install(
                     || stop.open(),
                 );
                 #[cfg(novarocks_dev_controls)]
-                if let (Some(notify), Some(target), Some(submission)) =
-                    (&submissions, result.selected, result.submission)
+                if let (Some(sampler), Some(target), Some(submission)) =
+                    (&sampler, result.selected, result.submission)
                 {
-                    let _ = notify.send((target.task.query_execution_id(), submission.at));
+                    sampler.submitted(target.task.query_execution_id(), submission.at);
                 }
                 result
             },
@@ -350,6 +350,10 @@ pub(super) fn install(
                 );
             }
             observation.publish(decision, worker.process, protection);
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(sampler) = &sampler {
+            sampler.completed_cycle();
         }
     });
     #[cfg(novarocks_dev_controls)]

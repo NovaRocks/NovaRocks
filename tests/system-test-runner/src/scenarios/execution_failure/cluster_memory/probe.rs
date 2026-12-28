@@ -52,7 +52,9 @@ impl Probe {
     pub(super) fn layout(self) -> Layout {
         match self {
             Self::Drain => pool_drain::LAYOUT,
-            Self::Arbitration { physical: true, .. } => budget::overlap_layout(),
+            Self::Arbitration { physical: true, .. } => {
+                budget::overlap_layout(process_memory::host_page())
+            }
             Self::Arbitration { .. } => pool_arbitration::LAYOUT,
             Self::Process { .. } => process_memory::LAYOUT,
         }
@@ -175,34 +177,18 @@ impl Probe {
                 );
                 expect_update_count(&session.execute(sql)?, rows as u64)?;
             }
-            // Singleton gathers rotate by the original logical sequence
-            // over the sorted live processes. Advance with real statements;
-            // admission and placement are still verified from each trace.
-            let mut order = check.workers.clone();
-            order.sort();
-            let target = |index: usize| {
-                order
-                    .iter()
-                    .position(|id| *id == check.workers[index])
-                    .context("Worker missing")
-            };
             crate::scenarios::warm_memory(context, "memory_a.ns.input", "row_no", rows)?;
             let anchor_base = self.loads().iter().map(Load::statements).sum::<usize>();
             let mut offset = 0;
             for (trial, load) in self.loads().into_iter().enumerate() {
                 let count = load.statements();
-                // Use the original FE sequence, not a count of startup,
-                // fixture, warmup or previous-trial statements.
-                let previous = positions::align(context, intent.take(anchor_base + trial)?)?;
-                let index = target(usize::from(load.name == "correction"))?;
-                let steps = rotation(previous, index, order.len())?;
-                context.action(format!("placement {trial}: original sequence {previous}, target {index}, intervening statements {steps}"));
-                for _ in 0..steps {
-                    ensure!(
-                        session.execute("SELECT 484")?.rows == [vec![TrinoValue::Integer(484)]],
-                        "placement prelude failed"
-                    );
-                }
+                place_next_singleton(
+                    context,
+                    session,
+                    &check.workers,
+                    usize::from(load.name == "correction"),
+                    intent.take(anchor_base + trial)?,
+                )?;
                 let select = |i: usize| -> Result<SelectedStatement> { intent.take(offset + i) };
                 let baseline = resource_snapshot(context)?;
                 let observed = if load.name == "drain-with-creates" {
@@ -258,6 +244,39 @@ impl Probe {
             ),
         )
     }
+}
+
+/// Make the next statement run its singleton gathers on `workers[target]`.
+///
+/// Singleton gathers rotate by the original logical sequence over the sorted
+/// live processes. Advance with real statements from the sequence the FE gave
+/// `reference`, not from a count of startup, fixture or warmup statements.
+/// Admission and placement are still verified from each trace.
+pub(super) fn place_next_singleton(
+    context: &mut ScenarioContext,
+    session: &mut SqlSession,
+    workers: &[WorkerProcessId],
+    target: usize,
+    reference: SelectedStatement,
+) -> Result<()> {
+    let mut order = workers.to_vec();
+    order.sort();
+    let index = order
+        .iter()
+        .position(|id| *id == workers[target])
+        .context("Worker missing")?;
+    let previous = positions::align(context, reference)?;
+    let steps = rotation(previous, index, order.len())?;
+    context.action(format!(
+        "placement on Worker {target}: original sequence {previous}, target {index}, intervening statements {steps}"
+    ));
+    for _ in 0..steps {
+        ensure!(
+            session.execute("SELECT 484")?.rows == [vec![TrinoValue::Integer(484)]],
+            "placement prelude failed"
+        );
+    }
+    Ok(())
 }
 
 fn rotation(previous: u64, target: usize, width: usize) -> Result<usize> {

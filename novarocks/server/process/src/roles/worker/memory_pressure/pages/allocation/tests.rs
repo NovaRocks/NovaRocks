@@ -86,7 +86,26 @@ fn linked_allocator_checks_the_class_cliff_and_live_ordinary_allocations() {
         if by_page { page_rounded } else { geometric }
     );
     let inspected = Layout::inspect(&window, layout).unwrap();
-    let held = inspected.allocate(|| Ok(()), || Ok(())).unwrap();
+    let touched = std::cell::Cell::new(0);
+    let before = std::cell::Cell::new(None);
+    let held = inspected
+        .allocate(
+            || Ok(()),
+            || {
+                touched.set(touched.get() + 1);
+                Ok(())
+            },
+            || {
+                before.set(Some(touched.get()));
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        before.get(),
+        Some(inspected.chunks[0].request.div_ceil(os)),
+        "every smaller extent is written before the largest one starts"
+    );
     for (chunk, buffer) in inspected.chunks.iter().zip(&held) {
         assert_eq!(buffer.capacity(), chunk.request);
         assert!(buffer.is_empty());
@@ -114,6 +133,7 @@ fn premature_submission_or_stop_abandons_the_partially_touched_list() {
                     Ok(())
                 }
             },
+            || Ok(()),
         );
         assert_eq!(result.unwrap_err().to_string(), reason);
         assert_eq!(visited, stop);
