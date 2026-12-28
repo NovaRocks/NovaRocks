@@ -23,14 +23,17 @@
 //! reads nothing from the left, under all predicates above that part, and
 //! computes the remaining expressions for matched rows only.
 //!
-//! An aggregate mixes rows, so left rows get a key before it, see `aggregate`.
+//! Aggregates and limits work on the rows of one left row, so left rows get a
+//! key before them, see `aggregate` and `limit`.
 //!
 //! Design: ADR-0448 (docs/adr/ADR-0448-rewrite-lateral-queries-into-joins.md)
 
 use std::collections::{HashMap, HashSet};
 
 use arrow::datatypes::DataType;
-use novarocks_scalar_types::{CompilePhase, FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{
+    CompilePhase, FunctionValueType, OperatorFunction, PureCompileControl,
+};
 use novarocks_sql_parser::ast::AstBox;
 
 use crate::analysis::scalar_effects::ScalarEffectQuery;
@@ -38,6 +41,7 @@ use crate::analysis::*;
 use crate::analyze_error::AnalyzeError;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::common::BooleanOp;
+use crate::common::binary_operator::typed_operands;
 use crate::compiler::SqlCompileError;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
@@ -45,6 +49,7 @@ use crate::planner::payload::*;
 use super::output::{column_ref, pass_through, plan_output_columns};
 
 mod aggregate;
+mod limit;
 
 type Result<T> = std::result::Result<T, SqlCompileError>;
 
@@ -74,6 +79,17 @@ struct Output {
     volatile: bool,
     /// A volatile value has one reader, so that all readers see one value.
     read: bool,
+}
+
+/// A body whose base also computes the outputs that do not read the left
+/// input. The rows for one left row are those with equal keys.
+struct KeyedBody {
+    base: LogicalPlanNode,
+    keys: Vec<OutputColumn>,
+    equalities: Vec<Predicate>,
+    outputs: Vec<Output>,
+    /// The left columns and the outputs that read them.
+    correlated: HashSet<ColumnId>,
 }
 
 impl<'a> LateralPlanner<'a> {
@@ -174,6 +190,9 @@ impl<'a> LateralPlanner<'a> {
             LogicalPlanKind::Aggregate(aggregate) => {
                 return self.push_aggregate(left, children.remove(0), aggregate);
             }
+            LogicalPlanKind::Limit(limit) => {
+                return self.push_limit(left, children.remove(0), limit);
+            }
             // These keep the columns of their first input.
             kind @ (LogicalPlanKind::Filter(_)
             | LogicalPlanKind::TableFunction(_)
@@ -249,8 +268,12 @@ impl<'a> LateralPlanner<'a> {
         if aggregate::has_one_row(&right) {
             return self.left_join_one_row(left, right, condition);
         }
+        let condition = condition.filter(|expr| !is_true(expr));
+        if condition.is_none() && limit::expands_left(&right, &ids(&columns)) {
+            return self.left_join_expansion(left, right);
+        }
         let mut body = self.decompose(right, &ids(&columns))?;
-        if let Some(condition) = condition.filter(|expr| !is_true(expr)) {
+        if let Some(condition) = condition {
             self.add_filter(&mut body, condition)?;
         }
         let matched = conjunction(body.filters);
@@ -394,8 +417,88 @@ impl<'a> LateralPlanner<'a> {
             LogicalPlanKind::Aggregate(aggregate) => {
                 self.decompose_aggregate(children.remove(0), aggregate, left_ids)
             }
+            LogicalPlanKind::Limit(limit) => {
+                self.decompose_limit(children.remove(0), limit, left_ids)
+            }
             _ => Err(self.unsupported()),
         }
+    }
+
+    fn keyed_body(&mut self, body: Body, left_ids: &HashSet<ColumnId>) -> Result<KeyedBody> {
+        let Some(mut base) = body.base else {
+            return Err(self.unsupported());
+        };
+        let reads_left = |expr: &TypedExpr| expression_reads(expr, left_ids);
+        let mut equalities = Vec::new();
+        let mut keys = Vec::new();
+        for filter in body.filters.into_iter().flat_map(split) {
+            if !reads_left(&filter.expr) {
+                base = filtered(base, Some(filter.expr));
+                continue;
+            }
+            // Only an equality selects the rows of one key.
+            let inner = match typed_operands(&filter.expr) {
+                Some((OperatorFunction::Equal, [first, second])) if !filter.volatile => {
+                    let base_ids = ids(&plan_output_columns(&base)?);
+                    [(first, second), (second, first)]
+                        .into_iter()
+                        .position(|(inner, outer)| {
+                            !reads_left(inner) && !expression_reads(outer, &base_ids)
+                        })
+                }
+                _ => None,
+            };
+            let Some(inner) = inner else {
+                return Err(self.unsupported());
+            };
+            let mut equality = filter.expr;
+            let ExprKind::FunctionCall { args, .. } = &mut equality.kind else {
+                return Err(self.unsupported());
+            };
+            let key = self.item("__lateral_key", args[inner].clone());
+            args[inner] = item_ref(&key);
+            keys.push(key);
+            equalities.push(Predicate {
+                expr: equality,
+                volatile: false,
+            });
+        }
+
+        let base_columns = plan_output_columns(&base)?;
+        let base_ids = ids(&base_columns);
+        let mut items = pass_through(&base_columns);
+        let mut correlated = left_ids.clone();
+        let mut outputs = Vec::new();
+        for output in body.outputs {
+            if output.read && output.volatile {
+                return Err(self.unsupported());
+            }
+            if reads_left(&output.item.expr) {
+                correlated.insert(output.item.output_column_id);
+                outputs.push(output);
+                continue;
+            }
+            outputs.push(Output {
+                item: ProjectItem {
+                    expr: item_ref(&output.item),
+                    ..output.item.clone()
+                },
+                volatile: false,
+                read: false,
+            });
+            if !base_ids.contains(&output.item.output_column_id) {
+                items.push(output.item);
+            }
+        }
+        let key_columns = keys.iter().map(output_column).collect();
+        items.extend(keys);
+        Ok(KeyedBody {
+            base: projected(base, items),
+            keys: key_columns,
+            equalities,
+            outputs,
+            correlated,
+        })
     }
 
     /// Later predicates see only the rows that earlier ones keep.
@@ -493,6 +596,15 @@ impl<'a> LateralPlanner<'a> {
         }
         .typed(expr)?;
         Ok(effects.may_fail())
+    }
+
+    /// `left` with a key that no two rows share.
+    fn number_rows(&mut self, left: LogicalPlanNode) -> Result<(LogicalPlanNode, OutputColumn)> {
+        let key = self.item("__lateral_row", self.lateral.row_key.clone());
+        let column = output_column(&key);
+        let mut items = pass_through(&plan_output_columns(&left)?);
+        items.push(key);
+        Ok((projected(left, items), column))
     }
 
     fn flag(&mut self, expr: TypedExpr) -> ProjectItem {
@@ -647,6 +759,31 @@ fn conjunction(filters: impl IntoIterator<Item = Predicate>) -> Option<TypedExpr
                 right: AstBox::new(right),
             },
         })
+}
+
+#[recursive::recursive]
+fn split(predicate: Predicate) -> Vec<Predicate> {
+    let Predicate { expr, volatile } = predicate;
+    let sides = match expr.kind {
+        ExprKind::BooleanConnective {
+            left,
+            op: BooleanOp::And,
+            right,
+        } => [left.into_inner(), right.into_inner()],
+        kind => {
+            let expr = TypedExpr { kind, ..expr };
+            return vec![Predicate { expr, volatile }];
+        }
+    };
+    sides
+        .into_iter()
+        .flat_map(|expr| {
+            split(Predicate {
+                volatile: is_volatile(&expr),
+                expr,
+            })
+        })
+        .collect()
 }
 
 fn expression_reads(expr: &TypedExpr, columns: &HashSet<ColumnId>) -> bool {

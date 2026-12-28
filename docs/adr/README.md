@@ -512,6 +512,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0459](ADR-0459-limit-lateral-rows-by-window-position.md) — 读左列的 LATERAL 怎样按左行排序取行，LEFT 展开左数组时怎样区分元素和补行（active）
 - [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
 - [ADR-0449](ADR-0449-group-lateral-aggregates-by-a-row-key.md) — 读左列的 LATERAL 聚合为何按左行编号分组，空明细、参数错误和 LEFT 补行怎样处理（active）

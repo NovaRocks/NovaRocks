@@ -4427,7 +4427,7 @@ pub(super) fn bind_window_function_call_with_catalog(
     bind_window_call(&finalizer, name, args, span, constant_policy)
 }
 
-fn bind_window_call(
+pub(super) fn bind_window_call(
     finalizer: &super::BindingFinalizer<'_>,
     name: &str,
     args: Vec<TypedExpr>,
