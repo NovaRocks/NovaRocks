@@ -164,6 +164,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0437](ADR-0437-start-empty-groups-in-the-stage-that-reads-rows.md) — 空的分组集合没有输入时由谁产出一行，多个 Task 怎样只留一行（active）
 - [ADR-0436](ADR-0436-settle-all-set-operations-on-the-left-rows.md) — INTERSECT ALL 与 EXCEPT ALL 为何保留左侧的行，次数由谁统计、怎样逐行结算（active，部分替代 ADR-0243 对 ALL 的拒绝）
 - [ADR-0422](ADR-0422-seal-unordered-gather-inputs-per-driver.md) — 普通无序 Gather 为何按 driver 封出非空输入，发送组何时可以结束（active，部分替代 ADR-0319）
 - [ADR-0420](ADR-0420-merge-stable-segments-and-gather-ordered-pages.md) — 本地排序怎样分段、增量保留排名候选并按已确认的行地址交付有序页（active，部分替代 ADR-0236 的排名实现）
@@ -496,6 +497,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0437](ADR-0437-start-empty-groups-in-the-stage-that-reads-rows.md) — 空的分组集合没有输入时由谁产出一行，多个 Task 怎样只留一行（active）
 - [ADR-0436](ADR-0436-settle-all-set-operations-on-the-left-rows.md) — INTERSECT ALL 与 EXCEPT ALL 为何保留左侧的行，次数由谁统计、怎样逐行结算（active，部分替代 ADR-0243 对 ALL 的拒绝）
 - [ADR-0425](ADR-0425-request-planning-statistics-by-bound-input.md) — 怎样从可能的计划选择追溯表绑定，区分未请求的统计、缺失指标与可展示的估算（active）
 - [ADR-0420](ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md) — 行过滤和列掩码在哪一层求值，受影响的物化结果何时能复用（active，部分替代 ADR-0398 裁决 6）

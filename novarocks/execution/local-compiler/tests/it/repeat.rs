@@ -58,6 +58,7 @@ enum Case {
     BadReplacementNullable,
     BadReplacementType,
     TooManyArguments,
+    SetOrdinal,
 }
 struct Fixture {
     package: Arc<FragmentPackage>,
@@ -260,6 +261,9 @@ fn fixture(
         let mut ordered = arguments.clone();
         if reverse {
             ordered.reverse();
+            if matches!(case, Case::SetOrdinal) {
+                ordered.clear();
+            }
         }
         grouping_outputs.push(GroupingOutput {
             output: value,
@@ -506,6 +510,20 @@ fn repeat_sixty_four_rollup_keys_preserve_existing_sixty_three_grouping_argument
             "GROUPING output source or argument count differs"
         ))
     ));
+}
+
+#[test]
+fn repeat_output_without_arguments_numbers_the_grouping_sets() {
+    let source = fixture(2, 5, false, Case::SetOrdinal).unwrap();
+    let program = compile(&source, &functions(), &Control).unwrap();
+    let ProgramNodeKind::Repeat { grouping_list, .. } = program.graph().nodes()[3].kind() else {
+        panic!("Repeat");
+    };
+    // Equal sets still have their own ordinals.
+    assert_eq!(
+        grouping_list,
+        &vec![vec![0, 2, 3, 2, 0], vec![0, 1, 2, 3, 4]]
+    );
 }
 
 #[test]

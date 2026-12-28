@@ -562,6 +562,7 @@ impl Author<'_> {
                 aggregates,
                 output_columns: outputs,
                 already_pushed: false,
+                empty_groups: vec![],
             }),
             vec![input],
             None,

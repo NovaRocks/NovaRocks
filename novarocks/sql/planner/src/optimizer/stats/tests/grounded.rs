@@ -99,6 +99,7 @@ fn group(child: LogicalPlanNode, names: &[&str]) -> LogicalPlanNode {
                     is_internal: false,
                 })
                 .collect(),
+            empty_groups: vec![],
         }),
         vec![child],
         None,

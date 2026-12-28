@@ -1999,6 +1999,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                     grouping,
                     group_by,
                     calls,
+                    ..
                 } = &aggregate.kind
                 else {
                     panic!("producer must remain on its original aggregate");
@@ -2140,6 +2141,7 @@ fn assert_grouped_state_topn_sources(owner: &super::super::SqlAuthoredPhysicalPl
                 group_by: original_keys,
                 calls: originals,
                 grouping: AggregateGrouping::Partial,
+                ..
             } = &producer.kind
             else {
                 panic!("expected actual direct partial aggregate");

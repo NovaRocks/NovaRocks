@@ -2865,6 +2865,7 @@ fn aggregate_group_stats() {
                 is_internal: false,
             }],
             already_pushed: false,
+            empty_groups: vec![],
         }),
         vec![scan],
         None,

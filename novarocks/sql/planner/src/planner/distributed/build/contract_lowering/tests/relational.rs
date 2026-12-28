@@ -30,7 +30,6 @@ fn repeat_over_identity_aliases(
     projected_columns: Vec<OutputColumn>,
     keys: Vec<OutputColumn>,
     sets: Vec<Vec<ColumnId>>,
-    grouping_ids: Vec<u64>,
 ) -> PhysicalPlanNode {
     let source = column(1, "source", DataType::Int64, false);
     let project = PhysicalPlanNode {
@@ -75,7 +74,6 @@ fn repeat_over_identity_aliases(
                 })
                 .collect(),
             repeat_column_ref_ids: sets,
-            grouping_ids,
             all_rollup_columns: keys.iter().map(|key| key.name.clone()).collect(),
             all_rollup_column_ids: keys.iter().map(|key| key.column_id).collect(),
             grouping_key_aliases: Vec::new(),
@@ -198,7 +196,6 @@ fn repeat_keeps_original_input_and_repeated_alias_in_independent_null_domains() 
         vec![source, key.clone(), key.clone()],
         vec![key.clone()],
         vec![vec![key.column_id], Vec::new()],
-        vec![0, 1],
     );
     let final_plan = finish_for_test(&plan).unwrap();
     let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
@@ -251,7 +248,6 @@ fn repeat_same_source_keys_with_different_presence_have_independent_values() {
         vec![source, left.clone(), right.clone()],
         vec![left.clone(), right.clone()],
         vec![vec![left.column_id], vec![right.column_id], Vec::new()],
-        vec![1, 2, 3],
     );
     let final_plan = finish_for_test(&plan).unwrap();
     let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
@@ -317,7 +313,6 @@ fn repeat_reuses_one_nullable_value_for_repeated_grouping_occurrences() {
         kind: PhysicalPlanKind::Repeat(PlanRepeatNode {
             repeat_column_ref_list: vec![vec!["k".to_string()], Vec::new()],
             repeat_column_ref_ids: vec![vec![input.column_id], Vec::new()],
-            grouping_ids: vec![0, 1],
             all_rollup_columns: vec!["k".to_string()],
             all_rollup_column_ids: vec![input.column_id],
             grouping_key_aliases: Vec::new(),
@@ -525,9 +520,8 @@ fn relational_nodes_reject_inexact_identity_and_mapping_facts() {
 
     let repeat = PhysicalPlanNode {
         kind: PhysicalPlanKind::Repeat(PlanRepeatNode {
-            repeat_column_ref_list: vec![vec!["k".to_string()]],
-            repeat_column_ref_ids: vec![vec![input.column_id]],
-            grouping_ids: vec![1],
+            repeat_column_ref_list: vec![vec!["k".to_string(); 2]],
+            repeat_column_ref_ids: vec![vec![input.column_id; 2]],
             all_rollup_columns: vec!["k".to_string()],
             all_rollup_column_ids: vec![input.column_id],
             grouping_key_aliases: Vec::new(),

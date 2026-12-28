@@ -152,6 +152,10 @@ pub(crate) struct ScalarAggregateSpec {
 pub(crate) struct AggregateOutputLayout {
     pub group_key_columns: Vec<OutputColumn>,
     pub aggregate_columns: Vec<OutputColumn>,
+    /// The groups that exist even without input rows, one per empty grouping
+    /// set. Each has a value for every key: NULL, or the constant that Repeat
+    /// writes for that set.
+    pub empty_groups: Vec<Vec<Option<i64>>>,
 }
 
 impl AggregateOutputLayout {
@@ -162,7 +166,13 @@ impl AggregateOutputLayout {
         Self {
             group_key_columns,
             aggregate_columns,
+            empty_groups: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_empty_groups(mut self, empty_groups: Vec<Vec<Option<i64>>>) -> Self {
+        self.empty_groups = empty_groups;
+        self
     }
 
     pub(crate) fn full_output_columns(&self) -> Vec<OutputColumn> {
@@ -526,7 +536,6 @@ pub(crate) struct TableFunctionOp {
 pub(crate) struct RepeatOp {
     pub repeat_column_ref_list: Vec<Vec<String>>,
     pub repeat_column_ref_ids: Vec<Vec<ColumnId>>,
-    pub grouping_ids: Vec<u64>,
     pub all_rollup_columns: Vec<String>,
     pub all_rollup_column_ids: Vec<ColumnId>,
     pub grouping_key_aliases: Vec<(String, String)>,

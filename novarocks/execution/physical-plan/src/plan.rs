@@ -927,7 +927,8 @@ pub enum RowCountAssertionSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupingOutput {
     pub output: ValueId,
-    /// Ordered arguments of GROUPING/GROUPING_ID.
+    /// Ordered arguments of GROUPING. Without arguments, the output is the
+    /// ordinal of the grouping set, starting from zero.
     pub arguments: Box<[ValueId]>,
 }
 
@@ -1086,6 +1087,11 @@ pub enum NodeKind {
         /// states, while a finalizing call requires Complete. The compiler
         /// must meet this requirement across the selected local DOP.
         grouping: AggregateGrouping,
+        /// The groups that exist even without input rows, one per empty
+        /// grouping set. Each has a value for every key: NULL, or the Int64
+        /// constant that Repeat writes for that set. A row whose keys equal
+        /// one of them joins that group.
+        empty_groups: Box<[Box<[Option<i64>]>]>,
     },
     HashJoin {
         kind: JoinKind,

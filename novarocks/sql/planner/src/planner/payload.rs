@@ -251,7 +251,6 @@ pub(crate) struct PlanValuesNode {
 pub(crate) struct PlanRepeatNode {
     pub repeat_column_ref_list: Vec<Vec<String>>,
     pub repeat_column_ref_ids: Vec<Vec<ColumnId>>,
-    pub grouping_ids: Vec<u64>,
     pub all_rollup_columns: Vec<String>,
     pub all_rollup_column_ids: Vec<ColumnId>,
     pub grouping_key_aliases: Vec<(String, String)>,

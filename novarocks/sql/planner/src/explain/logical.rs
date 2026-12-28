@@ -375,7 +375,11 @@ impl fmt::Display for Header<'_> {
                 node.required_columns
             ),
             LogicalPlanKind::Repeat(node) => {
-                write!(out, "REPEAT ({} grouping sets)", node.grouping_ids.len())
+                write!(
+                    out,
+                    "REPEAT ({} grouping sets)",
+                    node.repeat_column_ref_ids.len()
+                )
             }
             LogicalPlanKind::GenerateSeries(node) => write!(
                 out,

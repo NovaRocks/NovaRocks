@@ -1317,6 +1317,8 @@ fn finish_linear_aggregate(
         factory = final_stage;
     } else if complete
         && (factory.requires_raw_group_input() || variant_grouping)
+        // One driver must produce a group that no row routes to a driver.
+        && !factory.starts_empty_groups()
         && build.pipeline.dop > 1
     {
         let ProgramNodeKind::Aggregate {

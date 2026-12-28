@@ -155,6 +155,11 @@ const INVALID_WINDOW_REFERENCE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const TOO_MANY_GROUPING_SETS: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.too_many_grouping_sets"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const INVALID_PARTITION_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.invalid_partition_by"),
     phase: ErrorPhase::Analyze,
@@ -369,6 +374,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     MISSING_ORDER_BY,
     INVALID_ORDER_BY,
     INVALID_WINDOW_REFERENCE,
+    TOO_MANY_GROUPING_SETS,
     INVALID_PARTITION_BY,
     INVALID_WINDOW_FRAME,
     INVALID_GRACE_PERIOD,
@@ -427,6 +433,7 @@ pub enum AnalyzeErrorKind {
     MissingOrderBy,
     InvalidOrderBy,
     InvalidWindowReference,
+    TooManyGroupingSets,
     InvalidPartitionBy,
     InvalidWindowFrame,
     InvalidGracePeriod,
@@ -497,6 +504,7 @@ impl AnalyzeErrorKind {
             Self::MissingOrderBy => MISSING_ORDER_BY,
             Self::InvalidOrderBy => INVALID_ORDER_BY,
             Self::InvalidWindowReference => INVALID_WINDOW_REFERENCE,
+            Self::TooManyGroupingSets => TOO_MANY_GROUPING_SETS,
             Self::InvalidPartitionBy => INVALID_PARTITION_BY,
             Self::InvalidWindowFrame => INVALID_WINDOW_FRAME,
             Self::InvalidGracePeriod => INVALID_GRACE_PERIOD,

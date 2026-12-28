@@ -52,6 +52,10 @@ pub(super) fn prepare_repeat_input(
         .map(|(idx, name)| (name.clone(), format!("__repeat_group_key_{idx}")))
         .collect();
     if grouping_key_aliases.is_empty() {
+        // Only empty sets: Repeat just numbers its copies of the input.
+        repeat_info.repeat_column_ref_ids =
+            vec![Vec::new(); repeat_info.repeat_column_ref_list.len()];
+        repeat_info.grouping_fn_arg_ids = vec![Vec::new(); repeat_info.grouping_fn_args.len()];
         return Ok(grouping_key_aliases);
     }
 
@@ -176,8 +180,12 @@ pub(super) fn prepare_repeat_input(
     // Rewrite grouping keys and their post-aggregate uses to materialized
     // Repeat slots. Aggregate arguments and aggregate-local ordering keep
     // original row inputs so rolled-up levels do not aggregate forced NULLs.
-    for gb_expr in &mut select.group_by {
-        substitute_expr_in_place(gb_expr, &substitutions, control)?;
+    for (index, gb_expr) in select.group_by.iter_mut().enumerate() {
+        // Equal volatile keys keep a slot each, so a key finds its own by position.
+        match substitutions.get(index) {
+            Some(own) => *gb_expr = own.replacement.clone(),
+            None => substitute_expr_in_place(gb_expr, &substitutions, control)?,
+        }
     }
     for item in &mut select.projection {
         substitute_expr_in_place(&mut item.expr, &substitutions, control)?;
@@ -415,6 +423,50 @@ pub(super) fn project_aggregate_inputs(
         vec![current],
         None,
     ))
+}
+
+/// The groups that empty grouping sets produce even without input rows.
+pub(super) fn empty_groups(
+    repeat: &PlanRepeatNode,
+    group_by: &[TypedExpr],
+) -> Result<Vec<Vec<Option<i64>>>, SqlCompileError> {
+    repeat
+        .repeat_column_ref_ids
+        .iter()
+        .enumerate()
+        .filter(|(_, set)| set.is_empty())
+        .map(|(index, _)| {
+            group_by
+                .iter()
+                .map(|key| {
+                    let written = direct_column_ref_id(key).and_then(|id| {
+                        repeat
+                            .grouping_fn_ids
+                            .iter()
+                            .position(|(_, output)| *output == id)
+                    });
+                    let Some(written) = written else {
+                        return Ok(None);
+                    };
+                    let arguments = repeat.grouping_fn_arg_ids[written].len();
+                    let value = if arguments == 0 {
+                        i64::try_from(index).ok()
+                    } else {
+                        // Every argument is absent from an empty set.
+                        u32::try_from(arguments)
+                            .ok()
+                            .and_then(|arguments| 1_i64.checked_shl(arguments))
+                            .and_then(|next| next.checked_sub(1))
+                    };
+                    value.map(Some).ok_or_else(|| {
+                        SqlCompileError::InvalidRequest(
+                            "a grouping column of an empty set exceeds BIGINT".into(),
+                        )
+                    })
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Route complete groups by their original computed keys. A separate input

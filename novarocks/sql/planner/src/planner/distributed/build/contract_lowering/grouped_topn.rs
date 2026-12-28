@@ -112,6 +112,7 @@ impl ContractLoweringVisitor<'_> {
             group_by: original_keys,
             calls: original_calls,
             grouping: AggregateGrouping::Partial,
+            ..
         } = &producer.kind
         else {
             return Err(grouped_shape(

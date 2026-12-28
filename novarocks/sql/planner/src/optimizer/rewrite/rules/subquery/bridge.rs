@@ -113,6 +113,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
                 aggregates,
                 output_columns: op.output_layout.full_output_columns(),
                 already_pushed: false,
+                empty_groups: op.output_layout.empty_groups.clone(),
             })
         }
 
@@ -274,7 +275,6 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         Operator::LogicalRepeat(op) => LogicalPlanKind::Repeat(PlanRepeatNode {
             repeat_column_ref_list: op.repeat_column_ref_list.clone(),
             repeat_column_ref_ids: op.repeat_column_ref_ids.clone(),
-            grouping_ids: op.grouping_ids.clone(),
             all_rollup_columns: op.all_rollup_columns.clone(),
             all_rollup_column_ids: op.all_rollup_column_ids.clone(),
             grouping_key_aliases: op.grouping_key_aliases.clone(),

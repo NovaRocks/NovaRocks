@@ -7188,6 +7188,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 } else {
                     AggregateGrouping::Partial
                 },
+                empty_groups: aggregate
+                    .output_layout
+                    .empty_groups
+                    .iter()
+                    .map(|keys| keys.clone().into_boxed_slice())
+                    .collect(),
             },
         )?;
         let properties = self
@@ -8618,12 +8624,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         repeat: &crate::planner::payload::PlanRepeatNode,
     ) -> Result<LoweredNode, ContractLoweringError> {
         expect_children(plan, 1)?;
-        if repeat.repeat_column_ref_ids.is_empty()
-            || repeat.repeat_column_ref_ids.len() != repeat.grouping_ids.len()
-        {
+        if repeat.repeat_column_ref_ids.is_empty() {
             return Err(ContractLoweringError::InvalidRepeat {
-                detail: "grouping sets and grouping ids must be non-empty and have equal width"
-                    .to_string(),
+                detail: "Repeat has no grouping set".to_string(),
             });
         }
         if repeat.all_rollup_column_ids.len() != repeat.all_rollup_columns.len()
@@ -8632,11 +8635,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         {
             return Err(ContractLoweringError::InvalidRepeat {
                 detail: "display and identity metadata have different arity".to_string(),
-            });
-        }
-        if repeat.all_rollup_column_ids.len() > u64::BITS as usize {
-            return Err(ContractLoweringError::InvalidRepeat {
-                detail: "grouping key width exceeds the u64 grouping-id domain".to_string(),
             });
         }
 
@@ -8658,12 +8656,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             &nullable_columns,
         )?;
         let mut grouping_sets = Vec::with_capacity(repeat.repeat_column_ref_ids.len());
-        for (set_ordinal, (set, grouping_id)) in repeat
-            .repeat_column_ref_ids
-            .iter()
-            .zip(&repeat.grouping_ids)
-            .enumerate()
-        {
+        for (set_ordinal, set) in repeat.repeat_column_ref_ids.iter().enumerate() {
             let mut seen = std::collections::BTreeSet::new();
             let mut values = Vec::with_capacity(set.len());
             for column in set {
@@ -8681,19 +8674,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                         .copied()
                         .ok_or(ContractLoweringError::UnknownColumnReference(*column))?,
                 );
-            }
-            let mut expected_id = 0_u64;
-            for (index, column) in repeat.all_rollup_column_ids.iter().enumerate() {
-                if !seen.contains(column) {
-                    expected_id |= 1_u64 << (repeat.all_rollup_column_ids.len() - 1 - index);
-                }
-            }
-            if *grouping_id != expected_id {
-                return Err(ContractLoweringError::InvalidRepeat {
-                    detail: format!(
-                        "grouping set {set_ordinal} bitmap {grouping_id} differs from exact bitmap {expected_id}"
-                    ),
-                });
             }
             grouping_sets.push(values.into_boxed_slice());
         }
@@ -8822,8 +8802,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .zip(output.iter().copied())
             .filter(|(input, output)| input == output)
             .collect::<BTreeMap<_, _>>();
-        // The keys are the domain every set is read against, in the order the
-        // planner writes their presence into a grouping id.
+        // The keys are the domain every set is read against.
         let rollup_keys = repeat
             .all_rollup_column_ids
             .iter()

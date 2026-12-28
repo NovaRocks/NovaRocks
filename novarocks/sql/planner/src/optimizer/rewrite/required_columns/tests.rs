@@ -1321,7 +1321,6 @@ fn tag_repeat_maps_parent_needed_and_rollup_keys_to_child_ids() {
         Operator::LogicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![vec!["b".to_string()]],
             repeat_column_ref_ids: vec![vec![ColumnId::new_for_test(2)]],
-            grouping_ids: vec![1],
             all_rollup_columns: vec!["b".to_string()],
             all_rollup_column_ids: vec![ColumnId::new_for_test(2)],
             grouping_key_aliases: vec![],
@@ -1355,7 +1354,6 @@ fn tag_repeat_parent_none_preserves_all_child_outputs() {
         Operator::LogicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![vec!["b".to_string()]],
             repeat_column_ref_ids: vec![vec![ColumnId::new_for_test(2)]],
-            grouping_ids: vec![1],
             all_rollup_columns: vec!["b".to_string()],
             all_rollup_column_ids: vec![ColumnId::new_for_test(2)],
             grouping_key_aliases: vec![],

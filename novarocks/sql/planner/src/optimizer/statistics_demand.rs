@@ -132,7 +132,8 @@ impl Choices {
                     {
                         reasons.insert(Reason::AggregateStages);
                     }
-                    if enabled(split_distinct_agg::SplitDistinctAgg.name())
+                    if agg.empty_groups.is_empty()
+                        && enabled(split_distinct_agg::SplitDistinctAgg.name())
                         && may_stage(split_distinct_agg::may_split)
                     {
                         reasons.insert(Reason::Distinct);

@@ -37,7 +37,6 @@ fn prune_repeat_is_always_unchanged() {
         Operator::LogicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![],
             repeat_column_ref_ids: vec![],
-            grouping_ids: vec![],
             all_rollup_columns: vec![],
             all_rollup_column_ids: vec![],
             grouping_key_aliases: vec![],

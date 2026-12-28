@@ -69,18 +69,18 @@ FROM (VALUES 1,NULL) t(x);
 
 ## GROUP BY、多级汇总和转列
 
-[`GROUP BY AUTO`](../sql-statements/query-forms.md#让分组键跟随输出列) 可单独使用。它与其他分组元素混用时，或不含聚合的输出中有标量子查询时，目标返回 `NOT_SUPPORTED`，改为在普通 GROUP BY 中列出各键，标量子查询先放进派生表。固定列的小计可用单个 [GROUPING SETS、ROLLUP 或 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)。目标不接受 `GROUP BY DISTINCT`，也不接受普通列与复杂分组元素混用。
+[`GROUP BY AUTO`](../sql-statements/query-forms.md#让分组键跟随输出列) 可单独使用。它与其他分组元素混用时，或不含聚合的输出中有标量子查询时，目标返回 `NOT_SUPPORTED`，改为在普通 GROUP BY 中列出各键，标量子查询先放进派生表。普通列、`()`、[GROUPING SETS、ROLLUP 和 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)可以混写，`GROUP BY DISTINCT` 也可以直接使用。集合数量上限固定为 2048，目标没有 `max_grouping_sets` 会话属性。
 
-源端的 `GROUP BY region, ROLLUP(item)` 产生两层结果。显式写出完整分组集合，注意每一层都保留 region。
+`GROUP BY region, ROLLUP(item)` 产生两层结果，每一层都保留 region。
 
 ```sql
 SELECT region,item,sum(n) AS units,grouping(item) AS subtotal
 FROM (VALUES ('A','x',2),('A','y',3),('B','x',4)) t(region,item,n)
-GROUP BY GROUPING SETS ((region,item),(region))
+GROUP BY region, ROLLUP(item)
 ORDER BY region, item NULLS LAST;
 ```
 
-应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。简单去重会改变输出。
+应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。加上 DISTINCT 会改变输出。
 
 [Trino PIVOT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/pivot.md) 在目标端不可用。对于固定的 x、y 两列及求和，可分别写 `sum(n) FILTER (WHERE item='x')` 和 `sum(n) FILTER (WHERE item='y')`，再按 region 分组。B 的 y 应为 NULL，不能擅自补成零。每个非聚合列、透视值集合、输出列名和空组规则都要与原查询核对。
 

@@ -35,6 +35,7 @@ pub(crate) mod constant_expression;
 
 mod auto_grouping;
 pub(crate) mod functions;
+mod grouping_sets;
 mod helpers;
 mod json_path;
 mod json_syntax;
@@ -96,6 +97,7 @@ use crate::analysis::{
 };
 
 use auto_grouping::is_auto_group_by;
+use grouping_sets::{GroupingKey, GroupingSpec};
 use helpers::{expr_display_name, extract_limit, extract_offset};
 use scope::AnalyzerScope;
 
@@ -105,34 +107,23 @@ pub(crate) fn display_expr_for_test(expr: &ast::Expr) -> String {
     helpers::expr_display_name(expr, crate::optimizer::test_optimizer_control()).unwrap()
 }
 
-#[derive(Clone, Debug)]
-struct RepeatGroupBySpec<'s> {
-    grouping_sets: Vec<Vec<&'s ast::Expr>>,
-    all_group_by_exprs: Vec<&'s ast::Expr>,
-}
-
 /// Borrow the actual plain grouping keys in their authored element/column order.
-/// None as a return value denotes a profile owned by Repeat or unsupported syntax.
+/// None denotes grouping sets, a clause without any key, or unsupported syntax.
 pub(crate) fn simple_group_by_expressions(
     group_by: &Option<ast::GroupBy>,
 ) -> Option<Vec<&ast::Expr>> {
     let Some(group_by) = group_by else {
         return Some(Vec::new());
     };
-    if group_by.distinct || group_by.elements.is_empty() {
-        return None;
-    }
     let mut expressions = Vec::new();
     for element in &group_by.elements {
         let ast::GroupingElement::Simple(simple) = element else {
             return None;
         };
-        if simple.columns.is_empty() {
-            return None;
-        }
         expressions.extend(simple.columns.iter());
     }
-    Some(expressions)
+    // `GROUP BY ()` still groups, unlike a query without the clause.
+    (!expressions.is_empty()).then_some(expressions)
 }
 
 // ---------------------------------------------------------------------------
@@ -752,6 +743,9 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
 // Analyzer context
 // ---------------------------------------------------------------------------
 
+/// Repeat numbers the grouping sets of a query in this column.
+const GROUPING_SET_ORDINAL: &str = "__grouping_set";
+
 /// Analysis state belongs to one SELECT, never to an enclosing query's children.
 struct GroupingAnalysis {
     /// Identity only, never dereferenced; the scoped immutable AST outlives this state.
@@ -763,6 +757,8 @@ struct GroupingAnalysis {
     /// the columns of enclosing queries.
     auto_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
     repeat: bool,
+    /// The names of the distinct keys that grouping sets select from.
+    key_names: std::cell::RefCell<Vec<String>>,
     enabled: std::cell::Cell<bool>,
     next_mask_index: std::cell::Cell<usize>,
     from_scope: std::cell::RefCell<Option<AnalyzerScope>>,
@@ -949,12 +945,9 @@ impl<'a> AnalyzerContext<'a> {
     ) -> Result<T, AnalyzeError> {
         let state = select
             .map(|select| -> Result<_, AnalyzeError> {
-                let repeat = self.extract_repeat_from_group_by(select)?;
+                let repeat = GroupingSpec::from_clause(&select.group_by)?;
                 let keys: Vec<_> = if let Some(spec) = &repeat {
-                    spec.all_group_by_exprs
-                        .iter()
-                        .map(|expr| (*expr).clone())
-                        .collect()
+                    spec.keys.iter().map(|key| key.syntax.clone()).collect()
                 } else {
                     simple_group_by_expressions(&select.group_by)
                         .unwrap_or_default()
@@ -983,6 +976,7 @@ impl<'a> AnalyzerContext<'a> {
                     auto: is_auto_group_by(&select.group_by),
                     auto_keys: std::cell::RefCell::new(None),
                     repeat: repeat.is_some(),
+                    key_names: std::cell::RefCell::default(),
                     enabled: std::cell::Cell::new(false),
                     next_mask_index: std::cell::Cell::new(0),
                     from_scope: std::cell::RefCell::new(None),
@@ -1135,42 +1129,7 @@ impl<'a> AnalyzerContext<'a> {
                 let mut matched = None;
                 for (index, key) in keys.iter().enumerate() {
                     self.check_control()?;
-                    let equal = match (&argument.kind, &key.kind) {
-                        (
-                            ExprKind::ColumnRef {
-                                column_id: left, ..
-                            },
-                            ExprKind::ColumnRef {
-                                column_id: right, ..
-                            },
-                        ) => left == right,
-                        _ => crate::analysis::expr_identity::typed_expr_semantically_eq(
-                            argument,
-                            key,
-                            self.control,
-                        )
-                        .map_err(|error| {
-                            use crate::compiler::SqlCompileError;
-                            use novarocks_scalar_types::CompileControlError;
-                            match error {
-                                SqlCompileError::Cancelled => {
-                                    AnalyzeError::control(CompileControlError::Cancelled)
-                                }
-                                SqlCompileError::DeadlineExceeded => {
-                                    AnalyzeError::control(CompileControlError::DeadlineExceeded)
-                                }
-                                SqlCompileError::ResourceExhausted => {
-                                    AnalyzeError::control(CompileControlError::ResourceExhausted)
-                                }
-                                SqlCompileError::Analyze(error) => error,
-                                SqlCompileError::CompilationSource(source) => {
-                                    AnalyzeError::shared_domain_source(source)
-                                }
-                                other => AnalyzeError::internal(other.to_string()),
-                            }
-                        })?,
-                    };
-                    if equal {
+                    if self.is_same_grouping_key(argument, key)? {
                         matched = Some(index);
                         break;
                     }
@@ -1181,10 +1140,12 @@ impl<'a> AnalyzerContext<'a> {
                         syntax.span(),
                     ));
                 };
-                let canonical = state.keys.get(index).map(expr_syntax_key).ok_or_else(|| {
-                    AnalyzeError::internal("GROUP BY key ordinal is missing its original syntax")
-                })??;
-                call.columns.push(canonical);
+                if state.repeat {
+                    let names = state.key_names.borrow();
+                    call.columns.push(names.get(index).cloned().ok_or_else(|| {
+                        AnalyzeError::internal("a grouping key has no name in its grouping sets")
+                    })?);
+                }
             }
         }
         *state.calls.borrow_mut() = calls;
@@ -1441,8 +1402,8 @@ impl<'a> AnalyzerContext<'a> {
                         .with_grouping_scope(Some(s), false, |ctx| ctx.analyze_set_expr(set_expr));
                 }
                 // Check if GROUP BY contains ROLLUP/CUBE/GROUPING SETS.
-                if let Some(repeat_spec) = self.extract_repeat_from_group_by(s)? {
-                    return self.resolve_repeat_group_by(s, &repeat_spec);
+                if let Some(spec) = GroupingSpec::from_clause(&s.group_by)? {
+                    return self.resolve_repeat_group_by(s, &spec);
                 }
                 let (sel, cols) = self.analyze_select(s)?;
                 Ok((QueryBody::Select(sel), cols))
@@ -1831,7 +1792,7 @@ impl<'a> AnalyzerContext<'a> {
     fn analyze_select_in_semantic_scope(
         &self,
         select: &ast::Select,
-        group_by_override: Option<&[&ast::Expr]>,
+        grouping: Option<&GroupingSpec<'_>>,
     ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
         // --- FROM clause ---
         let (from, scope) = if let Some(relation) = &select.from {
@@ -1844,7 +1805,7 @@ impl<'a> AnalyzerContext<'a> {
         // Finish FROM recursion before allocating the SELECT analysis frame.
         // Nested derived tables must not retain every outer projection,
         // grouping and subquery-rewrite temporary on the planning stack.
-        self.analyze_select_after_from(select, from, scope, group_by_override)
+        self.analyze_select_after_from(select, from, scope, grouping)
     }
 
     /// Definitions use input columns, even if the only reference appears in
@@ -1876,7 +1837,7 @@ impl<'a> AnalyzerContext<'a> {
         select: &ast::Select,
         from: Option<Relation>,
         scope: AnalyzerScope,
-        group_by_override: Option<&[&ast::Expr]>,
+        grouping: Option<&GroupingSpec<'_>>,
     ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
         // --- WHERE clause ---
         let filter = match &select.selection {
@@ -1888,18 +1849,23 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
 
-        let auto = group_by_override.is_none() && is_auto_group_by(&select.group_by);
-        let group_by_exprs = match group_by_override {
-            Some(expressions) => expressions.to_vec(),
+        let auto = is_auto_group_by(&select.group_by);
+        let group_by_keys = match grouping {
+            Some(spec) => spec.keys.clone(),
             None if auto => Vec::new(),
-            None => simple_group_by_expressions(&select.group_by).ok_or_else(|| {
-                AnalyzeError::internal(
-                    "internal error: repeat GROUP BY must be expanded before select analysis",
-                )
-            })?,
+            None => simple_group_by_expressions(&select.group_by)
+                .ok_or_else(|| {
+                    AnalyzeError::internal("grouping sets must be expanded with their SELECT")
+                })?
+                .into_iter()
+                .map(|syntax| GroupingKey {
+                    syntax,
+                    column_only: false,
+                })
+                .collect(),
         };
         let has_aggregation =
-            self.analyze_select_inputs(select, &scope, auto || !group_by_exprs.is_empty())?;
+            self.analyze_select_inputs(select, &scope, select.group_by.is_some())?;
         // --- SELECT list (before GROUP BY so ordinals and AUTO can reuse its items) ---
         let (projection, mut output_columns, output_spans) = self
             .analyze_spanned_projection(&select.projection, |items| {
@@ -1910,11 +1876,24 @@ impl<'a> AnalyzerContext<'a> {
             state.enabled.set(false);
         }
         // --- GROUP BY ---
-        let mut group_by = Vec::with_capacity(group_by_exprs.len());
-        // Repeated ordinals name one key. Grouping sets address the key union
-        // by position and have already removed repeated keys.
+        if let Some(spec) = grouping {
+            spec.check_count()?;
+        }
+        let mut group_by = Vec::with_capacity(group_by_keys.len());
+        // Repeated ordinals name one key. Grouping sets bind every occurrence
+        // and find the repeated keys themselves.
         let mut seen_ordinals = std::collections::HashSet::new();
-        for gb_expr in group_by_exprs {
+        for GroupingKey {
+            syntax: gb_expr,
+            column_only,
+        } in group_by_keys
+        {
+            if column_only {
+                let typed = self.analyze_expr(gb_expr, &scope)?;
+                self.check_grouping_column(gb_expr, &typed)?;
+                group_by.push(typed);
+                continue;
+            }
             if let ast::Expr::Literal(ast::Literal {
                 kind:
                     ast::LiteralKind::Long {
@@ -1938,7 +1917,7 @@ impl<'a> AnalyzerContext<'a> {
                         gb_expr.span(),
                     ));
                 }
-                if group_by_override.is_none() && !seen_ordinals.insert(pos) {
+                if grouping.is_none() && !seen_ordinals.insert(pos) {
                     continue;
                 }
                 let select_item = select.projection.get(pos - 1).ok_or_else(|| {
@@ -1994,6 +1973,17 @@ impl<'a> AnalyzerContext<'a> {
                 return Err(error);
             }
         }
+        let grouping_sets = match grouping {
+            Some(spec) => {
+                let expanded = self.expand_grouping_sets(spec, std::mem::take(&mut group_by))?;
+                group_by = expanded.keys.clone();
+                if let Some(state) = self.grouping_scope.borrow().as_ref() {
+                    *state.key_names.borrow_mut() = expanded.names.clone();
+                }
+                Some(expanded)
+            }
+            None => None,
+        };
 
         if has_aggregation {
             self.check_grouped_window_definitions(&select.windows, &group_by)?;
@@ -2069,142 +2059,53 @@ impl<'a> AnalyzerContext<'a> {
             self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
             sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
         }
+        if let Some(sets) = grouping_sets {
+            resolved_select.repeat = Some(sets.into_repeat());
+        }
 
         Ok((resolved_select, output_columns))
     }
 
-    /// Check if a SELECT's GROUP BY clause contains ROLLUP/CUBE/GROUPING SETS.
-    /// Returns the explicit grouping-set levels plus the full GROUP BY key list.
-    fn extract_repeat_from_group_by<'s>(
-        &self,
-        select: &'s ast::Select,
-    ) -> Result<Option<RepeatGroupBySpec<'s>>, AnalyzeError> {
-        let Some(group_by) = &select.group_by else {
-            return Ok(None);
-        };
-        if is_auto_group_by(&select.group_by) {
-            return Ok(None);
-        }
-        if group_by.distinct {
-            return Err(AnalyzeError::unsupported_expression(
-                "GROUP BY DISTINCT is not supported",
-                group_by.span,
-            ));
-        }
-        if group_by.elements.is_empty() || group_by.elements.iter().any(|element| matches!(element, ast::GroupingElement::Simple(simple) if simple.columns.is_empty())) {
-            return Err(AnalyzeError::unsupported_expression("empty simple GROUP BY profiles are not supported", group_by.span));
-        }
-        if group_by
-            .elements
-            .iter()
-            .all(|element| matches!(element, ast::GroupingElement::Simple(_)))
-        {
-            return Ok(None);
-        }
-        let [ast::GroupingElement::Sets(sets)] = group_by.elements.as_slice() else {
-            return Err(AnalyzeError::unsupported_expression(
-                "GROUP BY can combine neither grouping sets nor AUTO with other elements",
-                group_by.span,
-            ));
-        };
-        let groups = sets
-            .sets
-            .iter()
-            .map(|group| group.as_slice())
-            .collect::<Vec<_>>();
-        let grouping_sets = match sets.kind {
-            ast::GroupingSetsKind::Explicit => {
-                groups.iter().map(|group| group.iter().collect()).collect()
-            }
-            ast::GroupingSetsKind::Rollup => rollup_grouping_sets(&groups),
-            ast::GroupingSetsKind::Cube => cube_grouping_sets(&groups),
-        };
-        let all_group_by_exprs = if sets.kind == ast::GroupingSetsKind::Explicit {
-            unique_exprs_in_order(groups.iter().flat_map(|group| group.iter()))?
-        } else {
-            flatten_grouping_groups(&groups)
-        };
-        Ok(Some(RepeatGroupBySpec {
-            grouping_sets,
-            all_group_by_exprs,
-        }))
-    }
-
-    /// Resolve `GROUP BY ROLLUP/CUBE/GROUPING SETS` into a single SELECT with
-    /// RepeatInfo instead of rewriting to UNION ALL branches.
-    ///
-    /// The SELECT is analyzed once with the union of all grouping keys in the
-    /// GROUP BY. RepeatInfo records the per-level null patterns and grouping_id
-    /// bitmaps so the Repeat operator can replay the grouping-set semantics.
+    /// Analyze a SELECT with grouping sets once. Its GROUP BY holds the distinct
+    /// keys of all sets, followed by the columns that Repeat adds to each row.
     fn resolve_repeat_group_by(
         &self,
         select: &ast::Select,
-        repeat_spec: &RepeatGroupBySpec<'_>,
+        spec: &GroupingSpec<'_>,
     ) -> Result<(QueryBody, Vec<OutputColumn>), AnalyzeError> {
-        use crate::analysis::RepeatInfo;
-
-        let all_rollup_columns: Vec<String> = repeat_spec
-            .all_group_by_exprs
-            .iter()
-            .map(|expr| expr_syntax_key(expr))
-            .collect::<Result<_, _>>()?;
-
-        // StarRocks uses the last grouping argument as the least-significant
-        // bit, so for GROUPING_ID(a, b) nulling b yields 0b01, not 0b10.
-        let total_grouping_columns = all_rollup_columns.len();
-        let mut repeat_column_ref_list: Vec<Vec<String>> =
-            Vec::with_capacity(repeat_spec.grouping_sets.len());
-        let mut grouping_ids: Vec<u64> = Vec::with_capacity(repeat_spec.grouping_sets.len());
-
-        for grouping_set in &repeat_spec.grouping_sets {
-            let non_null_cols: Vec<String> = grouping_set
-                .iter()
-                .map(|expr| expr_syntax_key(expr))
-                .collect::<Result<_, _>>()?;
-            let active_cols: std::collections::HashSet<String> =
-                non_null_cols.iter().cloned().collect();
-            repeat_column_ref_list.push(non_null_cols);
-
-            let mut bitmap: u64 = 0;
-            for (idx, col_name) in all_rollup_columns.iter().enumerate() {
-                if !active_cols.contains(col_name) {
-                    let bit_pos = total_grouping_columns - 1 - idx;
-                    bitmap |= 1u64 << bit_pos;
-                }
-            }
-            grouping_ids.push(bitmap);
-        }
-
-        // Analyze the original expressions with real, query-local mask
-        // references. Only the GROUP BY key union is expanded for Repeat.
-        let (mut sel, mut cols) =
-            self.analyze_select_in_semantic_scope(select, Some(&repeat_spec.all_group_by_exprs))?;
+        let (mut sel, mut cols) = self.analyze_select_in_semantic_scope(select, Some(spec))?;
+        let mut repeat = sel
+            .repeat
+            .take()
+            .ok_or_else(|| AnalyzeError::internal("grouping sets were not expanded"))?;
         let state = self
             .grouping_scope
             .borrow()
             .clone()
             .expect("SELECT grouping scope installed");
         let calls = state.calls.borrow().clone();
-        let mut grouping_fn_args: Vec<_> = calls
+        repeat.grouping_fn_args = calls
             .iter()
             .map(|call| (call.name.clone(), call.columns.clone()))
             .collect();
-        let mut grouping_fn_ids: Vec<_> = calls
+        repeat.grouping_fn_ids = calls
             .iter()
             .map(|call| (call.name.clone(), call.column_id.expect("Repeat call mask")))
             .collect();
-        if calls.is_empty() && !all_rollup_columns.is_empty() {
-            let name = "__grouping_fn_0".to_string();
-            state.next_mask_index.set(1);
-            let id = self.alloc_column_id(
-                None,
-                name.clone(),
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            );
-            grouping_fn_args.push((name.clone(), all_rollup_columns.clone()));
-            grouping_fn_ids.push((name, id));
-        }
-        for (name, column_id) in &grouping_fn_ids {
+        // Two sets can hold the same keys, or differ only in keys whose value
+        // is NULL anyway. The ordinal keeps their groups apart.
+        let ordinal = self.alloc_column_id(
+            None,
+            GROUPING_SET_ORDINAL.to_string(),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+        );
+        repeat
+            .grouping_fn_args
+            .push((GROUPING_SET_ORDINAL.to_string(), Vec::new()));
+        repeat
+            .grouping_fn_ids
+            .push((GROUPING_SET_ORDINAL.to_string(), ordinal));
+        for (name, column_id) in &repeat.grouping_fn_ids {
             sel.group_by.push(TypedExpr {
                 kind: ExprKind::ColumnRef {
                     column_id: *column_id,
@@ -2222,23 +2123,19 @@ impl<'a> AnalyzerContext<'a> {
         // Repeat slot for the same reason; if only that layer widened, a
         // query wrapped in a CTE would hand a nullable child to a
         // non-nullable declared output and be refused while adapting it.
-        let nulled_keys: std::collections::HashSet<crate::column_id::ColumnId> = grouping_ids
+        let nulled_keys: std::collections::HashSet<crate::column_id::ColumnId> = repeat
+            .all_rollup_columns
             .iter()
-            .flat_map(|bitmap| {
-                (0..total_grouping_columns).filter(move |idx| {
-                    let bit = total_grouping_columns - 1 - *idx;
-                    bitmap & (1u64 << bit) != 0
-                })
+            .zip(&sel.group_by)
+            .filter(|(name, _)| {
+                repeat
+                    .repeat_column_ref_list
+                    .iter()
+                    .any(|set| !set.contains(name))
             })
-            .filter(|idx| {
-                matches!(
-                    sel.group_by.get(*idx).map(|key| &key.kind),
-                    Some(ExprKind::ColumnRef { .. })
-                )
-            })
-            .map(|idx| match &sel.group_by[idx].kind {
-                ExprKind::ColumnRef { column_id, .. } => *column_id,
-                _ => unreachable!("filtered grouping key is a column reference"),
+            .filter_map(|(_, key)| match &key.kind {
+                ExprKind::ColumnRef { column_id, .. } => Some(*column_id),
+                _ => None,
             })
             .collect();
         if !nulled_keys.is_empty() {
@@ -2275,17 +2172,7 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        // Attach RepeatInfo to the resolved SELECT.
-        sel.repeat = Some(RepeatInfo {
-            repeat_column_ref_list,
-            repeat_column_ref_ids: Vec::new(),
-            grouping_ids,
-            all_rollup_columns,
-            all_rollup_column_ids: Vec::new(),
-            grouping_fn_args,
-            grouping_fn_arg_ids: Vec::new(),
-            grouping_fn_ids,
-        });
+        sel.repeat = Some(repeat);
 
         Ok((QueryBody::Select(sel), cols))
     }
@@ -2855,6 +2742,24 @@ fn is_grouping_call(expression: &ast::Expr) -> bool {
         && function.name.parts[0].value.eq_ignore_ascii_case("grouping"))
 }
 
+/// Comparing two typed expressions can only fail for the statement's own reasons.
+fn semantic_comparison_error(error: crate::compiler::SqlCompileError) -> AnalyzeError {
+    use crate::compiler::SqlCompileError;
+    use novarocks_scalar_types::CompileControlError;
+    match error {
+        SqlCompileError::Cancelled => AnalyzeError::control(CompileControlError::Cancelled),
+        SqlCompileError::DeadlineExceeded => {
+            AnalyzeError::control(CompileControlError::DeadlineExceeded)
+        }
+        SqlCompileError::ResourceExhausted => {
+            AnalyzeError::control(CompileControlError::ResourceExhausted)
+        }
+        SqlCompileError::Analyze(error) => error,
+        SqlCompileError::CompilationSource(source) => AnalyzeError::shared_domain_source(source),
+        other => AnalyzeError::internal(other.to_string()),
+    }
+}
+
 fn expr_syntax_key(expr: &ast::Expr) -> Result<String, AnalyzeError> {
     novarocks_sql_parser::printer::print_expression(expr)
         .map(|sql| sql.to_lowercase())
@@ -2886,56 +2791,6 @@ impl ast::Fold for GroupingDisplayFolder<'_> {
         }
         ast::fold_expr(self, expression)
     }
-}
-
-fn flatten_grouping_groups<'s>(groups: &[&'s [ast::Expr]]) -> Vec<&'s ast::Expr> {
-    groups.iter().flat_map(|group| group.iter()).collect()
-}
-
-fn unique_exprs_in_order<'s, I>(exprs: I) -> Result<Vec<&'s ast::Expr>, AnalyzeError>
-where
-    I: IntoIterator<Item = &'s ast::Expr>,
-{
-    let mut seen = std::collections::HashSet::new();
-    let mut result = Vec::new();
-    for expr in exprs {
-        let key = expr_syntax_key(expr)?;
-        if seen.insert(key) {
-            result.push(expr);
-        }
-    }
-    Ok(result)
-}
-
-fn rollup_grouping_sets<'s>(groups: &[&'s [ast::Expr]]) -> Vec<Vec<&'s ast::Expr>> {
-    let mut grouping_sets = Vec::with_capacity(groups.len() + 1);
-    for active_count in (0..=groups.len()).rev() {
-        grouping_sets.push(
-            groups
-                .iter()
-                .take(active_count)
-                .flat_map(|group| group.iter())
-                .collect(),
-        );
-    }
-    grouping_sets
-}
-
-fn cube_grouping_sets<'s>(groups: &[&'s [ast::Expr]]) -> Vec<Vec<&'s ast::Expr>> {
-    let group_count = groups.len();
-    let total = 1usize.checked_shl(group_count as u32).unwrap_or(0);
-    let mut grouping_sets = Vec::with_capacity(total);
-    for mask in (0..total).rev() {
-        grouping_sets.push(
-            groups
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| mask & (1usize << idx) != 0)
-                .flat_map(|(_, group)| group.iter())
-                .collect(),
-        );
-    }
-    grouping_sets
 }
 
 fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQuery {

@@ -773,6 +773,7 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
                 group_by: Box::from([(group_key, scan_value)]),
                 calls: Box::default(),
                 grouping: crate::AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         })
         .unwrap();
