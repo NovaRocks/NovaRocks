@@ -101,6 +101,68 @@ HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输
 `WITH SESSION` 作用于整条根查询，也适用于被 `EXPLAIN ANALYZE` 解释的查询。例如
 `WITH SESSION novarocks_pipeline_dop = 1 SELECT CAST(1 AS integer) AS "value";`。
 
+## 验证、录制与差分
+
+| 入口 | 执行的引擎 | 用途 |
+|---|---|---|
+| `--mode verify` | 默认 NovaRocks，`--engine trino` 改为只执行 Trino | 核对一个引擎与仓库答案。只有 NovaRocks 的结果可作回归证据 |
+| `--mode record` | 所选步骤的答案来源，`--engine` 可只取其一 | 写入答案。已有文件需加 `--update-expected` |
+| `--mode diff` | 两个引擎 | 分别报告 NovaRocks 对答案、Trino 对答案、NovaRocks 对 Trino，不写文件 |
+
+```bash
+# Compare one statement. No case file or recorded answer is needed.
+"$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode diff \
+  --cluster-mode cross-process --cluster-size 3 --sql "SELECT CAST(1 AS decimal(3, 1)) / 3"
+
+# Check the recorded answers of a suite against Trino alone. NovaRocks does not start.
+"$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode verify --engine trino --suite join
+
+# Replace the rows that Trino owns in one case.
+"$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode record --engine trino \
+  --suite join --only join_map_type --update-expected
+```
+
+### 答案来源与步骤指令
+
+普通步骤的行由 Trino 给出。例外写在 SQL 脚本中，紧邻所属步骤。放在文件前言时由各步骤继承，步骤内的声明优先。
+
+| 指令 | NovaRocks | Trino | 行答案来源 |
+|---|---|---|---|
+| 无 | 执行 | 执行 | Trino |
+| `-- @non_trino=<理由>` | 执行 | 执行 | NovaRocks |
+| `-- @skip_trino=<理由>` | 执行 | 跳过 | NovaRocks |
+| `-- @only_trino=true` | 跳过 | 执行 | Trino |
+
+理由写明 Trino 的答案或执行为何不适用，不能为空。两端恢复一致时，报告会提示复核 `@non_trino`。用单端步骤分别准备等价的数据，再用共同步骤断言。
+
+`@expect_trino_error` 和 `@expect_update_count` 保留在 SQL 中，录制不生成它们。只声明 `@expect_error` 一类 NovaRocks 错误文本的步骤，差分会列出 Trino 的错误名供作者补写。`@skip_result_check=true` 的步骤只核对成败，在报告中单独计数。计划、日志与通道断言只在 NovaRocks 端检查。
+
+Trino 执行时略过 `novarocks_` 开头的会话属性，其余设置与查询照常执行，报告列出略过的项。
+
+### 出现分歧以后
+
+只读语句的分歧不影响后续步骤，其余步骤继续对照和录制。会改变状态的语句出现成败分歧时，该例停在这里，只执行清理。后面未执行的步骤标为前序已分歧。`@non_trino` 不豁免这一条。普通 `--mode verify` 在首个失败处停止该例。
+
+录制在一条用例的全部所选步骤都取得答案后，一次替换整个文件，未选步骤逐字不变。来源引擎拒绝语句、机制检查失败或执行中断时，原文件保持不变。答案写入后清理失败，本次调用仍以失败退出，已写的答案保留。录制只执行一次，不证明结果稳定，提交前要复核差异。
+
+### 单节点 Trino 参照
+
+需要 Trino 的调用启动一个单节点容器，结束时停止并移除。镜像版本只在 [versions.json](../../docker/fixture-inputs/versions.json) 声明。普通 `verify` 不启动它。反复调试时，可以用 `--reference-url http://127.0.0.1:<port>` 连接已经启动的 Trino。runner 只清理自己建立的命名空间，不停止该服务，运行记录写入它的地址和自报版本。所选用例需要的 catalog 若未配置，预检会列出缺少的名称。
+
+近似函数的合法结果可能随节点数变化。HyperLogLog 一类函数出现差异时，先核对节点数的影响，再判断是否为产品问题。
+
+### 行序与容差
+
+产生结果的语句有顶层 `ORDER BY` 时逐行比较，否则按多重集合比较。窗口、聚合和子查询内部的排序不算。排序键有并列时补足排序键。`-- @order_sensitive=true|false` 可以显式改变，标准基准查询保留原文时用它声明无序。
+
+只有 REAL 和 DOUBLE 使用相对误差，分别为 6 位和 12 位有效数字。DECIMAL、整数和看起来像数字的文本精确比较。
+
+### 配置对照
+
+`--verify-profile global-runtime-filter-off` 对 `suite.toml` 中 `[profiles.global-runtime-filter-off]` 声明的成员各验证两次，一次使用普通设置，一次关闭动态过滤，两次核对同一份答案。一条专门用例核对基线创建了过滤通道、关闭侧没有创建。`--results-file X.jsonl` 写入汇总，两侧的完整记录在 `X.baseline.jsonl` 和 `X.global-runtime-filter-off.jsonl`。它不属于普通回归。
+
+来源、停写与比较规则见 [ADR-0432](../../docs/adr/ADR-0432-record-sql-expectations-from-the-engine-that-owns-each-step.md)。
+
 ## Trino 错误断言
 
 ```sql
@@ -110,7 +172,7 @@ CREATE TABLE ${case_db}.missing_name AS SELECT CAST(1 AS integer);
 
 两项必填，去掉参数周围空白后，分别精确比较本次实际 Trino 错误的 `errorName` 与 `errorType`。默认步骤包含一条可执行 SQL。多语句步骤必须给出第三个字段，形如 `@expect_trino_error=SYNTAX_ERROR,USER_ERROR,2`。一基序号须指向步骤末条可执行 SQL，前面的语句均须按序提交并成功完成。注释和引号内分号沿原词法 splitter 处理。空步骤、shell、同一步其他报错指令和未显式指定序号的多语句步骤均拒绝。该断言不进行外层重试或 transient commit 重试；成功、HTTP／transport／本地控制失败、额外错误和任一字段不符都失败，消息文本不能替代结构化错误。
 
-verify、record 与 conversion 共用同一判定和 `expected_error` oracle。执行调用返回本次所有 attempt／statement 的实际提交、完成、typed result 与失败；后续查询不改写前次事实。普通多语句 conversion 仍保留成功 suffix 与全部失败，基础设施失败停止普通后继；多个错误不能被首个匹配错误变成通过。解析与 HTTP 边界回归属于原 runner 常规 Rust 测试，复用其本地独占 peer 与退出 owner，不需额外 fixture。
+verify、record 与 diff 共用同一判定和 `expected_error` oracle。执行调用返回本次所有 attempt／statement 的实际提交、完成、typed result 与失败；后续查询不改写前次事实。基础设施失败停止普通后继；多个错误不能被首个匹配错误变成通过。解析与 HTTP 边界回归属于原 runner 常规 Rust 测试，复用其本地独占 peer 与退出 owner，不需额外 fixture。
 
 ## 计划中的估算行
 
@@ -176,7 +238,7 @@ SQL runner 启动的测试 FE 使用 `query.max-history=171`。1FE+3BE 探索批
 
 ## golden 格式
 
-golden 保存按 Trino 列类型解码后的规范值，不是 CLI 显示文本。格式与来源裁决见 [ADR-0210](../../docs/adr/ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md)，实现由 runner 的 [golden 模块](runner/library/src/golden/mod.rs) 统一拥有。
+golden 保存按 Trino 列类型解码后的规范值，不是 CLI 显示文本。格式见 [ADR-0210](../../docs/adr/ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md)，来源见[验证、录制与差分](#验证录制与差分)，实现由 runner 的 [golden 模块](runner/library/src/golden/mod.rs) 统一拥有。
 
 ### section 与块
 
@@ -217,7 +279,7 @@ done
 
 字符串仅在非空、不等于 `NULL`、不以 `"` 或 `--` 开头、不含 C0/DEL/反斜杠且没有尾部空白时裸写。前导空白可以裸写，因此 EXPLAIN 缩进保留。其余写 JSON 字符串：使用 `\"`、`\\`、`\b\f\n\r\t`，其余 C0 与 DEL 写大写十六进制 `\u00XX`；非 ASCII 和 `/` 原样保留。嵌套字符串总有引号，嵌套 SQL NULL 为 `null`，非有限浮点为 JSON 字符串。map 排序只是文件表示，不放宽比较。
 
-runner 先展开 fixture/catalog 占位符，再按类型解析并重新渲染，要求逐字相同；额外空白、非规范转义、未排序 map、错误宽度和未知类型会明确失败。手工编辑后先运行所属 suite，不能靠 record 覆盖不一致。文本断言使用解码后的字符串内容，其余单元格使用规范文本；多个块按语句顺序连接。类型与名称严格相等，结果行继续沿用 `@order_sensitive`、无序默认和 `@float_epsilon` 的既有口径。
+runner 先展开 fixture/catalog 占位符，再按类型解析并重新渲染，要求逐字相同；额外空白、非规范转义、未排序 map、错误宽度和未知类型会明确失败。手工编辑后先运行所属 suite。文本断言使用解码后的字符串内容，其余单元格使用规范文本；多个块按语句顺序连接。类型与名称严格相等，结果行按[行序与容差](#行序与容差)比较。
 
 ### 语料级会话声明
 
@@ -243,19 +305,11 @@ old_value
 3
 ```
 
-旧块按迁移证据分为 L 与 U，均保留原 TSV 原文，不增加新的 golden 块种类：
+正常 verify 到达旧块时，语句失败沿现有错误处理，语句成功则报“旧格式期望待转换”，不当作通过。`diff` 仍比较两个引擎，并报告仓库检查缺口。留存的旧块由语料维护者逐块处理。[ADR-0210](../../docs/adr/ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md) 记录了它们当初保留的依据。
 
-- **L 无法确认。** 仍无法确认类型化结果的本语句有准确处置覆盖，或属于停用 suite；不能借整个 case 的已知失败覆盖其他语句。
-- **TRC-2 D28精确迁移处置。** 仅封存71段自己的SQL拒绝按本轮L保原文，不新增运行时quarantine或case通过；五段尚无本步结果的旧答案单列本次待确认例外，不冒充R1/R2/L/U。仅spine q13另按真实列类型保原4行16格转写；与D26十二段一样保留错误查询结果/R_old拒绝和原FAIL。精确24项原SQL基线失败仅本轮按旧/新逐项不回退验收，rawFAIL/官方NEW及7项独立负例仍保留。新失败、步骤/错误边界变化、缺记录或清理未知不享例外。所有保留旧块仍由G10c及原owner清零，普通Verify成功到达Legacy仍失败。
-- **U 基线不可达旧期望（TRC-2 D20）。** 仅限D20原945段及D27明确追加的210段封存候选，共1155段；候选不是准入。P00 本步 required 结果检查确未执行，且更早 primary 有当前活动的准确 unit/code 处置；当前真实普通 Verify 必须仍在该块前被同一更早已登记 primary 阻断，官方 matcher 实际匹配当前活动的准确 unit/code。记录 primary 序号及 SQL 来源，前序独立 oracle 无新增实际 FAIL，source/SQL/原期望/P10 旧 loader map、fixture/会话/预算的 hash 链及原 owner、cleanup、end 闭合均须逐段核实；授权 D12 输入变化另保准确 delta，不跨旧输入补证。三段 P00 已 PASS、11 段无 P00、一段无准确处置排除；`agg_test_groupby_array` q7 的首错 q3→q5 差异在解释清楚前拒绝。
+`--convert-legacy` 把实际类型化结果按旧格式渲染，在原排序和容差政策下等于旧期望时才生成类型块，保留旧行序和占位符。它同样遵守步骤的答案来源和停写规则，任一所选块不等价时整个文件保持不变。
 
-U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果及 `R_old` FAIL，不授本语句 PASS、R1、R2 或 L，也不改变 case PASS/FAIL/KNOWN。不能用 authoring 的更早 code 代替普通 Verify；前序独立 FAIL、Infra、owner 缺口或 primary/处置/输入前提变化使 U 不成立。未执行不是通过，不批准删除或重录。
-
-正常 verify 到达旧块：语句失败沿现有错误及处置处理；语句成功则报“旧格式期望待转换”，包括原 U 候选，不能当作通过。U 不增加运行时 skip、fallback 或比较模式。旧块、旧渲染 `R_old` 和旧块 reader 最迟由 G10c（全语料参照换源与旧期望清零）删除；不可移植残余也必须由 owner 复核为带类型 snapshot 或随处置删除，U 不延长寿命或改变 owner 责任。
-
-转换模式用实际类型化结果经过 `R_old`，只有在原排序/容差政策下等于旧期望时才生成类型块，保留旧行序和占位符。新增类型与 NULL/字符串消歧信息属于目标端 `snapshot`，不是独立 oracle。转换可越过同一用例中的语句失败继续取类型；harness、集群和传输失败仍停止该用例。普通 record 与受旧期望约束的转换是不同操作；不得直接重录来处理 mismatch。
-
-下列命令使用前文已绑定的 `$sql_runner`、`NOVAROCKS_BIN` 和 fixture 配置，分别执行受旧期望约束的转换、普通 verify 和只读旧块清单。转换报告不等于普通 verify 通过；仍有旧块或其他失败时，保留原始结果并逐条核对，不能以转换覆盖判定。
+下列命令使用前文已绑定的 `$sql_runner`、`NOVAROCKS_BIN` 和 fixture 配置，分别执行受旧期望约束的转换、普通 verify 和只读旧块清单。转换报告不等于普通 verify 通过。
 
 ```bash
 # Export baseline_variant_offset_seconds from the recorded baseline UTC offset.
@@ -278,11 +332,11 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 `--check-run-inputs` 使用执行选择和配置，只读校验可在启动前确认的 profile、拓扑、fixture、数据集和参考输入。实际运行只有一次原生调用，按所选成员的 profile 和 fixture 条件分批。各操作使用自身期限。旧的 `--suite/--only` 仍用于具名执行或直接诊断。
 
-加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 2 JSONL。run 先记录调用和选择，各批在启动角色前记录本批成员和配置，逐个追加 case。suite 保留 init、cleanup 和输入确认，一次调用的 end 汇总各批的收束结果。原 SQL golden、断言、日志和退出码保持权威。case 记录声明与实际执行的 oracle、有效 verify 开关、输入摘要、失败特征和快照引用。
+加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 JSONL。run 记录写明执行的引擎、参照身份和配置对照的一侧。run 先记录调用和选择，各批在启动角色前记录本批成员和配置，逐个追加 case。suite 保留 init、cleanup 和输入确认，一次调用的 end 汇总各批的收束结果。原 SQL golden、断言、日志和退出码保持权威。case 记录声明与实际执行的 oracle、有效 verify 开关、输入摘要、失败特征和快照引用。
 
 case的`diagnostics`独立保存publication故障中原查询的错误、部分执行和保留状态，不进入`oracle.required/executed`。保留诊断不授予正确性断言或完整`R_old`输入资格；真实保留失败仍使原case失败，不能靠诊断字段伪造PASS。
 
-开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。手动回归按 suite 归组，逐批核验计划成员、执行、退出与清理。`--scope full` 包含所有活动 SQL 成员，显式 System 仍有缺口，`--from` 只在新目录生成 SQL 报告。见[测试流程](../../docs/guides/zh/developer-guide/testing/workflow.md)。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
+开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。手动回归按 suite 归组，逐批核验计划成员、执行、退出与清理。`--scope full` 包含所有活动 SQL 成员，显式 System 仍有缺口，`--from` 只在新目录生成 SQL 报告。见[测试流程](../../docs/guides/zh/developer-guide/testing/workflow.md)。`--mode diff`、`--engine trino`、`--sql`、`--verify-profile`、`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
 
 ## 受管进程与原始双流
 

@@ -5,6 +5,10 @@ domain: [test-fixtures]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0432
+    scope: "A reference this run only connects to is recorded by address and self-reported version. References started by a run keep their bound image ID."
+    link: "ADR-0432-record-sql-expectations-from-the-engine-that-owns-each-step.md"
 date: 2026-11-13
 provenance:
   - "discussion: 2026-11-13 single reference declaration, creation-only version validation and per-run input binding"

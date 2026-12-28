@@ -43,7 +43,7 @@ SELECT reverse('沪A') AS txt, to_hex(reverse(X'0041')) AS bytes_hex,
        reverse(ARRAY[1,NULL,3]) AS items;
 ```
 
-应返回 A沪、4100 和 [3,NULL,1]。同时核对字符、二进制和数组的输入输出类型。按[结果文件规范](../../../../../tests/sql/README.md#golden-格式)记录列名、类型和单元格。值一样而类型改变也可能破坏下游。
+应返回 A沪、4100 和 [3,NULL,1]。同时核对字符、二进制和数组的输入输出类型。按[结果文件规范](../../../../../tests/sql/README.md#golden-格式)记录列名、类型和单元格。值一样而类型改变也可能破坏下游。答案由 Trino 录制，两端答案不同时先用 `--mode diff` 定位，见[验证、录制与差分](../../../../../tests/sql/README.md#验证录制与差分)。
 
 ## 写入成功要验证什么
 

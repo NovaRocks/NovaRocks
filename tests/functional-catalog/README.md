@@ -1982,6 +1982,7 @@ Runtime filter generation, delivery, and safe application
 - `sql-case:runtime-filter/runtime_filter_outer_cross_exchange_guard`
 - `sql-case:runtime-filter/runtime_filter_partial_exceed`
 - `sql-case:runtime-filter/runtime_filter_partition_crash`
+- `sql-case:runtime-filter/runtime_filter_profile_probe`
 - `sql-case:runtime-filter/runtime_filter_project_setop_remap`
 - `sql-case:runtime-filter/runtime_filter_push_down_grf_broadcast`
 - `sql-case:runtime-filter/runtime_filter_push_down_on_left_join`
