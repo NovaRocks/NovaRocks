@@ -567,7 +567,9 @@ fn resolve_core_with_creation<H>(
             )?,
             // Every row-count TopN phase passes its input occurrences through.
             NodeKind::TopN {
-                reduction: novarocks_physical_plan::TopNReduction::Rows,
+                reduction:
+                    novarocks_physical_plan::TopNReduction::Rows
+                    | novarocks_physical_plan::TopNReduction::RowsWithTies,
                 ..
             } => passthrough(fragment, node, &nodes, &ports, work)?,
             NodeKind::AssertOneRow(spec) => {

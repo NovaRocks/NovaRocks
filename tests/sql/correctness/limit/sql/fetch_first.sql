@@ -98,8 +98,8 @@ SELECT x FROM ${case_db}.t_fetch ORDER BY x FETCH FIRST 0 ROWS ONLY;
 SELECT x FROM ${case_db}.t_fetch FETCH FIRST 1 + 1 ROWS ONLY;
 
 -- query 22
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT x FROM ${case_db}.t_fetch ORDER BY x FETCH FIRST 1 ROW WITH TIES;
+-- @expect_trino_error=MISSING_ORDER_BY,USER_ERROR
+SELECT x FROM ${case_db}.t_fetch FETCH FIRST 1 ROW WITH TIES;
 
 -- query 23
 EXECUTE IMMEDIATE 'SELECT ? AS tag, x FROM ${case_db}.t_fetch ORDER BY x OFFSET ? ROWS FETCH NEXT ? ROWS ONLY' USING 9, 1, 1 + 1;

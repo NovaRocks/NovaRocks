@@ -547,6 +547,7 @@ fn query(body: QueryBody) -> ResolvedQuery {
         offset: Some(2),
         output_columns: vec![output()],
         local_cte_ids: vec![11],
+        with_ties: true,
     }
 }
 fn base_query() -> ResolvedQuery {
@@ -633,6 +634,7 @@ fn wrap_query(slot: usize, inner: ResolvedQuery) -> ResolvedQuery {
 }
 fn check_output(query: &ResolvedQuery) {
     assert_eq!(query.limit, Some(7));
+    assert!(query.with_ties);
     assert_eq!(query.offset, Some(2));
     assert_eq!(query.local_cte_ids, [11]);
     assert_eq!(query.output_columns.len(), 1);

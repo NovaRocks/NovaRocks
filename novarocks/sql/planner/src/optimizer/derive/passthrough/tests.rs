@@ -46,6 +46,7 @@ fn make_minimal_limit_op() -> LimitOp {
     LimitOp {
         requires_order: false,
         limit: Some(10),
+        with_ties: false,
         offset: None,
     }
 }

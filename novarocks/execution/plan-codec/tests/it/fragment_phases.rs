@@ -24,27 +24,24 @@ use novarocks_plan_codec::{
 use novarocks_scalar_types::EvaluationDemand;
 use prost::Message;
 
-fn topn_package(phase: p::TopNPhase) -> p::FragmentPackage {
+fn topn_package(phase: p::TopNPhase, with_ties: bool) -> p::FragmentPackage {
     package_with_input(i64_constant(), |builder, values, topn, definition, _| {
         let key = builder
             .unit(topn)
             .unwrap()
             .root(definition, EvaluationDemand::Value, RootScope::Port(0))
             .unwrap();
-        builder
-            .add_top_n(
-                topn,
-                values,
-                Box::new([p::SortExpr {
-                    expr: key,
-                    direction: p::SortDirection::Descending,
-                    null_ordering: p::NullOrdering::Last,
-                }]),
-                3,
-                0,
-                phase,
-            )
-            .unwrap();
+        let order = Box::new([p::SortExpr {
+            expr: key,
+            direction: p::SortDirection::Descending,
+            null_ordering: p::NullOrdering::Last,
+        }]);
+        if with_ties {
+            builder.add_top_n_with_ties(topn, values, order, 3, 0, phase)
+        } else {
+            builder.add_top_n(topn, values, order, 3, 0, phase)
+        }
+        .unwrap();
     })
 }
 
@@ -52,12 +49,15 @@ fn topn_package(phase: p::TopNPhase) -> p::FragmentPackage {
 fn topn_stages_round_trip_and_require_an_explicit_phase() {
     use novarocks_proto::physical_package_v2::physical_node::Kind;
     let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
-    for phase in [
-        p::TopNPhase::Single,
-        p::TopNPhase::Partial,
-        p::TopNPhase::Final,
+    let mut kinds = Vec::new();
+    for (phase, with_ties) in [
+        (p::TopNPhase::Single, false),
+        (p::TopNPhase::Partial, false),
+        (p::TopNPhase::Final, false),
+        (p::TopNPhase::Partial, true),
+        (p::TopNPhase::Final, true),
     ] {
-        let package = topn_package(phase);
+        let package = topn_package(phase, with_ties);
         let mut encoded = encode_fragment_package(&package, &Control).unwrap();
         let decode = |bytes: &[u8]| {
             decode_fragment_package(bytes, &model, &PackageDecodeLimits::FROZEN, &Control)
@@ -79,9 +79,13 @@ fn topn_stages_round_trip_and_require_an_explicit_phase() {
                 _ => None,
             })
             .unwrap();
+        kinds.push(node.reduction.clone().unwrap());
         node.phase = None;
         assert!(decode(&encoded.encode_to_vec()).is_err());
     }
+    assert_eq!(kinds[1], kinds[2]);
+    assert_eq!(kinds[3], kinds[4]);
+    assert_ne!(kinds[1], kinds[3]);
 }
 
 #[test]

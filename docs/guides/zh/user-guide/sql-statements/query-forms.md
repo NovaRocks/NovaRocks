@@ -136,7 +136,18 @@ ORDER BY x OFFSET 1 LIMIT 1;
 
 跳过第一行，得到 2。也可以写成 `OFFSET 1 ROW FETCH NEXT 1 ROW ONLY`，FIRST 与 NEXT、ROW 与 ROWS 可以互换，不写数量时取一行。`LIMIT 0` 返回空结果，`FETCH FIRST 0 ROWS ONLY` 会报 `NUMERIC_VALUE_OUT_OF_RANGE`。对真实表用唯一键补全排序，并考虑翻页期间的写入。
 
-`FETCH FIRST … WITH TIES` 和 `TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。需要保留边界并列值时用[窗口排名](../functions/window.md)再筛选。
+把 ONLY 换成 `WITH TIES`，会多返回与最后一行并列的所有行。
+
+```sql
+SELECT score, tier
+FROM (VALUES (9,1), (9,1), (9,1), (9,2), (8,1)) AS t(score, tier)
+ORDER BY score DESC, tier
+OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES;
+```
+
+跳过一行 (9,1)，返回剩下的两行 (9,1)。是否并列要看全部排序键，所以 (9,2) 不返回，已经跳过的行也不会补回。同一层查询必须有 ORDER BY，否则返回 `MISSING_ORDER_BY`。并列的行很多时，结果可能远多于指定的数量。
+
+`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
 
 ## 集合运算的规则
 

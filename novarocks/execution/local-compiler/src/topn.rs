@@ -68,7 +68,7 @@ fn lower_core(
         limit,
         offset,
         phase,
-        reduction: TopNReduction::Rows,
+        reduction: reduction @ (TopNReduction::Rows | TopNReduction::RowsWithTies),
     } = &node.kind
     else {
         return Err(FragmentCompileError::Invalid(
@@ -108,7 +108,11 @@ fn lower_core(
         ProgramNodeKind::Sort {
             input,
             order_by: keys,
-            mode: LocalSortMode::RowsTopN { limit, offset },
+            mode: LocalSortMode::RowsTopN {
+                limit,
+                offset,
+                with_ties: matches!(reduction, TopNReduction::RowsWithTies),
+            },
         },
         layout.clone(),
     ))

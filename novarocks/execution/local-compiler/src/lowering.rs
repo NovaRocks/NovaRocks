@@ -620,7 +620,9 @@ fn lower_with_creation<
             // Every frozen sort mode and row-count TopN phase has one local owner.
             NodeKind::Sort { .. }
             | NodeKind::TopN {
-                reduction: novarocks_physical_plan::TopNReduction::Rows,
+                reduction:
+                    novarocks_physical_plan::TopNReduction::Rows
+                    | novarocks_physical_plan::TopNReduction::RowsWithTies,
                 ..
             } => node.inputs.len() == 1,
             NodeKind::TopN {

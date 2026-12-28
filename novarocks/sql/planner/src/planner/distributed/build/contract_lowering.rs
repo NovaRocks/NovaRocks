@@ -1007,6 +1007,7 @@ fn materialize_runtime_filter(
             }
             let parent_matches = match reduction {
                 novarocks_physical_plan::TopNReduction::Rows => true,
+                novarocks_physical_plan::TopNReduction::RowsWithTies => false,
                 novarocks_physical_plan::TopNReduction::GroupedStates { .. } => {
                     novarocks_physical_plan::aggregate_topn_grouped_parent_matches_observed(
                         producer_fragment,
@@ -8025,6 +8026,11 @@ impl<'a> ContractLoweringVisitor<'a> {
             .map(|value| non_negative_row_count("Limit offset", value))
             .transpose()?
             .unwrap_or(0);
+        if limit.with_ties {
+            return Err(ContractLoweringError::UnsupportedTopNShape {
+                detail: "a limit with ties has no ordering to compare peers",
+            });
+        }
         let requires_order = limit.requires_order;
         let limit = limit
             .limit
@@ -8272,7 +8278,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             }
             *used = true;
             let child = self.lower_node(&plan.children[0])?;
-            return self.append_topn(child, &topn.items, limit, 0, ContractTopNPhase::Partial);
+            return self.append_topn(child, topn, limit, 0, ContractTopNPhase::Partial);
         }
         let limit = topn
             .limit
@@ -8310,20 +8316,20 @@ impl<'a> ContractLoweringVisitor<'a> {
         let child = child_result?;
         if !used {
             let child = self.ensure_singleton(child, &plan.output_columns)?;
-            return self.append_topn(child, &topn.items, limit, offset, ContractTopNPhase::Single);
+            return self.append_topn(child, topn, limit, offset, ContractTopNPhase::Single);
         }
         let child = if adjacent_partial {
             self.append_exchange(child, &plan.output_columns, ExchangeLayout::Gather)?
         } else {
             child
         };
-        self.append_topn(child, &topn.items, limit, offset, ContractTopNPhase::Final)
+        self.append_topn(child, topn, limit, offset, ContractTopNPhase::Final)
     }
 
     fn append_topn(
         &mut self,
         child: LoweredNode,
-        items: &[crate::analysis::SortItem],
+        topn: &crate::planner::physical::PhysicalTopNNode,
         limit: u64,
         offset: u64,
         phase: ContractTopNPhase,
@@ -8332,12 +8338,21 @@ impl<'a> ContractLoweringVisitor<'a> {
         let LoweredOrdering {
             expressions: order_by,
             ..
-        } = self.lower_ordering(node, items, &child.columns)?;
+        } = self.lower_ordering(node, &topn.items, &child.columns)?;
         if self.requires_grouped_topn(&child, phase)? {
+            if topn.with_ties {
+                return Err(ContractLoweringError::UnsupportedTopNShape {
+                    detail: "grouped partial TopN cannot keep ties",
+                });
+            }
             return self.append_grouped_topn(node, child, order_by, limit, offset, phase);
         }
-        self.fragment_mut()
-            .add_top_n(node, child.node, order_by, limit, offset, phase)?;
+        let fragment = self.fragment_mut();
+        if topn.with_ties {
+            fragment.add_top_n_with_ties(node, child.node, order_by, limit, offset, phase)?;
+        } else {
+            fragment.add_top_n(node, child.node, order_by, limit, offset, phase)?;
+        }
         let properties = self
             .fragment_mut()
             .node_output_properties(node)

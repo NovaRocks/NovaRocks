@@ -211,7 +211,7 @@ pub(crate) fn derive_statistics(
             ),
             Operator::LogicalLimit(limit) | Operator::PhysicalLimit(limit) => limited_statistics(
                 child_statistics(memo, &expr.children, 0),
-                limit.limit.map(|n| n as f64),
+                limit.limit.filter(|_| !limit.with_ties).map(|n| n as f64),
             ),
             Operator::LogicalWindow(window) | Operator::PhysicalWindow(window) => {
                 derive_window_statistics_scalar(
@@ -407,7 +407,9 @@ pub(crate) fn topn_statistics(
 ) -> Statistics {
     let mut child = limited_statistics(
         child,
+        // Peers of the last row have no bound of their own.
         topn.limit
+            .filter(|_| !topn.with_ties)
             .map(|n| n as f64 + topn.offset.unwrap_or(0) as f64),
     );
     for sort in &topn.items {

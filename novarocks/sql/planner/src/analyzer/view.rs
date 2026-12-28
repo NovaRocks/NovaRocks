@@ -318,6 +318,7 @@ impl AnalyzerContext<'_> {
                 }),
                 order_by: Vec::new(),
                 limit: None,
+                with_ties: false,
                 offset: None,
                 output_columns,
                 local_cte_ids: Vec::new(),

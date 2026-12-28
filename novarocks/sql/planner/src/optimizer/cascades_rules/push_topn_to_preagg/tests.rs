@@ -177,6 +177,7 @@ fn preagg_memo() -> PreAggMemo {
             offset: None,
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![global_group],
     });
@@ -614,6 +615,7 @@ fn proper_group_key_subset_does_not_fire() {
             offset: None,
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![global_group],
     };
@@ -712,6 +714,7 @@ fn single_stage_aggregate_does_not_fire() {
             offset: None,
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![single_group],
     };

@@ -307,6 +307,7 @@ fn value_form_marker_query_uses_scalar_aggregate_not_limit() {
             is_internal: false,
         }],
         local_cte_ids: Vec::new(),
+        with_ties: false,
     };
 
     let marker = value_form_nonempty_marker_query(

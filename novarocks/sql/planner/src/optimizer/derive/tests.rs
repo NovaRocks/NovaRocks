@@ -47,6 +47,7 @@ fn default_required_alternative_wraps_legacy_deriver() {
         requires_order: false,
         limit: Some(10),
         offset: None,
+        with_ties: false,
     });
     let parent = PhysicalPropertySet::gather();
 

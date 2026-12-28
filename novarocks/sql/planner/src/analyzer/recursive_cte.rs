@@ -483,6 +483,7 @@ fn project_recursive_relation(
         }),
         order_by: Vec::new(),
         limit: None,
+        with_ties: false,
         offset: None,
         output_columns,
         local_cte_ids: Vec::new(),

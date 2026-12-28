@@ -2898,6 +2898,7 @@ fn limit_group_stats() {
             requires_order: false,
             limit: Some(10),
             offset: None,
+            with_ties: false,
         }),
         vec![scan],
         None,

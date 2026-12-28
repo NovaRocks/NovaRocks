@@ -49,6 +49,8 @@ pub(crate) struct ResolvedQuery {
     pub body: QueryBody,
     pub order_by: Vec<QuerySortItem>,
     pub limit: Option<i64>,
+    /// The limit also keeps every row equal to its last row under `order_by`.
+    pub with_ties: bool,
     pub offset: Option<i64>,
     pub output_columns: Vec<AnalyzedOutputField>,
     /// CTE ids declared by this query block's WITH clause, in declaration order.

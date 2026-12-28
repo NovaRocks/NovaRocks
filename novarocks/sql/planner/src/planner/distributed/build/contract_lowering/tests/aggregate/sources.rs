@@ -350,6 +350,7 @@ fn state_sources_grouped_topn_refuses_transported_state_without_a_rows_fallback(
                 offset: Some(0),
                 phase,
                 is_split: phase == SqlTopNPhase::Final,
+                with_ties: false,
             }),
             output_columns: child.output_columns.clone(),
             children: vec![child],

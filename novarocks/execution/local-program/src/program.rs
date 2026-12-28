@@ -553,6 +553,8 @@ pub enum LocalSortMode {
     RowsTopN {
         limit: usize,
         offset: usize,
+        /// Rows equal to the last kept row are kept as well.
+        with_ties: bool,
     },
     PartitionTopN {
         partition_by: Vec<SortExpression>,
@@ -2609,7 +2611,7 @@ fn validate_shape(
         ProgramNodeKind::Sort { order_by, mode, .. }
             if match mode {
                 LocalSortMode::Full => order_by.is_empty(),
-                LocalSortMode::RowsTopN { limit, offset } => {
+                LocalSortMode::RowsTopN { limit, offset, .. } => {
                     order_by.is_empty() || offset.checked_add(*limit).is_none()
                 }
                 LocalSortMode::Partitioned {

@@ -98,7 +98,7 @@ use crate::analysis::{
 
 use auto_grouping::is_auto_group_by;
 use grouping_sets::{GroupingKey, GroupingSpec};
-use helpers::{expr_display_name, extract_limit, extract_offset};
+use helpers::{expr_display_name, extract_limit, extract_offset, limit_keeps_ties};
 use scope::AnalyzerScope;
 
 #[cfg(test)]
@@ -1368,6 +1368,7 @@ impl<'a> AnalyzerContext<'a> {
 
             // Extract LIMIT / OFFSET
             let limit = extract_limit(modifiers, ctx.prepared_parameters)?;
+            let with_ties = limit_keeps_ties(modifiers)?;
             let offset = extract_offset(modifiers, ctx.prepared_parameters)?;
 
             // Build output columns from the body
@@ -1377,6 +1378,7 @@ impl<'a> AnalyzerContext<'a> {
                 body,
                 order_by,
                 limit,
+                with_ties,
                 offset,
                 output_columns,
                 local_cte_ids,
@@ -1632,6 +1634,7 @@ impl<'a> AnalyzerContext<'a> {
             }),
             order_by: vec![],
             limit: None,
+            with_ties: false,
             offset: None,
             output_columns: output_cols,
             local_cte_ids: vec![],
@@ -2817,6 +2820,7 @@ fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQ
         }),
         order_by: vec![],
         limit: None,
+        with_ties: false,
         offset: None,
         output_columns,
         local_cte_ids: vec![],
