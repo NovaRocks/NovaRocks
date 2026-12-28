@@ -121,6 +121,7 @@ struct Run {
     evidence: CaseEvidence,
     log: String,
     expectation: Option<BTreeMap<usize, ResultSet>>,
+    records: bool,
 }
 
 impl Run {
@@ -138,7 +139,22 @@ impl Run {
             evidence: CaseEvidence::default(),
             log: String::new(),
             expectation: None,
+            records: false,
         }
+    }
+
+    /// Records these steps from both engines into `path`.
+    fn recording(mut self, path: &std::path::Path, steps: &[SqlStep]) -> Self {
+        let engines = [Engine::NovaRocks, Engine::Trino];
+        let recording = crate::recording::tests::recording(path, &engines, steps);
+        self.replay = self.replay.recording(Some(recording));
+        self.records = true;
+        self
+    }
+
+    fn publish(&mut self, case_failed: bool) -> bool {
+        self.replay
+            .publish(case_failed, &mut self.evidence, &mut self.log)
     }
 
     fn recorded(self, steps: &[(usize, i64)]) -> Self {
@@ -201,6 +217,7 @@ impl Run {
         let inputs = CaseInputs {
             case: &case,
             expectation: match &self.expectation {
+                _ if self.records => CaseExpectation::Recording,
                 Some(sections) => CaseExpectation::Recorded(sections.clone()),
                 None => CaseExpectation::Unavailable("no such file".into()),
             },
@@ -471,4 +488,101 @@ fn a_step_enters_the_summary_and_the_evidence_once() {
         .filter(|entry| entry["kind"] == "step_comparison")
         .count();
     assert_eq!(comparisons, 2);
+}
+
+#[test]
+fn a_recording_passes_over_a_read_that_only_the_other_engine_answers_differently() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("case.result");
+    let steps = [
+        step(
+            1,
+            &[
+                "@non_trino=refused here",
+                "@expect_trino_error=NOT_SUPPORTED,USER_ERROR",
+            ],
+            "SELECT 1",
+        ),
+        step(2, &[], "SELECT 2"),
+        step(3, &["@non_trino=wider sum"], "SELECT 3"),
+    ];
+    let mut run = Run::new(
+        &[
+            ("SELECT 1", Refused("NOT_SUPPORTED")),
+            ("SELECT 2", Refused("NOT_SUPPORTED")),
+            ("SELECT 3", Rows(vec![3])),
+        ],
+        &[
+            ("SELECT 1", Rows(vec![1])),
+            ("SELECT 2", Rows(vec![2])),
+            ("SELECT 3", Rows(vec![30])),
+        ],
+    )
+    .recording(&path, &steps);
+    for step in &steps {
+        assert!(!run.step(step).failed, "{}", run.log);
+    }
+    assert!(run.publish(false), "{}", run.log);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "-- query 2\n-- types\tbigint\nn\n2\n\n-- query 3\n-- types\tbigint\nn\n3\n"
+    );
+    assert_eq!(run.sent().len(), 6, "each engine answers each step once");
+}
+
+#[test]
+fn a_recording_reports_every_refusal_of_its_source_and_writes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("case.result");
+    std::fs::write(&path, "").unwrap();
+    let steps = [
+        step(1, &[], "SELECT 1"),
+        step(2, &[], "SELECT 2"),
+        step(3, &[], "SELECT 3"),
+    ];
+    let answers = [("SELECT", Rows(vec![1]))];
+    let refusals = [
+        ("SELECT 2", Rows(vec![1])),
+        ("SELECT", Refused("SYNTAX_ERROR")),
+    ];
+    let mut run = Run::new(&answers, &refusals).recording(&path, &steps);
+    let failed = steps.each_ref().map(|step| run.step(step).failed);
+    assert_eq!(failed, [true, false, true]);
+    assert_eq!(run.replay.stopped(), None);
+    assert!(!run.publish(true));
+    assert!(
+        run.log.contains("nothing recorded: step 1: "),
+        "{}",
+        run.log
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+}
+
+#[test]
+fn a_recording_stops_where_either_engine_changes_state_against_the_script() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("case.result");
+    std::fs::write(&path, "").unwrap();
+    let created = Command("CREATE TABLE");
+    let refused = Refused("NOT_SUPPORTED");
+    for (target, reference) in [(refused.clone(), created.clone()), (created, refused)] {
+        let steps = [
+            step(
+                1,
+                &[
+                    "@non_trino=refused here",
+                    "@expect_trino_error=NOT_SUPPORTED,USER_ERROR",
+                ],
+                "CREATE TABLE t (n bigint)",
+            ),
+            step(2, &[], READ),
+        ];
+        let mut run =
+            Run::new(&[("CREATE", target)], &[("CREATE", reference)]).recording(&path, &steps);
+        // The mark explains the difference and does not excuse the state.
+        assert!(run.step(&steps[0]).failed);
+        assert!(run.replay.stopped().unwrap().starts_with("step 1: "));
+        assert!(!run.publish(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
 }

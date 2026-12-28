@@ -74,7 +74,6 @@ pub(crate) enum Expectation<'a> {
     /// An ad hoc statement comes without a script or a result file.
     None,
     /// A recording replaces the rows and is only held to its script.
-    #[expect(dead_code, reason = "recording is the only consumer")]
     ScriptOnly,
     /// The result file is missing or unreadable.
     Unavailable(&'a str),
@@ -398,6 +397,9 @@ pub(crate) struct StepReport {
     pub step: usize,
     pub policy: StepPolicy,
     pub outcome: StepOutcome,
+    /// Whether the step fails what this run set out to do. A recording goes on
+    /// past a difference that leaves its own source and later state intact.
+    pub failed: bool,
     /// Why the recorded blocks could not be assigned to statements.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expectation_gap: Option<String>,
@@ -483,10 +485,25 @@ impl StepReport {
             )
             .max()
             .unwrap_or(StepOutcome::NotComparable);
+        let failed = match inputs.expectation {
+            Expectation::ScriptOnly => {
+                outcome == StepOutcome::Fault
+                    || matches!(observation.next, Next::Stop(_))
+                    || observation.statements.iter().any(|statement| {
+                        let source = match inputs.policy.owner {
+                            Engine::NovaRocks => &statement.target,
+                            Engine::Trino => &statement.reference,
+                        };
+                        matches!(source.ran(), Some((_, Verdict::Contradicts(_))))
+                    })
+            }
+            _ => outcome.failed(),
+        };
         Self {
             step: step.query_number,
             policy: inputs.policy.clone(),
             outcome,
+            failed,
             expectation_gap,
             reference_names: inputs
                 .reference_names

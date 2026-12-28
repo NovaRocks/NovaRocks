@@ -169,6 +169,11 @@ impl CasePlan {
     }
 }
 
+/// The engine whose answer to this step is written into the result file.
+pub(crate) fn row_owner(sql: &str, meta: &QueryMeta) -> Option<Engine> {
+    (!candidate_rows(sql, meta).is_empty()).then(|| StepPolicy::from_meta(meta).owner)
+}
+
 /// Statements of a step that may produce rows for the result file.
 ///
 /// A step may run a SELECT and then a SET, so its last statement cannot speak
@@ -267,19 +272,17 @@ pub(crate) fn validate_invocation(cli: &crate::Cli) -> Result<()> {
 pub(crate) fn case_engines(cli: &crate::Cli, plan: Option<&CasePlan>) -> BTreeSet<Engine> {
     match cli.mode {
         crate::Mode::Verify => BTreeSet::from([cli.engine.unwrap_or(Engine::NovaRocks)]),
-        crate::Mode::Record => BTreeSet::from([Engine::NovaRocks]),
-        crate::Mode::Diff => plan.map(|plan| plan.engines.clone()).unwrap_or_default(),
+        crate::Mode::Record | crate::Mode::Diff => {
+            plan.map(|plan| plan.engines.clone()).unwrap_or_default()
+        }
     }
 }
 
-/// Requests the execution loop does not serve yet. They must not reach the
-/// NovaRocks-only record path, which writes every row it executes.
+/// Requests the execution loop does not serve yet.
 pub(crate) fn ensure_connected(cli: &crate::Cli) -> Result<()> {
     ensure!(
-        (cli.engine.is_none() || cli.mode == crate::Mode::Verify)
-            && (cli.reference_url.is_none() || cli.mode != crate::Mode::Record)
-            && cli.verify_profile.is_none(),
-        "this combination of --mode, --engine and --verify-profile is not connected to execution"
+        cli.verify_profile.is_none(),
+        "--verify-profile is not connected to execution"
     );
     Ok(())
 }

@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::types::SqlExecutionFailure;
+use novarocks_test_trino_client::StatementFailure;
+
 use super::session_tests::{Peer, Reply, generic_user_expectation, trino_error};
 
 /// Observes the runner's private error evaluation against the terminal protocol failure.
@@ -54,7 +57,10 @@ fn a_refused_statement_leaves_the_next_submission_to_the_caller() {
     let written = run(0, "INSERT INTO t VALUES 1");
     assert!(written.failures.is_empty() && written.completed);
     let refused = run(1, "SELECT bad");
-    assert!(refused.is_statement_failure());
+    assert!(matches!(
+        refused.failures.as_slice(),
+        [SqlExecutionFailure::Client(StatementFailure::Trino(_))]
+    ));
     assert!(refused.failure_text().contains("refused"));
     assert_eq!(refused.ordinal, 1);
     let cleaned = run(2, "DROP TABLE t");

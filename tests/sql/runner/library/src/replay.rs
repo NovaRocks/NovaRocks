@@ -27,6 +27,7 @@ use crate::difference::{
     StepObservation, StepOutcome, StepReport, Verdict, next_after,
 };
 use crate::execution_plan::{Engine, StepPolicy};
+use crate::recording::{Publication, Recording};
 use crate::results_record::CaseEvidence;
 use crate::session::replay::{
     Effect, Omission, ReplayStatement, align_reference_session, prepare_step,
@@ -53,6 +54,8 @@ pub(crate) struct Peer<'a> {
 pub(crate) enum CaseExpectation {
     /// A statement given on the command line has no script and no file.
     AdHoc,
+    /// The rows of this run replace the file. Only the script judges them.
+    Recording,
     Unavailable(String),
     Recorded(BTreeMap<usize, ResultSet>),
 }
@@ -61,6 +64,9 @@ impl CaseExpectation {
     pub(crate) fn load(ctx: &SuiteRunContext, case: &SqlCase) -> Self {
         if ctx.ad_hoc {
             return Self::AdHoc;
+        }
+        if ctx.mode == crate::Mode::Record {
+            return Self::Recording;
         }
         let Some(directory) = &ctx.result_dir else {
             return Self::Unavailable("the suite has no result directory".into());
@@ -78,6 +84,7 @@ impl CaseExpectation {
     fn of_step(&self, step: &SqlStep) -> Expectation<'_> {
         match self {
             Self::AdHoc => Expectation::None,
+            Self::Recording => Expectation::ScriptOnly,
             Self::Unavailable(reason) => Expectation::Unavailable(reason),
             Self::Recorded(sections) => Expectation::Recorded(sections.get(&step.query_number)),
         }
@@ -368,6 +375,7 @@ pub(crate) struct CaseReplay {
     gap: Option<String>,
     current: Option<Arc<Mutex<StepReplay>>>,
     outcomes: Vec<StepOutcome>,
+    recording: Option<Recording>,
 }
 
 impl CaseReplay {
@@ -383,7 +391,14 @@ impl CaseReplay {
             gap: None,
             current: None,
             outcomes: Vec::new(),
+            recording: None,
         }
+    }
+
+    /// Hands the rows of every step to the candidate of a result file.
+    pub(crate) fn recording(mut self, recording: Option<Recording>) -> Self {
+        self.recording = recording;
+        self
     }
 
     pub(crate) fn compares_engines(&self) -> bool {
@@ -505,7 +520,11 @@ impl CaseReplay {
     /// Why the target does not repeat its recorded answer yet.
     pub(crate) fn target_mismatch(&self, inputs: &CaseInputs<'_>) -> Option<String> {
         let step = lock(self.current.as_ref()?);
-        let report = StepReport::new(&self.step_inputs(inputs, &step), &step.observation());
+        let observation = step.observation();
+        if let Some(recording) = &self.recording {
+            return recording.target_mismatch(&step.step, &observation);
+        }
+        let report = StepReport::new(&self.step_inputs(inputs, &step), &observation);
         report
             .statements
             .iter()
@@ -536,21 +555,37 @@ impl CaseReplay {
         let current = self.current.take()?;
         let step = lock(&current);
         let observation = step.observation();
-        let report = StepReport::new(&self.step_inputs(inputs, &step), &observation);
+        let mut report = StepReport::new(&self.step_inputs(inputs, &step), &observation);
         if let Next::Stop(reason) = &observation.next
             && !step.step.meta.cleanup
             && self.stopped.is_none()
         {
             self.stopped = Some(format!("step {}: {reason}", step.step.query_number));
         }
-        let failed = report.outcome.failed();
+        let mut lines = report.lines();
+        if let Some(recording) = &mut self.recording {
+            if report.failed {
+                let reason = lines.first().map_or("the step failed", String::as_str);
+                recording.discard(format!("step {}: {reason}", report.step));
+            } else if let Err(error) = recording.accept(&step.step, &observation) {
+                let reason = format!("nothing to record: {error:#}");
+                recording.discard(format!("step {}: {reason}", report.step));
+                lines.push(reason);
+                report.failed = true;
+            }
+        }
+        let failed = report.failed;
         let _ = writeln!(
             log,
             "    {} {}",
-            if failed { "❌" } else { "✅" },
+            match (failed, report.outcome.failed()) {
+                (true, _) => "❌",
+                (false, true) => "⚠️",
+                (false, false) => "✅",
+            },
             report.outcome.label()
         );
-        for line in report.lines() {
+        for line in &lines {
             let _ = writeln!(log, "      {line}");
         }
         if crate::results_record::required(&step.step).contains(&"result_set") {
@@ -566,10 +601,16 @@ impl CaseReplay {
                 serde_json::json!({"rules": rules, "explain_rewritten": false}),
             );
         }
-        if failed {
+        // The runner has already named the fault that kept this step unanswered.
+        let named = report.outcome == StepOutcome::Fault
+            && evidence
+                .failure
+                .as_ref()
+                .is_some_and(|failure| failure["statement_index"] == report.step);
+        if failed && !named {
             evidence.record_failure(serde_json::json!({
                 "class": if report.outcome == StepOutcome::Different { "mismatch" } else { "error" },
-                "error": report.lines().join("\n"),
+                "error": lines.join("\n"),
                 "error_code": null,
                 "statement_index": report.step,
                 "actual_digest": null,
@@ -593,6 +634,53 @@ impl CaseReplay {
             .map(|(outcome, count)| format!("{}={count}", outcome.label()))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// Writes the recorded rows, if this run records any, and says whether
+    /// the file now holds the answers of this run.
+    ///
+    /// The databases of the case still exist. What their cleanup does later
+    /// says nothing about answers that were already received.
+    pub(crate) fn publish(
+        &mut self,
+        case_failed: bool,
+        evidence: &mut CaseEvidence,
+        log: &mut String,
+    ) -> bool {
+        let Some(mut recording) = self.recording.take() else {
+            return true;
+        };
+        if case_failed {
+            recording.discard("the case failed outside its recorded rows");
+        }
+        match recording.publish() {
+            Ok(publication) => {
+                let _ = match &publication {
+                    Publication::Written { path, steps } => {
+                        writeln!(log, "    ✅ recorded steps {steps:?} -> {}", path.display())
+                    }
+                    Publication::Unchanged { path } => {
+                        writeln!(log, "    ✅ recorded no change -> {}", path.display())
+                    }
+                };
+                evidence
+                    .diagnostics
+                    .push(serde_json::json!({"kind": "recording", "details": publication}));
+                true
+            }
+            Err(error) => {
+                let reason = format!("{error:#}");
+                let _ = writeln!(log, "    ❌ nothing recorded: {reason}");
+                evidence.diagnostics.push(serde_json::json!({
+                    "kind": "recording", "details": {"status": "kept", "reason": reason},
+                }));
+                if !case_failed {
+                    evidence
+                        .record_independent_failure(None, format!("nothing recorded: {reason}"));
+                }
+                false
+            }
+        }
     }
 
     /// Moves the reference to its cleanup deadline.
@@ -643,15 +731,22 @@ pub(crate) fn run_reference_case(
         case.case_id,
         case.steps.len()
     );
-    let failed = match ReferenceCase::open(ctx, case) {
+    // A file this run may not replace is found before anything is created.
+    let opened = (|| {
+        let recording = (ctx.mode == crate::Mode::Record)
+            .then(|| Recording::open(&[(ctx, case)]))
+            .transpose()?;
+        anyhow::Ok((ReferenceCase::open(ctx, case)?, recording))
+    })();
+    let failed = match opened {
         Err(error) => {
             let reason = format!("failed to prepare the case on Trino: {error:#}");
             let _ = writeln!(log, "    ❌ {reason}");
             evidence.record_independent_failure(None, reason);
             true
         }
-        Ok(reference) => run_reference_steps(
-            CaseReplay::new(false, Some(reference)),
+        Ok((reference, recording)) => run_reference_steps(
+            CaseReplay::new(false, Some(reference)).recording(recording),
             &CaseInputs::new(ctx, case, None),
             evidence,
             &mut log,
@@ -726,10 +821,11 @@ fn run_reference_steps(
         replay.run_without_target();
         failed |= replay
             .finish_step(inputs, evidence, log)
-            .is_none_or(|report| report.outcome.failed());
+            .is_none_or(|report| report.failed);
     }
     conclude(&replay, &blocked, evidence, log);
     evidence.finish_execution(failed);
+    failed |= !replay.publish(failed, evidence, log);
     for error in replay.close() {
         failed = true;
         let _ = writeln!(log, "    ❌ {error}");

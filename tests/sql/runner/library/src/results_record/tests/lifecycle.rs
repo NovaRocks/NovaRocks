@@ -897,7 +897,11 @@ fn prepared_conversion(root: &Path, peer: &TrinoSetupPeer, steps: &[&str]) -> Pr
         .map(|(index, sql)| SqlStep {
             query_number: index + 1,
             sql: (*sql).into(),
-            meta: Default::default(),
+            // Only NovaRocks runs here, so it must own the rows it records.
+            meta: crate::types::QueryMeta {
+                non_trino: Some("only NovaRocks runs in this test".into()),
+                ..Default::default()
+            },
         })
         .collect();
     ps
@@ -925,7 +929,7 @@ fn conversion_missing_source_fails_before_execution_without_creating_a_file() {
     assert!(
         outcome
             .log
-            .contains("conversion requires an existing paired golden file"),
+            .contains("conversion requires an existing golden file"),
         "{}",
         outcome.log
     );
@@ -941,7 +945,7 @@ fn conversion_missing_source_fails_before_execution_without_creating_a_file() {
 
 #[cfg(unix)]
 #[test]
-fn conversion_query_failure_preserves_its_section_and_converts_a_later_success() {
+fn conversion_query_failure_runs_later_reads_and_keeps_the_whole_file() {
     let root = tempfile::tempdir().unwrap();
     let peer = TrinoSetupPeer::start();
     let ps = prepared_conversion(
@@ -971,24 +975,17 @@ fn conversion_query_failure_preserves_its_section_and_converts_a_later_success()
     assert_eq!(submitted.len(), 2, "{submitted:?}\n{}", outcome.log);
     assert!(submitted[0].contains("trc2_query_failure"));
     assert_eq!(submitted[1], "SELECT 1 AS id");
-    let before = crate::golden::GoldenFile::parse(original).unwrap();
-    let after = crate::golden::GoldenFile::read(&path).unwrap();
-    assert_eq!(after.sections[0], before.sections[0]);
-    assert!(
-        matches!(&after.sections[1].blocks[0], crate::golden::Block::Typed { types, names, rows } if types == &["bigint"] && names == &["id"] && rows == &[vec!["1".to_string()]])
-    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
     let record = &rows(root.path())[0];
     assert_eq!(record["status"], "fail");
     assert_eq!(record["failure"]["statement_index"], 1);
-    assert!(
-        record["oracle"]["executed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|oracle| oracle["step"] == 2
-                && oracle["kind"] == "legacy_conversion"
-                && oracle["outcome"] == "pass")
-    );
+    let recording = record["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "recording")
+        .unwrap();
+    assert_eq!(recording["details"]["status"], "kept");
 }
 
 #[cfg(unix)]

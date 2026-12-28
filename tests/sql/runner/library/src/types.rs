@@ -675,11 +675,6 @@ pub struct SqlStatementOutcome {
 }
 
 impl SqlStatementOutcome {
-    /// The server itself refused the statement; nothing else went wrong.
-    pub(crate) fn is_statement_failure(&self) -> bool {
-        !self.failures.is_empty() && self.failures.iter().all(SqlExecutionFailure::is_statement)
-    }
-
     pub(crate) fn failure_text(&self) -> String {
         self.failures
             .iter()

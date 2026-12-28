@@ -201,27 +201,6 @@ impl FailureArtifactRecorder {
         query: usize,
         execution: &crate::types::QueryExecution,
     ) -> Result<PathBuf> {
-        self.persist_actual_result(suite, case_id, query, execution, true)
-    }
-
-    pub(crate) fn persist_case_partial_result(
-        &self,
-        suite: &str,
-        case_id: &str,
-        query: usize,
-        execution: &crate::types::QueryExecution,
-    ) -> Result<PathBuf> {
-        self.persist_actual_result(suite, case_id, query, execution, false)
-    }
-
-    fn persist_actual_result(
-        &self,
-        suite: &str,
-        case_id: &str,
-        query: usize,
-        execution: &crate::types::QueryExecution,
-        complete: bool,
-    ) -> Result<PathBuf> {
         let root = self.case_artifact_root()?;
         let pending = PendingArtifactDir::create(
             &root,
@@ -232,7 +211,7 @@ impl FailureArtifactRecorder {
             &serde_json::to_string_pretty(&serde_json::json!({
                 "suite": suite, "case": case_id, "query": query,
                 "header": &execution.header, "rows": &execution.rows,
-                "complete":complete,"result_statements":&execution.result_statements,
+                "complete":true,"result_statements":&execution.result_statements,
                 // Preserve only identities already carried by client results.
                 // These neither identify Tasks nor infer a failed request.
                 "client_result_query_ids": execution.typed_results.iter()

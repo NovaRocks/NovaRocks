@@ -722,6 +722,11 @@ impl CaseEvidence {
         self.service_failure |= crate::execution_failure_is_infrastructure(origin);
     }
 
+    /// Whether the current attempt met a failure outside the SQL semantics.
+    pub(crate) fn service_failed(&self) -> bool {
+        self.service_failure
+    }
+
     fn source(&self, statement: Option<usize>, cleanup: bool) -> &'static str {
         if self.service_failure {
             "service"

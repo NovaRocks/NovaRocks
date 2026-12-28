@@ -101,25 +101,6 @@ pub fn load_expected_results_with_variables(
     }
     Ok(sets)
 }
-#[cfg(test)]
-pub fn load_expected_results(
-    path: &Path,
-    _multi_step: bool,
-    _marker: &Regex,
-    _single_step: Option<usize>,
-) -> Option<BTreeMap<usize, ResultSet>> {
-    match load_expected_results_with_variables(path, &HashMap::new()) {
-        Ok(sets) => Some(sets),
-        Err(error) => {
-            eprintln!(
-                "failed to load canonical golden {}: {error:#}",
-                path.display()
-            );
-            None
-        }
-    }
-}
-
 /// Flat views serve existing EXPLAIN, metadata and textual assertions only.
 /// Golden equality always compares the original typed blocks separately.
 pub fn project_golden_blocks(blocks: &[crate::golden::Block]) -> Result<ResultSet> {
@@ -194,32 +175,6 @@ pub fn execution_golden(step: &SqlStep, execution: &QueryExecution) -> Result<Go
         source: section.clone(),
         expanded: section,
     })
-}
-
-pub fn write_result_file(
-    path: &Path,
-    sets: &BTreeMap<usize, ResultSet>,
-    _multi_step: bool,
-) -> Result<()> {
-    let mut source = crate::golden::GoldenFile::default();
-    let mut expanded = crate::golden::GoldenFile::default();
-    for (number, set) in sets {
-        let golden = set
-            .golden
-            .as_ref()
-            .context("recorded result lacks typed golden blocks")?;
-        anyhow::ensure!(
-            golden.source.step == *number && golden.expanded.step == *number,
-            "recorded section identity mismatch"
-        );
-        source.sections.push(golden.source.clone());
-        expanded.sections.push(golden.expanded.clone());
-    }
-    let text = source.render_template(&expanded)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, text).with_context(|| format!("write canonical golden {}", path.display()))
 }
 
 #[cfg(test)]
@@ -676,14 +631,6 @@ pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<PathBu
     fs::write(out_dir.join("diff.txt"), format!("{}\n", request.reason))?;
     Ok(out_dir)
 }
-/// Digest under one order policy for the whole step, as legacy conversion uses.
-pub fn golden_actual_digest(
-    section: &crate::golden::Section,
-    order_sensitive: bool,
-) -> Result<String> {
-    digest_blocks(section, |_| order_sensitive)
-}
-
 /// Digest that ignores row order exactly where the comparison ignores it.
 /// `rules` holds one entry per block of `section`.
 pub fn golden_digest_by_rules(section: &crate::golden::Section, rules: &[Rules]) -> Result<String> {
@@ -691,18 +638,11 @@ pub fn golden_digest_by_rules(section: &crate::golden::Section, rules: &[Rules])
         section.blocks.len() == rules.len(),
         "golden digest requires one rule set per block"
     );
-    digest_blocks(section, |block| rules[block].ordered)
-}
-
-fn digest_blocks(
-    section: &crate::golden::Section,
-    ordered: impl Fn(usize) -> bool,
-) -> Result<String> {
     let mut stable = section.clone();
     stable.step = 1;
     for (index, block) in stable.blocks.iter_mut().enumerate() {
         if let crate::golden::Block::Typed { rows, .. } = block
-            && !ordered(index)
+            && !rules[index].ordered
         {
             rows.sort();
         }

@@ -471,6 +471,35 @@ impl SelectedSources {
             .collect()
     }
 
+    /// Leaves out the cases a recording may write nothing of, so that no
+    /// engine starts for them, and names them for the report.
+    pub(crate) fn drop_unrecorded(&mut self, mode: crate::Mode) -> Vec<(String, String)> {
+        let mut dropped = Vec::new();
+        if mode != crate::Mode::Record {
+            return dropped;
+        }
+        for (suite, plans) in &mut self.plans {
+            plans.retain(|case, plan| {
+                let recorded = !plan.writable.is_empty();
+                if !recorded {
+                    dropped.push((suite.clone(), case.clone()));
+                }
+                recorded
+            });
+        }
+        for (suite, case) in &dropped {
+            if let Some(files) = self.files.get_mut(suite) {
+                files.retain(|file| file.file_stem().is_none_or(|stem| stem != case.as_str()));
+            }
+            if let Some(cases) = self.requirements.get_mut(suite) {
+                cases.remove(case);
+            }
+            self.publication_steps
+                .remove(&(suite.clone(), case.clone()));
+        }
+        dropped
+    }
+
     pub(crate) fn empty_reason(&self) -> String {
         if self.excluded_explicit.is_empty() {
             "No SQL members matched the requested case selectors".into()
