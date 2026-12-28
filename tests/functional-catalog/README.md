@@ -769,6 +769,7 @@ Iceberg metadata projections and snapshot or manifest inspection
 - `sql-case:iceberg/iceberg_snapshot_summary_totals`
 - `sql-case:iceberg/novarocks_full_metadata_depth64`
 - `sql-case:iceberg/novarocks_history_future_partition_source`
+- `sql-case:iceberg/optimize_schema_change`
 
 **System primary**
 
