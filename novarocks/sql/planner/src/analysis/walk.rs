@@ -281,7 +281,7 @@ pub(crate) fn try_for_each_query_expression<E>(
 }
 
 #[recursive::recursive]
-fn try_for_each_relation_expression<E>(
+pub(crate) fn try_for_each_relation_expression<E>(
     relation: &Relation,
     each: &mut dyn FnMut(&TypedExpr) -> Result<bool, E>,
 ) -> Result<bool, E> {
@@ -307,7 +307,8 @@ fn try_for_each_relation_expression<E>(
                     return Ok(false);
                 }
             }
-            for expr in &unnest.args {
+            let computed = unnest.computed_items().iter().map(|item| &item.expr);
+            for expr in unnest.args.iter().chain(computed) {
                 if !each(expr)? {
                     return Ok(false);
                 }

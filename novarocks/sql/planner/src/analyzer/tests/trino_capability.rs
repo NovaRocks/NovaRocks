@@ -67,7 +67,8 @@ fn reason(gate: &str) -> &str {
         "array_wildcard" => "array wildcard subscripts",
         "explicit_array_type" => "explicit ARRAY lengths",
         "function_processing_mode" => "function processing modes",
-        "json_table" => "JSON_TABLE is not supported",
+        "json_table_nested" => "NESTED PATH in JSON_TABLE is not supported",
+        "json_table_plan" => "PLAN in JSON_TABLE is not supported",
         "match" => "MATCH predicates",
         "overlaps" => "OVERLAPS predicates",
         "special_root" => "expression profile is not supported",
@@ -183,6 +184,7 @@ fn parsed_trino_queries_reach_their_declared_analyzer_capability_gate() {
                 );
             }
             "interval_type" => assert_interval_type(source),
+            "json_table_columns" => assert_json_table_columns(source, &owner),
             "json_constructor" => {
                 let input = if source.contains("ENCODING") {
                     "CAST(NULL AS VARBINARY)"
@@ -245,6 +247,21 @@ fn parsed_trino_queries_reach_their_declared_analyzer_capability_gate() {
         }
     }
     assert_eq!(covered.len(), 186);
+}
+
+fn assert_json_table_columns(source: &str, owner: &str) {
+    // Supply the names and paths the grammar sample leaves open.
+    let typed = source
+        .replace('?', "'[1]'")
+        .replace("'x'", "'lax $'")
+        .replace("x x", "x VARCHAR");
+    let value_type = if source.contains("ORDINALITY") {
+        FunctionValueType::new(DataType::Int64, true)
+    } else {
+        FunctionValueType::new(DataType::Utf8View, true)
+    };
+    assert!(typed.contains("JSON_TABLE"), "{owner}");
+    assert_single_analyzed_type(&typed, value_type);
 }
 
 fn assert_interval_type(source: &str) {

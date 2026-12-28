@@ -278,7 +278,7 @@ impl AnalyzerContext<'_> {
         fields: &Fields,
     ) -> Result<TypedExpr, AnalyzeError> {
         let syntax = &policy.expression;
-        self.validate_scalar(syntax, false)?;
+        self.validate_scalar(syntax, super::resolve_expr::ScalarSite::Policy)?;
         let span = syntax.span();
         let value = self.analyze_expr(syntax, raw)?;
         let Some(column) = &policy.column else {

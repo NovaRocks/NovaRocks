@@ -45,7 +45,7 @@ SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (ORDER BY x PATTERN (A) DEFINE A A
 
 -- query 10
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT * FROM JSON_TABLE('[1]', 'lax $[*]' COLUMNS (item integer PATH 'lax $')) jt;
+SELECT * FROM JSON_TABLE('[1]', 'lax $[*]' COLUMNS (NESTED PATH 'lax $' COLUMNS (item integer PATH 'lax $'))) jt;
 
 -- query 11
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

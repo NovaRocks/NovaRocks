@@ -2344,6 +2344,7 @@ Table function binding, output rows, and use as a relation
 - `sql-case:table-function/table_function_unnest_multi_array_uneven_left_join`
 - `sql-case:table-function/table_function_unnest_multi_array_zip`
 - `sql-case:table-function/table_function_unnest_outer_if`
+- `sql-case:table-function/trc12_json_table`
 - `sql-case:table-function/trino_exclude_columns`
 - `sql-case:table-function/trino_table_sequence`
 - `sql-case:table-function/trino_table_sequence_cte`

@@ -127,7 +127,9 @@ pub use buffers::{
 pub use materialize::materialize_path_results;
 pub use number::PathNumber;
 pub use operations::{PreparedPathOperations, resolve_path_operation};
-pub use output::{PathOutputError, serialize_path_empty, serialize_path_query};
+pub use output::{
+    PathItems, PathOutputError, serialize_path_empty, serialize_path_items, serialize_path_query,
+};
 pub use output_host::JsonPathOutputHost;
 pub use preparation::{PreparedJsonPath, validate_dispatch, validate_path_regex};
 pub use scalar_result::PathScalarResult;

@@ -764,3 +764,108 @@ fn json_path_cancellation_inside_source_key_observation_refunds_row_scratch() {
     drop(input_work);
     assert_eq!(ledger.live.get(), 0);
 }
+
+#[test]
+fn path_items_keep_their_boundaries_types_and_reservations() {
+    use super::{PathItems, serialize_path_items};
+
+    fn decoded(items: &PathItems<Grant<'_>>) -> Vec<String> {
+        items
+            .values()
+            .iter()
+            .map(|value| {
+                let node = Node::from_root(value.as_bytes()).unwrap();
+                match node.kind().unwrap() {
+                    Kind::Null => "null".into(),
+                    Kind::Scalar(scalar) => format!("{scalar:?}"),
+                    Kind::Array(array) => format!("array {}", array.len()),
+                    Kind::Object(object) => format!("object {}", object.len()),
+                }
+            })
+            .collect()
+    }
+
+    let wildcard = path(
+        JsonPathMode::Lax,
+        vec![node(0, JsonPathStep::Context), node(0, array(0, &[]))],
+        0,
+    );
+    let ledger = Ledger::default();
+    let mut input_work = Work::new(&ledger);
+    let bytes = json_value::parse(r#"[1,null,"x",[2,3],{"a":4}]"#, &mut input_work).unwrap();
+    let empty = json_value::parse("[]", &mut input_work).unwrap();
+    let base = ledger.live.get();
+    {
+        let mut work = Work::new(&ledger);
+        let row = wildcard
+            .evaluate(&[Some(json_item(&bytes))], &mut work)
+            .unwrap();
+        let items = serialize_path_items(&row, &mut work).unwrap();
+        // A selected array stays one item; it is not spread into its elements.
+        assert_eq!(
+            decoded(&items),
+            ["Integer(1)", "null", "String(\"x\")", "array 2", "object 1"]
+        );
+        let encoded: usize = items.values().iter().map(|v| v.as_bytes().len()).sum();
+        assert!(ledger.live.get() >= base + encoded);
+        drop(row);
+        let none = wildcard
+            .evaluate(&[Some(json_item(&empty))], &mut work)
+            .unwrap();
+        assert!(
+            serialize_path_items(&none, &mut work)
+                .unwrap()
+                .values()
+                .is_empty()
+        );
+    }
+    assert_eq!(ledger.live.get(), base);
+
+    // A typed parameter keeps its scalar type inside the item.
+    let parameter = path(
+        JsonPathMode::Lax,
+        vec![node(0, JsonPathStep::Parameter(1))],
+        1,
+    );
+    let date = Scalar::Date(19_000);
+    {
+        let mut work = Work::new(&ledger);
+        let row = parameter
+            .evaluate(
+                &[Some(json_item(&bytes)), Some(PathItem::Scalar(date))],
+                &mut work,
+            )
+            .unwrap();
+        let items = serialize_path_items(&row, &mut work).unwrap();
+        let [value] = items.values() else {
+            panic!("one item")
+        };
+        assert!(matches!(
+            Node::from_root(value.as_bytes()).unwrap().kind().unwrap(),
+            Kind::Scalar(Scalar::Date(19_000))
+        ));
+    }
+
+    let mut complete = Work::new(&ledger);
+    let row = wildcard
+        .evaluate(&[Some(json_item(&bytes))], &mut complete)
+        .unwrap();
+    let evaluated = complete.steps;
+    drop(serialize_path_items(&row, &mut complete).unwrap());
+    drop(row);
+    let total = complete.steps;
+    assert!(total > evaluated);
+    for stop_at in evaluated + 1..=total {
+        let mut work = Work::new(&ledger);
+        work.stop_at = Some(stop_at);
+        let row = wildcard
+            .evaluate(&[Some(json_item(&bytes))], &mut work)
+            .unwrap();
+        assert!(matches!(
+            serialize_path_items(&row, &mut work),
+            Err(super::PathOutputError::Host(KernelFailure::Cancelled))
+        ));
+    }
+    drop(complete);
+    assert_eq!(ledger.live.get(), base);
+}

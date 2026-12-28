@@ -33,6 +33,7 @@ pub enum PathScalarResult<R> {
     Date(i32),
     Temporal(TemporalValue),
     Text(PathBuffer<R>),
+    Items(super::PathItems<R>),
 }
 
 pub(super) fn convert_path_value<W: json_value::JsonScalarWork>(

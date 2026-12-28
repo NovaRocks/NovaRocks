@@ -308,6 +308,16 @@ const DUPLICATE_PARAMETER_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const DUPLICATE_COLUMN_OR_PATH_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.duplicate_column_or_path_name"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_COLUMN_REFERENCE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_column_reference"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const UNSUPPORTED_SUBQUERY: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.unsupported_subquery"),
     phase: ErrorPhase::Analyze,
@@ -317,6 +327,8 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     JSON_PATH_SYNTAX,
     INVALID_JSON_PATH,
     DUPLICATE_PARAMETER_NAME,
+    DUPLICATE_COLUMN_OR_PATH_NAME,
+    INVALID_COLUMN_REFERENCE,
     UNSUPPORTED_SUBQUERY,
     UNKNOWN_TABLE,
     UNKNOWN_CATALOG,
@@ -410,6 +422,8 @@ pub enum AnalyzeErrorKind {
     JsonPathSyntax,
     InvalidJsonPath,
     DuplicateParameterName,
+    DuplicateColumnOrPathName,
+    InvalidColumnReference,
     NumericOutOfRange,
     InvalidCopartitioning,
     DuplicateRangeVariable,
@@ -476,6 +490,8 @@ impl AnalyzeErrorKind {
             Self::JsonPathSyntax => JSON_PATH_SYNTAX,
             Self::InvalidJsonPath => INVALID_JSON_PATH,
             Self::DuplicateParameterName => DUPLICATE_PARAMETER_NAME,
+            Self::DuplicateColumnOrPathName => DUPLICATE_COLUMN_OR_PATH_NAME,
+            Self::InvalidColumnReference => INVALID_COLUMN_REFERENCE,
             Self::NumericOutOfRange => NUMERIC_OUT_OF_RANGE,
             Self::InvalidCopartitioning => INVALID_COPARTITIONING,
             Self::DuplicateRangeVariable => DUPLICATE_RANGE_VARIABLE,

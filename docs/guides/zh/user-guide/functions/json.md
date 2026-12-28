@@ -204,6 +204,28 @@ SELECT json_object('id': 1, 'v': NULL ABSENT ON NULL),
 
 结果分别是 `{"id":1}` 和 `[1,null,2]`。后一项若删去 NULL ON NULL 就只剩两个元素，原第 3 项的路径下标也随之变化。
 
+### 把文档展开成行
+
+`JSON_TABLE` 先用一条路径选出若干项，每项成为一行，再为每行计算各列。列可以是标量、`FORMAT JSON` 子文档，或从 1 开始的行号。省略列的 PATH 时，按列名取成员。未加双引号的列名按大写匹配。
+
+```sql
+SELECT o.id, jt.n, jt.sku, jt.qty, jt.tags
+FROM (VALUES (1, '[{"sku":"a","qty":2,"tags":["x"]},{"sku":"b"}]'), (2, '[]')) AS o(id, doc)
+LEFT JOIN JSON_TABLE(o.doc, 'lax $[*]' COLUMNS (
+    n FOR ORDINALITY,
+    sku VARCHAR PATH 'lax $.sku',
+    qty INTEGER PATH 'lax $.qty' DEFAULT 0 ON EMPTY,
+    tags VARCHAR FORMAT JSON PATH 'lax $.tags')) AS jt ON TRUE
+ORDER BY 1, 2;
+```
+
+订单 1 得到两行，第二行的 qty 为 0，tags 为 SQL NULL。订单 2 没有明细，LEFT JOIN 仍保留一行，jt 的各列都为 NULL，qty 也不会变成 0。
+
+- 文档无法解析或根路径出错时，默认不产生行。在列定义之后写 `ERROR ON ERROR` 可以改为报错，这也会成为各列省略 ON ERROR 时的处理方式。
+- 与 `JSON_TABLE` 连接时，条件只能写 `ON TRUE`，其他筛选放到 WHERE。RIGHT JOIN 和 FULL JOIN 中不能引用左侧的列。
+- 没有被查询读取的列不会计算。只写 `count(*)` 时，某列的 `ERROR ON ERROR` 不会触发。需要校验转换时，请在查询中读取该列。
+- 暂不支持 `NESTED PATH` 和 `PLAN`。
+
 将明细转换为数组前先保留错误来源，再看[订单展开行数](collections.md#一张订单应当展开几行)。
 
 ## JSON 文档和数组函数

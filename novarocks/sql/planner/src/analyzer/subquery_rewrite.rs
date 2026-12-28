@@ -356,7 +356,7 @@ impl<'a> AnalyzerContext<'a> {
             self.check_control()?;
             if !matches!(info.kind, SubqueryKind::Scalar) {
                 return Err(AnalyzeError::unsupported_query_shape(
-                    "UNNEST arguments support only scalar subqueries",
+                    "Relation arguments support only scalar subqueries",
                     info.subquery.span,
                 ));
             }
@@ -410,7 +410,7 @@ impl<'a> AnalyzerContext<'a> {
             let references = collect_subquery_outer_ref_usage(&resolved_sub, &inner_scope, scope);
             if references.outside_filter || (references.filter && corr_ids.is_empty()) {
                 return Err(AnalyzeError::unsupported_query_shape(
-                    "correlated scalar UNNEST arguments require supported filter comparisons",
+                    "Correlated scalar subqueries in relation arguments require supported filter comparisons",
                     sq_info.subquery.span,
                 ));
             }
@@ -3993,6 +3993,7 @@ fn relation_node_references_outer_scope(
         Relation::Unnest(unnest) => unnest
             .args
             .iter()
+            .chain(unnest.computed_items().iter().map(|item| &item.expr))
             .any(|arg| expr_references_outer_scope(arg, inner_scope, outer_scope)),
         Relation::SystemTable { .. }
         | Relation::Scan(_)

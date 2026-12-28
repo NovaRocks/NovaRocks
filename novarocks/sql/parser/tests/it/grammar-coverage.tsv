@@ -416,24 +416,24 @@ alternative	relationPrimary	3	unnest	0	SELECT * FROM UNNEST ( ? )	supported	acce
 alternative	relationPrimary	4	lateral	0	SELECT * FROM LATERAL ( TABLE x )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	5	tableFunctionInvocation	0	SELECT * FROM TABLE ( x ( ) )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	6	parenthesizedRelation	0	SELECT * FROM ( x )	supported	accept	reviewed-grammar-path	none
-optional	relationPrimary	7		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x , x x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	relationPrimary	7		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x , x x ) )	supported	accept	reviewed-grammar-path	none
 optional	relationPrimary	7		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	relationPrimary	7		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	7	jsonTable	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	relationPrimary	7		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	7	jsonTable	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	supported	accept	reviewed-grammar-path	none
 optional	relationPrimary	8		1	SELECT * FROM NEAREST ( FROM x WHERE ? MATCH ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	8	nearest	0	SELECT * FROM NEAREST ( FROM x MATCH ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	1	ordinalityColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x FOR ORDINALITY ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	2		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	2		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	2	valueColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	3		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	3		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	3		4	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	3		5	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	3		6	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3	queryColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	1	ordinalityColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x FOR ORDINALITY ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	2		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	2		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	2	valueColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	3		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	3		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	3		4	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	3		5	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	3		6	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3	queryColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON ) )	supported	accept	reviewed-grammar-path	none
 optional	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED PATH 'x' COLUMNS ( x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -2086,24 +2086,24 @@ alternative	aliasedRelation	1		g1.b1	SELECT * FROM x x	supported	accept	reviewed
 alternative	columnAliases	1		g1.b1	SELECT ? . * AS ( x , x )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	3		g1.b1	SELECT * FROM UNNEST ( ? , ? )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	3		g2.b1	SELECT * FROM UNNEST ( ? ) WITH ORDINALITY	supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	7		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x , x x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	7		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x , x x ) )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g2.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN DEFAULT ( CROSS ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	7		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) ERROR ON ERROR )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	7		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	7		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	7		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) ERROR ON ERROR )	supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	7		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	7		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	8		g1.b1	SELECT * FROM NEAREST ( FROM x WHERE ? MATCH ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	2		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON OMIT QUOTES ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g3.b1.g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g4.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	3		g5.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	2		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON PATH 'x' ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON WITH WRAPPER ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON OMIT QUOTES ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g3.b1.g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ON SCALAR STRING ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g4.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	3		g5.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	jsonTableSpecificPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x OUTER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none

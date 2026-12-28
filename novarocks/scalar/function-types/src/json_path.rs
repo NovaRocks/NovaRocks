@@ -80,6 +80,13 @@ pub enum JsonPathQueryBehavior {
     EmptyObject,
 }
 
+/// JSON_TABLE's root error behavior. An empty root always yields no items.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum JsonPathItemsError {
+    Empty,
+    Error,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum JsonPathWrapper {
     None,
@@ -117,6 +124,10 @@ pub enum JsonPathPolicy {
         wrapper: JsonPathWrapper,
         output: JsonPathOutput,
     },
+    /// Return every selected item in path order, as an array of JSON values.
+    Items {
+        on_error: JsonPathItemsError,
+    },
 }
 
 impl JsonPathPolicy {
@@ -135,6 +146,7 @@ impl JsonPathPolicy {
                 *on_empty == JsonPathQueryBehavior::Error
                     || *on_error == JsonPathQueryBehavior::Error
             }
+            Self::Items { on_error } => *on_error == JsonPathItemsError::Error,
         }
     }
 
@@ -143,6 +155,7 @@ impl JsonPathPolicy {
             Self::Exists { .. } => "builtin.scalar/__json_path_exists/v1",
             Self::Value { .. } => "builtin.scalar/__json_path_value/v1",
             Self::Query { .. } => "builtin.scalar/__json_path_query/v1",
+            Self::Items { .. } => "builtin.scalar/__json_path_items/v1",
         }
     }
 
@@ -153,6 +166,7 @@ impl JsonPathPolicy {
             b"builtin.scalar/__json_path_exists/v1"
                 | b"builtin.scalar/__json_path_value/v1"
                 | b"builtin.scalar/__json_path_query/v1"
+                | b"builtin.scalar/__json_path_items/v1"
         )
     }
 
