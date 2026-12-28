@@ -166,8 +166,9 @@ where
     }
 }
 
-/// Borrow the caller's original observation scope. Graph construction and final
-/// publication use this same core on the exact table each of them receives.
+/// Borrow the caller's original observation scope. Graph construction uses this
+/// core on its units, and pairing an independent graph with a unit table uses it
+/// again on that table.
 pub(crate) fn validate<E>(
     nodes: &[ProgramNode],
     root: ProgramNodeId,

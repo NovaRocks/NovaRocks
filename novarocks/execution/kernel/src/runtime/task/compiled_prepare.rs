@@ -40,9 +40,7 @@ use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::task::exchange::build_compiled_exchange_endpoints;
 use crate::runtime::task::instance::TaskInstanceSpec;
 use crate::runtime::task::resources::TaskExchangeEndpoints;
-use crate::runtime::task::scan::{
-    CompiledScanSources, materialize_compiled_scan_bindings, validate_compiled_scan_sources,
-};
+use crate::runtime::task::scan::{CompiledScanSources, MatchedScanSources};
 use crate::runtime::task::sink::materialize_compiled_sink_for_pipeline;
 
 /// One Task's write capabilities for its compiled program: one bound write
@@ -198,9 +196,10 @@ impl CompiledWriterBindings {
     }
 
     /// The bindings cover exactly the program's writer family: one writer
-    /// capability per TableWriter, which is exactly a node with a connector
-    /// recipe, bound for the recipe's own write binding; one validation
-    /// authority per TableFinish; nothing else.
+    /// capability per TableWriter, bound for its recipe's own write binding;
+    /// one validation authority per TableFinish; nothing else. The immutable
+    /// program already proves one recipe per TableWriter and the role and
+    /// delivery of every summary receiver.
     pub fn validate(&self, program: &LocalProgram) -> crate::runtime::task::ExecutionResult<()> {
         let mut writers = BTreeSet::new();
         let mut finishers = BTreeSet::new();
@@ -218,12 +217,6 @@ impl CompiledWriterBindings {
                 }
                 _ => {}
             }
-        }
-        if writers != program.write_recipes().keys().copied().collect() {
-            return Err(crate::exec::fragment::error::program_binding_failure(
-                FragmentBindingErrorKind::InvalidAssignment,
-                "compiled write recipes do not address exactly the program's table writers",
-            ));
         }
         if writers != self.writers.keys().copied().collect() {
             return Err(crate::exec::fragment::error::program_binding_failure(
@@ -258,18 +251,15 @@ impl CompiledWriterBindings {
                     .get(kind)
                     .and_then(|ordinal| inputs.get(*ordinal as usize))
                     .and_then(|input| program.exchange_inputs().get(input));
-                let valid =
-                    match (receiver, binding.summaries.get(kind)) {
-                        (Some(receiver), Some(bound)) => !bound.sources.is_empty()
-                            && receiver.role
-                                == novarocks_local_program::ProgramOutputRole::Summary(kind)
-                            && receiver.delivery
-                                == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
+                let valid = match (receiver, binding.summaries.get(kind)) {
+                    (Some(receiver), Some(bound)) => {
+                        !bound.sources.is_empty()
                             && i32::try_from(receiver.receiver_node).ok()
-                                == Some(bound.receiver_node),
-                        (None, None) => input_roles.summaries.get(kind).is_none(),
-                        _ => false,
-                    };
+                                == Some(bound.receiver_node)
+                    }
+                    (None, None) => input_roles.summaries.get(kind).is_none(),
+                    _ => false,
+                };
                 if !valid {
                     return Err(crate::exec::fragment::error::program_binding_failure(
                         FragmentBindingErrorKind::InvalidAssignment,
@@ -299,7 +289,7 @@ impl CompiledWriterBindings {
 /// the instance facts it runs with.
 pub struct CompiledTaskSubmission {
     program: Arc<LocalProgram>,
-    scans: CompiledScanSources,
+    scans: MatchedScanSources,
     writers: CompiledWriterBindings,
     instance: TaskInstanceSpec,
     sink_kind: FragmentSinkKind,
@@ -352,8 +342,10 @@ impl CompiledTaskSubmission {
             .into());
         }
         // A scan without its Task source, or a source or assignment without
-        // its scan, is refused before anything is registered.
-        validate_compiled_scan_sources(&program, &scans)?;
+        // its scan, is refused before anything is registered. The submission
+        // then keeps the program and its matched bindings together, so later
+        // preparation consumes them without matching the whole program again.
+        let scans = MatchedScanSources::try_new(&program, scans)?;
         writers.validate(&program)?;
         let sink_kind = compiled_sink_kind(program.graph().sink())?;
         Ok(Self {
@@ -614,7 +606,7 @@ fn prepare_compiled_task_in(
             }
             None => None,
         };
-        let scan_bindings = materialize_compiled_scan_bindings(program, &submission.scans)?;
+        let scan_bindings = submission.scans.materialize()?;
         let output_policy = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
         let work_pages = crate::exec::pipeline::driver_step::WorkPages::new(output_policy);
         prepare_compiled_program_with_sink_materializer(

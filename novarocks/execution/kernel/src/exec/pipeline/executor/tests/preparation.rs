@@ -313,6 +313,101 @@ fn preparing_another_driver_observes_cancellation_and_shortened_deadlines() {
     }
 }
 
+struct FixedEndpoint {
+    source: bool,
+    sink: bool,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl OperatorFactory for FixedEndpoint {
+    fn name(&self) -> &str {
+        "FIXED_ENDPOINT"
+    }
+    fn is_source(&self) -> bool {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.source
+    }
+    fn is_sink(&self) -> bool {
+        self.sink
+    }
+    fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
+        assert!(
+            self.source && !self.sink,
+            "a misshapen pipeline creates no operator"
+        );
+        crate::exec::operators::ValuesSourceFactory::new(
+            crate::exec::chunk::Chunk::default(),
+            driver_id,
+        )
+        .create(dop, driver_id)
+    }
+}
+
+/// The factories fix a pipeline's endpoints, so a wrong shape is refused before
+/// its first operator and more drivers repeat only per-driver work.
+#[test]
+fn pipeline_endpoints_are_decided_once_before_any_driver() {
+    let refuse = |shapes: &[(bool, bool)]| {
+        let factories = shapes
+            .iter()
+            .map(|&(source, sink)| {
+                Box::new(FixedEndpoint {
+                    source,
+                    sink,
+                    asked: Default::default(),
+                }) as Box<dyn OperatorFactory>
+            })
+            .collect();
+        prepare(
+            vec![PipelinePlan {
+                id: 0,
+                dop: 4,
+                needs_sink: true,
+                factories,
+            }],
+            test_runtime_state(),
+        )
+        .err()
+        .expect("misshapen pipeline refused")
+        .to_string()
+    };
+    // `prepare` appends the root sink after these factories.
+    for (shapes, expected) in [
+        (&[(true, false), (true, false)][..], "multiple source"),
+        (&[(true, false), (false, true)][..], "multiple sink"),
+        (&[(false, false)][..], "missing source"),
+        (
+            &[(false, false), (true, false)][..],
+            "source must be the first",
+        ),
+    ] {
+        let actual = refuse(shapes);
+        assert!(actual.contains(expected), "{actual}");
+    }
+
+    let mut questions = Vec::new();
+    for dop in [1, 8] {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        prepare(
+            vec![PipelinePlan {
+                id: 0,
+                dop,
+                needs_sink: true,
+                factories: vec![Box::new(FixedEndpoint {
+                    source: true,
+                    sink: false,
+                    asked: Arc::clone(&asked),
+                })],
+            }],
+            test_runtime_state(),
+        )
+        .unwrap();
+        questions.push(asked.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    assert_eq!(questions[0], questions[1]);
+}
+
 /// The checks come before the first runner, so a stop there leaves drivers
 /// that never belonged to a group.
 #[test]

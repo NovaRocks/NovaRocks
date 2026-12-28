@@ -495,10 +495,13 @@ fn typed_failure_real_pipeline_preparation_and_binding_preserve_original_kernel_
         ));
         let driver_factory = DriverFactory::new(
             41,
-            vec![Box::new(PrepareFailureFactory {
-                error: original.clone(),
-                in_bind,
-            })],
+            vec![
+                Box::new(PrepareFailureFactory {
+                    error: original.clone(),
+                    in_bind,
+                }),
+                Box::new(crate::exec::operators::NoopSinkOperatorFactory::new()),
+            ],
             1,
         );
         let error = driver_factory

@@ -102,6 +102,30 @@ impl DriverFactory {
         Ok(drivers)
     }
 
+    /// The source leads this pipeline and the sink ends it. The factories are
+    /// fixed, so the answer holds for every driver.
+    fn check_endpoints(&self) -> Result<(), PipelineShapeFailure> {
+        let mut source = None;
+        let mut sink = None;
+        for (index, factory) in self.op_factories.iter().enumerate() {
+            if factory.is_source() && source.replace(index).is_some() {
+                return Err(PipelineShapeFailure::MultipleSource);
+            }
+            if factory.is_sink() && sink.replace(index).is_some() {
+                return Err(PipelineShapeFailure::MultipleSink);
+            }
+        }
+        let source = source.ok_or(PipelineShapeFailure::MissingSource)?;
+        let sink = sink.ok_or(PipelineShapeFailure::MissingSink)?;
+        if source != 0 {
+            return Err(PipelineShapeFailure::SourcePosition);
+        }
+        if sink + 1 != self.op_factories.len() {
+            return Err(PipelineShapeFailure::SinkPosition);
+        }
+        Ok(())
+    }
+
     pub(super) fn instantiate_into(
         &self,
         ctx: &Arc<TaskContext>,
@@ -115,6 +139,19 @@ impl DriverFactory {
         for factory in &self.op_factories {
             factory.bind_pipeline_dop(self.dop)?;
         }
+        self.check_endpoints()?;
+        let counts_task_input = self.op_factories[0].counts_task_input();
+        let local_exchange_operators = self
+            .op_factories
+            .iter()
+            .any(|factory| factory.name().contains("LOCAL_EXCHANGE_SINK"))
+            .then(|| {
+                self.op_factories
+                    .iter()
+                    .map(|factory| factory.name())
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
+            });
         let pipeline_profiler = ctx
             .profiler()
             .map(|p| p.child(format!("Pipeline (id={})", self.id)));
@@ -131,8 +168,6 @@ impl DriverFactory {
                     .map_err(|source| allocation_failure("reserve operator profiles", source))?;
             }
 
-            let mut source_idx = None;
-            let mut sink_idx = None;
             let driver_id = ids
                 .next()
                 .and_then(|id| i32::try_from(id).ok())
@@ -142,17 +177,7 @@ impl DriverFactory {
                         "driver construction exceeds the claimed Task range",
                     )
                 })?;
-            if self
-                .op_factories
-                .iter()
-                .any(|factory| factory.name().contains("LOCAL_EXCHANGE_SINK"))
-            {
-                let op_names = self
-                    .op_factories
-                    .iter()
-                    .map(|factory| factory.name())
-                    .collect::<Vec<_>>()
-                    .join(" -> ");
+            if let Some(op_names) = &local_exchange_operators {
                 debug!(
                     "Driver created: pipeline_id={} driver_id={} local_index={} dop={} operators={}",
                     self.id, driver_id, i, self.dop, op_names
@@ -163,18 +188,6 @@ impl DriverFactory {
                 .map(|p| p.child(format!("Driver (id={})", driver_id)));
             for (idx, factory) in self.op_factories.iter().enumerate() {
                 ctx.check_preparation()?;
-                if factory.is_source() {
-                    if source_idx.is_some() {
-                        return Err(PipelineShapeFailure::MultipleSource.into());
-                    }
-                    source_idx = Some(idx);
-                }
-                if factory.is_sink() {
-                    if sink_idx.is_some() {
-                        return Err(PipelineShapeFailure::MultipleSink.into());
-                    }
-                    sink_idx = Some(idx);
-                }
                 let control = ctx.runtime_state().error_state();
                 let measurement = control.execution_measurements().and_then(|measurements| {
                     let identity = factory.compiled_operator_profile()?;
@@ -270,14 +283,6 @@ impl DriverFactory {
                 instance.measurement = measurement;
                 operators.push(instance);
             }
-            let source_idx = source_idx.ok_or(PipelineShapeFailure::MissingSource)?;
-            let sink_idx = sink_idx.ok_or(PipelineShapeFailure::MissingSink)?;
-            if source_idx != 0 {
-                return Err(PipelineShapeFailure::SourcePosition.into());
-            }
-            if sink_idx + 1 != operators.len() {
-                return Err(PipelineShapeFailure::SinkPosition.into());
-            }
             drivers.push(Driver::from_prepared(
                 driver_id,
                 operators,
@@ -288,7 +293,7 @@ impl DriverFactory {
                 DriverBindings::new(ctx.event_sink())
                     .with_work_pages(self.work_pages)
                     .with_query_memory(ctx.runtime_state().query_memory().cloned())
-                    .with_task_input_pipeline(self.op_factories[source_idx].counts_task_input()),
+                    .with_task_input_pipeline(counts_task_input),
             ));
         }
         Ok(())

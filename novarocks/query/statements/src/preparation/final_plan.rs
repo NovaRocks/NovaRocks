@@ -30,8 +30,9 @@ use async_trait::async_trait;
 use novarocks_physical_plan::{
     ConstantReferenceError, PhysicalPlan, PlanConstructionError, validate_plan_observed,
 };
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use novarocks_sql::compiler::{
-    ExplainRenderBudget, SqlAuthoredPhysicalPlan, SqlCompileProgress, SqlCompiler,
+    ExplainRenderBudget, SqlAuthoredPhysicalPlan, SqlCompileError, SqlCompileProgress, SqlCompiler,
     SqlDisplayAnnotation, SqlDisplayIntent, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch,
     render_completed_plan, render_completed_plan_tree_with_display,
 };
@@ -97,7 +98,11 @@ impl CompletedPhysicalPlanCandidate {
         display_annotations: Box<[SqlDisplayAnnotation]>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, FinalPlanCompletionError> {
-        validate_candidate_plan(source.plan(), control)?;
+        // SQL's one publication validated this exact immutable plan, and only
+        // `with_root_output` can replace it, which validates the new plan.
+        // Publishing the candidate still observes the caller's cancellation.
+        CompileCheckpoints::try_new(control, CompilePhase::Validate)
+            .map_err(|error| compiler_error(SqlCompileError::from(error)))?;
         Ok(Self {
             source: CompletedPlanSource::Sql(Arc::new(source)),
             display_intent,
@@ -229,7 +234,7 @@ fn validate_candidate_plan(
 ) -> Result<(), FinalPlanCompletionError> {
     validate_plan_observed(plan, control).map_err(|error| match error {
         PlanConstructionError::Constants(ConstantReferenceError::Control(error)) => {
-            compiler_error(novarocks_sql::compiler::SqlCompileError::from(error))
+            compiler_error(SqlCompileError::from(error))
         }
         error => FinalPlanCompletionError::InvalidPlan {
             message: Arc::from(error.to_string()),

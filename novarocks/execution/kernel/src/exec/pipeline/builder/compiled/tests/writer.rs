@@ -1060,7 +1060,10 @@ fn writer_assembly_keeps_values_and_writer_origins_distinct() {
     let error = super::assemble(program, Default::default(), 1)
         .err()
         .expect("missing writer");
-    assert!(error.to_string().contains("table writers"), "{error}");
+    assert!(
+        error.to_string().contains("missing Task write binding"),
+        "{error}"
+    );
     let graph = super::assemble(program, writer_bindings(program, &recorded), 1).unwrap();
     let [pipeline] = graph.pipelines.as_slice() else {
         panic!("one writer pipeline")
