@@ -1120,7 +1120,27 @@ fn resource_group_content_errors_name_the_property_and_the_field() {
 }
 
 #[test]
-fn documented_resource_groups_require_physical_scan_quotas() {
+fn resource_group_quotas_are_prepared_for_both_preview_and_startup() {
+    let fixture = Directory::role("fe");
+    fixture.write(
+        GROUPS,
+        format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
+    );
+    fixture.write("groups.json",r#"{
+        "cpuQuotaPeriod":"4s", "physicalDataScanQuotaPeriod":"6s",
+        "rootGroups":[
+            {"name":"jobs","hardConcurrencyLimit":2,"softCpuLimit":"2s","hardCpuLimit":"4s","hardPhysicalDataScanLimit":"12MB"},
+            {"name":"bad","hardConcurrencyLimit":2,"hardCpuLimit":"1e20ms"}
+        ],
+        "selectors":[{"source":"invalid","group":"bad"},{"group":"jobs"}]
+    }"#);
+    for preview in [true, false] {
+        fixture.prepare_launch(preview).unwrap();
+    }
+}
+
+#[test]
+fn documented_resource_groups_still_require_memory_limits() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
     );
@@ -1138,9 +1158,9 @@ fn documented_resource_groups_require_physical_scan_quotas() {
     let content = refusal.content.unwrap();
     assert_eq!(
         content.path.as_deref(),
-        Some("rootGroups[0].hardPhysicalDataScanLimit")
+        Some("rootGroups[0].softMemoryLimit")
     );
-    assert!(content.reason.contains("RG-06"));
+    assert!(content.reason.contains("RG-07"));
 }
 
 #[test]
