@@ -439,6 +439,30 @@ fn leading_policy_state_is_recomputed_even_when_both_callers_have_the_same_mark(
 }
 
 #[test]
+fn only_progress_keeps_the_policy_mark_of_the_stored_rows() {
+    use MvRefreshPublicationTechnique::{Full, Incremental, MetadataOnly};
+
+    let clean = Fixture::new(6, 11, AggregateStateUpdate::Complete).binding;
+    let mut restricted = clean.clone();
+    restricted.view.as_mut().unwrap().policy_applied = true;
+    for (stored, current, stored_mark, current_mark) in [
+        (&clean, &restricted, false, true),
+        (&restricted, &clean, true, false),
+    ] {
+        for technique in [Full, Incremental] {
+            assert_eq!(
+                visible_rows_policy_applied(technique, stored, current),
+                current_mark
+            );
+        }
+        assert_eq!(
+            visible_rows_policy_applied(MetadataOnly, stored, current),
+            stored_mark
+        );
+    }
+}
+
+#[test]
 fn aligned_but_ineligible_publication_does_not_lend_its_progress_to_the_state() {
     let fixture = Fixture::new(5, 8, AggregateStateUpdate::Complete);
     let mut baseline = fixture.observe().unwrap();

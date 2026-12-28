@@ -1668,12 +1668,11 @@ async fn prepare_aggregate_result_admission(
     let mut admitted =
         AdmittedMvDataPublication::try_new(admission, &private.candidate.observed.revisions)?;
     admitted.bind_policy_inputs(
-        private
-            .result
-            .binding()
-            .view
-            .as_ref()
-            .is_some_and(|view| view.policy_applied),
+        crate::aggregate_refresh::visible_rows_policy_applied(
+            technique,
+            private.result.binding(),
+            &private.candidate.observed.document,
+        ),
         private.inputs.policy_sources().to_vec(),
         private.inputs.policy_freshness(),
     )?;
