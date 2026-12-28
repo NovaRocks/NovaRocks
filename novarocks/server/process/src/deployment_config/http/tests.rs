@@ -20,6 +20,8 @@
 
 use std::{fs, path::Path};
 
+mod web_ui;
+
 use super::*;
 use crate::deployment_config::{EffectiveReport, PluginState};
 
@@ -33,6 +35,15 @@ fn try_prepare(
     root: &Path,
     role: ClusterRole,
     settings: &str,
+) -> Result<(HttpPolicy, EffectiveReport), Diagnostic> {
+    try_prepare_with_web_ui(root, role, settings, None)
+}
+
+fn try_prepare_with_web_ui(
+    root: &Path,
+    role: ClusterRole,
+    settings: &str,
+    web_ui_root: Option<&Path>,
 ) -> Result<(HttpPolicy, EffectiveReport), Diagnostic> {
     let etc = root.join("role");
     fs::create_dir_all(&etc).unwrap();
@@ -62,7 +73,7 @@ fn try_prepare(
         },
     )
     .unwrap();
-    let policy = http_policy(&mut directory)?;
+    let policy = http_policy(&mut directory, web_ui_root)?;
     Ok((policy, directory.finish()?))
 }
 

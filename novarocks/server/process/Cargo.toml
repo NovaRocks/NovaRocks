@@ -51,6 +51,7 @@ novarocks-query.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-secret.workspace = true
+novarocks-web-ui.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
 novarocks-scalar-types.workspace = true

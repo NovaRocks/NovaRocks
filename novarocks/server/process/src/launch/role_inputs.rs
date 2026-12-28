@@ -48,6 +48,7 @@ pub(crate) struct RoleHttpConfig {
     pub forwarded: ForwardedPolicy,
     pub access_control: Vec<novarocks_access_control_rules::SystemPolicy>,
     pub authentication: novarocks_http_security::PreparedAuthentication,
+    pub web_ui: Option<std::sync::Arc<novarocks_web_ui::PreparedWebUi>>,
     pub http_port: Option<u16>,
     pub https_port: Option<u16>,
     pub tls: Option<novarocks_http_security::tls::HttpTls>,
@@ -120,7 +121,7 @@ pub(super) fn apply_endpoints(
         DefaultSource::DerivedByOwner,
         "Deployment JWT, RPC key derivation and membership domain",
     );
-    let policy = crate::deployment_config::http::http_policy(input)?;
+    let policy = crate::deployment_config::http::http_policy(input, None)?;
     let access_control = input.system_access_control()?;
     let address = select_address(input, policy.internal_https)?;
     let worker_rpc = worker_rpc_endpoints(input, &address)?;
@@ -228,6 +229,7 @@ pub(super) fn apply_endpoints(
             forwarded: policy.forwarded,
             access_control,
             authentication: policy.authentication,
+            web_ui: policy.web_ui,
             http_port: policy.http_port,
             https_port: policy.https_port,
             internal_https: policy.internal_https,

@@ -417,6 +417,17 @@ pub(crate) fn public_declaration(key: &str) -> &'static PropertyDeclaration {
         .unwrap_or_else(|| panic!("Missing Server declaration for public property {key}"))
 }
 
+/// Select one of the keys that a component prepares itself.
+pub(crate) fn component_declaration(
+    set: &'static DeclarationSet,
+    key: &str,
+) -> &'static PropertyDeclaration {
+    set.properties
+        .iter()
+        .find(|row| row.key == key)
+        .unwrap_or_else(|| panic!("Missing component declaration for property {key}"))
+}
+
 use DefaultPolicy::{DerivedByOwner, Fixed, Required, Trino, Unavailable};
 use FilePurpose::{Node, Plugin, Server, Sidecar};
 use Policy::{AcceptedNoEffect, Resource, Supported};
@@ -444,6 +455,24 @@ macro_rules! role_inputs {
         }),*]
     };
 }
+
+/// Keys of the prepared web UI. They stay outside [`DECLARATIONS`] until the
+/// product serves the UI, so a deployed role still rejects them.
+pub(crate) const WEB_UI: DeclarationSet = DeclarationSet {
+    owner: SERVER,
+    properties: role_inputs! {
+    Server, "web-ui.enabled", Fe, Supported(Boolean), DerivedByOwner("Installed web UI files"),
+        "Serve the installed web UI";
+    Server, "web-ui.authentication.type", Fe, Supported(Enum(&["FORM", "INSECURE", "FIXED"])), DerivedByOwner("SQL authentication methods"),
+        "Web UI authentication";
+    Server, "web-ui.user", Fe, Supported(NonEmptyText), Unavailable,
+        "Fixed web UI identity";
+    Server, "web-ui.session-timeout", Fe, Supported(Duration), Trino("1d"),
+        "Web UI session lifetime";
+    Server, "web-ui.shared-secret", Fe, Supported(NonEmptyText), Unavailable,
+        "Web UI session signing secret", true;
+    },
+};
 
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
