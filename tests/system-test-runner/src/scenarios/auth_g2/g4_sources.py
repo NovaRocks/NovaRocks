@@ -151,7 +151,8 @@ def history(p, c):
         old = head(p, table)
         refresh_plan(admin, sql, "FullReplace", True, "PolicyDependencyChanged")
         admin.expect(sql, [[3]])
-        check(len(steps(p, table, old)) == 1, "changed historical dependency must publish once")
+        check(steps(p, table, old) == ["append", "delete"],
+              "changed historical dependency must replace S once")
         comparable_policy(p, table, None)
         admin.expect(read, [[1], [2], [3]])
         refresh_plan(admin, sql, "NoChange", False, "SourcesUnchanged")

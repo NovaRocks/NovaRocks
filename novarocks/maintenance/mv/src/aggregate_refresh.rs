@@ -32,6 +32,7 @@ use crate::persistence::{
     codec::{BindingDocument, PublicationInput, keyed::KeyedPublicationDocument},
     documents::MvDocumentError,
 };
+use crate::publication::MvRefreshPublicationTechnique;
 
 pub enum AggregateRefreshTarget<'a> {
     FirstRefresh,
@@ -69,6 +70,21 @@ pub enum AggregateResultPublication {
     AdvanceProgress { state_snapshot: i64 },
     ApplyChanges { from_state_snapshot: i64 },
     Replace,
+}
+
+/// Whether read policies shaped the rows that this publication leaves visible.
+/// Progress keeps the stored rows and their mark. Every other publication
+/// writes rows computed under the policies of the current refresh.
+pub fn visible_rows_policy_applied(
+    technique: MvRefreshPublicationTechnique,
+    stored: &BindingDocument,
+    current: &BindingDocument,
+) -> bool {
+    let author = match technique {
+        MvRefreshPublicationTechnique::MetadataOnly => stored,
+        MvRefreshPublicationTechnique::Full | MvRefreshPublicationTechnique::Incremental => current,
+    };
+    author.view.as_ref().is_some_and(|view| view.policy_applied)
 }
 
 impl AggregateRefreshBaseline {
