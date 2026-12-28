@@ -77,15 +77,28 @@ SELECT format('%2$s %03d %<d %s %%', 7, 'A'),
 
 | 指令 | 可用的非空值 |
 | --- | --- |
-| `%s`、`%S`、`%b`、`%B` | VARCHAR、BOOLEAN、各宽度整数、REAL、DOUBLE、DECIMAL |
+| `%s`、`%S`、`%b`、`%B` | VARCHAR、CHAR、BOOLEAN、各宽度整数、REAL、DOUBLE、DECIMAL、日期时间、JSON、UUID、NUMBER 和 INTERVAL |
 | `%d`、`%o`、`%x`、`%X` | 各宽度整数 |
 | `%e`、`%E`、`%f`、`%g`、`%G` | REAL、DOUBLE、DECIMAL |
 | `%a`、`%A` | REAL、DOUBLE |
+| `%t`、`%T` 加字段字母 | DATE、TIME、TIMESTAMP、TIMESTAMP WITH TIME ZONE，或表示纪元毫秒的整数 |
+| `%h`、`%H` | 与 `%s` 相同，输出转换后 Java 对象的十六进制散列码 |
 
 例如，英文环境下 `format('%,d | %+.2f', 12345, DECIMAL '1.235')` 得到 `12,345 | +1.24`。数字分隔符随语句语言变化，支持英语、中文和法语。
 模板为 `CAST(NULL AS VARCHAR)` 时返回 SQL NULL。非空模板下，没用到的值也会求值。布尔指令对 NULL 输出 false，对布尔值保留原值，其余非空值为 true。其他指令对 NULL 输出 null，大写指令相应转为大写。
 
-缺值、非法指令或转换与值不匹配会产生行错误，可用 TRY 捕获。首参类型错误和不支持的参数类型在分析时报告。日期时间、字符码和散列转换暂未开放。
+缺值、非法指令或转换与值不匹配会产生行错误，可用 TRY 捕获。首参类型错误和不支持的参数类型在分析时报告。整数按 Java Long 传递，所以 `%c` 和 `%C` 对非空整数也报错。
+
+```sql
+SELECT format('%1$tF %1$tA', DATE '2006-07-04'),
+       format('[%s] %s', CAST('A' AS CHAR(3)), JSON '"ok"'),
+       format('%s', TIMESTAMP '1969-07-20 16:17:00');
+-- 2006-07-04 Tuesday | [A  ] "ok" | 1969-07-20T16:17
+```
+
+上述示例使用英语。星期和月份随请求的 `X-Trino-Language` 变化。CHAR 按声明的字符数补空格，JSON 保留序列化文本中的引号。UUID、NUMBER、INTERVAL 和 TIME WITH TIME ZONE 使用普通 VARCHAR 转换，因此 `%tT` 不能读取 TIME WITH TIME ZONE 的时分秒。
+
+`%tF` 输出日期，`%tT` 输出时分秒，`%tN` 输出九位纳秒，`%tz` 和 `%tZ` 输出偏移和时区短名。大写前缀 `%T` 将文本转成大写。时间戳先舍入到纳秒，再按值自带的时区取当地字段。无时区的时间戳保留原日历字段。整数毫秒按 Trino 484 参照镜像的 GMT 日历解释。
 
 ## 正则匹配、提取和替换
 

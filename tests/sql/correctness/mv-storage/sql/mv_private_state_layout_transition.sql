@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- A new result generation reuses T. Its live schema and files change together on first refresh.
 

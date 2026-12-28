@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Correctness owner: Iceberg optimize. Trino 484 O09/O13/P06/D06/D14/E02
 -- independently define file selection, metrics and no-op snapshots (plan1.4).

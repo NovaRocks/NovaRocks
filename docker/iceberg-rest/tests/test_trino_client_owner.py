@@ -32,6 +32,10 @@ class ClientIntentTests(unittest.TestCase):
         with self.assertRaisesRegex(trino_fixture.RuntimeFailure, "ContainerCreationUnknown"):
             owner._wait_for_container_id(cidfile, child, Mock())
 
+    def test_client_containers_reach_the_host_without_its_network(self):
+        self.assertEqual(owner.container_endpoint("http://127.0.0.1:18040"), "http://novarocks.test:18040")
+        self.assertEqual(owner.SERVER_NETWORK, ("--add-host", "novarocks.test:host-gateway"))
+
     def test_cli_file_and_literal_arguments_keep_image_local_program(self):
         with patch.object(owner, "run", return_value="result") as run:
             result = owner.cli("fixture.env", "exact-image", "evidence", ["--probe-sql-file", "/original/session.sql", "--execute", "SELECT '$(literal)'"])

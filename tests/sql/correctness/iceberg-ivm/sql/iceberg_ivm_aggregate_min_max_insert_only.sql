@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg-backed aggregate MV with MIN/MAX detail-state refreshes
 -- incrementally on INSERT-only deltas via the value-count map state path.

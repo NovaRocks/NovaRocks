@@ -76,36 +76,47 @@ impl RowFunction for Format {
             return Err(unsupported("Unsupported format locale"));
         }
         let template = template.as_str()?;
-        work.with_buffer(|tokens| {
-            spec::parse(template, work, |token| Ok(tokens.push(token)?))?;
-            for measuring in [true, false] {
-                let mut output = Output {
-                    writer: out,
-                    measuring,
-                    work,
-                };
-                render(template, tokens.as_slice(), &values, *locale, &mut output)?;
-                if measuring {
-                    out.finish_preflight()?
-                }
+        work.with_buffer(|args| {
+            for i in 0..values.len() {
+                args.push(Argument::read(values.field(i)?, work)?)?;
             }
-            Ok(RowResult::Value(()))
+            work.with_buffer(|tokens| {
+                spec::parse(template, work, |token| Ok(tokens.push(token)?))?;
+                for measuring in [true, false] {
+                    let mut output = Output {
+                        writer: out,
+                        measuring,
+                        work,
+                    };
+                    render(
+                        template,
+                        tokens.as_slice(),
+                        args.as_slice(),
+                        *locale,
+                        &mut output,
+                    )?;
+                    if measuring {
+                        out.finish_preflight()?
+                    }
+                }
+                Ok(RowResult::Value(()))
+            })
         })
     }
 }
 
+mod argument;
+mod calendar;
 mod number;
+use argument::Argument;
+use calendar::Calendar;
 mod output;
 mod spec;
 
-use arrow_schema::DataType;
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, OuterFailureProjection,
 };
-use novarocks_functions::authoring::row::{
-    BigInt, Boolean, Decimal128, Double, Integer, NestedValue, Real, RowView, SmallInt,
-    TextPreflight, TinyInt,
-};
+use novarocks_functions::authoring::row::TextPreflight;
 use number::Number;
 use output::Output;
 use spec::{Index, Spec};
@@ -141,7 +152,7 @@ fn unsupported(message: &'static str) -> RowFailure {
 fn render(
     template: &str,
     tokens: &[Spec],
-    args: &RowView<'_, '_>,
+    args: &[Argument<'_>],
     locale: TemporalLocale,
     out: &mut Output<'_, '_, '_>,
 ) -> Result<(), RowFailure> {
@@ -170,19 +181,18 @@ fn render(
             return Err(error(out.work, spec.start, "Missing format argument"));
         }
         previous = Some(index);
-        convert(spec, args.field(index)?, locale, out)?;
+        convert(spec, args[index], locale, out)?;
     }
     out.push(&template[end..])
 }
 
 fn convert(
     spec: Spec,
-    value: NestedValue<'_, '_>,
+    value: Argument<'_>,
     locale: TemporalLocale,
     out: &mut Output<'_, '_, '_>,
 ) -> Result<(), RowFailure> {
     let kind = spec.kind.to_ascii_lowercase();
-    let ty = value.binding().data_type();
     let wrong = || {
         error(
             out.work,
@@ -190,62 +200,31 @@ fn convert(
             "Conversion does not match argument type",
         )
     };
-    if spec.date_suffix.is_some() || matches!(kind, b'c' | b'h') {
-        // All integral operands become Long, which Java rejects for %c.
-        if !value.is_null()
-            && (kind == b'c'
-                || (kind == b't'
-                    && !matches!(
-                        ty,
-                        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-                    )))
-        {
-            return Err(wrong());
-        }
-        return Err(unsupported(
-            "Date, character and hash format conversions are not supported",
-        ));
-    }
     if kind == b'b' {
-        let truth = if matches!(ty, DataType::Boolean) {
-            value.read::<Boolean>()?.unwrap_or(false)
-        } else {
-            !value.is_null()
-        };
+        let truth = !matches!(value, Argument::Null | Argument::Boolean(false));
         return out.text(spec, if truth { "true" } else { "false" });
     }
-    if value.is_null() {
+    if matches!(value, Argument::Null) {
         return out.text(spec, "null");
     }
-    let missing = || invalid("Non-null format argument has no value");
-    let number = match ty {
-        DataType::Boolean if kind == b's' => {
-            return out.text(
-                spec,
-                if value.read::<Boolean>()?.ok_or_else(missing)? {
-                    "true"
-                } else {
-                    "false"
-                },
-            );
-        }
-        DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8 if kind == b's' => {
-            return out.text(spec, value.read::<Text>()?.ok_or_else(missing)?.as_str()?);
-        }
-        DataType::Int8 => Number::Integer(value.read::<TinyInt>()?.ok_or_else(missing)?.into()),
-        DataType::Int16 => Number::Integer(value.read::<SmallInt>()?.ok_or_else(missing)?.into()),
-        DataType::Int32 => Number::Integer(value.read::<Integer>()?.ok_or_else(missing)?.into()),
-        DataType::Int64 => Number::Integer(value.read::<BigInt>()?.ok_or_else(missing)?),
-        DataType::Float32 => Number::Real(value.read::<Real>()?.ok_or_else(missing)?),
-        DataType::Float64 => Number::Double(value.read::<Double>()?.ok_or_else(missing)?),
-        DataType::Decimal128(_, scale) => {
-            Number::Decimal(value.read::<Decimal128>()?.ok_or_else(missing)?, *scale)
-        }
-        _ => return Err(wrong()),
-    };
-    if kind == b's' {
-        out.text(spec, &number.plain())
-    } else {
-        number.render(spec, locale, out)
+    if let Some(field) = spec.date_suffix {
+        let calendar = match value {
+            Argument::Temporal(calendar) => calendar,
+            Argument::Number(Number::Integer(millis)) => Calendar::millis(millis),
+            _ => return Err(wrong()),
+        };
+        let text = calendar.field(field, locale).ok_or_else(wrong)?;
+        return out.text(spec, &text);
+    }
+    match (kind, value) {
+        // All integral arguments become Java Long, which %c rejects.
+        (b'c', _) => Err(wrong()),
+        (b'h', _) => out.text(spec, &format!("{:x}", value.java_hash(out.work)?)),
+        (b's', Argument::Boolean(value)) => out.text(spec, if value { "true" } else { "false" }),
+        (b's', Argument::Text(text, pad)) => out.character(spec, text, pad),
+        (b's', Argument::Temporal(calendar)) => out.text(spec, &calendar.plain()),
+        (b's', Argument::Number(number)) => out.text(spec, &number.plain()),
+        (_, Argument::Number(number)) => number.render(spec, locale, out),
+        _ => Err(wrong()),
     }
 }

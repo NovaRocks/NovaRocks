@@ -22,7 +22,7 @@
 -- @skip_result_check=true
 USE ${case_db};
 
--- name: test_agg_with_limit_seq @sequential
+-- name: test_agg_with_limit_seq
 -- query 2
 -- @skip_result_check=true
 USE ${case_db};

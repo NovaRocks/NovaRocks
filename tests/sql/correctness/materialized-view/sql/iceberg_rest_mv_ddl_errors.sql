@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- Trino 484 task diagnostics for public materialized-view DDL.
 
 -- query 1

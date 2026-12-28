@@ -16,7 +16,7 @@ JDBC 还验证两种执行方式的超时语义，包括连接缺省 2 秒、单
 
 CLI 和 Python 取消由只读观察者按原查询 ID 核对。动作前先等待隔离集群空闲，再在目标查询处于 RUNNING 的窗口观察实际 BE 工作。结论取动作后的首次终态及结束时间，随后观察 FE 和 BE 收敛。Python 游标关闭单独记录。终端输入、查询观察、原始页、发行身份与真实退出均在场景目录保留。
 
-入口先在任何集群启动前按实际选择解析构件并集，再为场景绑定子集，绑定结果写入 `scenario-teardown.json` 的 `reference`。Trino 镜像、JDBC JAR 和 Python 环境由 `docker/fixture-inputs/versions.json` 声明。探针使用入口交付的镜像和文件路径。构件解析失败保留入口失败。Python 可以在无 REST publication 的环境单选。CLI 和 JDBC 需要 Linux Docker host 网络。
+入口先在任何集群启动前按实际选择解析构件并集，再为场景绑定子集，绑定结果写入 `scenario-teardown.json` 的 `reference`。Trino 镜像、JDBC JAR 和 Python 环境由 `docker/fixture-inputs/versions.json` 声明。探针使用入口交付的镜像和文件路径。构件解析失败保留入口失败。Python 可以在无 REST publication 的环境单选。CLI 和 JDBC 客户端容器经 `host-gateway` 访问宿主机上的 FE，Linux 与 Docker Desktop 写法相同。
 
 其余场景从同一 REST publication 分别装配 FE 和 BE 的 `ice_rest`。双向视图场景在发行 Trino 使用同一 catalog 名称。外部资源在首个副作用前登记，按确切容器 ID 观察退出。清理沿原运行预算先删视图，再删表和 schema，随后核对本次对象前缀为空。未确认的写入等原集群实际退出后沿原记录恢复清理。复验将原始失败保留为 `prior-*`。
 

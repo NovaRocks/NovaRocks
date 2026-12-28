@@ -62,16 +62,28 @@ def read_json(path: Path) -> dict[str, Any]:
 def normalize_platform(value: str) -> str:
     aliases = {"x86_64": "amd64", "aarch64": "arm64", "arm64/v8": "arm64"}
     parts = value.lower().split("/", 1)
-    if len(parts) != 2 or parts[0] != "linux":
+    if len(parts) != 2 or parts[0] not in ("linux", "darwin"):
         raise FixtureInputError(f"unsupported fixture native platform: {value}")
     architecture = aliases.get(parts[1], parts[1])
     if architecture not in ("amd64", "arm64"):
         raise FixtureInputError(f"unsupported fixture native platform: {value}")
-    return f"linux/{architecture}"
+    return f"{parts[0]}/{architecture}"
 
 
-def native_platform() -> str:
-    return normalize_platform(f"linux/{host_platform.machine()}")
+def native_platform(consumer: str = "all") -> str:
+    """Images always run on Linux. A Python environment runs on the host itself."""
+    system = host_platform.system() if consumer.startswith("python:") else "linux"
+    return normalize_platform(f"{system}/{host_platform.machine()}")
+
+
+def platform_recipe(declaration: Mapping[str, Any], target: str) -> dict:
+    """Apply one platform's facts, adding its wheels to the shared ones."""
+    variant = declaration["variants"].get(target, {})
+    item = {**{key: value for key, value in declaration.items() if key != "variants"}, **variant}
+    if "package_artifacts" in variant:
+        item["package_artifacts"] = {**declaration["package_artifacts"], **variant["package_artifacts"]}
+        item["artifacts"] = list(item["package_artifacts"].values())
+    return item
 
 
 def python_recipe(name: str, declaration: dict, version: str | None = None) -> dict:
@@ -145,7 +157,8 @@ def read_recommendations(path: Path) -> dict[str, Any]:
             if not isinstance(item, dict) or not isinstance(item.get("variants"), dict) or not item["variants"]:
                 raise FixtureInputError(f"fixture platform variants are missing: {kind}/{name}")
             for target, variant in item["variants"].items():
-                if normalize_platform(target) != target or not isinstance(variant, dict):
+                if (normalize_platform(target) != target or not isinstance(variant, dict)
+                        or kind != "python_environments" and not target.startswith("linux/")):
                     raise FixtureInputError(f"invalid fixture variant: {kind}/{name}/{target}")
                 if variant.get("platform", target) != target:
                     raise FixtureInputError(f"fixture variant platform mismatch: {kind}/{name}/{target}")
@@ -207,8 +220,8 @@ def read_recommendations(path: Path) -> dict[str, Any]:
                 require_relative(context)
     for name, declaration in lock.get("python_environments", {}).items():
         require_relative(name)
-        for variant in declaration["variants"].values():
-            item = {**{key: value for key, value in declaration.items() if key != "variants"}, **variant}
+        for target in declaration["variants"]:
+            item = platform_recipe(declaration, target)
             versions = item.get("python_versions", {})
             if not isinstance(versions, dict) or item.get("python_version") in versions:
                 raise FixtureInputError(f"invalid fixture Python alternatives: {name}")
@@ -244,14 +257,11 @@ def resolve_inputs(
     for kind in ("images", "derived_images", "python_environments"):
         potential[kind] = {}
         for name, declaration in source.get(kind, {}).items():
-            variant = declaration["variants"].get(target)
-            if variant is None:
+            available = target in declaration["variants"]
+            if not available:
                 unavailable.add((kind, name))
-            potential[kind][name] = {
-                **{key: value for key, value in declaration.items() if key != "variants"},
-                **(variant or {}), "platform": target,
-            }
-            if kind == "python_environments" and variant is not None:
+            potential[kind][name] = {**platform_recipe(declaration, target), "platform": target}
+            if kind == "python_environments" and available:
                 requested = oss_sdk_python if name == "oss-sdk" else None
                 potential[kind][name] = python_recipe(name, potential[kind][name], requested)
     names = selected_input_names(potential, consumer)
@@ -269,7 +279,7 @@ def resolve_inputs(
 def load_inputs(
     path: Path, *, platform: str | None = None, consumer: str = "all", oss_sdk_python: str | None = None
 ) -> dict[str, Any]:
-    return resolve_inputs(read_recommendations(path), platform or native_platform(),
+    return resolve_inputs(read_recommendations(path), platform or native_platform(consumer),
                           consumer=consumer, oss_sdk_python=oss_sdk_python)
 
 

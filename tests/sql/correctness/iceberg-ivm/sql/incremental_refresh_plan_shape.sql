@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- PIR-8 M3 guard: EXPLAIN REFRESH must still expose the IMV change-stream
 -- rewrite shape after planner physical vocabulary is separated from optimizer

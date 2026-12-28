@@ -972,7 +972,8 @@ fn wide_prepared_description(actor: &TrinoClient) -> Result<()> {
 fn temporal_language_effects(actor: &TrinoClient) -> Result<()> {
     let sql = "SELECT id, format_datetime(ts,'MMMM'),
         to_iso8601(parse_datetime(format_datetime(ts,'dd MMMM yyyy'),'dd MMMM yyyy')),
-        to_iso8601(from_iso8601_timestamp_nanos('2024-03-01T00:00:00.123456789'))
+        to_iso8601(from_iso8601_timestamp_nanos('2024-03-01T00:00:00.123456789')),
+        format('%1$tB %1$tT %1$tz', ts)
         FROM (SELECT id,from_unixtime(DOUBLE '1709251200'+id,'UTC') ts
               FROM trc1_catalog.first.items) AS events ORDER BY id";
     thread::scope(|scope| -> Result<()> {
@@ -994,13 +995,15 @@ fn temporal_language_effects(actor: &TrinoClient) -> Result<()> {
                         id,
                         month,
                         format!("2024-03-01T00:00:00.000{suffix}"),
-                        format!("2024-03-01T00:00:00.123456789{suffix}")
+                        format!("2024-03-01T00:00:00.123456789{suffix}"),
+                        format!("{month} 00:00:{id:02} +0000")
                     ])
                 });
                 ensure!(
                     rows == expected
                         && columns[2]["type"] == "varchar(32)"
-                        && columns[3]["type"] == "varchar(38)",
+                        && columns[3]["type"] == "varchar(38)"
+                        && columns[4]["type"] == "varchar",
                     "Unexpected {language}/{zone} temporal result: {columns} {rows:?}"
                 );
                 Ok(())

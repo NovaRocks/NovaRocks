@@ -7,3 +7,20 @@ _col0
 -- types	integer
 result
 17
+
+-- query 16
+-- types	integer	varchar	varchar
+id	rendered	fields
+1	2006-07-04 Tuesday	[A  ] "ok"
+2	NULL	[B  ] false
+3	NULL	[C  ] null
+
+-- query 17
+-- types	varchar	varchar	varchar
+_col0	_col1	_col2
+1969-07-20T16:17	20:17:00 +0000	16:17:00 +0800
+
+-- query 18
+-- types	varchar	varchar	varchar
+_col0	_col1	_col2
+1969-07-20T16:17	20:17:00 +0000	16:17:00 -0400

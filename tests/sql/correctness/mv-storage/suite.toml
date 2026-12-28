@@ -21,7 +21,6 @@
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_empty_delta_metadata_only]
 explicit_only = false
@@ -33,19 +32,16 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_refresh_policy_metadata]
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_target_visibility_and_drop]
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_rest_mv_target_catalog]
 explicit_only = false
@@ -157,7 +153,6 @@ rest_isolation = "mv"
 env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_public_view_read_receipts]
 explicit_only = false
@@ -369,7 +364,6 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
 default_catalog = "default_catalog"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_storage_contract_result_rows]
 spark = true
@@ -463,7 +457,6 @@ heavy = { reason = "fixture", detail = "Spark reads the MV storage table" }
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [fixture_case_local_views]
 iceberg_rest_mv_target_catalog = [{ schema = "default", view = "mv_bad_${uuid0}", operation = "create-materialized-view" }]

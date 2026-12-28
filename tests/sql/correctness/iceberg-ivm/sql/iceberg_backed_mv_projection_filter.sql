@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Verify the initial and append-only refresh results for a filtered Iceberg
 -- projection and its visibility in the runtime MV inventory.

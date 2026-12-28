@@ -137,7 +137,6 @@ catalogs = ["ice_rest"]
 
 [case_conditions.table_properties_reject_document_prefix]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.table_properties_reject_reserved]
 catalogs = ["ice_rest"]
@@ -153,14 +152,12 @@ catalogs = ["ice_rest"]
 
 [case_conditions.trc7_jdbc_metadata]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trc7_jdbc_predicate_order]
 catalogs = ["ice_rest"]
 
 [case_conditions.trino_definition_column_names]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trino_information_schema_views]
 catalogs = ["ice_rest"]
@@ -168,7 +165,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.trino_reject_provider_contract]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trino_view_schema_contract]
 catalogs = ["ice_rest", "ice_rest_mv"]

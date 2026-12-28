@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Objective:
 -- 1. Validate an Iceberg-backed MV is queryable directly as its Iceberg table in the active catalog.

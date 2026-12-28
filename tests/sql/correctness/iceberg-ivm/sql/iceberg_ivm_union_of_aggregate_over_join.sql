@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg UNION ALL of aggregate-over-join branches (composed
 -- branch-union aggregate) creates and refreshes incrementally when every

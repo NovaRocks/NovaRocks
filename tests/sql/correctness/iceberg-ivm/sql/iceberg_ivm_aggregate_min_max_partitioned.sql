@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: MIN/MAX detail-state IMV refresh combined with the
 -- affected-partition planner (PR #145). Deltas that touch only a subset of

@@ -80,7 +80,7 @@ def run(args, remaining):
         "python_version": platform.python_version(),
         "implementation": sys.implementation.name,
         "major_minor": ".".join(map(str, sys.version_info[:2])),
-        "os": platform.freedesktop_os_release().get("PRETTY_NAME"),
+        "os": platform.platform(),
     }
     expected = {key: getattr(args, key) for key in ("abi", "platform", "version", "interpreter")}
     expected.update(implementation="cpython", major_minor=args.python_version)

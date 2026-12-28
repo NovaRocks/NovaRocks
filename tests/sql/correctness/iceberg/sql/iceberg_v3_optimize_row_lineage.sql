@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point:
 --   OPTIMIZE on a v3 row-lineage Iceberg table preserves `_row_id` and

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Objective (migrated from materialized-view/test_mv_or_predicate_rewrite
 -- and the residual-predicate slice of test_materialized_view_union_all_rewrite):

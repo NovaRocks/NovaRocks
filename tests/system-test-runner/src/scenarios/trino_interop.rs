@@ -9,7 +9,7 @@ use crate::failures::{self, Failure, Failures, Source};
 use crate::scenario::{
     PUBLISHED_ROLE_DIRECTORIES, SUPPLIED_REST_PUBLICATION, Scenario, ScenarioContext,
     ScenarioDeclaration, ScenarioEnv, ScenarioEnvRequirement, ScenarioFeatures, ScenarioFixture,
-    ScenarioHeavyReason, ScenarioHost, ScenarioLaunchConfig, ScenarioObservation,
+    ScenarioHeavyReason, ScenarioLaunchConfig, ScenarioObservation,
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::{
@@ -297,9 +297,7 @@ impl Scenario for TrinoInterop {
             Mode::Jdbc => {
                 "Requires the declared Trino reference image, its read-only JDBC driver, Linux Docker host networking, the original Spark/Iceberg REST fixture and 1FE+3BE."
             }
-            Mode::Python => {
-                "Requires the declared Trino DB-API interpreter on Linux amd64 and 1FE+3BE."
-            }
+            Mode::Python => "Requires the declared Trino DB-API interpreter and 1FE+3BE.",
             Mode::View => {
                 "Requires the declared Trino reference image, an ordinary Iceberg REST catalog with views, and 1FE+3BE."
             }
@@ -327,6 +325,7 @@ impl Scenario for TrinoInterop {
                 [
                     "docker/iceberg-rest/trino_client_protocol_probe.py",
                     "docker/iceberg-rest/trino_run.py",
+                    "docker/iceberg-rest/trino_client_owner.py",
                     "docker/iceberg-rest/trino_fixture.py",
                 ]
                 .map(|path| OwnedInput {
@@ -340,22 +339,13 @@ impl Scenario for TrinoInterop {
             Mode::Encoding => {
                 "tests/system-test-runner/src/scenarios/trino_interop/supplemental.scala"
             }
-            Mode::Cli => {
-                declaration = declaration.with_host(ScenarioHost::LINUX);
-                "docker/iceberg-rest/trino_cli_terminal.py"
-            }
+            Mode::Cli => "docker/iceberg-rest/trino_cli_terminal.py",
             Mode::Jdbc => {
-                declaration = declaration
-                    .with_host(ScenarioHost::LINUX)
-                    .with_references(&[ReferenceInput::TrinoJdbcDriver]);
+                declaration = declaration.with_references(&[ReferenceInput::TrinoJdbcDriver]);
                 "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
             }
             Mode::Python => {
                 declaration = declaration
-                    .with_host(ScenarioHost {
-                        os: "linux",
-                        architecture: Some("x86_64"),
-                    })
                     .with_references(&[ReferenceInput::TrinoPythonClient])
                     .with_environment(PYTHON_ENVIRONMENT);
                 "tests/system-test-runner/src/scenarios/trino_interop/python_dbapi.py"
@@ -859,7 +849,7 @@ fn invoke(
     _: Option<&Path>,
 ) -> Result<novarocks_test_support::CapturedCommandOutcome> {
     Err(anyhow::anyhow!(
-        "official client scenarios require Linux host-network execution"
+        "official client scenarios require native process observation"
     ))
 }
 

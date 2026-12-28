@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg-backed partitioned aggregate MV refreshes incrementally using
 -- the partition-pruned touched-group lookup path.

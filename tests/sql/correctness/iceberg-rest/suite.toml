@@ -43,7 +43,6 @@ catalogs = ["ice_rest"]
 
 [case_conditions.pir8_iceberg_write_sink_shape]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.timestamp_ns_roundtrip]
 catalogs = ["ice_rest"]

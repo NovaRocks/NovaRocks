@@ -73,6 +73,37 @@ EXPLAIN WITH SESSION ice_rest.incremental_refresh_enabled = true SELECT CAST(17 
 RESET SESSION ice_rest.incremental_refresh_enabled;
 
 -- query 15
+-- @skip_result_check=true
+CREATE TABLE ice_rest.trc5e_session.events AS
+SELECT * FROM (VALUES
+    (1, '%1$tF %1$tA', DATE '2006-07-04', 'A', '"ok"'),
+    (2, '%tT', DATE '2006-07-05', 'B', 'false'),
+    (3, '%q', DATE '2006-07-06', 'C', 'null')
+) AS t(id, pattern, d, label, payload);
+
+-- query 16
+SELECT id, TRY(format(pattern, d)) AS rendered,
+       format('[%s] %s', CAST(label AS CHAR(3)), json_parse(payload)) AS fields
+FROM ice_rest.trc5e_session.events ORDER BY id;
+
+-- query 17
+WITH SESSION time_zone_id = 'Asia/Shanghai'
+SELECT format('%s', TIMESTAMP '1969-07-20 16:17:00'),
+       format('%tT %<tz', TIMESTAMP '1969-07-20 20:17:00 UTC'),
+       format('%tT %<tz', CAST(TIMESTAMP '1969-07-20 16:17:00' AS TIMESTAMP WITH TIME ZONE));
+
+-- query 18
+WITH SESSION time_zone_id = 'America/New_York'
+SELECT format('%s', TIMESTAMP '1969-07-20 16:17:00'),
+       format('%tT %<tz', TIMESTAMP '1969-07-20 20:17:00 UTC'),
+       format('%tT %<tz', CAST(TIMESTAMP '1969-07-20 16:17:00' AS TIMESTAMP WITH TIME ZONE));
+
+-- query 19
+-- @cleanup=true
+-- @skip_result_check=true
+DROP TABLE IF EXISTS ice_rest.trc5e_session.events;
+
+-- query 20
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.trc5e_session;
