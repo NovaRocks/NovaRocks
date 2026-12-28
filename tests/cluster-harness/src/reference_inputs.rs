@@ -228,7 +228,7 @@ pub fn resolve_with_config(
                 );
                 let platform = required_string(environment, "platform")?;
                 ensure!(
-                    platform == host_platform()?
+                    platform == python_platform()?
                         && required_string(environment, "version")?
                             == required_string(
                                 &lock["python_environments"]["trino-client"]["packages"],
@@ -291,13 +291,14 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
             ReferenceInput::TrinoPythonClient => {
                 let recipe = &lock["python_environments"]["trino-client"];
                 required_string(recipe, "python_version")?;
+                let platform = python_platform()?;
                 ensure!(
                     recipe["distribution"] == "trino"
-                        && recipe["variants"]["linux/amd64"]["platform"] == "linux/amd64"
+                        && recipe["variants"][platform]["platform"] == platform
                         && recipe["package_artifacts"]["trino"]
                             .as_str()
                             .is_some_and(|name| lock["artifacts"][name].is_object()),
-                    "missing locked Trino Python client recipe for linux/amd64"
+                    "missing locked Trino Python client recipe for {platform}"
                 );
             }
         }
@@ -356,6 +357,17 @@ fn check_python_identity(
         "Trino Python interpreter, platform, ABI or package differs from the prepared client"
     );
     Ok(())
+}
+
+/// The Python client runs on the host itself, unlike the reference images.
+fn python_platform() -> Result<&'static str> {
+    Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin/arm64",
+        ("linux", _) => host_platform()?,
+        (os, architecture) => {
+            anyhow::bail!("unsupported Trino Python client host {os}/{architecture}")
+        }
+    })
 }
 
 pub fn host_platform() -> Result<&'static str> {

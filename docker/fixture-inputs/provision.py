@@ -17,7 +17,7 @@ from fixture_inputs import (
     FixtureInputError, CONSUMER_INPUT_ROOTS, canonical_bytes, definition_sha256,
     fixture_store, fixture_store_lock,
     helm_configmaps, inspect_image, load_inputs, read_json, read_recommendations, resolve_inputs,
-    require_relative, run, run_owned_check, sha256_bytes, sha256_file, validate_artifact,
+    native_platform, require_relative, run, run_owned_check, sha256_bytes, sha256_file, validate_artifact,
     write_trino_helm_directories,
 )
 
@@ -407,7 +407,7 @@ def prepare_inputs(store, repo_root, *, consumer="iceberg-rest", platform=None, 
     if pull_timeout_seconds < 1:
         raise FixtureInputError("--docker-pull-timeout-seconds must be positive")
     source = read_recommendations(Path(versions_path or SCRIPT_DIR / "versions.json"))
-    inputs = resolve_inputs(source, platform or __import__("fixture_inputs").native_platform(),
+    inputs = resolve_inputs(source, platform or native_platform(consumer),
                             consumer=consumer, oss_sdk_python=oss_sdk_python)
     sources = parse_image_sources(list(image_source_specs), set(source["images"]))
     prefixes = parse_artifact_url_prefixes(list(artifact_url_prefix_specs))
