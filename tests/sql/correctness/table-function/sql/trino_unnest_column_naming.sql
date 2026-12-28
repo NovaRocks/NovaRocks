@@ -73,10 +73,63 @@ SELECT u.key FROM UNNEST(MAP(ARRAY[7], ARRAY[10])) AS u;
 
 -- query 16
 -- @skip_result_check=true
--- @result_contains=unnest	relation((T or (K,V))...)	(array(T) or map(K,V))...	table	true
+-- @result_contains=unnest	relation((T or F... or (K,V))...)	(array(T) or array(row(F...)) or map(K,V))...	table	true
 SHOW FUNCTIONS LIKE 'unnest';
 
 -- query 17
 -- @skip_result_check=true
--- @result_contains=unnest	relation((T or (K,V))...)	(array(T) or map(K,V))...	table	true
+-- @result_contains=unnest	relation((T or F... or (K,V))...)	(array(T) or array(row(F...)) or map(K,V))...	table	true
 SHOW FUNCTIONS FROM system.builtin LIKE 'unnest';
+
+-- query 18
+SELECT u.* FROM UNNEST(CAST(ARRAY[ROW('A',2),NULL,ROW(NULL,NULL)]
+    AS ARRAY(ROW(sku VARCHAR,qty INTEGER)))) WITH ORDINALITY AS u ORDER BY 3;
+
+-- query 19
+SELECT * FROM UNNEST(ARRAY[ROW(1,2)],ARRAY[ROW(3,4)]) WITH ORDINALITY;
+
+-- query 20
+SELECT x FROM UNNEST(CAST(ARRAY[ROW(1)] AS ARRAY(ROW(x INTEGER))));
+
+-- query 21
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+SELECT "unnest".x FROM UNNEST(CAST(ARRAY[ROW(1)] AS ARRAY(ROW(x INTEGER))));
+
+-- query 22
+-- @expect_trino_error=AMBIGUOUS_NAME,USER_ERROR
+SELECT x FROM (VALUES 3) t(x)
+CROSS JOIN UNNEST(CAST(ARRAY[ROW(1),ROW(2)] AS ARRAY(ROW(x INTEGER)))) u;
+
+-- query 23
+SELECT t.x,u.x FROM (VALUES 3) t(x)
+CROSS JOIN UNNEST(CAST(ARRAY[ROW(1),ROW(2)] AS ARRAY(ROW(x INTEGER)))) u;
+
+-- query 24
+-- @expect_trino_error=AMBIGUOUS_NAME,USER_ERROR
+SELECT u.x FROM UNNEST(CAST(ARRAY[ROW(1)] AS ARRAY(ROW(x INTEGER))),
+                       CAST(ARRAY[ROW(2)] AS ARRAY(ROW(x INTEGER)))) u;
+
+-- query 25
+-- @expect_trino_error=MISMATCHED_COLUMN_ALIASES,USER_ERROR
+SELECT * FROM UNNEST(ARRAY[ROW(1,2)]) WITH ORDINALITY AS u(item,pos);
+
+-- query 26
+SELECT nested.id AS id, n FROM UNNEST(
+    CAST(ARRAY[ROW(ROW(7),8)] AS ARRAY(ROW(nested ROW(id INTEGER),n INTEGER)))) u;
+
+-- query 27
+SELECT * FROM UNNEST(MAP(ARRAY[7], ARRAY['v']), ARRAY[8,9], ARRAY[ROW(1,2)])
+WITH ORDINALITY AS u(k,v,n,a,b,pos) ORDER BY pos;
+
+-- query 28
+SELECT t.id,x,y,p FROM (VALUES 1) t(id)
+LEFT JOIN UNNEST(CAST(ARRAY[] AS ARRAY(ROW(x INTEGER,y INTEGER))))
+WITH ORDINALITY AS u(x,y,p) ON TRUE;
+
+-- query 29
+SELECT count(*) AS n, min(b) AS first_b, max(b) AS last_b
+FROM UNNEST(transform(sequence(1,4097), i -> ROW(i,i+1))) AS u(a,b);
+
+-- query 30
+SELECT left_x,right_x FROM UNNEST(CAST(ARRAY[ROW(1)] AS ARRAY(ROW(x INTEGER))),
+    CAST(ARRAY[ROW(2)] AS ARRAY(ROW(x INTEGER)))) AS u(left_x,right_x);

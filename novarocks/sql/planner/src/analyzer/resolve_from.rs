@@ -300,11 +300,6 @@ impl<'a> super::AnalyzerContext<'a> {
         };
 
         let current_scope = AnalyzerScope::join(current_scope, right_scope, join_kind, &using);
-        if matches!(&right_rel, Relation::Unnest(unnest) if unnest.ordinality.is_some()) {
-            // A position alias can collide with another output or a parent
-            // name. Keep both occurrences visible to star and qualification.
-            current_scope.mark_table_function_name_collisions();
-        }
         let current_rel = Relation::Join(novarocks_sql_parser::ast::AstBox::new(JoinRelation {
             naa_author: None,
             left: current_rel,
@@ -903,16 +898,6 @@ impl<'a> super::AnalyzerContext<'a> {
             self.check_control()?;
             scope.add_field(Some(&alias_name), col);
         }
-        // A CTE consume owns new IDs. Recheck visible names after aliases
-        // so star retains occurrences but a single reference stays ambiguous.
-        if producer_column_ids.iter().any(|id| {
-            self.factory
-                .borrow()
-                .ambiguous_table_function_columns()
-                .contains(id)
-        }) {
-            scope.mark_table_function_name_collisions();
-        }
         Ok((
             Relation::CTEConsume {
                 cte_id: entry_id,
@@ -1151,7 +1136,21 @@ impl<'a> super::AnalyzerContext<'a> {
             ));
         }
         let alias_name = alias.map(|a| a.name.value.clone());
-        let qualifier = alias_name.as_deref().unwrap_or("unnest");
+        let qualifier = alias_name.as_deref();
+        // Only declared ROW names enter lookup. An array element, a map
+        // key or value, and the final position are otherwise anonymous.
+        let mut names = args.iter().flat_map(|arg| {
+            use novarocks_scalar_types::ValueKind;
+            let (fields, width) = match arg.value_type.value_type().kind() {
+                ValueKind::List(item) => match item.kind() {
+                    ValueKind::Struct(fields) => (Some(fields), fields.len()),
+                    _ => (None, 1),
+                },
+                ValueKind::Map { .. } => (None, 2),
+                _ => unreachable!("UNNEST arguments have been bound"),
+            };
+            (0..width).map(move |i| fields.and_then(|fields| fields[i].row_name()))
+        });
         let mut scope = self.new_scope();
         let mut output_columns = Vec::with_capacity(width);
         let mut ordinality = None;
@@ -1160,7 +1159,11 @@ impl<'a> super::AnalyzerContext<'a> {
         for (idx, value_type) in result_columns.iter().chain(position.iter()).enumerate() {
             self.check_control()?;
             super::helpers::validate_value_type(value_type, self.control)?;
-            let field_name = aliases.get(idx).map(|alias| alias.value.clone());
+            let field_name = if aliases.is_empty() {
+                names.next().flatten().map(str::to_owned)
+            } else {
+                Some(aliases[idx].value.clone())
+            };
             let name = field_name.clone().unwrap_or_else(|| {
                 if idx == result_columns.len() {
                     "ordinality".to_string()
@@ -1171,12 +1174,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 }
             });
             let column_id =
-                self.alloc_column_id(Some(qualifier.to_owned()), name.clone(), value_type.clone());
+                self.alloc_column_id(alias_name.clone(), name.clone(), value_type.clone());
             if idx == result_columns.len() {
                 ordinality = Some(column_id);
             }
             scope.add_analyzed_field_with_id(
-                Some(qualifier),
+                qualifier,
                 &name,
                 field_name.as_deref(),
                 column_id,
@@ -1190,9 +1193,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 value_type: value_type.clone(),
                 is_internal: false,
             });
-        }
-        if outer_scope.is_none() && !aliases.is_empty() {
-            scope.mark_table_function_name_collisions();
         }
         Ok((
             Relation::Unnest(UnnestRelation {
@@ -1234,7 +1234,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.control,
             )?;
             scope.apply_column_aliases(&column_aliases, alias_span)?;
-            scope.mark_table_function_name_collisions();
             self.factory.borrow_mut().access.bind_ordinary_table();
             return Ok((
                 Relation::Scan(ScanRelation {

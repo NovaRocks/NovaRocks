@@ -18,7 +18,7 @@
 //! Installed UNNEST binding, effects and selected table lifecycle owner.
 use novarocks_functions::authoring::{
     Implementation, ProtocolOverload, register_overloads,
-    table::{ProjectedColumn, TableProjection},
+    table::{ProjectedColumns, TableProjection},
 };
 use novarocks_functions::kernel_control::{compile_failure, invalid};
 use novarocks_functions::*;
@@ -43,30 +43,31 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
 }
 pub(super) fn element_columns(
     source: &FunctionValueType,
-) -> Result<&'static [ProjectedColumn], FunctionBindingError> {
+) -> Result<ProjectedColumns, FunctionBindingError> {
     if source.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return Err(FunctionBindingError::NoMatchingOverload);
     }
     // The longest zip and lateral LEFT join can both extend an input with NULL.
-    const FIRST: ProjectedColumn = ProjectedColumn {
-        child: 0,
-        nullable: true,
+    let (parent, width) = match source.data_type() {
+        arrow_schema::DataType::List(element) => match element.data_type() {
+            arrow_schema::DataType::Struct(fields) if fields.is_empty() => {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            }
+            arrow_schema::DataType::Struct(fields) => (Some(0), fields.len()),
+            _ => (None, 1),
+        },
+        arrow_schema::DataType::Map(_, _) => (None, 2),
+        _ => return Err(FunctionBindingError::NoMatchingOverload),
     };
-    match source.data_type() {
-        arrow_schema::DataType::List(_) => Ok(&[FIRST]),
-        arrow_schema::DataType::Map(_, _) => Ok(&[
-            FIRST,
-            ProjectedColumn {
-                child: 1,
-                nullable: true,
-            },
-        ]),
-        _ => Err(FunctionBindingError::NoMatchingOverload),
-    }
+    Ok(ProjectedColumns {
+        parent,
+        width,
+        nullable: true,
+    })
 }
 pub(super) fn definition() -> Result<FunctionDefinition, FunctionCatalogError> {
-    let arguments = "(array(T) or map(K,V))...";
-    let result = "relation((T or (K,V))...)";
+    let arguments = "(array(T) or array(row(F...)) or map(K,V))...";
+    let result = "relation((T or F... or (K,V))...)";
     let signature = format!("({arguments})->{result}");
     let registered = register_overloads(
         "unnest",

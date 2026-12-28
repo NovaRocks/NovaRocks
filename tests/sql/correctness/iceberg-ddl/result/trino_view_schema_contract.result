@@ -162,3 +162,24 @@ marker
 -- types	integer
 marker
 3
+
+-- query 137
+-- types	bigint	boolean
+pos	missing
+1	false
+2	true
+3	true
+
+-- query 139
+-- types	bigint	boolean
+pos	missing
+1	false
+2	false
+3	true
+
+-- query 140
+-- types	bigint	boolean
+pos	missing
+1	false
+2	false
+3	true

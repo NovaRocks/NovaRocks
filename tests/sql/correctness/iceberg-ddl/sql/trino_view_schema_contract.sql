@@ -560,8 +560,35 @@ SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
 SELECT marker FROM default_catalog.default.trc_local_security_${uuid0};
 
 -- query 135
+CREATE VIEW ice_rest.views_${uuid0}.row_elements SECURITY INVOKER AS
+SELECT pos, x IS NULL AS missing
+FROM (VALUES (CAST(ARRAY[ROW(7), ROW(NULL), NULL] AS ARRAY(ROW(n INTEGER))))) t(a)
+CROSS JOIN UNNEST(a) WITH ORDINALITY AS u(x,pos);
+
+-- query 136
+CREATE VIEW ice_rest.views_${uuid0}.row_reader SECURITY INVOKER AS
+SELECT * FROM ice_rest.views_${uuid0}.row_elements;
+
+-- query 137
+SELECT * FROM ice_rest.views_${uuid0}.row_reader ORDER BY pos;
+
+-- query 138
+CREATE OR REPLACE VIEW ice_rest.views_${uuid0}.row_elements SECURITY INVOKER AS
+SELECT pos, x IS NULL AS missing
+FROM (VALUES (CAST(ARRAY[ROW(7), ROW(NULL), NULL] AS ARRAY(ROW(n INTEGER))))) t(a)
+CROSS JOIN UNNEST(transform(a, e -> ROW(e))) WITH ORDINALITY AS u(x,pos);
+
+-- query 139
+SELECT pos,missing FROM ice_rest.views_${uuid0}.row_elements ORDER BY pos;
+
+-- query 140
+SELECT * FROM ice_rest.views_${uuid0}.row_reader ORDER BY pos;
+
+-- query 141
 -- @cleanup=true
 -- @skip_result_check=true
+DROP VIEW IF EXISTS ice_rest.views_${uuid0}.row_reader;
+DROP VIEW IF EXISTS ice_rest.views_${uuid0}.row_elements;
 DROP VIEW IF EXISTS ice_rest.views_${uuid0}.security_contract;
 DROP VIEW IF EXISTS default_catalog.default.trc_local_security_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.views_${uuid0}.mv_with_recursive_view;
@@ -601,7 +628,7 @@ DROP TABLE IF EXISTS ice_rest.caller_${uuid0}.context_source;
 DROP SCHEMA IF EXISTS ice_rest.saved_${uuid0};
 DROP SCHEMA IF EXISTS ice_rest.caller_${uuid0};
 
--- query 136
+-- query 142
 -- @cleanup=true
 -- @skip_result_check=true
 

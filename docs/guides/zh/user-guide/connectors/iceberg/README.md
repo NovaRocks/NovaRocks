@@ -51,7 +51,7 @@ under the License.
 - **设计表**。核对[格式版本](format-versions.md)、[字段演进和表属性](schema-evolution.md)、[分区变更](partitioning.md)。含 Variant 的外部表要先看[读取与写出限制](variant.md)。
 - **读写与诊断**。查看[变更语句](dml.md)、[删除向量](deletion-vectors.md)、[元数据表](metadata-tables.md)。快照查询使用 `"表名$snapshots"`，不能把 `snapshots` 当成下一层 Schema。
 - **维护和发布**。压缩数据文件使用 [`ALTER TABLE … EXECUTE optimize`](maintenance.md#-optimize)。清理快照、孤儿文件和重写 manifest 各有不同的作用范围。遇到提交结果未知，按[发布和冲突处理](lake-publication.md)核对后再决定下一步。
-- **视图**。检查[物化视图刷新](materialized-views.md)和[时间语义变化对旧视图的影响](temporal-view-upgrade.md)。
+- **视图**。检查[行数组展开的升级步骤](row-unnest-upgrade.md)、[物化视图刷新](materialized-views.md)和[时间语义变化对旧视图的影响](temporal-view-upgrade.md)。
 
 ## 表过程速查
 

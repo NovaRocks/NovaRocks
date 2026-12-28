@@ -54,6 +54,8 @@ pub(super) struct AnalyzerScope {
     ordered: Vec<ScopedField>,
     /// Unqualified names that read a query output, in an ORDER BY scope.
     output_names: HashSet<String>,
+    /// Names with multiple input occurrences in this scope, before qualification.
+    duplicate_names: HashSet<String>,
     lambda_frames: RefCell<Vec<Vec<LambdaParam>>>,
     next_lambda_slot: Rc<Cell<i32>>,
 }
@@ -66,6 +68,7 @@ impl AnalyzerScope {
             unqualified: HashMap::new(),
             ordered: Vec::new(),
             output_names: HashSet::new(),
+            duplicate_names: HashSet::new(),
             lambda_frames: RefCell::default(),
             next_lambda_slot: Rc::default(),
         }
@@ -297,6 +300,10 @@ impl AnalyzerScope {
         value_type: FunctionValueType,
     ) {
         if let Some(name) = field_name {
+            let normalized = name.to_lowercase();
+            if self.unqualified.contains_key(&normalized) {
+                self.duplicate_names.insert(normalized);
+            }
             self.add_name_binding(qualifier, name, column_id, &value_type);
         }
         self.ordered.push((
@@ -404,10 +411,17 @@ impl AnalyzerScope {
             .collect::<std::collections::HashSet<_>>();
         self.unqualified.retain(|_, (id, _)| !ids.contains(id));
         self.qualified.retain(|_, (id, _)| !ids.contains(id));
+        self.duplicate_names.clear();
         for ((qualifier, _, id, ty, field_name), alias) in self.ordered.iter_mut().zip(aliases) {
             *field_name = Some(alias.value.clone());
             let name = alias.value.to_lowercase();
-            self.unqualified.insert(name.clone(), (*id, ty.clone()));
+            if self
+                .unqualified
+                .insert(name.clone(), (*id, ty.clone()))
+                .is_some()
+            {
+                self.duplicate_names.insert(name.clone());
+            }
             if let Some(qualifier) = qualifier {
                 self.qualified
                     .insert((qualifier.clone(), name), (*id, ty.clone()));
@@ -462,7 +476,7 @@ impl AnalyzerScope {
         name: &str,
         span: Span,
     ) -> Result<(ColumnId, FunctionValueType), AnalyzeError> {
-        self.check_table_function_name_collision(qualifier, name, span)?;
+        self.check_name_collision(qualifier, name, span)?;
         let resolved = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
@@ -470,49 +484,31 @@ impl AnalyzerScope {
         Ok(resolved)
     }
 
-    /// A table function can return same-name result occurrences. Bind the
-    /// occurrences for star and aliases, and reject singular references to a
-    /// name that still denotes two columns.
-    pub(super) fn mark_table_function_name_collisions(&self) {
-        let mut first = HashMap::new();
-        let mut collisions = Vec::new();
-        for (_, _, id, _, name) in &self.ordered {
-            if let Some(name) = name
-                && let Some(previous) = first.insert(name.to_lowercase(), *id)
-            {
-                collisions.extend([previous, *id]);
-            }
-        }
-        self.factory
-            .borrow_mut()
-            .mark_ambiguous_table_function_columns(collisions);
-    }
-
-    pub(super) fn check_table_function_name_collision(
+    /// Star expansion retains every occurrence. Only singular lookup must
+    /// disambiguate, after applying the qualifier and ORDER BY visibility.
+    pub(super) fn check_name_collision(
         &self,
         qualifier: Option<&str>,
         name: &str,
         span: Span,
     ) -> Result<(), AnalyzeError> {
-        let factory = self.factory.borrow();
-        let marked = factory.ambiguous_table_function_columns();
-        if marked.is_empty() {
+        if self.duplicate_names.is_empty() {
             return Ok(());
         }
         let name_lower = name.to_lowercase();
-        if qualifier.is_none() && self.output_names.contains(&name_lower) {
+        if !self.duplicate_names.contains(&name_lower)
+            || (qualifier.is_none() && self.output_names.contains(&name_lower))
+        {
             return Ok(());
         }
         let qualifier = qualifier.map(str::to_lowercase);
-        let mut matches = self.ordered.iter().filter_map(|(owner, _, id, _, field)| {
-            (marked.contains(id)
-                && qualifier
-                    .as_ref()
-                    .is_none_or(|qualifier| owner.as_ref() == Some(qualifier))
+        let mut matches = self.ordered.iter().filter(|(owner, _, _, _, field)| {
+            qualifier
+                .as_ref()
+                .is_none_or(|qualifier| owner.as_ref() == Some(qualifier))
                 && field
                     .as_ref()
-                    .is_some_and(|field| field.to_lowercase() == name_lower))
-            .then_some(*id)
+                    .is_some_and(|field| field.to_lowercase() == name_lower)
         });
         if matches.nth(1).is_some() {
             return Err(AnalyzeError::ambiguous_name(
@@ -613,7 +609,12 @@ impl AnalyzerScope {
                 .entry((qualifier.clone(), name.clone()))
                 .or_insert_with(|| (*id, dt.clone()));
         }
+        self.duplicate_names
+            .extend(other.duplicate_names.iter().cloned());
         for (name, (id, dt)) in &other.unqualified {
+            if self.unqualified.contains_key(name) {
+                self.duplicate_names.insert(name.clone());
+            }
             self.unqualified
                 .entry(name.clone())
                 .or_insert_with(|| (*id, dt.clone()));
@@ -749,6 +750,7 @@ impl AnalyzerScope {
             self.qualified.retain(|(_, qualified), (id, _)| {
                 *qualified != name || (*id != column.left && *id != column.right)
             });
+            self.duplicate_names.remove(&name);
             let value_type = &column.value.value_type;
             self.unqualified
                 .insert(name, (column.column_id, value_type.clone()));

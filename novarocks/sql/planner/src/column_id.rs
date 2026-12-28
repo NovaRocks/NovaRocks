@@ -107,7 +107,6 @@ pub(crate) struct ColumnRefFactory {
     next_local_binding: u32,
 
     columns: Vec<Option<ColumnMeta>>,
-    ambiguous_table_function_columns: std::collections::HashSet<ColumnId>,
     pub(crate) access: Box<crate::analyzer::access_columns::AccessColumns>,
     pub(crate) prepared_description: Option<Box<crate::compiler::DescriptionAnalysis>>,
 }
@@ -118,21 +117,9 @@ impl ColumnRefFactory {
             next_id: 1,
             next_local_binding: 0,
             columns: Vec::new(),
-            ambiguous_table_function_columns: std::collections::HashSet::new(),
             access: Box::default(),
             prepared_description: None,
         }
-    }
-
-    pub(crate) fn mark_ambiguous_table_function_columns(
-        &mut self,
-        ids: impl IntoIterator<Item = ColumnId>,
-    ) {
-        self.ambiguous_table_function_columns.extend(ids);
-    }
-
-    pub(crate) fn ambiguous_table_function_columns(&self) -> &std::collections::HashSet<ColumnId> {
-        &self.ambiguous_table_function_columns
     }
 
     pub(crate) fn create_local_binding(&mut self) -> Option<crate::analysis::LocalBindingId> {

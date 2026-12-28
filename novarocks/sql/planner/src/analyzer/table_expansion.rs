@@ -427,7 +427,6 @@ impl AnalyzerContext<'_> {
                 scope.add_field(qualifier, field);
             }
         }
-        scope.mark_table_function_name_collisions();
         Ok((
             Relation::Subquery {
                 query: ast::AstBox::new(query),

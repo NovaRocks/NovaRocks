@@ -45,3 +45,52 @@ NULL	9	2
 -- types	integer	varchar(1)	bigint
 _col0	_col1	_col2
 7	a	1
+
+-- query 18
+-- types	varchar	integer	bigint
+sku	qty	_col2
+A	2	1
+NULL	NULL	2
+NULL	NULL	3
+
+-- query 19
+-- types	integer	integer	integer	integer	bigint
+_col0	_col1	_col2	_col3	_col4
+1	2	3	4	1
+
+-- query 20
+-- types	integer
+x
+1
+
+-- query 23
+-- types	integer	integer
+x	x
+3	1
+3	2
+
+-- query 26
+-- types	integer	integer
+id	n
+7	8
+
+-- query 27
+-- types	integer	varchar(1)	integer	integer	integer	bigint
+k	v	n	a	b	pos
+7	v	8	1	2	1
+NULL	NULL	9	NULL	NULL	2
+
+-- query 28
+-- types	integer	integer	integer	bigint
+id	x	y	p
+1	NULL	NULL	NULL
+
+-- query 29
+-- types	bigint	bigint	bigint
+n	first_b	last_b
+4097	2	4098
+
+-- query 30
+-- types	integer	integer
+left_x	right_x
+1	2

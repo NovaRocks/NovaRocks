@@ -2691,9 +2691,8 @@ impl<'a> AnalyzerContext<'a> {
                 Ok(())
             }
             Relation::Unnest(unnest) => {
-                let qualifier = unnest.alias.as_deref().unwrap_or("unnest");
                 for col in &unnest.output_columns {
-                    scope.add_field(Some(qualifier), col);
+                    scope.add_field(unnest.alias.as_deref(), col);
                 }
                 Ok(())
             }

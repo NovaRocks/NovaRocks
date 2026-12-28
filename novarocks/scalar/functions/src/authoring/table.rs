@@ -16,7 +16,7 @@
 // under the License.
 
 //! Each input contributes an ordered, contiguous slice of the relation schema.
-//! The contributor selects each child and its output nullability. All type
+//! The contributor selects the parent and width of the projection. All type
 //! construction and publication stay in the original caller's scope.
 use super::fixed::request_types_with_constants;
 use crate::{
@@ -27,13 +27,16 @@ use crate::{
 };
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl};
 
-pub struct ProjectedColumn {
-    pub child: usize,
+/// Project the immediate children of an argument or of one of its children.
+/// The second form expands a list of rows without flattening deeper fields.
+pub struct ProjectedColumns {
+    pub parent: Option<usize>,
+    pub width: usize,
     pub nullable: bool,
 }
 pub struct TableProjection {
     pub overload: FunctionOverloadId,
-    pub project: fn(&FunctionValueType) -> Result<&'static [ProjectedColumn], FunctionBindingError>,
+    pub project: fn(&FunctionValueType) -> Result<ProjectedColumns, FunctionBindingError>,
 }
 impl TableProjection {
     fn bind_with_creation<H>(
@@ -59,7 +62,7 @@ impl TableProjection {
         for argument in request.arguments {
             work.step()?;
             width = width
-                .checked_add(project(argument)?.len())
+                .checked_add(project(argument)?.width)
                 .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
         }
         with_binding_creation(borrow_creator(&mut creation), work, |c| {
@@ -76,10 +79,19 @@ impl TableProjection {
                 return Err(FunctionBindingError::NoMatchingOverload.into());
             };
             argument_types.push(FunctionArgumentType::Value(value_type.clone()));
-            for projection in (self.project)(value_type)? {
+            let projection = (self.project)(value_type)?;
+            let parent = if let Some(index) = projection.parent {
+                with_binding_creation(borrow_creator(&mut creation), work, |c| {
+                    c.child(value_type, index)
+                })?
+                .ok_or(FunctionBindingError::NoMatchingOverload)?
+            } else {
+                value_type.clone()
+            };
+            for child in 0..projection.width {
                 work.step()?;
                 let mut result = with_binding_creation(borrow_creator(&mut creation), work, |c| {
-                    c.child(value_type, projection.child)
+                    c.child(&parent, child)
                 })?
                 .ok_or(FunctionBindingError::NoMatchingOverload)?;
                 result = with_binding_creation(borrow_creator(&mut creation), work, |c| {

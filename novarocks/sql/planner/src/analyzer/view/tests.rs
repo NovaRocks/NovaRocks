@@ -1492,3 +1492,30 @@ fn assignment_walk_preserves_the_original_control_failure() {
     );
     assert!(stop.observed.load(Ordering::SeqCst) > 0);
 }
+
+#[test]
+fn row_unnest_in_a_saved_view_can_change_the_operand_without_changing_the_header() {
+    let view = catalog(declaration(
+        "SELECT x IS NULL AS missing FROM UNNEST(ARRAY[ROW(CAST(NULL AS INTEGER))]) AS u(x)",
+        "missing",
+        FunctionValueType::new(D::Boolean, false),
+    ));
+    let resolved = analyze("SELECT missing FROM v", &view).unwrap();
+    assert_eq!(
+        resolved.output_columns[0].value_type.data_type(),
+        &D::Boolean
+    );
+    let QueryBody::Select(select) = resolved.body else {
+        panic!("select")
+    };
+    let Some(Relation::Subquery { query, .. }) = select.from else {
+        panic!("view")
+    };
+    let QueryBody::Select(body) = &query.body else {
+        panic!("view body")
+    };
+    let Some(Relation::Unnest(unnest)) = &body.from else {
+        panic!("unnest")
+    };
+    assert_eq!(unnest.output_columns[0].value_type.data_type(), &D::Int32);
+}

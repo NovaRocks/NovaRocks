@@ -676,7 +676,7 @@ MAP 的键唯一且非空，值可为空。下面的例子按键或按总数检�
 
 `map_entries(map(K,V)) → array(row(K,V))`
 
-把每个条目转成一个二字段 ROW，供 UNNEST 展开。
+把每个条目转成一个二字段 ROW。用 `UNNEST(map_entries(m)) AS u(k,v)` 或直接用 `UNNEST(m) AS u(k,v)` 取得键和值。
 
 `SELECT cardinality(map_entries(map(ARRAY['a'],ARRAY[7])))` 得到 `1`。
 
@@ -850,9 +850,9 @@ MAP 的键唯一且非空，值可为空。下面的例子按键或按总数检�
 
 <!-- doc:function -->
 
-`unnest((array(T) or map(K,V))...) → relation((T or (K,V))...)`
+`unnest((array(T) or array(row(F...)) or map(K,V))...) → relation((T or F... or (K,V))...)`
 
-同一个调用按位置对齐数组元素和 MAP 条目，行数取最长输入的长度。数组占一列，MAP 依次占键、值两列。ROW 数组保留为一列 ROW，可继续取字段。两次独立的 CROSS JOIN 则形成组合。
+同一个调用按位置对齐数组元素和 MAP 条目，行数取最长输入的长度。普通数组占一列，MAP 依次占键、值两列。ROW 数组按字段顺序展开第一层，嵌套的 ROW 仍是一个值。两次独立的 CROSS JOIN 则形成组合。
 
 ```sql
 SELECT k, v, label, pos
@@ -868,7 +868,17 @@ ORDER BY pos;
 
 第一行的键 7 有一个真实的 NULL 值。第二行只有数组元素，键和值一起补 NULL。每个 MAP 条目只占一个位置，所有输入共用末列序号。序号反映本次读取的条目位置，不保证按键排序。空 MAP 和 NULL MAP 长度都是零。若所有输入长度都为零，CROSS JOIN 没有输出，LEFT JOIN … ON TRUE 保留父行，序号为 NULL。
 
-`SELECT u.r.id FROM (VALUES ARRAY[CAST(ROW(7) AS ROW(id INTEGER))]) t(a) CROSS JOIN UNNEST(a) u(r)` 得到 `7`。
+例如，`SELECT u.id FROM (VALUES (ARRAY[CAST(ROW(7) AS ROW(id INTEGER))])) t(a) CROSS JOIN UNNEST(a) AS u(id)` 得到 `7`。不给列别名时保留已声明的字段名。匿名字段可用星号读出，重名字段用完整的列别名列表区分。只有显式关系别名才可用作限定名。
+
+```sql
+SELECT sku,qty,pos
+FROM UNNEST(CAST(ARRAY[ROW('A',2),NULL,ROW(NULL,NULL)]
+                 AS ARRAY(ROW(sku VARCHAR,qty INTEGER))))
+WITH ORDINALITY AS u(sku,qty,pos)
+ORDER BY pos;
+```
+
+第一行是 (A,2,1)。第二个元素是 NULL，第三个元素是字段都为空的 ROW。两行的 sku 和 qty 都为 NULL，序号依次为 2 和 3。需要区分这两种情况时，用 `UNNEST(transform(a, e -> ROW(e))) AS u(x)` 显式包装，展开后 `x` 就是原来的整行。已有视图请先查阅[行数组展开的升级步骤](../connectors/iceberg/row-unnest-upgrade.md)。
 
 ```sql
 SELECT x,y FROM (VALUES (ARRAY[1,2],ARRAY['a','b','c'])) t(a,b)
