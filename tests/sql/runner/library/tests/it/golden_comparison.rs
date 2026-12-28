@@ -613,9 +613,7 @@ fn only_the_outermost_order_by_orders_a_result() {
         "WITH t AS (SELECT 1 AS a) SELECT a FROM t ORDER BY a",
         "SELECT a FROM t UNION ALL SELECT a FROM u ORDER BY a",
         "VALUES 2, 1 ORDER BY 1",
-        "(SELECT a FROM t ORDER BY a)",
         "(SELECT a FROM t) ORDER BY a",
-        "((SELECT a FROM t UNION SELECT a FROM u ORDER BY a))",
         "(SELECT a FROM t) UNION (SELECT a FROM u) ORDER BY a",
     ] {
         assert!(has_top_level_order(ordered), "{ordered}");
@@ -629,6 +627,8 @@ fn only_the_outermost_order_by_orders_a_result() {
         "WITH s AS (SELECT a FROM t ORDER BY a) SELECT a FROM s",
         "(SELECT a FROM t ORDER BY a LIMIT 1) UNION ALL (SELECT a FROM u ORDER BY a LIMIT 1)",
         "(SELECT a FROM t ORDER BY a) LIMIT 5",
+        "(SELECT a FROM t ORDER BY a)",
+        "((SELECT a FROM t UNION SELECT a FROM u ORDER BY a))",
         "EXPLAIN SELECT a FROM t ORDER BY a",
         "SHOW TABLES",
         "SELECT a FROM t ORDER BY",

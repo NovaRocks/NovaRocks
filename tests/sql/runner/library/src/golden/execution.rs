@@ -304,21 +304,6 @@ impl fmt::Display for BlockContentDifference {
     }
 }
 
-/// One declared policy for every block, for tests that own no statement.
-#[cfg(test)]
-pub(crate) fn compare_blocks(
-    expected: &[Block],
-    actual: &[Block],
-    order_sensitive: bool,
-    epsilon: Option<f64>,
-) -> (bool, String) {
-    let rules = Rules::resolve(Some(order_sensitive), false, "", epsilon);
-    match compare_result_blocks(expected, actual, &vec![rules; actual.len()]) {
-        Ok(()) => (true, String::new()),
-        Err(difference) => (false, difference.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

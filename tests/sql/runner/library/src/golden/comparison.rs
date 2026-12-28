@@ -157,21 +157,12 @@ pub fn has_top_level_order(statement: &str) -> bool {
     )
 }
 
+/// Parentheses make the enclosed query a subquery. Trino drops its ORDER BY,
+/// so its order is as unspecified as that of any other subquery.
 fn query_orders_rows(query: &Query) -> bool {
-    let mut query = query;
-    loop {
-        if query.modifiers.order_by.is_some() {
-            return true;
-        }
-        match &*query.body {
-            // The parser keeps the modifiers of a plain SELECT on the SELECT.
-            SetExpr::Select(select) => return select.modifiers.order_by.is_some(),
-            // Parentheses around the whole statement. An outer LIMIT or OFFSET
-            // makes the inner query a subquery, whose order is not kept.
-            SetExpr::Query(inner) if query.modifiers.is_empty() => query = &inner.query,
-            _ => return false,
-        }
-    }
+    // The parser keeps the modifiers of a plain SELECT on the SELECT.
+    query.modifiers.order_by.is_some()
+        || matches!(&*query.body, SetExpr::Select(select) if select.modifiers.order_by.is_some())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
