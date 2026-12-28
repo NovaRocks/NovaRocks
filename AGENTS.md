@@ -403,7 +403,7 @@ SQL client
   回锁按原申请逐维补差并推进有等待者的根。`Queue::release` 只补归还者，退位后已耗量仍按时间恢复。
   `novarocks/server/coordinator/src/application/quota_refresh.rs` 每轮结束后等待 100 ms，
   `application.rs::workload_progress_has_failed` 分别检查刷新和期限作业。
-  见 [ADR-0426](docs/adr/ADR-0426-apply-cpu-and-physical-scan-quotas-at-admission.md)。
+  见 [ADR-0427](docs/adr/ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md)。
 
 - `novarocks/query/statements/src/cancellation/decision.rs` 保存原代次的首因、期限和外部效果。
   `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记、代次和来源。
@@ -1654,7 +1654,7 @@ the guide differ.
 
 ## 9. Suggested Starting Points for Typical Changes
 
-- **语句准入、交付与作业监督** 见 ADR-0422、ADR-0426、ADR-0414 和 ADR-0378。
+- **语句准入、交付与作业监督** 见 ADR-0422、ADR-0427、ADR-0414 和 ADR-0378。
   层级调度从 `novarocks/query/admission/src/admission.rs::QueryAdmission::advance` 进入，
   原查询观察和拒绝计数见 `novarocks/query/statements/src/query_control/client_lifecycle.rs`。
   先看 `novarocks/coordination/worker/src/coordination/{ports,execution_job,shared}.rs`、

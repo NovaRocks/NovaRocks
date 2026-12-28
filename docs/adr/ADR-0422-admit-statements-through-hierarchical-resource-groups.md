@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0426
+  - id: ADR-0427
     scope: "Enable CPU and physical scan quotas and qualify grants by effective capacity. Retain selection, queue policy and permit lifetime."
-    link: "ADR-0426-apply-cpu-and-physical-scan-quotas-at-admission.md"
+    link: "ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md"
 partially-supersedes:
   - id: ADR-0335
     scope: "Limit the single global FIFO rule to default mode. Retain one grant and settlement per statement."

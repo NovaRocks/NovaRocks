@@ -392,8 +392,8 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
-- [ADR-0426](ADR-0426-apply-cpu-and-physical-scan-quotas-at-admission.md) — 资源组怎样按原申请计入 CPU 和物理扫描用量，在空闲时恢复资格并主动授予（active，部分替代 ADR-0422 的授予条件）
-- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 语句如何在叶组只排一次队，按各级资格授予并沿原路径归还（active，部分替代 ADR-0335 的单一全局组限定，配额与有效并发见 ADR-0426）
+- [ADR-0427](ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md) — 资源组怎样按原申请计入 CPU 和物理扫描用量，在空闲时恢复资格并主动授予（active，部分替代 ADR-0422 的授予条件）
+- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 语句如何在叶组只排一次队，按各级资格授予并沿原路径归还（active，部分替代 ADR-0335 的单一全局组限定，配额与有效并发见 ADR-0427）
 - [ADR-0410](ADR-0410-select-statement-groups-before-applying-session-overrides.md) — 原提交、准备后的类别与本句属性分别在何时决定选组和入队（active）
 - [ADR-0417](ADR-0417-separate-coordination-from-statements-and-worker-execution.md) — 一次执行的登记、交付和退出如何衔接原语句与节点（active，部分替代 ADR-0144）
 - [ADR-0406](ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md) — HTTP 取页、原语句首因与命令退出怎样衔接，清理何时交接或保管（active，部分替代写者 ADR-0370 裁决 1 的激活计算位置）
@@ -1004,8 +1004,8 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### configuration
 
-- [ADR-0426](ADR-0426-apply-cpu-and-physical-scan-quotas-at-admission.md) — 文件组何时换算 CPU 和物理扫描限额，周期与软限怎样影响可用名额（active，部分替代 ADR-0422 的能力限制）
-- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 默认组与文件管理器如何共用准入器，动态组何时挂接与复用（active，更新 ADR-0395、ADR-0418 的部署状态，CPU 与扫描限额见 ADR-0426）
+- [ADR-0427](ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md) — 文件组何时换算 CPU 和物理扫描限额，周期与软限怎样影响可用名额（active，部分替代 ADR-0422 的能力限制）
+- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 默认组与文件管理器如何共用准入器，动态组何时挂接与复用（active，更新 ADR-0395、ADR-0418 的部署状态，CPU 与扫描限额见 ADR-0427）
 - [ADR-0418](ADR-0418-keep-resource-group-paths-and-template-bindings-together.md) — 动态组如何按实际分段识别并按原规则逐级取得配置（active，保留路径和绑定，文件启用见 ADR-0422）
 - [ADR-0395](ADR-0395-interpret-resource-group-files-as-trino-does.md) — 资源组文件由谁解释、有效值以什么为准，以及与 Trino 484 的差异边界（active，保留解释与诊断，文件启用见 ADR-0422）
 - [ADR-0394](ADR-0394-match-java-patterns-within-a-checked-subset.md) — Trino 配置文件里的 Java 正则怎样在 Rust 中保持匹配和捕获一致（active）

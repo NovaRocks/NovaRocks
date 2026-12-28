@@ -1,5 +1,5 @@
 ---
-id: ADR-0426
+id: ADR-0427
 title: "Apply CPU and physical scan quotas at admission"
 domain: [distributed-query-lifecycle, configuration]
 status: active
