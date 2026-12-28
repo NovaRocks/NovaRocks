@@ -45,7 +45,7 @@ SELECT [ ALL | DISTINCT ] item [, ...]
 
 - `WITH SESSION enable_dynamic_filtering=false SELECT 1` 只给本条查询指定会话值。跨语句修改用 [SET SESSION](metadata.md)。
 - WITH 关系只在当前查询内有名字。列别名按输出位置对应，可引用前面已定义的关系。不要假定多次引用只执行一次。递归关系需要起始项和终止条件，见[递归与分页](query-forms.md#控制递归与分页)。
-- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)。逗号分隔的多个输入会产生组合。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
+- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)和[表函数](../functions/table.md)。逗号分隔的多个输入会产生组合。直接生成整数行可写 `FROM TABLE(sequence(stop => 3))`。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
 
 ### 按名称排除输入列
 

@@ -37,21 +37,25 @@ under the License.
 |---|---|---|---|---|
 | 建表、追加、查询 | 支持 | 支持 | 支持 | CTAS 需要 REST 支持暂存建表。检查[类型](data-types.md)和目标列约束。 |
 | 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [`add_files`](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
-| 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 主分支上能证明整文件匹配时可移除文件引用。V1 不支持需要逐行删除的条件。 |
+| 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 有行过滤时走行级删除，V1 无法执行。有列掩码时拒绝。[无策略的主分支](dml.md#-delete-from)可在证明整文件匹配后移除文件引用。 |
 | 更新、合并 | 不支持 | 不支持 | 有条件 | 使用合并读取（MOR）。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
 | 读取已有快照 | 按已有快照 | 按已有快照 | 按已有快照 | [时间旅行](time-travel.md)使用真实快照 ID 或引用名，保留期会影响可读性。 |
 | 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，在 `"t$refs"` 确认 dev 类型为 BRANCH 再写 `t @dev`。遇到 TAG 就停下，[误写可能移动标签](branches-and-tags.md#标签可能被误写)。 |
 | 列默认值、行血缘 | 不支持 | 不支持 | 有条件 | [字面量默认值](default-values.md)与[行血缘](row-lineage.md)分别影响读旧文件和追踪更新。 |
-| 提升格式版本 | 不支持 | 不支持 | — | 不允许直接改元数据字段来[升级版本](format-versions.md)。 |
+| 提升格式版本 | 可请求升级，须验证目录及旧文件 | 可升 V3 | 不可降级 | [升级示例](format-versions.md#版本升级)使用 SQL 属性 `format_version`，不能写保留键 `format-version`。 |
 
 ## 按任务查阅
 
+- **同步订单**。先[读取窗口内的原始事件](table-changes.md)，再[更新目标、核实提交和下游进度](order-updates.md)。
+- **治理与恢复**。从[整理文件与保留历史](lifecycle.md)查哪些操作可以做，误删时先[在新表核对旧版本](recovery.md)。
 - **设计表**。核对[格式版本](format-versions.md)、[字段演进和表属性](schema-evolution.md)、[分区变更](partitioning.md)。含 Variant 的外部表要先看[读取与写出限制](variant.md)。
 - **读写与诊断**。查看[变更语句](dml.md)、[删除向量](deletion-vectors.md)、[元数据表](metadata-tables.md)。快照查询使用 `"表名$snapshots"`，不能把 `snapshots` 当成下一层 Schema。
 - **维护和发布**。压缩数据文件使用 [`ALTER TABLE … EXECUTE optimize`](maintenance.md#-optimize)。清理快照、孤儿文件和重写 manifest 各有不同的作用范围。遇到提交结果未知，按[发布和冲突处理](lake-publication.md)核对后再决定下一步。
 - **视图**。检查[物化视图刷新](materialized-views.md)和[时间语义变化对旧视图的影响](temporal-view-upgrade.md)。
 
 ## 表过程速查
+
+当前表过程不接受 WHERE。若只授权整理某些分区，不能删掉条件执行。
 
 在可写的 Iceberg REST 表上使用 `ALTER TABLE 表名 EXECUTE 过程名`。带参数时，在过程名后加括号，例如 `ALTER TABLE lake.demo_shop.sales EXECUTE create_tag(name => 'before_load')`。这条语句会为当前快照创建标签，执行前请确认表已有快照且标签名可用。
 

@@ -51,6 +51,10 @@ SELECT sum(amount) FROM lake.demo_shop.mv_sales;
 
 首次合计 300。源和定义不变时第二次刷新返回 0。追加后、再次刷新前就可能因 INLINE 看到 600。本例刷新后仍为 600。要确认存储已前进，应核对[实际发布](../connectors/iceberg/materialized-views.md)，不能只看两次 SUM 相同。
 
+## 关闭增量后为什么仍返回 0
+
+没有新的输入时，设置 `SET SESSION lake.incremental_refresh_enabled = false` 也可能得到 `MV refresh: NoChange`。核对 `EXPLAIN REFRESH` 和[最近一次发布](../connectors/iceberg/mv-practice.md#对照发布和查询结果)。需要计算时关闭增量才会改用全量策略。用完执行 `RESET SESSION lake.incremental_refresh_enabled`。只改过权限或过滤条件时，原来的结果可能仍然可读，先按[策略变化后的核对方法](../connectors/iceberg/materialized-views.md#策略如何影响刷新结果)检查授权范围。
+
 ## 常见错误
 
 | 错误码 | 检查项 |

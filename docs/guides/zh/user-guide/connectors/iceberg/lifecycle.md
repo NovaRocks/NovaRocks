@@ -1,0 +1,118 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 整理订单小文件并保留可用历史
+
+[Iceberg](README.md) · [维护参数与计数](maintenance.md) · [迁移前核实范围](../../migration/lake.md) · [误删恢复演练](recovery.md)
+
+每天多次追加，可能使一个分区积累许多小文件。订单仍然正确时，可以先合并文件。整理完毕，旧文件仍可能支撑历史查询。要释放空间，另行决定哪些快照可以过期、哪些对象确实已无人引用。
+
+## 先问谁还需要旧版本
+
+- 从授权的 Catalog 客户端核实表 UUID、位置和数据目录。按[元数据表](metadata-tables.md)列出引用、父链、文件和清单。未确认目录归属、其他表是否共用前缀之前，只做只读检查。
+- 找到各分支、标签和运行中的长查询需要的快照，记录最早仍须保留的业务日期。向增量作业索取**每张表**最后确认的快照号。例如[订单 7 的同步作业](order-updates.md)已处理来源 s1，报表却停在目标 t0。不能按目标表最新提交或同步时间删去 t0。
+- 一次增量读取还需要沿终点回到起点的父链与对应文件。仅保留两个端点或一张对账表不保证能续读。保留期要涵盖积压、修复和重新消费所需时间。无法证明时跳过过期和回收。
+- 列出所有写入方，约定独占窗口，考虑迟到提交、旧文件登记、外部写入和仍在处理的删除。不能确认时不要扫描删除。若表上有行过滤或列掩码，先核实能否维护以及谁有权做全量对账。
+
+## 让一个分区产生两份文件
+
+在可写的 Iceberg REST Catalog 下新建独占 Schema，换掉全文的 `demo_archive`。确认有建表、写入、读取元数据和执行相关表过程的权限，所有对象只用于本次练习。沿用[五笔订单](maintenance.md#用五笔订单核对一次维护)的金额。
+
+```sql
+CREATE SCHEMA lake.demo_archive;
+CREATE TABLE lake.demo_archive.sales (id INTEGER, amount DECIMAL(9,2), region VARCHAR)
+WITH (format_version=3, partitioning=ARRAY['region']);
+INSERT INTO lake.demo_archive.sales VALUES (1,12.30,'A'),(2,6.60,'A'),(3,0.01,'B'),(4,1.09,'B');
+ALTER TABLE lake.demo_archive.sales EXECUTE create_tag(name => 'before_change');
+INSERT INTO lake.demo_archive.sales VALUES (5,2.00,'A');
+```
+
+以下为**每个步骤前后**复用的检查。路径和快照号留在本次操作记录中，分享结果时隐去仓库地址。
+
+```sql
+SELECT name, type, snapshot_id FROM lake.demo_archive."sales$refs" ORDER BY name;
+SELECT snapshot_id, parent_id, operation, committed_at
+FROM lake.demo_archive."sales$snapshots" ORDER BY committed_at;
+SELECT content, file_path, file_size_in_bytes, record_count
+FROM lake.demo_archive."sales$files" ORDER BY file_path;
+SELECT count(*) FROM lake.demo_archive."sales$manifests";
+SELECT id, amount, region FROM lake.demo_archive.sales ORDER BY id;
+SELECT count(*), sum(amount) FROM lake.demo_archive.sales;
+SELECT count(*), sum(amount) FROM lake.demo_archive.sales FOR VERSION AS OF 'before_change';
+```
+
+将标签的快照记为 **a**，有四行，合计 20.00。main 指向 **b**，父快照是 a，多了订单 5，五行合计 22.00。核对分区 A 的两个小文件分别有两行、一行，B 有一个两行文件。若文件布局不同，按实际大小、分区和删除文件重新判断，不能只看表的总文件数。业务行与预期不符时停止。
+
+## 合并文件，核对是否改了订单
+
+```sql
+ALTER TABLE lake.demo_archive.sales EXECUTE optimize;
+```
+
+取到终页后，按上节重新检查。这个布局预期重写两个数据文件，移除零个删除文件，新增一个数据文件。A 的新路径有三行，B 原路径保留。记录 main 的新快照 **c**，操作为 replace，父快照为 b。五行的编号、金额、区域逐项不变，标签仍为 a。同样的条件再执行一次，若没有候选，三项计数均为 0，main 不再推进。
+
+若数据文件合适，只有清单太多，考虑单独执行 [optimize_manifests](maintenance.md#-重写-manifestoptimize_manifests)。它也可能生成 replace。只获准整理个别分区时，当前过程没有 WHERE，跳过执行。发生冲突或原请求结果不明时先[核实提交](lake-publication.md#不确定提交)。
+
+增量读者可在此核对 b 到 c。把 301、302 替换为实际值，使用有[原始事件权限](table-changes.md)的账号。
+
+```sql
+SELECT count(*) FROM TABLE(lake.system.table_changes(
+  'demo_archive','sales',BIGINT '301',BIGINT '302'));
+```
+
+若 c 是 b 后唯一的纯整理提交，应得 0。若未生成 c，就跳过这一步。已读到零行和因历史缺失而无法读取，需要分别处理。
+
+## 何时跳过删除
+
+刚建好的表不需要过期和孤儿清理。保留 a、b、c 和标签，直接做[恢复演练](recovery.md)。下面是日后独立安排的两个操作，**没有到期对象就跳过，不为演示调低保留期**。
+
+| 判断 | 快照过期 | 孤儿清理 |
+|---|---|---|
+| 依据 | 历史、引用、各分支保留规则和截止时间 | 表根下文件修改时间与有效文件名集合 |
+| 何时停 | 仍有读者依赖旧历史，最早可删日期未知，或 `gc_enabled=false` | 目录共用、无法完整列举或读取清单、仍可能发布旧文件，或未决写入尚未排除 |
+| 不能推断 | 标签通常保护自身指向的快照，不能保护整个消费窗口 | 即使 `gc_enabled=false` 也能执行。文件从当前 `$files` 消失不足以说明可删 |
+
+**过期**会改变可用历史，且可能删除文件。假定已批准保留最近 14 天和至少 5 个快照，表无额外分支保留设置，已逐个核实读者，且阈值满足当前连接的[保留期下限](maintenance.md#元数据维护的保留期与返回值)，才考虑此例。
+
+```sql
+ALTER TABLE lake.demo_archive.sales EXECUTE expire_snapshots(
+  retention_threshold => '14d', retain_last => 5);
+```
+
+成功也返回零行。重新列出快照和引用，实际读取仍承诺保留的行与增量窗口，再单独查[文件回收结果](maintenance.md#过期后的文件回收)。若 b 已过期，a 和 c 均可读也无法从 b 继续。通知作业负责人保留原位点，先重建基线。
+
+**孤儿清理**按另一套下限判断。仅当 14 天也长于本环境已核实的文件写入至提交间隔，且已排除外部登记和迟到发布，才考虑以下操作。它会实际删除，不提供候选预览。
+
+```sql
+ALTER TABLE lake.demo_archive.sales EXECUTE remove_orphan_files(retention_threshold => '14d');
+```
+
+核对扫描文件数、有效文件名数、删除文件数和字节数。同名保护会跨目录生效，不能用扫描数减有效数代替删除数。再读现存引用和业务行。失败可能已经部分删除，保留原查询 ID 与对象检查结果，暂停重试和手动补删。
+
+[物化视图刷新后](materialized-views.md#刷新后的快照保留)的结果表和聚合状态表各自判断是否自动过期。不要直接维护私有表，基表上的策略也不替它们保留历史。先核实历史发布、嵌套视图和最长读取时间。
+
+## 清理练习
+
+接着恢复演练时，先保留所有对象。否则，在结果已确认、所有读写结束且没有保留要求后，只删除本次独占对象。
+
+```sql
+ALTER TABLE lake.demo_archive.sales EXECUTE drop_tag(name => 'before_change');
+DROP TABLE lake.demo_archive.sales;
+DROP SCHEMA lake.demo_archive;
+```

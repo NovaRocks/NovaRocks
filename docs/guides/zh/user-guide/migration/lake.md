@@ -1,0 +1,69 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 从 Trino 484 迁移数据源与湖表维护
+
+[按原名查差异](compatibility.md) · [建表与写入](writes.md) · [切换演练](cutover.md)
+
+原来能从一个查询连接多个 Catalog，迁移时要逐个核实 **Connector、目录服务、文件访问、表操作**。以下源端范围对照 Trino 484 的[数据源目录](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector.md)、[Iceberg](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md)和[存储说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/object-storage.md)。每一步都要用实际使用者和实际参与的节点复查。
+
+## 第一关，能否读到原数据
+
+| 现有工作负载 | NovaRocks 的可用范围 | 迁移前要做的事 |
+|---|---|---|
+| Hive、MySQL、PostgreSQL、Delta Lake、Hudi、Kafka | 没有这些同名直连 Connector | 依赖源端事务、实时流或跨源实时 JOIN 时，保留原路径。允许离线复制才考虑导出到 Iceberg，另核对增量、时区和新鲜度 |
+| Paimon | 可保留配置，[目录操作与读取暂停](../connectors/paimon.md) | 不把配置预检成功当成可查 |
+| Iceberg 的 Hive Metastore（HMS） | [可读已有 Iceberg 表](../connectors/iceberg/catalog.md#hive-metastore)，不提供 Hive 表读取，也不接受 DDL、写入与维护 | 列举名称后再点名读表和业务列。依赖 HMS 提交时停止写入迁移 |
+| Iceberg REST、AWS Glue | [REST](../connectors/iceberg/catalog.md) 可读写，CTAS 需暂存创建。没有直接的 Glue Catalog 绑定 | 由目录方确认服务兼容性、表 UUID 和存储位置。更换 URI 不会迁移已有表和历史 |
+| 跨源查询 | 每份输入都要有受支持的 Catalog、列和权限 | 先分别按键计数、核对 NULL 和重复行，再连接。只导出一侧时先确定两侧业务截止点 |
+| Parquet、ORC、Avro | 目标支持 Parquet 数据文件，不支持直接读取、写出 ORC 或 Avro 数据文件 | 查历史分区的实际文件格式和删除文件。新写入改格式不改变旧文件。不能转换并对账时暂缓切换 |
+| S3、MinIO、OSS | [S3 和原生 OSS](../storage/README.md) 要核对协议、端点、寻址方式和凭据，OSS 另设扩展 | 分别在 FE 和各 BE 核对读、写和清理权限，勿输出签名 URL |
+| HDFS、GCS、Azure Blob / ADLS Gen2 | [文件系统开关](../storage/properties.md#fshadoopenabled)不能开启这些原生路径 | 列出元数据、数据、删除和统计文件的全部位置，不得只换前缀。HMS 可见不能证明 HDFS 可读 |
+
+先按[文件访问验证](../storage/verify.md)查目录、文件和业务值，再对照 [UUID、VARIANT 的读写限制](../connectors/iceberg/data-types.md#外部列和建表限制)。Trino 的 UUID 映射、V3 VARIANT 建列不能直接照搬。目标能读外部 UUID 和符合条件的顶层 VARIANT，但不能创建对应列。即使只更新别的列，目标 Schema 任意层级含这些类型时，写数据文件的 INSERT、UPDATE、MERGE 和重写数据的 OPTIMIZE 仍受阻。既有文件登记、元数据删除、删除向量另查各自前提。
+
+## 第二关，原有保护和运维范围还在吗
+
+| Trino 名称或动作 | 目标行为 | 何时不能替换 |
+|---|---|---|
+| `sorted_by` | 普通表不支持[表写出排序](../connectors/iceberg/table-properties.md#sorted_by)，也不能给 optimize 指定它 | ORDER BY 只排列查询输出。下游依赖物理顺序或原文件布局时另做验证 |
+| `iceberg.query-partition-filter-required`、`iceberg.query-partition-filter-required-schemas` | 拒绝显式部署键。[会话项](../configuration/session-usage.md#query_partition_filter_required)只接受关闭和空范围 | 手写分区条件不能强制其他用户也过滤。原集群依赖该保护时，缺等价约束就停止 |
+| `system.register_table`、`system.unregister_table`、`system.migrate` | 不提供这些 CALL 入口 | 不要用 DROP TABLE 替代注销，也不要用文件登记冒充保留历史的注册或 Hive 迁移。由目录管理方处理并核对身份 |
+| `add_files`、`add_files_from_table` | 只有[按位置登记](../connectors/iceberg/dml.md#登记已有-parquet-文件)。须显式启用，限 main、非分区 V1/V2、带字段 ID 的 Parquet。没有按来源表登记入口 | 若原表仍会清理这些文件，先解决所有权，不能让两表分别清理同一批文件 |
+| `ALTER TABLE … EXECUTE optimize … WHERE` | Trino 可限制整理范围，目标[拒绝 WHERE](../sql-statements/alter-table.md#execute-表过程)。文件大小阈值只影响候选 | 仅获准整理一个分区时不能直接删掉 WHERE。无条件整理也要先核对被删除记录和候选文件 |
+| `drop_extended_stats` | 没有同名表过程 | ANALYZE 可能收集并发布统计，不能替代删除统计 |
+| `rollback_to_snapshot` | 不支持原地回滚 | [历史回读和隔离恢复](../connectors/iceberg/recovery.md)需另行安排切换，不恢复原表身份、引用和格式版本 |
+
+需要小文件、快照过期或孤儿文件处理时先走[维护前核对](../connectors/iceberg/lifecycle.md)。把表格式升级到 V3 和把旧删除文件重写成删除向量分开评估。
+
+## 第三关，能否复现历史查询和审计
+
+- **FOR TIMESTAMP AS OF**。Trino 支持 DATE 和带时区的 TIMESTAMP 等写法。目标用 RFC 3339 字符串、UTC 的 `'YYYY-MM-DD HH:MM:SS'` 或 Unix 毫秒整数。原条件若是维也纳当地 2022-03-23 零点，先按当地时区转换，写成 `FOR TIMESTAMP AS OF '2022-03-22T23:00:00Z'`。不直接传日期运算表达式。沿[快照和引用](../connectors/iceberg/time-travel.md)核对实际 ID。
+- **历史元数据**。Trino 的 `$all_entries`、`$all_manifests` 和 `$metadata_log_entries` 在目标不支持。`$entries` 和 `$manifests` 对应本次查询的当前快照，前者可含已删除条目，后者在 V1 受限。不能对[元数据表做时间旅行](../connectors/iceberg/metadata-tables.md#时间旅行的限制)。`$history` 和 `$snapshots` 也无法重建完整元数据日志。需要追溯全部历史文件时，保留原审计入口。
+- **Catalog 清单**。没有等价的 `catalog.system.iceberg_tables`。SHOW TABLES 列名称，逐表核验类型、UUID 和位置。[列清单缺行](../connectors/iceberg/catalog.md#列清单缺少表时)可能来自定义加载失败，不能直接判定表不存在。
+
+## 写入后还能续读吗
+
+[Trino 484 的 table_changes](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md#limitations)也有删除文件限制。目标按[窗口内每个非 replace 快照](../connectors/iceberg/table-changes.md)检查删除清单。即使清单从更早的提交继承，已没有存活删除文件，也可能被拒绝。只看最后一次 append 或 `$files` 当前计数会漏判。
+
+原作业若直接从 `table_changes` 建表或插入，要把[读取和保存批次](../connectors/iceberg/order-updates.md#冻结来源批次并更新)分开核对。能查出事件不代表能在写语句里调用这个函数。
+
+例如[继承删除清单的用例](../../../../../novarocks/connector/iceberg/src/typed_read/table_changes_split_source/tests.rs)中，快照 12 带有快照 5 的删除清单，新增和存活文件数均为 0，窗口仍被拒绝。排查时请目录管理员按快照逐份核对清单类型与来源。
+
+在[订单更新演练](../connectors/iceberg/order-updates.md)中，用报表用户先读一次纯追加窗口，再读一次局部 MERGE 产生删除向量的窗口。两次写入都能提交，但第二次后基表可见新值并不保证下游可续读。拒绝时保留下游原位点和文件，暂停依赖此链路的作业切换。若改为全量重建，先明确一致截止点、重复事件的处理和旧批对账。不能直接把下游位点跳到新快照。
