@@ -1907,31 +1907,63 @@ impl<'a> super::AnalyzerContext<'a> {
                 arguments[0].span(),
             ));
         }
-        for (value, source) in values.iter().zip(&arguments[1..]) {
-            self.check_control()?;
-            let kind = value.value_type.value_type().kind();
-            if !varchar(kind)
-                && !matches!(
-                    kind,
+        use novarocks_scalar_types::{
+            FunctionValueType, TemporalType, TrinoCastMode, ValueLogicalType,
+        };
+        // Bind all conversions even for positions the template never uses.
+        // The anonymous row keeps each conversion outside the directive loop.
+        let values = values
+            .into_iter()
+            .zip(&arguments[1..])
+            .map(|(value, source)| {
+                self.check_control()?;
+                let span = source.span();
+                match value.value_type.value_type().kind() {
                     ValueKind::Scalar(
                         DataType::Null
-                            | DataType::Boolean
-                            | DataType::Int8
-                            | DataType::Int16
-                            | DataType::Int32
-                            | DataType::Int64
-                            | DataType::Float32
-                            | DataType::Float64
-                            | DataType::Decimal128(..)
+                        | DataType::Boolean
+                        | DataType::Int8
+                        | DataType::Int16
+                        | DataType::Int32
+                        | DataType::Int64
+                        | DataType::Float32
+                        | DataType::Float64
+                        | DataType::Decimal128(..)
+                        | DataType::Date32,
                     )
-                )
-            {
-                return Err(AnalyzeError::unsupported_expression(
-                    format!("Type not supported for formatting: {kind:?}"),
-                    source.span(),
-                ));
-            }
-        }
+                    | ValueKind::String
+                    | ValueKind::BoundedCharacter(_)
+                    | ValueKind::Temporal(
+                        TemporalType::Time(_)
+                        | TemporalType::Timestamp(_)
+                        | TemporalType::TimestampWithTimeZone(_),
+                    ) => Ok(value),
+                    ValueKind::Nominal(ValueLogicalType::Json) => self.bind_syntax_scalar(
+                        "json_format",
+                        NodeShape::CatalogCall {
+                            name: "json_format",
+                            expected_result: None,
+                        },
+                        vec![value],
+                        span,
+                    ),
+                    ValueKind::Temporal(
+                        TemporalType::TimeWithTimeZone(_) | TemporalType::Interval(_),
+                    )
+                    | ValueKind::Nominal(ValueLogicalType::Uuid | ValueLogicalType::Number) => self
+                        .cast_with_trino_mode(
+                            value,
+                            FunctionValueType::new(DataType::Utf8View, true),
+                            TrinoCastMode::Explicit,
+                            span,
+                        ),
+                    kind => Err(AnalyzeError::unsupported_expression(
+                        format!("Type not supported for formatting: {kind:?}"),
+                        span,
+                    )),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let row = self.bind_syntax_scalar("row", NodeShape::Row { fields: None }, values, span)?;
         let function = novarocks_functions::FunctionId::try_new("builtin.scalar/__format/v1")
             .expect("valid format function identity");

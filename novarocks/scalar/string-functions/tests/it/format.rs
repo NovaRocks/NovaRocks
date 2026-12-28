@@ -34,6 +34,19 @@ fn inputs(templates: Column, fields: Vec<Column>) -> [Column; 2] {
         .enumerate()
         .map(|(i, c)| Field::new(format!("f{i}"), c.1.data_type().clone(), true))
         .collect::<Vec<_>>();
+    let storage = ValueTypeStorageLifetime::pure();
+    let children = fields
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            novarocks_scalar_types::ValueField::new(
+                format!("f{i}"),
+                c.0.value_type().clone(),
+                storage.clone(),
+            )
+        })
+        .collect();
+    let ty = ValueTypeRef::try_new(ValueKind::Struct(children), false, storage.clone()).unwrap();
     let row = StructArray::new(
         schema.into(),
         fields.into_iter().map(|c| c.1).collect(),
@@ -42,7 +55,11 @@ fn inputs(templates: Column, fields: Vec<Column>) -> [Column; 2] {
     [
         templates,
         Column(
-            FunctionValueType::from_legacy_declared_projection(row.data_type().clone(), false),
+            FunctionValueType::try_from_value(
+                ty,
+                ValueLayout::try_new(row.data_type(), storage).unwrap(),
+            )
+            .unwrap(),
             Arc::new(row),
         ),
     ]
@@ -171,6 +188,9 @@ fn format_bad_specifiers_are_row_failures_before_emission() {
         ("%2$s", "Missing format argument"),
         ("%2$s%q", "Unknown conversion"),
         ("%d", "Conversion does not match argument type"),
+        ("%tA", "Conversion does not match argument type"),
+        ("%c", "Conversion does not match argument type"),
+        ("%tq", "Unknown date conversion"),
     ] {
         let input = inputs(text(template), vec![decimal(15, 1)]);
         let args = arguments(&input);
@@ -243,8 +263,8 @@ fn format_padding_checks_control_and_releases_row_scratch() {
 
 #[test]
 fn format_keeps_no_template_history_across_rows_or_batches() {
-    fn measure(templates: Vec<&str>) -> usize {
-        let input = inputs(column(StringViewArray::from(templates)), vec![int(7)]);
+    fn measure(templates: Vec<&str>, value: Column) -> usize {
+        let input = inputs(column(StringViewArray::from(templates)), vec![value]);
         let args = arguments(&input);
         let call = case(&args, TemporalLocale::English);
         let control = CompileRecorder::new(None);
@@ -280,7 +300,185 @@ fn format_keeps_no_template_history_across_rows_or_batches() {
         assert_eq!(reserved, refunded);
         reserved
     }
-    let fixed = measure(vec!["a%d"; 5]);
-    let varying = measure(vec!["a%d", "b%d", "c%d", "d%d", "e%d"]);
+    let fixed = measure(vec!["a%d"; 5], int(7));
+    let varying = measure(vec!["a%d", "b%d", "c%d", "d%d", "e%d"], int(7));
     assert_eq!(fixed, varying);
+    for pattern in ["%s", "%1$s %1$tc %1$tZ %1$tT %1$tz %1$tQ"] {
+        let value = temporal(
+            TemporalValue::TimestampWithTimeZone {
+                instant: TemporalMicros::whole_micros(1_710_054_000_000_000),
+                zone: TimeZoneKey::parse("America/New_York").unwrap(),
+            },
+            TemporalType::TimestampWithTimeZone(P::PICOSECONDS),
+        );
+        measure(vec![pattern; 5], value);
+    }
+}
+
+use novarocks_scalar_types::{
+    TemporalCarrier, TemporalMicros, TemporalPrecision as P, TemporalType, TemporalValue,
+    TimeZoneKey,
+};
+
+fn temporal(value: TemporalValue, ty: TemporalType) -> Column {
+    let storage = ValueTypeStorageLifetime::pure();
+    let value_type = ValueTypeRef::try_new(ValueKind::Temporal(ty), true, storage.clone()).unwrap();
+    let layout = ValueLayout::try_new(&ty.carrier(), storage).unwrap();
+    let mut binary = arrow_array::builder::FixedSizeBinaryBuilder::new(match ty.carrier() {
+        DataType::FixedSizeBinary(n) => n,
+        DataType::Int64 => {
+            return Column(
+                FunctionValueType::try_from_value(value_type, layout).unwrap(),
+                match value.to_carrier(ty).unwrap() {
+                    TemporalCarrier::I64(n) => Arc::new(Int64Array::from(rows(n))),
+                    _ => panic!("Expected time"),
+                },
+            );
+        }
+        _ => panic!("Expected high precision timestamp"),
+    });
+    for val in rows(value) {
+        match val.map(|v| v.to_carrier(ty).unwrap()) {
+            Some(TemporalCarrier::Wide(raw)) => binary.append_value(raw).unwrap(),
+            Some(TemporalCarrier::ZonedTimestamp(raw)) => binary.append_value(raw).unwrap(),
+            None => binary.append_null(),
+            _ => panic!("Expected timestamp"),
+        }
+    }
+    Column(
+        FunctionValueType::try_from_value(value_type, layout).unwrap(),
+        Arc::new(binary.finish()),
+    )
+}
+
+#[test]
+fn format_java_object_hash_and_padded_character() {
+    for (template, input, expected) in [
+        ("[%s][%<4.2s][%<h]", fixed("A", 3), "[A  ][  A ][f801]"),
+        ("[%s][%<.3s][%<h]", fixed("🧐", 3), "[🧐  ][🧐 ][658d04d2]"),
+        ("%h/%<.4H", double(f64::NAN), "7ff80000/7FF8"),
+        ("%h", real(f32::NEG_INFINITY), "ff800000"),
+        ("%h", double(-0.0), "80000000"),
+        ("%h", decimal(-1200, 2), "ffff6eb2"),
+        ("%h", big(i64::MAX), "80000000"),
+        ("%h", boolean(true), "4cf"),
+        (
+            "%c/%<C/%<h/%<TF",
+            column(NullArray::new(5)),
+            "null/NULL/null/NULL",
+        ),
+    ] {
+        verify(
+            inputs(text(template), vec![input]),
+            text(expected),
+            TemporalLocale::English,
+        );
+    }
+}
+
+#[test]
+fn format_distinguishes_local_fields_and_instant_fields() {
+    let time = temporal(
+        TemporalValue::Time(58_633_000_000_000_000),
+        TemporalType::Time(P::PICOSECONDS),
+    );
+    let date = column(arrow_array::Date32Array::from(rows(13333)));
+    verify(
+        inputs(
+            text("%1$tF %1$tA %1$tB %1$tj %1$h %2$s %2$tr %2$h"),
+            vec![date, time],
+        ),
+        text("2006-07-04 Tuesday July 185 3eb1c4 16:17:13 04:17:13 PM 8f232f53"),
+        TemporalLocale::English,
+    );
+    let local = |p| {
+        temporal(
+            TemporalValue::Timestamp(TemporalMicros::from_picos(p).unwrap()),
+            TemporalType::Timestamp(P::PICOSECONDS),
+        )
+    };
+    verify(
+        inputs(
+            text("%s %<tF %<tT %<h"),
+            vec![local(-14_197_380_000_000_000_000)],
+        ),
+        text("1969-07-20T16:17 1969-07-20 16:17:00 887b6484"),
+        TemporalLocale::English,
+    );
+    verify(
+        inputs(text("%s/%<tN/%<tA"), vec![local(-500)]),
+        text("1970-01-01T00:00/000000000/jeudi"),
+        TemporalLocale::French,
+    );
+    verify(
+        inputs(text("%s/%<tN/%<tA"), vec![local(-501)]),
+        text("1969-12-31T23:59:59.999999999/999999999/星期三"),
+        TemporalLocale::Chinese,
+    );
+    let zoned = |p, name| {
+        temporal(
+            TemporalValue::TimestampWithTimeZone {
+                instant: TemporalMicros::from_picos(p).unwrap(),
+                zone: TimeZoneKey::parse(name).unwrap(),
+            },
+            TemporalType::TimestampWithTimeZone(P::PICOSECONDS),
+        )
+    };
+    for (p, name, expected) in [
+        (
+            -14_182_980_000_000_000_000,
+            "America/New_York",
+            "1969-07-20T16:17-04:00[America/New_York] Sun Jul 20 16:17:00 EDT 1969 -0400 -14182980 -14182980000 d8ba3139",
+        ),
+        (
+            1_710_054_000_000_000_000_000 - 500,
+            "America/New_York",
+            "2024-03-10T03:00-04:00[America/New_York] Sun Mar 10 03:00:00 EDT 2024 -0400 1710054000 1710054000000 c2d7fca5",
+        ),
+        (
+            -501,
+            "+05:30",
+            "1970-01-01T05:29:59.999999999+05:30 Thu Jan 01 05:29:59 +05:30 1970 +0530 -1 -1 bc8ca24",
+        ),
+        (
+            0,
+            "UTC",
+            "1970-01-01T00:00Z[UTC] Thu Jan 01 00:00:00 UTC 1970 +0000 0 0 37dc61",
+        ),
+    ] {
+        verify(
+            inputs(text("%s %<tc %<tz %<ts %<tQ %<h"), vec![zoned(p, name)]),
+            text(expected),
+            TemporalLocale::English,
+        );
+    }
+}
+
+#[test]
+fn format_long_uses_the_reference_calendar() {
+    for (n, expected) in [
+        (
+            i64::MIN,
+            "292269055-12-02 Sunday 336 16:47:04 -9223372036854775",
+        ),
+        (
+            -12219292800001,
+            "1582-10-04 Thursday 277 23:59:59 -12219292800",
+        ),
+        (
+            -12219292800000,
+            "1582-10-15 Friday 278 00:00:00 -12219292800",
+        ),
+        (-1, "1969-12-31 Wednesday 365 23:59:59 0"),
+        (
+            i64::MAX,
+            "292278994-08-17 Sunday 229 07:12:55 9223372036854775",
+        ),
+    ] {
+        verify(
+            inputs(text("%tF %<tA %<tj %<tT %<ts"), vec![big(n)]),
+            text(expected),
+            TemporalLocale::English,
+        );
+    }
 }

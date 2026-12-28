@@ -109,3 +109,21 @@ fn source_preserves_absence_empty_and_untrimmed_text() {
         assert_eq!(request.take_selection_inputs().source.as_deref(), source);
     }
 }
+
+#[test]
+fn language_and_zone_are_independent_between_statements() {
+    for (language, zone) in [
+        ("fr-FR", "America/New_York"),
+        ("zh-Hans", "UTC"),
+        ("en-US", "Asia/Shanghai"),
+    ] {
+        let mut input = headers();
+        input.insert("x-trino-language", HeaderValue::from_static(language));
+        input.insert("x-trino-time-zone", HeaderValue::from_static(zone));
+        let mut request = parse(&input).unwrap();
+        assert_eq!(request.observation().language.as_deref(), Some(language));
+        let session = request.session_value().unwrap();
+        assert_eq!(session.language(), Some(language));
+        assert_eq!(session.time_zone().unwrap().name(), zone);
+    }
+}

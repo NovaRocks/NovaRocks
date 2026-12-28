@@ -60,3 +60,37 @@ SELECT format('%s');
 -- query 11
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT format('%q', 7);
+
+-- query 12
+SELECT format('%1$tF %1$tA', DATE '2006-07-04'),
+       format('[%s] %s', CAST('A' AS CHAR(3)), JSON '"ok"'),
+       format('%s', TIMESTAMP '1969-07-20 16:17:00');
+
+-- query 13
+SELECT format('%s %<tT %<tr', TIME '16:17:13'),
+       format('%s %<tc', TIMESTAMP '1969-07-20 16:17:00 America/New_York'),
+       format('%s %<tc', TIMESTAMP '1969-07-20 20:17:00 UTC');
+
+-- query 14
+SELECT format('%s', CAST('16:17:13 -05:00' AS TIME WITH TIME ZONE)),
+       TRY(format('%tT', TIME '16:17:13 -05:00')),
+       TRY(format('%tz', TIMESTAMP '2024-01-01 00:00:00')),
+       TRY(format('%c', 65)), format('%C/%h', NULL, NULL);
+
+-- query 15
+SELECT format('%s %<tN', TIMESTAMP '1969-12-31 23:59:59.999999999499'),
+       format('%s %<tN', TIMESTAMP '1969-12-31 23:59:59.999999999500'),
+       format('%s %<tz', TIMESTAMP '2024-03-10 01:59:59.999999999500 America/New_York');
+
+-- query 16
+SELECT format('%h %H %.4H %h', TRUE, DECIMAL '-12.00', CAST('🧐' AS CHAR(3)), DATE '2006-07-04'),
+       format('%s', UUID '123e4567-e89b-12d3-a456-426614174000'),
+       format('%s', INTERVAL '3' DAY);
+
+-- query 17
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT format('%tT', TIME '16:17:13 -05:00');
+
+-- query 18
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT format('%c', TINYINT '65');
