@@ -631,3 +631,40 @@ fn value_domain_aggregate_states_preserve_complete_source_identity() {
         }
     }
 }
+
+#[test]
+fn format_is_hidden_and_replays_the_complete_heterogeneous_row() {
+    let catalog = builtin_engine_function_catalog();
+    let row = physical(DataType::Struct(
+        vec![
+            Field::new("n", DataType::Int16, false),
+            Field::new("amount", DataType::Decimal128(18, 4), true),
+            Field::new("unknown", DataType::Null, true),
+        ]
+        .into(),
+    ));
+    let inputs = [value(physical(DataType::Utf8)), value(row.clone())];
+    let control = novarocks_functions::binding_test_control();
+    for name in ["format", "__format"] {
+        assert!(
+            catalog
+                .resolve_bound_user(name, FunctionKind::Scalar, request(&inputs), control)
+                .is_err()
+        );
+    }
+    let id = FunctionId::try_new("builtin.scalar/__format/v1").unwrap();
+    let binding = catalog
+        .resolve_bound_trusted_by_id(&id, FunctionKind::Scalar, request(&inputs), control)
+        .unwrap();
+    assert_eq!(
+        binding.selected.argument_types[1],
+        FunctionArgumentType::Value(row)
+    );
+    assert!(matches!(
+        output(&binding).data_type(),
+        DataType::Utf8 | DataType::Utf8View
+    ));
+    catalog
+        .validate_bound(&binding, request(&inputs), control)
+        .unwrap();
+}

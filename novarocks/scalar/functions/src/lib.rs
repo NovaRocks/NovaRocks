@@ -1663,7 +1663,6 @@ fn select_exact_aggregate_overload<'a>(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NameDiagnostic {
     Unavailable,
-    UnavailableSignature(FunctionOverloadId),
 }
 
 #[derive(Default)]

@@ -136,11 +136,6 @@ fn recognized_unsupported_string_profiles_report_named_capability() {
         ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 4).unwrap());
     for (expression, name, arguments) in [
         (
-            "format('%s', 7)",
-            "format",
-            vec![text.clone(), number.clone()],
-        ),
-        (
             "overlay('abcd' PLACING 'xy' FROM 2)",
             "$overlay",
             vec![text.clone(), text.clone(), number.clone()],
@@ -165,11 +160,7 @@ fn recognized_unsupported_string_profiles_report_named_capability() {
         assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
         assert_eq!(
             error.message(),
-            if name == "format" {
-                "selected overload `builtin.scalar/format/(utf8,any...)->utf8` has no installed implementation for the selected carrier".to_owned()
-            } else {
-                unavailable_message(name, &arguments)
-            },
+            unavailable_message(name, &arguments),
             "{expression}"
         );
     }

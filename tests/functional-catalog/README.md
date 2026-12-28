@@ -769,6 +769,7 @@ Iceberg metadata projections and snapshot or manifest inspection
 - `sql-case:iceberg/iceberg_snapshot_summary_totals`
 - `sql-case:iceberg/novarocks_full_metadata_depth64`
 - `sql-case:iceberg/novarocks_history_future_partition_source`
+- `sql-case:iceberg/optimize_schema_change`
 
 **System primary**
 
@@ -2039,6 +2040,10 @@ Conditional scalar evaluation, null propagation, and argument demand
 - `sql-case:function/strict_unary_nullable_argument`
 - `sql-case:project/project_case_coalesce`
 
+**SQL secondary**
+
+- `sql-case:function/trc12_format`
+
 ### `scalar-function.numeric`
 
 Numeric scalar functions and arithmetic or bitwise operator semantics
@@ -2063,6 +2068,7 @@ String matching, pattern functions, and character operations
 - `sql-case:function/function_regex`
 - `sql-case:function/function_substr`
 - `sql-case:function/function_translate`
+- `sql-case:function/trc12_format`
 - `sql-case:project/project_locate_semantics`
 - `sql-case:project/project_string_edge_semantics`
 - `sql-case:project/project_string_functions`

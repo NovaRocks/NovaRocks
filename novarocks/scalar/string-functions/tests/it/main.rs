@@ -17,6 +17,7 @@
 
 mod binary;
 mod concat;
+mod format;
 mod predicate;
 mod reverse;
 mod slices;

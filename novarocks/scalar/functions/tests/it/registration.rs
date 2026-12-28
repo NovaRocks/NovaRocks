@@ -3300,13 +3300,7 @@ fn diagnostic_subsets_do_not_add_candidates_or_installations() {
         .unwrap();
     assert!(
         builder
-            .register_name_diagnostic(
-                "missing",
-                NameDiagnostic::UnavailableSignature(
-                    novarocks_functions::FunctionOverloadId::try_new("test.missing/(T)->T")
-                        .unwrap()
-                )
-            )
+            .register_name_diagnostic("missing", NameDiagnostic::Unavailable)
             .is_err()
     );
     builder

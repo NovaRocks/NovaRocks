@@ -75,13 +75,9 @@ impl PlannerTableProvider for EmptyCatalog {
 
 /// Return the diagnostic of a known declaration without an installed implementation.
 pub fn unavailable_message(name: &str, arguments: &[novarocks_scalar_types::ValueKind]) -> String {
-    use novarocks_functions::{
-        FunctionBindingError,
-        authoring::{ScalarCallDiagnostic, diagnose_unmatched_scalar},
-    };
-    let Some(ScalarCallDiagnostic::Binding(
-        error @ FunctionBindingError::UnavailableImplementation(_),
-    )) = diagnose_unmatched_scalar(name, None, arguments.iter())
+    use novarocks_functions::{FunctionBindingError, authoring::diagnose_unmatched_scalar};
+    let Some(error @ FunctionBindingError::UnavailableImplementation(_)) =
+        diagnose_unmatched_scalar(name, arguments.iter())
     else {
         panic!("expected unavailable declaration for {name}");
     };

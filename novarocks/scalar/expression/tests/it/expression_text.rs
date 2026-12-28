@@ -560,29 +560,27 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
 }
 
 #[test]
-fn format_diagnostic_requires_the_injected_text_family() {
-    use novarocks_functions::FunctionBindingError;
-    let parameters = parameters();
+fn format_implementation_is_hidden_and_requires_the_text_family() {
+    use novarocks_functions::FunctionKind;
     for (functions, registered) in [(installed(&[&Text]), true), (installed(&[&Numeric]), false)] {
-        let Err(TextError::Typing {
-            cause: TypingError::Binding(error),
-            ..
-        }) = type_expression_text(
-            "format('%s', 7)",
-            &[],
-            &context(&functions, &parameters),
-            &HarnessControl,
-        )
-        else {
-            panic!("expected a binding error")
-        };
-        if registered {
-            assert!(
-                matches!(error, FunctionBindingError::UnavailableImplementation(id) if id.as_str()=="builtin.scalar/format/(utf8,any...)->utf8")
-            );
-        } else {
-            assert_eq!(error, FunctionBindingError::UnknownFunction);
-        }
+        assert_eq!(
+            functions
+                .metadata()
+                .definition("__format", FunctionKind::Scalar)
+                .is_some(),
+            registered
+        );
+        assert!(
+            functions
+                .metadata()
+                .definition("format", FunctionKind::Scalar)
+                .is_none()
+        );
+        assert!(
+            functions
+                .public_function_overloads()
+                .all(|entry| !matches!(entry.name, "format" | "__format"))
+        );
     }
 }
 
@@ -605,7 +603,6 @@ fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
         "TRIM(TRAILING 'a' FROM CAST(x AS CHAR(4)))",
         "overlay(x PLACING 'xy' FROM 2)",
         "overlay(x PLACING 'xy' FROM 2 FOR 1)",
-        "format('%s', x)",
     ] {
         let Err(TextError::Typing {
             cause: TypingError::Binding(FunctionBindingError::UnavailableImplementation(id)),
@@ -616,14 +613,12 @@ fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
         };
         assert!(diagnostics.insert(id), "{text}");
     }
-    for name in ["$overlay", "format"] {
-        assert!(
-            functions
-                .metadata()
-                .definition(name, FunctionKind::Scalar)
-                .is_none()
-        );
-    }
+    assert!(
+        functions
+            .metadata()
+            .definition("$overlay", FunctionKind::Scalar)
+            .is_none()
+    );
     assert!(
         functions
             .public_function_overloads()
@@ -654,16 +649,6 @@ fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
                     cause: TypingError::Binding(FunctionBindingError::NoMatchingOverload),
                     ..
                 })
-            ),
-            "{text}"
-        );
-    }
-    for text in ["format(7, x)", "format(CAST(x AS CHAR(4)), x)"] {
-        assert!(
-            matches!(
-                type_text(text),
-                Err(TextError::Typing { cause: TypingError::TypeMismatch(message), .. })
-                    if message.starts_with("Type of first argument to format() must be VARCHAR")
             ),
             "{text}"
         );

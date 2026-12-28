@@ -500,3 +500,64 @@ fn canonical_resolved_helper_materializes_text_and_preserves_success_error_contr
         }
     }
 }
+
+#[test]
+fn format_preserves_the_template_and_every_row_operand() {
+    use novarocks_scalar_types::{
+        StatementStartUtc, StatementTimeEnvironment, TemporalLocale, TimeZoneKey,
+    };
+    let settings = crate::sql_mode::SqlSemanticSettings::default().with_statement_time(
+        StatementTimeEnvironment {
+            locale: TemporalLocale::English,
+            start: StatementStartUtc::try_new(1_700_000_000, 0).unwrap(),
+            zone: TimeZoneKey::UTC,
+        },
+    );
+    let source = SourceCatalog {
+        carrier: DataType::Utf8,
+        logical: None,
+        nullable: true,
+    };
+    let parse = |sql: &str| {
+        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+        super::super::analyze_with_function_catalog_and_sql_semantics(
+            &query,
+            &source,
+            "default",
+            sql_catalog![Collection, Text, Value, Numeric, Aggregate, Conversion],
+            &settings,
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .map(|result| result.0)
+    };
+    for sql in [
+        "SELECT format(x, 7, TRUE, 'A', NULL) FROM t",
+        "SELECT format('%1$s %<s', count(*), TRUE, 'unused', NULL) FROM t",
+    ] {
+        let query = parse(sql).unwrap();
+        let (name, binding, args) = call(project(&query, 0));
+        assert_eq!(name, "__format");
+        assert_eq!(binding.function_id.as_str(), "builtin.scalar/__format/v1");
+        assert_eq!(args.len(), 2);
+        let (name, _, values) = call(&args[1]);
+        assert_eq!(name, "row");
+        assert_eq!(values.len(), 4);
+        assert_eq!(values[1].value_type.data_type(), &DataType::Boolean);
+        assert_eq!(values[3].value_type.data_type(), &DataType::Null);
+    }
+    for (sql, kind) in [
+        ("SELECT format(7, 1)", AnalyzeErrorKind::TypeMismatch),
+        ("SELECT format(NULL, 1)", AnalyzeErrorKind::TypeMismatch),
+        (
+            "SELECT format('%s', 1, missing)",
+            AnalyzeErrorKind::UnknownColumn,
+        ),
+        (
+            "SELECT format('%s', ARRAY[1])",
+            AnalyzeErrorKind::UnsupportedExpression,
+        ),
+    ] {
+        assert_eq!(parse(sql).unwrap_err().kind(), kind, "{sql}");
+    }
+}
