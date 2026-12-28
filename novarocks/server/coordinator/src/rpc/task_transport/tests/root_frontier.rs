@@ -35,10 +35,10 @@
 //! Fixed external-peer protocol coverage; opaque bytes are not a row/domain
 //! decoder fixture, AP success, Ready, Worker closure or original Source exit.
 use super::*;
-use crate::rpc::task_result_transport::{
+use novarocks_coordination::delivery::{BoundedRootReadPort, RetainedRootReply};
+use novarocks_coordinator_rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
-use novarocks_coordination::delivery::{BoundedRootReadPort, RetainedRootReply};
 use novarocks_execution_types::failure::FailureProjection as _;
 use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultRead};
 use novarocks_query::execution_error::QueryFailureReason;
@@ -151,7 +151,7 @@ impl RootWireFixture {
     ) -> RpcBoundedRootReadPort {
         let transport = RpcTaskResultTransport::new(
             Arc::from([original.loopback.descriptor(backend)]),
-            original.runtime.clone(),
+            original.runtime.calls.clone(),
             TaskReadGrace::new(grace),
         )
         .unwrap();
@@ -205,9 +205,9 @@ impl RootWireFixture {
             .await
             .err()
             .expect("the scripted answer is not a reply");
-        let client = crate::rpc::transport::Client::for_backend(
+        let client = novarocks_coordinator_rpc::transport::Client::for_backend(
             self.original.loopback.descriptor(backend),
-            self.original.runtime.clone(),
+            self.original.runtime.calls.clone(),
         );
         for _ in 1..novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
             novarocks_rpc_codec::rpc::CoordinatorRpcLane::ResultData,
@@ -259,9 +259,9 @@ fn reply(original: &RetainedRootReply) -> &novarocks_execution_types::root_resul
 async fn cancelled_root_read_keeps_its_shared_result_connection() {
     let fixture = RootWireFixture::with_root_reply_gate(None, true).await;
     let backend = fixture.root.worker_process_id();
-    let client = crate::rpc::transport::Client::for_backend(
+    let client = novarocks_coordinator_rpc::transport::Client::for_backend(
         fixture.original.loopback.descriptor(backend),
-        fixture.original.runtime.clone(),
+        fixture.original.runtime.calls.clone(),
     );
     let positions = novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
         novarocks_rpc_codec::rpc::CoordinatorRpcLane::ResultData,

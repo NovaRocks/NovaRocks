@@ -203,10 +203,10 @@ impl HandoffCase {
             assert_eq!(plan, stage.plan);
             let expected = probe.credentials.lock().unwrap().clone().unwrap();
             assert!(std::ptr::eq(
-                Arc::as_ptr(resources.credentials.as_ref().unwrap()),
+                Arc::as_ptr(resources.observed_credentials().unwrap()),
                 expected.as_ptr()
             ));
-            assert!(resources.profile.is_some());
+            assert!(resources.has_profile());
         });
         {
             let pending = mailbox.claim(stage.activation, stage.root, stage.plan);

@@ -12,17 +12,17 @@ name = "novarocks"
 path = "src/main.rs"
 
 [dependencies]
-novarocks-server-application.workspace = true
+novarocks-server-process.workspace = true
 
 [features]
 default = ["jemalloc"]
-jemalloc = ["novarocks-server-application/jemalloc"]
+jemalloc = ["novarocks-server-process/jemalloc"]
 
 [dev-dependencies]
 libc.workspace = true
 novarocks-observation-markers.workspace = true
 novarocks-test-support.workspace = true
-novarocks-server-application.workspace = true
+novarocks-server-process.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

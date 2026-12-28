@@ -35,7 +35,7 @@ pub(super) fn wire_fixture_with_budget(
 ) -> WireFixture {
     let runtime =
         CoordinatorDataRuntime::new_with_task_budget(tokio::runtime::Handle::current(), budget);
-    let client = Client::for_backend(loopback.descriptor(backend), runtime.clone());
+    let client = Client::for_backend(loopback.descriptor(backend), runtime.calls.clone());
     WireFixture {
         loopback,
         client,
@@ -86,7 +86,7 @@ pub(super) async fn submit_batch(
     projected.into_iter().map(|p| p.acknowledgement).collect()
 }
 pub(super) async fn fixture_apply_request<T: prost::Message + Send + 'static>(
-    grpc: &mut crate::rpc::transport::AuthenticatedOperationTestGrpc,
+    grpc: &mut novarocks_coordinator_rpc::transport::AuthenticatedOperationTestGrpc,
     request: tonic::Request<T>,
     method: RpcMethod,
     original_count: usize,

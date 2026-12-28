@@ -30,7 +30,7 @@ pub enum BackendInstallPolicyError {
     ContributionTooLarge,
     ContributionKindMismatch,
     ContributionDigestMismatch,
-    ContributionDecodeFailed(contribution::ContributionCodecError),
+    ContributionDecodeFailed(novarocks_execution_types::filter_domain::ContributionCodecError),
 }
 
 impl fmt::Display for BackendInstallPolicyError {

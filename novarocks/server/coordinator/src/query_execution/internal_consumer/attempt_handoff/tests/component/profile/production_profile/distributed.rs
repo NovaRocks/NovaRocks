@@ -19,11 +19,11 @@
 //! Its original frozen Spread leaf is scheduled by the production owner.
 
 pub(super) fn description(
-    carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
+    carrier: &novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
 ) -> (
     novarocks_query::preparation::FrozenExecutionDescription,
     novarocks_coordination::PlanSeal,
-    crate::query_execution::physical_encoding::EncodedCompletedPlan,
+    novarocks_query::preparation::physical_encoding::EncodedCompletedPlan,
 ) {
     use novarocks_physical_plan as p;
     use novarocks_query::preparation::{
@@ -159,14 +159,14 @@ pub(super) fn description(
     .unwrap();
     // An empty original sidecar is exact: this program declares no scan.
     let access = ReadAccessSink::<
-        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+        novarocks_query::preparation::attempt_access::FrozenConnectorReadAccess,
     >::new()
     .try_into_access()
     .unwrap_or_else(|(error, _)| panic!("empty component access: {error}"));
     let paired = CompletedPlanWithAccess::try_pair(candidate, access)
         .unwrap_or_else(|(error, _)| panic!("pair the original empty component: {error}"));
     let encoded =
-        crate::query_execution::physical_encoding::encode_empty_values_exchange_program_for_test(
+        novarocks_query::preparation::physical_encoding::encode_empty_values_exchange_program_for_test(
             paired, carrier, &control,
         )
         .unwrap();

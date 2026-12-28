@@ -21,38 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prometheus::{Gauge, IntCounter, IntCounterVec, IntGauge, Opts, Registry};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Trigger {
-    Regular,
-    CatchUp,
-}
-
-impl Trigger {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Regular => "regular",
-            Self::CatchUp => "catch_up",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Outcome {
-    Complete,
-    Partial,
-    Abandoned,
-}
-
-impl Outcome {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Complete => "complete",
-            Self::Partial => "partial",
-            Self::Abandoned => "abandoned",
-        }
-    }
-}
-
+use novarocks_mv::reconciliation::{Outcome, Trigger};
 pub(crate) struct Metrics {
     running: IntGauge,
     catalogs_processed: IntGauge,
@@ -135,25 +104,27 @@ impl Metrics {
     pub(super) fn sample(&self) {
         self.index_entries.set((self.count_entries)() as i64);
     }
+}
 
-    pub(crate) fn start(&self) {
+impl novarocks_mv::reconciliation::Metrics for Metrics {
+    fn start(&self) {
         self.catalogs_processed.set(0);
         self.running.set(1);
     }
 
-    pub(crate) fn catalog_processed(&self) {
+    fn catalog_processed(&self) {
         self.catalogs_processed.inc();
     }
 
-    pub(crate) fn skipped_view(&self) {
+    fn skipped_view(&self) {
         self.skipped_views.inc();
     }
 
-    pub(crate) fn catalog_retry(&self) {
+    fn catalog_retry(&self) {
         self.catalog_retries.inc();
     }
 
-    pub(crate) fn finish(&self, trigger: Trigger, outcome: Outcome, duration: Duration) {
+    fn finish(&self, trigger: Trigger, outcome: Outcome, duration: Duration) {
         self.last_duration.set(duration.as_secs_f64());
         if outcome != Outcome::Abandoned {
             match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -169,3 +140,6 @@ impl Metrics {
         self.running.set(0);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -15,31 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Statement-scoped standard system-table providers.
-mod batch;
-mod construction;
-mod discovery_storage;
-pub(crate) use discovery_storage::DiscoveryStorage;
-mod listing_access;
-pub(crate) use listing_access::ListingAccess;
-mod metadata_type;
-mod pinned_catalog;
-mod provider;
-mod runtime;
-mod source;
 #[cfg(test)]
-use batch::build_system_table_batch;
-pub(crate) use construction::{RowStage, SystemTableCpuStaging, control_error};
-pub(crate) use pinned_catalog::PinnedCatalogListing;
-pub(crate) use provider::{CoordinatorSystemTableProvider, materialized_view_states_registration};
-pub(crate) use runtime::CoordinatorRuntimeMetadata;
-pub(crate) use source::{
-    MaterializedViewFacts, MaterializedViewInventory, MaterializedViewStateFacts, MetadataNames,
-    MvStorageOrphanFacts, MvStorageOrphanInventory, RuntimeMetadataObservation,
-    StatementSystemTableSource, SystemValueRef,
+pub(crate) use novarocks_mv::system_tables::{MaterializedViewFacts, MaterializedViewInventory};
+pub(crate) use novarocks_query::system_tables::{
+    CoordinatorRuntimeMetadata, materialized_view_states_registration,
+};
+#[cfg(test)]
+pub(crate) use novarocks_query::system_tables::{
+    CoordinatorSystemTableProvider, ListingAccess, MaterializedSystemTableBatch, MetadataNames,
+    PinnedCatalogListing, RowStage, RuntimeMetadataObservation, StatementSystemTableSource,
+    SystemTableRow, SystemValueRef, build_system_table_batch,
 };
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-use source::{MaterializedSystemTableBatch, SystemTableRow};

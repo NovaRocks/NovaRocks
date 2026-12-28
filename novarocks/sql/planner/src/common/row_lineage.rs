@@ -17,10 +17,10 @@
 
 //! SQL-owned hidden-column names for Iceberg row-lineage planning.
 
-pub(crate) const ICEBERG_FILE_PATH_COL: &str = "_file";
-pub(crate) const ICEBERG_ROW_POS_COL: &str = "_pos";
-pub(crate) const ICEBERG_ROW_ID_COL: &str = "_row_id";
-pub(crate) const ICEBERG_LAST_UPDATED_SEQ_COL: &str = "_last_updated_sequence_number";
+pub const ICEBERG_FILE_PATH_COL: &str = "_file";
+pub const ICEBERG_ROW_POS_COL: &str = "_pos";
+pub const ICEBERG_ROW_ID_COL: &str = "_row_id";
+pub const ICEBERG_LAST_UPDATED_SEQ_COL: &str = "_last_updated_sequence_number";
 
 #[cfg(test)]
 mod tests {

@@ -26,10 +26,13 @@ pub use crate::analyzer::iceberg_ref::{IcebergRefSuffix, split_ref_suffix};
 use crate::column_value_type::ColumnValueType;
 pub use crate::planner::distributed::write::ConnectorWriteInputBinding;
 
-const ICEBERG_FILE_PATH_COLUMN: &str = "_file";
-const ICEBERG_ROW_POSITION_COLUMN: &str = "_pos";
-const ICEBERG_ROW_ID_COLUMN: &str = "_row_id";
-const ICEBERG_LAST_UPDATED_SEQUENCE_COLUMN: &str = "_last_updated_sequence_number";
+/// Hidden columns required by the row mutation producer and sink.
+pub use crate::common::row_lineage::{
+    ICEBERG_FILE_PATH_COL as ICEBERG_FILE_PATH_COLUMN,
+    ICEBERG_LAST_UPDATED_SEQ_COL as ICEBERG_LAST_UPDATED_SEQUENCE_COLUMN,
+    ICEBERG_ROW_ID_COL as ICEBERG_ROW_ID_COLUMN,
+    ICEBERG_ROW_POS_COL as ICEBERG_ROW_POSITION_COLUMN,
+};
 
 /// One application-admitted, immutable statistics observation. It contains no
 /// resolver, table handle, lease, or callback, so SQL cannot retry against a

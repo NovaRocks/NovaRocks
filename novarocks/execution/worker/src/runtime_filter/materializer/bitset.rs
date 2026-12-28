@@ -1,4 +1,4 @@
-use novarocks_execution::runtime_filter::contribution::MembershipValues;
+use novarocks_execution_types::filter_domain::MembershipValues;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(

@@ -42,18 +42,16 @@ mod catalog_application;
 mod catalog_prune;
 pub(crate) mod connector;
 pub(crate) mod coordination;
-mod dml;
+#[cfg(test)]
+use novarocks_table_write::dml;
 pub(crate) mod metrics;
-mod mv;
+#[cfg(test)]
+use novarocks_mv as mv;
 mod rpc;
-pub use query_execution::package_freeze::CompiledPackageCarrier;
 
-#[cfg(novarocks_dev_controls)]
-mod preparation_diagnostics;
 pub(crate) mod query;
 mod query_execution;
-mod query_reaper;
-pub(crate) mod runtime_filter;
+
 pub(crate) mod server;
 
 pub use metrics::CoordinatorProcessMemoryObservation;
@@ -64,16 +62,16 @@ pub use server::{
     shutdown_coordinator_application_to_convergence, start_coordinator_management_server,
 };
 
-pub(crate) mod statistics;
+#[cfg(test)]
+pub(crate) use novarocks_statistics as statistics;
 pub(crate) mod system_tables;
-pub(crate) mod table_maintenance;
+
 pub(crate) mod task_execution;
 pub(crate) mod topology;
 
-mod view;
+#[cfg(test)]
 mod wake;
 mod worker_announce;
-pub(crate) mod workload_lifecycle;
 
 #[cfg(novarocks_dev_controls)]
 pub mod test_session;
@@ -85,13 +83,5 @@ pub mod test_session;
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
-pub use query_execution::required_constant_eval::RequiredConstantInterpreter;
-
 #[cfg(test)]
 pub(crate) mod fixtures;
-
-pub mod task_wire;
-
-/// Exercise the FE's actual encoders in cross-role component tests.
-#[cfg(any(test, novarocks_dev_controls))]
-pub mod test_encoding;

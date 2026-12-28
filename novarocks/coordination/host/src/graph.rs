@@ -21,9 +21,11 @@
 //! QA schedule and manifest binding. This projection creates only the Task
 //! protocol values and creation seeds that retain those same frozen facts.
 
+mod submissions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
+pub use submissions::SubmissionTaskPlans;
 
 use crate::creation::{CreationServices, GraphError};
 use crate::manifest::{BoundManifestPartitionKind, FragmentId, Manifest};

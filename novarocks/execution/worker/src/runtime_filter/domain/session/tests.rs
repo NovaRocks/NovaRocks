@@ -264,8 +264,8 @@ fn only_authorized_content_demand_emits_empty_after_every_producer_closes() {
     };
     use novarocks_execution::runtime_filter::{
         RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
-        feedback_domain::RuntimeFilterFeedbackDomain,
     };
+    use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain;
 
     #[derive(Default)]
     struct Feedback(Mutex<Vec<WorkerCoordinatorFeedbackOutcome>>);
@@ -409,10 +409,13 @@ fn required_scope_presence_accepts_exact_terminal_boolean_after_all_driver_close
         FunctionValueType, RuntimeFilterContributionKind, RuntimeFilterMembershipSchema,
         RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
         contribution::{
-            ContributionCodecExpectation, MembershipValues,
-            RuntimeFilterContribution as TypedContribution, ValueDomainDelta, encode_contribution,
+            ContributionCodecExpectation, RuntimeFilterContribution as TypedContribution,
+            encode_contribution,
         },
-        feedback_domain::RuntimeFilterFeedbackDomain,
+    };
+    use novarocks_execution_types::{
+        feedback_domain::RuntimeFilterFeedbackDomain, filter_domain::MembershipValues,
+        filter_domain::ValueDomainDelta,
     };
     use novarocks_local_program::{FilterMembershipSchema, FilterNullSemantics};
     #[derive(Default)]
@@ -904,7 +907,9 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
 
 #[test]
 fn complete_once_feedback_range_includes_keys_after_artifact_exhaustion() {
-    use novarocks_execution::runtime_filter::contribution::{MembershipValues, ValueDomainDelta};
+    use novarocks_execution_types::{
+        filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
+    };
 
     #[derive(Default)]
     struct Feedback(Mutex<Vec<WorkerCoordinatorFeedbackOutcome>>);

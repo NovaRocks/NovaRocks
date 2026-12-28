@@ -189,6 +189,21 @@ impl Scenario for MvExternallyTriggeredRefresh {
             Vec::new(),
             vec![private_aggregate_withdrawal::healthy_grant(scenario_root)?],
             Vec::new(),
+            {
+                let (token, phase) = private_aggregate::DRAIN_STOP;
+                let directory = private_aggregate::hold_directory(scenario_root, token);
+                fs::create_dir_all(&directory)?;
+                vec![control_plan::recovery(
+                    "aggregate-graceful-drain",
+                    Self::CATALOG,
+                    "ns",
+                    private_aggregate::RESULT,
+                    phase,
+                    token,
+                    &directory,
+                )?]
+            },
+            Vec::new(),
         ] {
             control_plan::append_recovery_coordinator(&mut plan, grants)?;
         }
@@ -576,7 +591,8 @@ impl Scenario for MvExternallyTriggeredRefresh {
             &row_reader,
             objects,
             withdrawal,
-        )
+        )?;
+        private_aggregate::verify_graceful_drain(context, &rest, &proxy, objects)
     }
 
     fn teardown(&self) -> Result<()> {

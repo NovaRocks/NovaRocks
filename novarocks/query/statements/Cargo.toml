@@ -11,6 +11,16 @@ workspace = true
 test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
+parking_lot.workspace = true
+novarocks-coordination-runtime.workspace = true
+novarocks-execution.workspace = true
+novarocks-value-arrays.workspace = true
+hex.workspace = true
+novarocks-attempt.workspace = true
+novarocks-expression.workspace = true
+novarocks-expression-types.workspace = true
+novarocks-functions.workspace = true
+sha2.workspace = true
 novarocks-query-admission.workspace = true
 novarocks-statement-context.workspace = true
 novarocks-query-results.workspace = true
@@ -31,12 +41,14 @@ novarocks-scalar-types.workspace = true
 novarocks-constant-types.workspace = true
 novarocks-config-value.workspace = true
 arrow.workspace = true
+prometheus.workspace = true
 async-trait.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-physical-plan.workspace = true
+novarocks-plan-codec.workspace = true
 novarocks-process-stop.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
@@ -48,19 +60,23 @@ bytes.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
+url.workspace = true
+novarocks-string-functions.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-rpc-trust.workspace = true
+novarocks-secret.workspace = true
 novarocks-coordination = { workspace = true, features = ["test-support"] }
 loom.workspace = true
 novarocks-access-control-testkit.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true
-novarocks-functions.workspace = true
 novarocks-json-functions.workspace = true
 novarocks-numeric-functions.workspace = true
 novarocks-value-functions.workspace = true
-novarocks-expression-types.workspace = true
 novarocks-sql-testkit.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-sql = { workspace = true }

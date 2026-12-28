@@ -19,8 +19,10 @@ use prometheus::{
     IntCounterVec, IntGauge, IntGaugeVec, Opts, core::Collector, proto::MetricFamily,
 };
 
-use crate::workload_lifecycle::{CoordinatorCatalogSourceMode, CoordinatorServingSnapshot};
 use novarocks_query::serving_admission::CoordinatorServingState;
+use novarocks_query::workload_lifecycle::{
+    CoordinatorCatalogSourceMode, CoordinatorServingSnapshot,
+};
 
 /// Projects all serving metrics from the observations owned by this scrape.
 pub(super) fn serving_families(snapshot: CoordinatorServingSnapshot) -> Vec<MetricFamily> {

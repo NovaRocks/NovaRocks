@@ -19,9 +19,9 @@
 //!
 //! Source identity and lifecycle readiness do not grant resource capacity.
 
-use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
+use novarocks_query::internal_result_cpu::InternalResultCpu;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_rpc_codec::TransportBudget;

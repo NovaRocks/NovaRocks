@@ -1,0 +1,82 @@
+[package]
+name = "novarocks-table-write"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[features]
+test-support = [
+    "novarocks-catalog/test-support",
+    "novarocks-query/test-support",
+    "dep:novarocks-resource-api",
+    "dep:futures",
+]
+
+[dependencies]
+novarocks-access-control.workspace = true
+novarocks-resource-api = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+chrono.workspace = true
+recursive.workspace = true
+novarocks-query-admission.workspace = true
+async-trait.workspace = true
+novarocks-catalog-types.workspace = true
+novarocks-functions.workspace = true
+novarocks-sql.workspace = true
+novarocks-sql-parser.workspace = true
+novarocks-user-error.workspace = true
+novarocks-plan-codec.workspace = true
+novarocks-physical-plan.workspace = true
+hex.workspace = true
+arrow.workspace = true
+prometheus.workspace = true
+once_cell.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+bytes.workspace = true
+novarocks-attempt.workspace = true
+novarocks-catalog.workspace = true
+novarocks-connector-api.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-coordination.workspace = true
+novarocks-coordination-types.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-failure-types.workspace = true
+novarocks-query.workspace = true
+novarocks-query-results.workspace = true
+novarocks-result-types.workspace = true
+novarocks-rpc-codec.workspace = true
+novarocks-scalar-types.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+novarocks-expression-types.workspace = true
+futures.workspace = true
+novarocks-resource-api.workspace = true
+novarocks-access-control-testkit.workspace = true
+novarocks-local-compiler.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-value-functions.workspace = true
+novarocks-catalog = { workspace = true, features = ["test-support"] }
+novarocks-execution.workspace = true
+novarocks-local-program.workspace = true
+novarocks-mv.workspace = true
+novarocks-query = { workspace = true, features = ["test-support"] }
+novarocks-secret.workspace = true
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []
+ignored = []

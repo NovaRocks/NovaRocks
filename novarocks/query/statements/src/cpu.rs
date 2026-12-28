@@ -1652,7 +1652,7 @@ mod tests {
                     functions.metadata(),
                     functions.clone(),
                     None,
-                    crate::completed_plan_fixture::test_constant_policy(),
+                    crate::preparation::completion_fixture::test_constant_policy(),
                     SqlCompileControl::unbounded(),
                 );
                 let pending = SqlCompiler::analyze(request)

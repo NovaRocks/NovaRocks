@@ -1,0 +1,235 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! SQL compilation on the original statement's cancellation and resource scopes.
+use std::sync::Arc;
+
+use crate::{
+    cancellation::QueryCancellationView,
+    session_error::QueryServiceError,
+    statement_workers::{WorkerRequirement, WorkerWaitError},
+};
+use novarocks_sql::compiler::{
+    OptimizerWorkerCount, SqlCancellationObservation, SqlRuleStatisticsObserver,
+};
+
+#[derive(Clone)]
+struct QueryCancellationObservation {
+    view: QueryCancellationView,
+}
+
+impl QueryCancellationObservation {
+    fn new(view: QueryCancellationView) -> Self {
+        Self { view }
+    }
+}
+
+impl SqlCancellationObservation for QueryCancellationObservation {
+    fn is_cancelled(&self) -> bool {
+        self.view.is_cancelled()
+    }
+}
+
+pub fn sql_cancellation_observation(
+    view: QueryCancellationView,
+) -> Arc<dyn SqlCancellationObservation> {
+    Arc::new(QueryCancellationObservation::new(view))
+}
+
+/// Wait for the workers a statement needs and return the count it is costed
+/// for. Call it after binding and before the planning limit starts.
+pub async fn wait_for_workers(
+    execution: &crate::admitted_query_context::QueryExecutionContext,
+) -> Result<OptimizerWorkerCount, QueryServiceError> {
+    let workers = execution
+        .workers()
+        .ready(WorkerRequirement::Configured)
+        .await?;
+    Ok(OptimizerWorkerCount::new(Some(workers)))
+}
+
+/// The current worker count, for statements that describe a plan without
+/// running it.
+pub fn current_worker_count(
+    execution: &crate::admitted_query_context::QueryExecutionContext,
+) -> Result<OptimizerWorkerCount, QueryServiceError> {
+    let workers = execution
+        .workers()
+        .current()
+        .map_err(WorkerWaitError::Topology)?;
+    Ok(OptimizerWorkerCount::new(workers))
+}
+
+/// Borrow the original statement's control and path fold allocation authority.
+pub fn sql_compile_control_from_execution(
+    execution: &crate::admitted_query_context::QueryExecutionContext,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    let control = novarocks_sql::compiler::SqlCompileControl::new(
+        execution.deadline(),
+        sql_cancellation_observation(execution.cancellation().clone()),
+    );
+    let control = report_rule_statistics(control, execution.rule_statistics_observer().cloned());
+    let control = match execution.fold_dependency_observer() {
+        Some(observer) => control.with_fold_dependency_observer(Arc::clone(observer)),
+        None => control,
+    };
+    if let Some(capacity) = execution.result_capacity() {
+        let scope = capacity.scope().clone();
+        let window = capacity.try_window_alias().map_err(|cause| {
+            novarocks_scalar_types::CompileControlError::Source(
+                novarocks_failure_types::SharedFailureCause::new(cause),
+            )
+        });
+        return control.with_json_path_fold_allocator(Arc::new(move |control| {
+            let window = window.as_ref().map_err(Clone::clone)?;
+            super::required_constant_eval::original_path_fold_allocator(&scope, window, control)
+        }));
+    }
+    control
+}
+
+struct ConnectorCancellationObservation {
+    stop: novarocks_resource_api::stop::StopToken,
+}
+
+impl SqlCancellationObservation for ConnectorCancellationObservation {
+    fn is_cancelled(&self) -> bool {
+        self.stop.is_stopped()
+    }
+}
+
+/// Project only the admitted request's existing deadline and stop authority.
+/// SQL compilation receives no Connector admission or storage capability.
+pub fn sql_compile_control_from_connector_request(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    novarocks_sql::compiler::SqlCompileControl::new(
+        Some(context.deadline()),
+        Arc::new(ConnectorCancellationObservation {
+            stop: context.stop().clone(),
+        }),
+    )
+}
+
+/// Planning for a connector-prepared statement observes the original statement
+/// itself, whose planning limit starts after the connector request was made.
+pub fn sql_compile_control_from_statement(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    cancellation: &QueryCancellationView,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    let control = novarocks_sql::compiler::SqlCompileControl::new(
+        Some(context.deadline()),
+        sql_cancellation_observation(cancellation.clone()),
+    );
+    report_rule_statistics(control, cancellation.rule_statistics_observer())
+}
+
+fn report_rule_statistics(
+    control: novarocks_sql::compiler::SqlCompileControl,
+    observer: Option<Arc<SqlRuleStatisticsObserver>>,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    match observer {
+        Some(observer) => control.with_rule_statistics_observer(observer),
+        None => control,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sql_compile_control_from_connector_request;
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_resource_api::stop::StopSource;
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn connector_compile_projection_observes_the_same_stop_and_deadline() {
+        let stop = StopSource::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let context = ConnectorRequestContext::try_new(
+            deadline,
+            stop.view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
+        let control = sql_compile_control_from_connector_request(&context);
+        assert_eq!(control.deadline(), Some(deadline));
+        assert_eq!(control.checkpoint(CompilePhase::Validate, 0), Ok(()));
+        drop(context);
+        stop.request_stop();
+        assert_eq!(
+            control.checkpoint(CompilePhase::Validate, 256),
+            Err(CompileControlError::Cancelled)
+        );
+
+        let expired = Instant::now() - Duration::from_secs(1);
+        let context = ConnectorRequestContext::try_new(
+            expired,
+            StopSource::new().view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
+        let control = sql_compile_control_from_connector_request(&context);
+        assert_eq!(control.deadline(), Some(expired));
+        assert_eq!(
+            control.checkpoint(CompilePhase::Validate, 0),
+            Err(CompileControlError::DeadlineExceeded)
+        );
+    }
+}
+
+#[cfg(test)]
+mod dependency_projection_tests {
+    use super::sql_compile_control_from_execution;
+    use crate::{
+        admitted_query_context::QueryExecutionContext,
+        cancellation::{QueryCancellationReason, QueryCancellationSource},
+    };
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    struct Observer;
+    impl SqlFoldDependencyObserver for Observer {}
+
+    #[test]
+    fn sql_dependency_execution_projector_keeps_original_deadline_and_cancellation() {
+        let cancellation = QueryCancellationSource::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let context = QueryExecutionContext::new(
+            novarocks_cluster_types::ClusterRole::Coordinator,
+            crate::statement_workers::testkit::statement_workers(0),
+            Some(deadline),
+            cancellation.view(),
+            SessionOptimizerSettings::default(),
+            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+        )
+        .with_fold_dependency_observer(Arc::new(Observer));
+        let control = sql_compile_control_from_execution(&context);
+        assert_eq!(control.deadline(), Some(deadline));
+        assert_eq!(
+            control.checkpoint(CompilePhase::CarrierPreflight, 0),
+            Ok(())
+        );
+        cancellation.request(QueryCancellationReason::ClientDisconnected);
+        assert_eq!(
+            control.checkpoint(CompilePhase::CarrierPreflight, 0),
+            Err(CompileControlError::Cancelled)
+        );
+    }
+}

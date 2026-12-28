@@ -877,16 +877,18 @@ fn catalog_generation(
 #[cfg(novarocks_dev_controls)]
 mod development {
     use super::*;
-    use crate::catalog_application::{
-        drop_reference_tests::{DevelopmentCatalogs, create_command, drop_command},
-        query_bindings::{QueryScanMaterialization, QueryTableBindingStore},
-        query_catalog::new_query_catalog_service,
-        query_materializer::{CatalogServiceMaterializer, iceberg_table_binding_loader},
-    };
+    use crate::catalog_application::drop_reference_tests::DevelopmentCatalogs;
+    use crate::catalog_application::drop_reference_tests::create_command;
+    use crate::catalog_application::drop_reference_tests::drop_command;
+    use crate::catalog_application::query_bindings::QueryTableBindingStore;
+    use crate::catalog_application::query_catalog::new_query_catalog_service;
+    use crate::catalog_application::query_materializer::CatalogServiceMaterializer;
+    use crate::catalog_application::query_materializer::iceberg_table_binding_loader;
     use novarocks_catalog::{
         CatalogAdmission, CatalogApplicationPort, test_support::memory_mutation,
     };
     use novarocks_connector_types::{ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit};
+    use novarocks_query::preparation::bindings::QueryScanMaterialization;
     use novarocks_sql::compiler::{
         CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
     };

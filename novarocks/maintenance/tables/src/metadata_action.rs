@@ -1,0 +1,344 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Metadata maintenance progresses in its original registered statement.
+
+use crate::execution::command::maintenance_command_error;
+use crate::execution::{MaintenanceStatementResult, command::MaintenanceCommandCall};
+use novarocks_query::{
+    admitted_query_context::RequestContext,
+    api::{CommandContext, CommandError, CommandErrorKind},
+    cancellation::QueryCancellationReason,
+    command_result::{
+        RoutedExecutionError, internal_error, product_command_error,
+        routed_execution_service_error, selected_execution_or_worker_fallback,
+    },
+    session_error::QueryServiceError,
+    session_outcome::cancellation_error,
+};
+use novarocks_query::{
+    api::LocalResultProducer,
+    session_control::{GovernedActionContext, GovernedStatementAction, StatementActionValue},
+};
+use std::task::{Context, Poll};
+
+pub fn prepare_metadata_action(
+    context: &RequestContext,
+    command_context: &CommandContext,
+    family: novarocks_result_types::ClientPresentationFamily,
+    output: Option<crate::statement::result::StepOutput>,
+    prepare_call: impl FnOnce() -> Result<MaintenanceCommandCall, CommandError>,
+) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
+    let capacity = context.execution().result_capacity().ok_or_else(|| {
+        CommandError::new(
+            CommandErrorKind::Rejected,
+            "maintenance has no admitted result capacity",
+        )
+    })?;
+    let origin = capacity.try_window_alias().map_err(|error| {
+        CommandError::new(
+            CommandErrorKind::Rejected,
+            format!("maintenance result custody refused: {error:?}"),
+        )
+    })?;
+    if !origin.belongs_to(command_context.scope().results()) {
+        return Err(CommandError::new(
+            CommandErrorKind::Conflict,
+            "maintenance contexts belong to different original scopes",
+        ));
+    }
+    let call = prepare_call()?;
+    Ok(Box::new(MetadataMaintenanceAction {
+        output,
+        family,
+        call,
+        origin,
+        started: false,
+        result: None,
+    }))
+}
+
+struct MetadataMaintenanceAction {
+    output: Option<crate::statement::result::StepOutput>,
+    family: novarocks_result_types::ClientPresentationFamily,
+    call: MaintenanceCommandCall,
+    origin: novarocks_query_results::ResultWindowAlias,
+    started: bool,
+    result: Option<Result<MaintenanceStatementResult, crate::runtime::TerminalError>>,
+}
+impl MetadataMaintenanceAction {
+    fn poll_result(
+        &mut self,
+        owner: &mut GovernedActionContext<'_>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
+        if !self.origin.belongs_to(owner.scope().results()) {
+            return Poll::Ready(Err(internal_error(
+                "maintenance action has a foreign original owner",
+            )));
+        }
+        let cancellation = owner.query_cancellation();
+        if !self.started {
+            if let Some(reason) = cancellation.reason() {
+                return Poll::Ready(Err(cancellation_error(reason)));
+            }
+            self.started = true;
+        }
+        if self.result.is_none() {
+            let execution = match owner.execution_owner_slot().as_ref() {
+                Some(execution) => execution,
+                None => {
+                    return Poll::Ready(Err(internal_error(
+                        "metadata source lost its original execution owner",
+                    )));
+                }
+            };
+            if let Some(decision) = cancellation.decision() {
+                decision.waiting_for_publication(false);
+            }
+            match self.call.poll_result(execution, cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(result) => self.result = Some(result),
+            }
+        }
+        // The source owns the Call and its publication facts independently of
+        // its completed Product F and of the UI observer's continued presence.
+        let disposition = self.call.publication_disposition();
+        let applied = match self.call.has_applied_publication() {
+            Ok(applied) => applied,
+            Err(message) => {
+                return Poll::Ready(Err(match disposition {
+                    Some(disposition) => internal_error(message)
+                        .attach_external_effect_disposition(
+                            novarocks_query::preparation::request::external_effect_from_lake(
+                                disposition,
+                            ),
+                        ),
+                    None => internal_error(message),
+                }));
+            }
+        };
+        let result = self
+            .result
+            .take()
+            .expect("stable original maintenance result");
+        let result = match select_maintenance_completion(
+            result,
+            disposition,
+            applied,
+            cancellation.reason(),
+        ) {
+            Ok(result) => result,
+            Err(error) => return Poll::Ready(Err(error)),
+        };
+        Poll::Ready(match result {
+            MaintenanceStatementResult::Ok => Ok(StatementActionValue::Ok(
+                novarocks_query::session_control::StatementCommandCompletion::empty(),
+            )),
+            MaintenanceStatementResult::Procedure(metrics) => {
+                if let Some(output) = &self.output {
+                    return Poll::Ready(
+                        output.complete(crate::MaintenanceActionOutcome::Procedure { metrics }),
+                    );
+                }
+                let window = match owner.result_window_alias() {
+                    Some(window) => window,
+                    None => {
+                        return Poll::Ready(Err(internal_error(
+                            "maintenance has no original result window",
+                        )));
+                    }
+                };
+                LocalResultProducer::try_new_with_error(owner.scope(), window, self.family)
+                    .and_then(|producer| {
+                        crate::statement::result::local_procedure_result(producer, metrics)
+                    })
+                    .map(StatementActionValue::Local)
+                    .map_err(|error| match disposition {
+                        Some(effect) => error.attach_external_effect_disposition(
+                            novarocks_query::preparation::request::external_effect_from_lake(
+                                effect,
+                            ),
+                        ),
+                        None => error,
+                    })
+            }
+        })
+    }
+}
+
+impl GovernedStatementAction for MetadataMaintenanceAction {
+    fn handoff_residual_in(
+        &mut self,
+        target: &mut Option<Box<dyn novarocks_query::session_control::GovernedStatementResidual>>,
+    ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
+        self.call.handoff_residual_in(target)
+    }
+
+    fn local_health_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
+        self.call.local_health_failure()
+    }
+
+    fn external_effect_disposition(
+        &self,
+    ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
+        self.call
+            .publication_disposition()
+            .map(novarocks_query::preparation::request::external_effect_from_lake)
+    }
+
+    fn poll_action(
+        &mut self,
+        owner: &mut GovernedActionContext<'_>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
+        match self.poll_result(owner, cx) {
+            Poll::Ready(Err(error)) => {
+                Poll::Ready(Err(match self.call.publication_disposition() {
+                    Some(disposition) => error.attach_external_effect_disposition(
+                        novarocks_query::preparation::request::external_effect_from_lake(
+                            disposition,
+                        ),
+                    ),
+                    None => error,
+                }))
+            }
+            result => result,
+        }
+    }
+}
+
+/// A real publication is irreversible. Cancellation still vetoes new work,
+/// while the original completed Product selects its necessary business result.
+fn select_maintenance_completion(
+    result: Result<MaintenanceStatementResult, crate::runtime::TerminalError>,
+    disposition: Option<novarocks_connector_types::LakePublicationDisposition>,
+    applied: bool,
+    cancellation: Option<QueryCancellationReason>,
+) -> Result<MaintenanceStatementResult, QueryServiceError> {
+    use novarocks_connector_types::LakePublicationDisposition;
+    let committed = disposition == Some(LakePublicationDisposition::KnownCommitted);
+    match result {
+        Err(error) => {
+            let routed = match crate::execution::iceberg::invalid_procedure_error(&error) {
+                Some(public) => RoutedExecutionError::Application(public),
+                None => product_command_error(maintenance_command_error(error)),
+            };
+            Err(match cancellation {
+                Some(reason) if !committed => {
+                    selected_execution_or_worker_fallback(Err(routed), cancellation_error(reason))
+                }
+                _ => routed_execution_service_error(routed),
+            })
+        }
+        Ok(result) => match cancellation {
+            Some(reason) if !(committed && applied) => {
+                let mut error = cancellation_error(reason);
+                if let Some(disposition) = disposition {
+                    error = error.attach_external_effect_disposition(
+                        novarocks_query::preparation::request::external_effect_from_lake(
+                            disposition,
+                        ),
+                    );
+                }
+                drop(result);
+                Err(error)
+            }
+            _ => Ok(result),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::TerminalError;
+    use novarocks_connector_types::LakePublicationDisposition;
+
+    #[test]
+    fn irreversible_maintenance_keeps_success_and_required_failure_after_cancel() {
+        for reason in [
+            QueryCancellationReason::ExplicitKill {
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(7)
+                    .expect("nonzero fixture requester"),
+            },
+            QueryCancellationReason::DeadlineExceeded { timeout_ms: 1 },
+            QueryCancellationReason::ClientDisconnected,
+            QueryCancellationReason::ServerShutdown,
+        ] {
+            assert!(matches!(
+                select_maintenance_completion(
+                    Ok(MaintenanceStatementResult::Ok),
+                    Some(LakePublicationDisposition::KnownCommitted),
+                    true,
+                    Some(reason.clone()),
+                ),
+                Ok(MaintenanceStatementResult::Ok)
+            ));
+            let error = select_maintenance_completion(
+                Err(TerminalError::known_committed_finalization_failed(
+                    "required cache invalidation failed",
+                )),
+                Some(LakePublicationDisposition::KnownCommitted),
+                true,
+                Some(reason),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("required cache invalidation failed")
+            );
+            assert_eq!(
+                error.external_effect_disposition(),
+                Some(novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted)
+            );
+        }
+    }
+
+    #[test]
+    fn no_op_completion_is_not_an_irreversible_publication() {
+        assert!(
+            select_maintenance_completion(
+                Ok(MaintenanceStatementResult::Ok),
+                Some(LakePublicationDisposition::KnownCommitted),
+                false,
+                Some(QueryCancellationReason::ExplicitKill {
+                    requester_session: novarocks_query::session_control::ClientSessionKey::new(7)
+                        .expect("nonzero fixture requester")
+                }),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cancellation_still_vetoes_unpublished_maintenance() {
+        let error = select_maintenance_completion(
+            Ok(MaintenanceStatementResult::Ok),
+            None,
+            false,
+            Some(QueryCancellationReason::DeadlineExceeded { timeout_ms: 1 }),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            cancellation_error(QueryCancellationReason::DeadlineExceeded { timeout_ms: 1 }).kind()
+        );
+        assert_eq!(error.external_effect_disposition(), None);
+    }
+}

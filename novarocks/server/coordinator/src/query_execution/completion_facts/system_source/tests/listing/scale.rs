@@ -27,7 +27,8 @@ use novarocks_sql::compiler::*;
 use std::collections::BTreeMap;
 
 async fn freeze_listing(rows: usize, padding_bytes: usize) {
-    let (registry, expected_names) = crate::test_encoding::listing_for_test(rows, padding_bytes);
+    let (registry, expected_names) =
+        novarocks_query::system_tables::listing_fixture::listing_for_test(rows, padding_bytes);
     let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
     let fixture = Fixture::new_in(
         &connector,
@@ -64,7 +65,7 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
                 SqlCompileIntent::Query,
                 control.clone(),
             ),
-            source.scope.capacity.scope(),
+            source.scope.access.capacity().scope(),
             &taken,
             cpu.as_ref(),
         ),
@@ -74,14 +75,14 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
     .unwrap()
     .unwrap();
     assert!(taken.into_taken().is_empty());
-    let packages = crate::query_execution::package_freeze::extract_checked_packages(
+    let packages = novarocks_query::preparation::package_freeze::extract_checked_packages(
         &completed,
         &BTreeMap::new(),
         &BTreeMap::new(),
         &control,
     )
     .unwrap();
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
+    let carrier = novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test();
     let mut producers = 0;
     for package in packages.values() {
         let Some(source_batches) = package
@@ -105,11 +106,11 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
             .collect::<Vec<_>>();
         assert!(sizes.len() > 1);
         assert_eq!(sizes.iter().sum::<usize>(), rows);
-        let window = source.scope.capacity.window_alias();
+        let window = source.scope.access.capacity().window_alias();
         let before = window.retained_payload_bytes();
         let artifact =
-            crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_statement_package(
-                source.scope.capacity.root_scope(),
+            novarocks_query::preparation::frozen::FragmentArtifact::freeze_statement_package(
+                source.scope.access.capacity().root_scope(),
                 package,
                 completed.plan().edges(),
                 &carrier,

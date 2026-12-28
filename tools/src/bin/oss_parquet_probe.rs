@@ -29,7 +29,7 @@ use novarocks_fs::{
     ObjectStoreProviderPoolOptions,
 };
 use novarocks_iceberg::catalog_config::IcebergS3DeploymentAuthority;
-use novarocks_server_application::{
+use novarocks_server_process::{
     deployment_config::{PreparedCatalogDeployment, PreparedRoleCatalog},
     launch::{ResolvedServerLaunch, parse_launch_args, resolve_server_launch},
 };
@@ -113,7 +113,7 @@ fn probe_parquet_bytes(path: &str, bytes: Bytes) -> Result<ParquetProbe> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    novarocks_server_application::logging::init();
+    novarocks_server_process::logging::init();
     let mut args = std::env::args().skip(1);
     let mut etc_dir: Option<String> = None;
     let mut prefix: String = String::new();

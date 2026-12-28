@@ -237,16 +237,6 @@ impl LanePool {
         }
     }
 }
-/// An optional observation hook owned by the nominated FE session.
-#[cfg(novarocks_dev_controls)]
-pub trait ShortReadProbe: Send + Sync {
-    fn before_dial(
-        &self,
-        execution: novarocks_execution_types::QueryExecutionId,
-        backend: WorkerProcessId,
-    ) -> futures::future::BoxFuture<'_, ()>;
-}
-
 /// One Coordinator's connection pools. Clones retain the same cache and
 /// transport admission. A command never creates a new role runtime.
 #[derive(Clone)]
@@ -254,7 +244,7 @@ pub struct WorkerCalls {
     #[cfg(novarocks_dev_controls)]
     pub subscription_scope: Option<novarocks_dev_controls::scope::ControlCancellation>,
     #[cfg(novarocks_dev_controls)]
-    pub control_rpc: Option<Arc<dyn ShortReadProbe>>,
+    pub control_rpc: Option<Arc<crate::control_rpc::ControlRpc>>,
     #[cfg(novarocks_dev_controls)]
     pub observation_execution: Option<novarocks_execution_types::QueryExecutionId>,
     handle: Handle,

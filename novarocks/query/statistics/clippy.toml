@@ -1,0 +1,75 @@
+# Design: ADR-0414 (docs/adr/ADR-0414-own-statement-admission-delivery-and-execution-separately.md)
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Aligned with Databend and RisingWave.
+# Query supervision uses the same complete supervised launch policy as the root.
+# Clippy selects this nearest file rather than merging parent configuration.
+too-many-arguments-threshold = 10
+
+disallowed-methods = [
+    { path = "tokio::runtime::LocalRuntime::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::runtime::Handle::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::runtime::Handle::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::runtime::Runtime::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::runtime::Runtime::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::runtime::LocalRuntime::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_blocking_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_local_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::LocalSet::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_blocking_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_local_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_blocking_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_local_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_blocking_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_local_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_blocking", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_blocking_on", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_local", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::LocalPoolHandle::spawn_pinned", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "tokio_util::task::LocalPoolHandle::spawn_pinned_by_idx", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "std::thread::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414." },
+    { path = "std::thread::Builder::spawn", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414." },
+    { path = "std::thread::Builder::spawn_unchecked", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414." },
+    { path = "hyper::rt::Executor::execute", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+    { path = "opendal::Execute::execute", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+]
+
+disallowed-types = [
+    { path = "tokio::task::LocalSet", reason = "Use the owning service or a supervised job with an explicit exit path. See ADR-0414.", allow-invalid = true },
+]

@@ -15,393 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Exercises statistics against the role's installed catalog and original CPU and I/O.
+use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use novarocks_connector_types::StatisticsMetricRequest;
+use novarocks_query::preparation::{
+    bindings::{QueryTableBinding, QueryTableBindingAdmission},
+    statistics::{project_binding_statistics_for_metrics_async, project_statistics_evidence_async},
+    unified_statistics::UnifiedStatisticsResolver,
+};
+use novarocks_sql::planning::dml::DmlStatisticsEvidence;
 use std::sync::Arc;
-
-use crate::catalog_application::query_bindings::{
-    QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingStore,
-};
-use crate::connector::unified_statistics::{
-    ResolvedStatisticsTable, StatisticsResolutionFailure, UnifiedStatisticsResolver,
-};
-use crate::query_execution::kernels::{DmlExecutionKernel, QueryPreparationKernel};
-use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
-use novarocks_sql::compiler::{StatisticsFact, StatisticsNeed};
-use novarocks_sql::planning::catalog::materialization_statistics_facts;
-use novarocks_sql::planning::dml::{
-    DmlStatisticsEvidence, DmlStatisticsFailure, DmlStatisticsSnapshot,
-};
-
-/// The actual statistics observer's refusal and its request label travel
-/// together. Existing legacy callers render only at their outer String port.
-#[derive(Clone, Debug)]
-pub(crate) struct StatisticsSnapshotFailure {
-    pub(crate) label: String,
-    pub(crate) error: novarocks_connector_types::ConnectorError,
-}
-impl std::fmt::Display for StatisticsSnapshotFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "freeze statistics for {}: {}", self.label, self.error)
-    }
-}
-impl std::error::Error for StatisticsSnapshotFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
-    }
-}
-
-#[derive(Clone, Default)]
-/// Query-scoped handles for the one unified statistics resolver.  This is not
-/// a connector registry: absent pins intentionally produce missing statistics
-/// rather than a second latest-resolution path.
-pub struct QueryStatisticsContext {
-    snapshot: DmlStatisticsSnapshot,
-}
-
-impl QueryStatisticsContext {
-    #[allow(
-        dead_code,
-        reason = "Retained as the explicit empty statistics snapshot constructor for planning callers."
-    )]
-    pub(crate) fn none() -> Self {
-        Self::default()
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained as the unavailable-statistics compatibility constructor for planning callers."
-    )]
-    pub(crate) fn unavailable() -> Self {
-        Self::none()
-    }
-
-    pub(crate) async fn from_statistics_resolver_with_bindings_async(
-        resolver: &impl QueryStatisticsResolver,
-        bindings: Arc<QueryTableBindingStore>,
-        connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<Self, String> {
-        Self::from_statistics_resolver_with_bindings_async_typed(
-            resolver,
-            bindings,
-            connector_context,
-        )
-        .await
-        .map_err(|error| error.to_string())
-    }
-
-    pub(crate) async fn from_statistics_resolver_with_bindings_async_typed(
-        resolver: &impl QueryStatisticsResolver,
-        bindings: Arc<QueryTableBindingStore>,
-        connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<Self, StatisticsSnapshotFailure> {
-        let evidence = crate::connector::until_stopped(connector_context, async {
-            Ok::<_, novarocks_connector_types::ConnectorError>(
-                project_statistics_evidence_async(
-                    resolver.unified_statistics(),
-                    &bindings,
-                    connector_context,
-                )
-                .await,
-            )
-        })
-        .await
-        .map_err(|error| StatisticsSnapshotFailure {
-            label: "statement statistics".into(),
-            error,
-        })??;
-        Ok(Self {
-            snapshot: DmlStatisticsSnapshot::from_evidence(evidence),
-        })
-    }
-
-    pub(crate) fn snapshot(&self) -> &DmlStatisticsSnapshot {
-        &self.snapshot
-    }
-}
-
-impl std::ops::Deref for QueryStatisticsContext {
-    type Target = DmlStatisticsSnapshot;
-
-    fn deref(&self) -> &Self::Target {
-        self.snapshot()
-    }
-}
-
-/// Query planning needs only frozen statistics evidence.  This trait avoids
-/// taking the full application state while preserving the no-latest-lookup
-/// rule in `QueryStatisticsContext`.
-pub(crate) trait QueryStatisticsResolver {
-    fn unified_statistics(&self) -> &UnifiedStatisticsResolver;
-    #[allow(
-        dead_code,
-        reason = "Retained for planning callers that must retain the resolver handle rather than a borrowed view."
-    )]
-    fn unified_statistics_arc(&self) -> &Arc<UnifiedStatisticsResolver>;
-}
-
-macro_rules! impl_kernel_statistics_resolver {
-    ($kernel:ty) => {
-        impl QueryStatisticsResolver for $kernel {
-            fn unified_statistics(&self) -> &UnifiedStatisticsResolver {
-                self.unified_statistics().as_ref()
-            }
-
-            fn unified_statistics_arc(&self) -> &Arc<UnifiedStatisticsResolver> {
-                self.unified_statistics()
-            }
-        }
-    };
-}
-
-impl_kernel_statistics_resolver!(QueryPreparationKernel);
-impl_kernel_statistics_resolver!(DmlExecutionKernel);
-
-/// Observe the same captured binding set and metric request as the original
-/// DML snapshot, using only the pinned asynchronous statistics capability.
-async fn project_statistics_evidence_async(
-    resolver: &UnifiedStatisticsResolver,
-    bindings: &QueryTableBindingStore,
-    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<Vec<DmlStatisticsEvidence>, StatisticsSnapshotFailure> {
-    let mut evidence = Vec::new();
-    for (binding_id, binding) in bindings.captured_bindings() {
-        let facts = materialization_statistics_facts(&binding.resolved);
-        let metrics = match metric_request(facts.columns()) {
-            Ok(metrics) => metrics,
-            Err(error) => {
-                evidence.push(fatal_statistics_evidence(
-                    binding_id,
-                    facts.label(),
-                    DmlStatisticsFailure::CorruptEvidence(format!("build metric request: {error}")),
-                ));
-                continue;
-            }
-        };
-        evidence.push(
-            project_binding_statistics_for_metrics_async(
-                resolver,
-                binding_id,
-                facts.label(),
-                facts.columns(),
-                &binding,
-                metrics.metrics(),
-                connector_context,
-            )
-            .await?,
-        );
-    }
-    Ok(evidence)
-}
-
-pub(crate) async fn resolve_statistics_need_async(
-    resolver: &UnifiedStatisticsResolver,
-    bindings: &QueryTableBindingStore,
-    need: &StatisticsNeed,
-    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<StatisticsFact, String> {
-    let binding_id = need.binding();
-    let evidence = match bindings.binding(binding_id) {
-        Ok(binding) => {
-            let facts = materialization_statistics_facts(&binding.resolved);
-            project_binding_statistics_for_metrics_async(
-                resolver,
-                binding_id,
-                facts.label(),
-                facts.columns(),
-                &binding,
-                need.metrics(),
-                connector_context,
-            )
-            .await
-            .map_err(|error| error.to_string())?
-        }
-        // An unknown token is a contradiction with the exact catalog fact
-        // that introduced this SQL binding. It must not become a best-effort
-        // current lookup or a conservative Missing observation.
-        Err(_) => {
-            let label = format!("SQL binding {binding_id:?}");
-            fatal_statistics_evidence(binding_id, &label, DmlStatisticsFailure::BindingMissing)
-        }
-    };
-    StatisticsFact::try_new(need, need.metrics().to_vec(), evidence)
-        .map_err(|error| format!("build statistics completion fact: {error}"))
-}
-
-async fn project_binding_statistics_for_metrics_async(
-    resolver: &UnifiedStatisticsResolver,
-    binding_id: novarocks_sql::binding::SqlTableBindingId,
-    label: &str,
-    columns: &[novarocks_catalog_types::schema::ColumnDef],
-    binding: &QueryTableBinding,
-    requested_metrics: &[StatisticsMetric],
-    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<DmlStatisticsEvidence, StatisticsSnapshotFailure> {
-    let Some(pin) = binding.statistics_pin.as_ref() else {
-        return Ok(DmlStatisticsEvidence::Missing {
-            binding: binding_id,
-            label: label.to_string(),
-            reason: "resolved table does not expose connector statistics".to_string(),
-        });
-    };
-    let planning_pin = match binding.admission.exact_planning_pin() {
-        Ok(lease) => lease,
-        Err(_) => {
-            return Ok(fatal_statistics_evidence(
-                binding_id,
-                label,
-                DmlStatisticsFailure::BindingMissing,
-            ));
-        }
-    };
-    let control_binding = planning_pin.binding();
-    if control_binding.descriptor().catalog_name != *pin.table.owner() {
-        return Ok(fatal_statistics_evidence(
-            binding_id,
-            label,
-            DmlStatisticsFailure::OwnerMismatch,
-        ));
-    }
-    let Some(statistics) = control_binding.statistics() else {
-        return Ok(DmlStatisticsEvidence::Missing {
-            binding: binding_id,
-            label: label.to_string(),
-            reason: "resolved connector generation does not expose statistics".to_string(),
-        });
-    };
-    let metrics = match StatisticsMetricRequest::try_new(requested_metrics.to_vec()) {
-        Ok(metrics) => metrics,
-        Err(error) => {
-            return Ok(fatal_statistics_evidence(
-                binding_id,
-                label,
-                DmlStatisticsFailure::CorruptEvidence(format!("build metric request: {error}")),
-            ));
-        }
-    };
-    let observed_source = match &binding.admission {
-        QueryTableBindingAdmission::MvRewriteSnapshot(..) => {
-            // Statistics for an MV output use the same selected storage
-            // snapshot as the scan, even if a later catalog head is visible.
-            let source = binding
-                .source_metadata
-                .as_ref()
-                .filter(|metadata| {
-                    metadata.table == pin.table
-                        && metadata.statistics_data_version.as_ref() == Some(&pin.data_version)
-                })
-                .and_then(|metadata| metadata.source_read_facts());
-            let Some(source) = source else {
-                return Ok(fatal_statistics_evidence(
-                    binding_id,
-                    label,
-                    DmlStatisticsFailure::CorruptEvidence(
-                        "MV statistics lost their original storage observation".to_string(),
-                    ),
-                ));
-            };
-            Some(source.clone())
-        }
-        _ => None,
-    };
-    let evidence = match resolver
-        .resolve_async(
-            &ResolvedStatisticsTable {
-                table: pin.table.clone(),
-                row_mutation_current: match &binding.admission {
-                    QueryTableBindingAdmission::RowMutationCurrent(_, source) => {
-                        Some(source.clone())
-                    }
-                    _ => None,
-                },
-                observed_source,
-                data_version: pin.data_version.clone(),
-                incarnation: control_binding.incarnation(),
-            },
-            statistics.as_ref(),
-            metrics,
-            connector_context.clone(),
-        )
-        .await
-    {
-        Ok(evidence) => evidence,
-        // A connector that cannot supply evidence remains the normal
-        // conservative path.  Only a fact that contradicts the retained
-        // binding is fatal to compilation.
-        Err(StatisticsResolutionFailure::Connector(error))
-            if matches!(
-                error.kind(),
-                novarocks_connector_types::ConnectorErrorKind::Cancelled
-                    | novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded
-            ) =>
-        {
-            return Err(StatisticsSnapshotFailure {
-                label: label.to_owned(),
-                error,
-            });
-        }
-        Err(StatisticsResolutionFailure::Connector(error)) => {
-            return Ok(DmlStatisticsEvidence::Missing {
-                binding: binding_id,
-                label: label.to_string(),
-                reason: error.to_string(),
-            });
-        }
-        Err(error) => {
-            return Ok(fatal_statistics_evidence(
-                binding_id,
-                label,
-                map_resolution_failure(error),
-            ));
-        }
-    };
-    Ok(DmlStatisticsEvidence::Available {
-        binding: binding_id,
-        label: label.to_string(),
-        columns: columns.to_vec(),
-        evidence: (*evidence).clone(),
-    })
-}
-
-fn fatal_statistics_evidence(
-    binding: novarocks_sql::binding::SqlTableBindingId,
-    label: &str,
-    failure: DmlStatisticsFailure,
-) -> DmlStatisticsEvidence {
-    DmlStatisticsEvidence::Fatal {
-        binding,
-        label: label.to_string(),
-        failure,
-    }
-}
-
-fn map_resolution_failure(error: StatisticsResolutionFailure) -> DmlStatisticsFailure {
-    match error {
-        StatisticsResolutionFailure::OwnerMismatch => DmlStatisticsFailure::OwnerMismatch,
-        StatisticsResolutionFailure::IncarnationMismatch => {
-            DmlStatisticsFailure::IncarnationMismatch
-        }
-        StatisticsResolutionFailure::DataVersionMismatch => {
-            DmlStatisticsFailure::DataVersionMismatch
-        }
-        StatisticsResolutionFailure::CorruptEvidence(message) => {
-            DmlStatisticsFailure::CorruptEvidence(message)
-        }
-        StatisticsResolutionFailure::Connector(error) => DmlStatisticsFailure::CorruptEvidence(
-            format!("unexpected connector error after conservative mapping: {error}"),
-        ),
-    }
-}
-
-fn metric_request(
-    columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Result<StatisticsMetricRequest, novarocks_connector_types::ConnectorError> {
-    StatisticsMetricRequest::try_new(
-        novarocks_sql::planning::statistics_bounds::statistics_metrics(columns).into_vec(),
-    )
-}
-
 #[cfg(test)]
 mod unified_tests {
-    use novarocks_sql::column_value_type::ColumnValueType;
     mod held_port_tests;
 
     use std::num::NonZeroU64;
@@ -411,7 +36,6 @@ mod unified_tests {
 
     use arrow::datatypes::DataType;
     use bytes::Bytes;
-    use novarocks_catalog_types::schema::ColumnDef;
     use novarocks_connector_api::connector::{
         ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorExecutionDistribution,
         ConnectorMetadata, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning,
@@ -426,15 +50,6 @@ mod unified_tests {
     use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsMetric};
 
     use super::*;
-
-    fn column(name: &str) -> ColumnDef {
-        ColumnDef::from_value_type(
-            name.into(),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-            None,
-        )
-        .expect("declared statistics fixture column")
-    }
 
     fn temporal_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
         use novarocks_catalog_types::schema::{ColumnDef, SqlType};
@@ -713,14 +328,16 @@ mod unified_tests {
         );
         let planning_pin = ConnectorControlPlanningPin::new(control, || {});
         let mut binding = local_binding("ice.main", "db", "orders", 73);
-        binding.statistics_pin = Some(crate::connector::backend::ResolvedTableStatisticsPin {
-            table: ConnectorTableHandle::try_new(
-                connector.descriptor.catalog_name.clone(),
-                Bytes::from_static(b"orders"),
-            )
-            .expect("table handle"),
-            data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
-        });
+        binding.statistics_pin = Some(
+            novarocks_query::preparation::bindings::ResolvedTableStatisticsPin {
+                table: ConnectorTableHandle::try_new(
+                    connector.descriptor.catalog_name.clone(),
+                    Bytes::from_static(b"orders"),
+                )
+                .expect("table handle"),
+                data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
+            },
+        );
         binding.admission = QueryTableBindingAdmission::Exact(planning_pin);
         binding
     }
@@ -750,15 +367,6 @@ mod unified_tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
-    }
-
-    #[test]
-    fn request_uses_stable_column_metric_names() {
-        let request = metric_request(&[column("k")]).unwrap();
-        assert_eq!(request.metrics().len(), 6);
-        assert!(request.metrics().contains(&StatisticsMetric::ThetaNdv {
-            column: Arc::from("k"),
-        }));
     }
 
     #[tokio::test]

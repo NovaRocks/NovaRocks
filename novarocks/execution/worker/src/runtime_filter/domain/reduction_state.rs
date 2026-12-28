@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use novarocks_execution::runtime_filter::{
     LogicalVersion, ProducerSequence, RuntimeFilterContribution as EncodedContribution,
     RuntimeFilterExecutionContract,
-    contribution::{
-        MembershipValues, OrderedTuple, RuntimeFilterContribution as TypedContribution,
-    },
-    feedback_domain::RuntimeFilterFeedbackDomain,
+    contribution::{OrderedTuple, RuntimeFilterContribution as TypedContribution},
+};
+use novarocks_execution_types::{
+    feedback_domain::RuntimeFilterFeedbackDomain, filter_domain::MembershipValues,
 };
 
 use super::{
@@ -410,9 +410,12 @@ mod tests {
         RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
         RuntimeFilterProducerContract,
         contribution::{
-            ContributionCodecExpectation, MembershipValues, OrderedScalar,
-            RuntimeFilterContribution as TypedContribution, ValueDomainDelta, encode_contribution,
+            ContributionCodecExpectation, OrderedScalar,
+            RuntimeFilterContribution as TypedContribution, encode_contribution,
         },
+    };
+    use novarocks_execution_types::{
+        filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
     };
 
     use super::*;

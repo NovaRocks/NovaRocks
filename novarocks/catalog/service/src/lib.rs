@@ -18,9 +18,30 @@
 //! Long-lived coordinator Catalog application state.
 //!
 //! This crate owns process-local Catalog generations and their retirement.
-//! Query-local compiler mappings and Connector execution instances belong to
-//! their respective application domains and are intentionally absent.
+//! Statement-local qualification and relation observations retain the selected
+//! generation. The query owns the scope, its lifetime and the binding identities.
 
+pub mod catalog_properties;
+pub mod command;
+pub mod connector;
+pub mod drop_publication;
+pub mod iceberg_ref_command;
+pub mod protection;
+pub mod query_bindings;
+pub mod query_catalog;
+pub mod query_materializer;
+mod quoted_metadata_qualification;
+pub mod ref_flow;
+pub mod statement;
+pub mod statement_action;
+pub mod table_procedure;
+
+pub mod create_table_ddl;
+mod projection;
+pub mod prune;
+pub mod resolver;
+pub mod view;
+pub use projection::{CatalogAdmissionObserver, CatalogRuntimeProjection};
 mod application;
 mod control_host;
 pub mod desired_state;
@@ -57,3 +78,19 @@ pub mod test_support;
     all(not(novarocks_dev_controls), debug_assertions)
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
+
+pub mod table_exists_source;
+
+pub mod completion_facts;
+
+pub mod session_catalog;
+
+pub mod commands;
+mod drop_action;
+
+mod catalog_action;
+mod like_source_read;
+mod schema_create_action;
+pub mod table_create_action;
+mod table_mutation_action;
+mod table_property_computation;

@@ -18,11 +18,6 @@
 //! Original frozen graph and manifest contracts, preserved through logical cutover.
 
 use super::creation::tests as creation_tests;
-use crate::query_execution::artifact::{FragmentId, TaskManifestBinding};
-use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
-use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
-use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
-use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
 use novarocks_attempt::{effect::OperationIntent, input::OperationReply};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination::error::TaskExecutionError;
@@ -30,6 +25,7 @@ use novarocks_coordination::graph::StaticSinkTarget;
 use novarocks_coordination::graph::{
     TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,
 };
+use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
 use novarocks_coordination::{
     activation::{AttemptActivationInputs, AttemptPlanPolicy},
     header::CreationHeaderMaterialPreparation,
@@ -39,6 +35,10 @@ use novarocks_execution::task_execution::{OperationKind, TaskIdentity};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, TaskId};
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto::novarocks as wire;
+use novarocks_query::preparation::artifact::{FragmentId, TaskManifestBinding};
+use novarocks_query::preparation::attempt_plan_facts::AttemptPartitionKind;
+use novarocks_query::preparation::frozen::FragmentArtifact;
+use novarocks_query::preparation::frozen::test_support as frozen_tests;
 use novarocks_rpc_codec::TransportBudget;
 use novarocks_rpc_codec::descriptor::encode_task_descriptor;
 use prost::Message;
@@ -102,7 +102,7 @@ fn frozen_fragment(
         )),
         _ => None,
     };
-    frozen_tests::frozen_package(
+    crate::fixtures::static_fragments::frozen_package(
         fragment_id,
         i32::try_from(fragment_id).expect("small fragment") * 100,
         [9; 16],
@@ -118,7 +118,7 @@ fn frozen_fragment(
 
 fn edge_sink(
     fragment_id: FragmentId,
-    edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
 ) -> Vec<StaticSinkTarget> {
     edges
         .iter()
@@ -136,7 +136,7 @@ fn edge_sink(
 }
 
 fn multicast_sink(
-    edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
     targets: [(FragmentId, i32); 2],
 ) -> Vec<StaticSinkTarget> {
     let declared = edge_sink(LEAF_FRAGMENT, edges);
@@ -163,7 +163,7 @@ fn multicast_sink(
 }
 
 fn router_sink(
-    edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
     targets: [(FragmentId, i32); 2],
 ) -> Vec<StaticSinkTarget> {
     multicast_sink(edges, targets)
@@ -171,7 +171,7 @@ fn router_sink(
 
 struct FakePlans<'a> {
     schedule: &'a SchedulingPlan,
-    edges: &'a [crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &'a [novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
     padding: usize,
     leaf_sink: Option<Vec<StaticSinkTarget>>,
     frozen: BTreeMap<FragmentId, Arc<FragmentArtifact>>,
@@ -180,7 +180,7 @@ struct FakePlans<'a> {
 impl<'a> FakePlans<'a> {
     fn new(
         schedule: &'a SchedulingPlan,
-        edges: &'a [crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+        edges: &'a [novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
         padding: usize,
     ) -> Self {
         Self {
@@ -288,8 +288,8 @@ fn stream_edge(
     source: FragmentId,
     target: FragmentId,
     node_id: i32,
-) -> crate::query_execution::attempt_plan_facts::AttemptEdgeFacts {
-    crate::query_execution::attempt_plan_facts::AttemptEdgeFacts {
+) -> novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts {
+    novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts {
         source_fragment_id: source,
         target_fragment_id: target,
         target_exchange_node_id: node_id,
@@ -333,14 +333,14 @@ fn chain_schedule(leaf_backends: &[usize], middle_backends: &[usize]) -> Schedul
     }
 }
 
-fn chain_edges() -> Vec<crate::query_execution::attempt_plan_facts::AttemptEdgeFacts> {
+fn chain_edges() -> Vec<novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts> {
     vec![
         stream_edge(LEAF_FRAGMENT, MIDDLE_FRAGMENT, LEAF_TO_MIDDLE_NODE),
         stream_edge(MIDDLE_FRAGMENT, ROOT_FRAGMENT, MIDDLE_TO_ROOT_NODE),
     ]
 }
 
-fn multicast_edges() -> Vec<crate::query_execution::attempt_plan_facts::AttemptEdgeFacts> {
+fn multicast_edges() -> Vec<novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts> {
     vec![
         stream_edge(LEAF_FRAGMENT, MIDDLE_FRAGMENT, LEAF_TO_MIDDLE_NODE),
         stream_edge(MIDDLE_FRAGMENT, ROOT_FRAGMENT, MIDDLE_TO_ROOT_NODE),
@@ -563,7 +563,7 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployme
     let processes = backends(3);
     let schedule = chain_schedule(&[0, 1], &[1]);
     let graph = multicast_graph(&schedule, &processes);
-    let statement_stages = crate::task_execution::statement_plan::statement_stages(&graph);
+    let statement_stages = novarocks_query::preparation::statement_plan::statement_stages(&graph);
     let leaf_stage = graph
         .tasks()
         .find(|task| task.fragment_id() == LEAF_FRAGMENT)
@@ -898,7 +898,7 @@ fn build_protocol_graph(
     execution: QueryExecutionId,
     coordinator: CoordinatorProcessId,
     schedule: &SchedulingPlan,
-    edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
     processes: &BTreeMap<usize, WorkerProcessId>,
     plans: &mut FakePlans<'_>,
 ) -> Result<TaskGraph, TaskExecutionError> {
@@ -923,7 +923,7 @@ fn build_protocol_graph(
 
 fn build_graph(
     schedule: &SchedulingPlan,
-    edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
+    edges: &[novarocks_query::preparation::attempt_plan_facts::AttemptEdgeFacts],
     processes: &BTreeMap<usize, WorkerProcessId>,
     plan_bytes: usize,
 ) -> Result<TaskGraph, TaskExecutionError> {
@@ -1043,7 +1043,7 @@ fn a_scheduled_backend_without_a_frozen_process_identity_is_refused() {
     .expect_err("a placement needs a frozen backend process identity");
     assert_eq!(
         error.kind(),
-        crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation
+        novarocks_query::preparation::contract::DistributedQueryErrorKind::ContractViolation
     );
     assert!(
         error
@@ -1097,7 +1097,6 @@ fn a_union_node_counts_every_producer_of_every_edge_that_feeds_it() {
 
 #[test]
 fn original_manifest_and_passive_activation_form_one_attempt_projection() {
-    use super::manifest_projection::{AttemptManifestProjection, ManifestAttemptInputs};
     use novarocks_attempt::{
         AttemptCore, Core,
         ids::IdSeed,
@@ -1109,6 +1108,9 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
     use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
     use novarocks_execution::task_execution::{
         CredentialDomainId, CredentialEpoch, CredentialUpdate, NodeExecutionRef,
+    };
+    use novarocks_query::preparation::manifest_projection::{
+        AttemptManifestProjection, ManifestAttemptInputs,
     };
     use std::time::Duration;
 
@@ -1189,8 +1191,13 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
         })
         .collect::<Vec<_>>();
     let mut next = NonZeroU64::new(10).unwrap();
-    let mut inputs =
-        ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT).unwrap();
+    let mut inputs = ManifestAttemptInputs::freeze(
+        &manifest,
+        &mut plans,
+        novarocks_coordinator_rpc::pricing::transport_limits(TransportBudget::DEFAULT),
+        &crate::task_execution::creation::CREATION,
+    )
+    .unwrap();
     let prices = inputs
         .graph
         .price_creations(wait_caps.for_kind(OperationKind::CreateTask))
@@ -1384,7 +1391,7 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
                 let field = |control| {
                     let method = novarocks_coordinator_rpc::wire::apply_method(control);
                     novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
-                        crate::rpc::transport::apply_response_limit(limits, method),
+                        novarocks_coordinator_rpc::transport::apply_response_limit(limits, method),
                     )
                 };
                 FrozenTransportLimits {

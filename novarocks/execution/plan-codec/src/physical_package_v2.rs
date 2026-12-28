@@ -38,6 +38,8 @@ mod unit_headers;
 pub use encode_error::PhysicalEncodeError;
 
 mod connector_sources;
+mod freeze;
+pub use freeze::{PackageFreezeError, freeze_fragment_package, is_receiver_refusal};
 mod frozen_limits;
 mod nodes;
 mod system_relation;

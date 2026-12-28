@@ -17,7 +17,7 @@
 
 //! Observes confirmation, publication and actual exit through the original Internal Write consumer.
 
-use super::*;
+use crate::query_execution::write_session::ConnectorWriteSession;
 use crate::{
     query_execution::{
         internal_consumer::test_fixture::offer_original_credentials,
@@ -30,16 +30,26 @@ use crate::{
 };
 use bytes::Bytes;
 use novarocks_execution_types::QueryProcessNamespace;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{
     SafeDetail, TaskFailure, TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureReason},
 };
+use novarocks_query::statement_computation::DecodedConsumerRuntime;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::ExecutionFailureInput,
 };
+use novarocks_query::{
+    cancellation::QueryCancellationView,
+    internal_consumer::domain_cpu::DomainCpuCustody,
+    logical_execution::{InitialComputationCredentials, InitialComputationReservation},
+    preparation::credentials::AttemptCredentialStorage,
+};
+use novarocks_table_write::consumer::{test_support::OriginalPreUnionGate, *};
+use std::sync::Arc;
 use std::{
     future::Future,
     num::{NonZeroU16, NonZeroU64, NonZeroUsize},
@@ -149,40 +159,6 @@ impl Drop for RetainedWriteRun {
         }
     }
 }
-// A passive per-original-consumer test latch, never a CPU/Scope authority.
-#[derive(Default)]
-pub(super) struct OriginalPreUnionGate {
-    entered: std::sync::atomic::AtomicBool,
-    released: std::sync::atomic::AtomicBool,
-    changed: tokio::sync::Notify,
-}
-impl OriginalPreUnionGate {
-    pub(super) async fn wait(&self) {
-        self.entered
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.changed.notify_waiters();
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self.released.load(std::sync::atomic::Ordering::Acquire) {
-                return;
-            }
-            changed.await;
-        }
-    }
-    fn entered(&self) -> bool {
-        self.entered.load(std::sync::atomic::Ordering::Acquire)
-    }
-    fn release(&self) {
-        if !self
-            .released
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
-            self.changed.notify_waiters();
-        }
-    }
-}
 struct OriginalPreUnionRelease(Arc<OriginalPreUnionGate>);
 impl Drop for OriginalPreUnionRelease {
     fn drop(&mut self) {
@@ -254,12 +230,10 @@ impl ActualWriteRun {
             OriginalWriteReceipt::Receiving => {
                 let activation = logical.probe.activation.lock().unwrap().unwrap();
                 let root = logical.probe.root.lock().unwrap().unwrap();
-                let held = output.holder.receiving.lock().unwrap();
-                matches!(&*held, Receiving::Reserved(binding)
-                    if binding.activation == activation && binding.root == root && binding.plan == self.plan)
+                output.reserved_for(activation, root, self.plan)
             }
-            OriginalWriteReceipt::Body => output.holder.body_applied.get().is_some(),
-            OriginalWriteReceipt::End(end) => output.holder.decoded_end.get() == Some(end),
+            OriginalWriteReceipt::Body => output.body_applied(),
+            OriginalWriteReceipt::End(end) => output.decoded_end() == Some(end),
             OriginalWriteReceipt::Started(tasks) | OriginalWriteReceipt::Protocol(tasks) => {
                 let activation = logical.probe.activation.lock().unwrap().unwrap();
                 let root = logical.probe.root.lock().unwrap().unwrap();
@@ -292,13 +266,7 @@ impl ActualWriteRun {
                 // gate completed if the publisher has already actually exited.
                 accepted || matches!(&self.result, Some(Ok(_)))
             }
-            OriginalWriteReceipt::PreUnion => output
-                .holder
-                .pre_union_gate
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|gate| gate.entered()),
+            OriginalWriteReceipt::PreUnion => output.entered_union(),
             OriginalWriteReceipt::Result => self.result.is_some(),
         }
     }
@@ -335,15 +303,7 @@ impl ActualWriteRun {
             .map(|gate| OriginalPreUnionRelease(gate.clone()));
         if let Some(gate) = &pre_union_gate {
             assert!(
-                self.output
-                    .as_ref()
-                    .unwrap()
-                    .holder
-                    .pre_union_gate
-                    .lock()
-                    .unwrap()
-                    .replace(gate.clone())
-                    .is_none(),
+                self.output.as_ref().unwrap().install_gate(gate.clone()),
                 "one original pre-union test cut"
             );
         }
@@ -400,7 +360,7 @@ impl ActualWriteRun {
                 novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
             ),
             Bytes::from(
-                crate::query_execution::write_result::tests::component_write_body(
+                crate::query_execution::write_result::records::component_write_body(
                     commit_fragment_bytes(),
                 ),
             ),
@@ -539,7 +499,7 @@ impl ActualWriteRun {
                     self.peer.as_ref().unwrap().release_encoded_root_data();
                     self.wait_receipt(OriginalWriteReceipt::Result).await;
                     expected = Some(
-                        super::super::domain_state::InternalDomainFailure::from(arrival_refusal())
+                        novarocks_query::internal_consumer::domain_state::InternalDomainFailure::from(arrival_refusal())
                             .execution_input()
                             .unwrap(),
                     );
@@ -556,8 +516,7 @@ impl ActualWriteRun {
                 CompletionEvent::RootEnd => {
                     self.peer.as_ref().unwrap().release_encoded_root_end();
                     self.wait_receipt(OriginalWriteReceipt::End(end)).await;
-                    end_received =
-                        self.output.as_ref().unwrap().holder.decoded_end.get() == Some(&end);
+                    end_received = self.output.as_ref().unwrap().decoded_end() == Some(&end);
                 }
                 CompletionEvent::WriterSuccess => {
                     let tasks = if independent_summary_source {
@@ -1193,7 +1152,7 @@ async fn run_write_roles(
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
+    let carrier = novarocks_query::preparation::package_freeze::CompiledPackageCarrier::for_test();
     let compile = novarocks_sql::compiler::SqlCompileControl::unbounded();
     let (description, plan, root_recipe) = crate::query_execution::internal_consumer::test_fixture::internal_write_encoded_description(
         &carrier, &compile).unwrap();
@@ -1205,18 +1164,7 @@ async fn run_write_roles(
         )
         .with_write_protocol_roles(roles);
     let targets = [novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap()];
-    let seed = WriteComputationSeed {
-        contract: RootWriteDecodeContract::try_new(
-            &targets,
-            session.targets(),
-            novarocks_result_types::PerKind::empty(),
-        )
-        .unwrap(),
-        decode: session.computation_decode(&targets).unwrap(),
-        session: session.clone(),
-        initial: credentials.clone(),
-        production_execution: None,
-    };
+    let seed = WriteComputationSeed::for_test(&targets, session.clone(), credentials.clone());
     let (consumer, offers, output) = write_computation_consumer(
         &description,
         plan,
@@ -1226,7 +1174,7 @@ async fn run_write_roles(
             observation: None,
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
-            runtime: data.clone(),
+            runtime: data.handle().clone(),
             cancellation: QueryCancellationView::governed(stage_scope.cancellation(), None),
         },
     )
@@ -1567,12 +1515,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                     .storage_resolver()
                     .is_none()
             );
-            assert!(
-                credentials
-                    .write_production_session()
-                    .unwrap()
-                    .ptr_eq(&Arc::downgrade(&session))
-            );
+            assert!(credentials.bound_to(&session));
             let terminal = credentials.terminal_storage_resolver();
             selected_lease = Some(terminal.resolve_vended_s3(&request).unwrap().lease_id());
             originals.push(Arc::downgrade(&terminal));
@@ -1661,7 +1604,9 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
     }
 }
 
+#[path = "tests/receipt_failures.rs"]
 mod receipt_failures;
+#[path = "tests/receipt_order.rs"]
 mod receipt_order;
 
 #[tokio::test(flavor = "current_thread")]

@@ -19,16 +19,20 @@
 //! A collector owns its keys. No Arrow buffer or dictionary survives append.
 
 use arrow::{array::ArrayRef, datatypes::DataType};
-use hashbrown::{Equivalent, HashSet};
+use hashbrown::HashSet;
+pub use novarocks_execution_types::filter_domain::{MembershipKey, incoming_bounds};
 use sha2::{Digest, Sha256};
 
 use super::{
     RuntimeFilterContractViolationKind, RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
     contribution::{
-        MembershipContributionEncodingError as Error, MembershipValues, ValueDomainDelta,
-        contract_error, type_description, visit_membership,
+        MembershipContributionEncodingError as Error, contract_error, type_description,
+        visit_membership,
     },
+};
+use novarocks_execution_types::{
     feedback_domain::{RuntimeFilterFeedbackDomain as Domain, supports_enclosing_bounds},
+    filter_domain::{MembershipValues, ValueDomainDelta},
 };
 
 pub fn empty_membership_values(data_type: &DataType) -> Option<MembershipValues> {
@@ -59,31 +63,6 @@ pub fn empty_membership_values(data_type: &DataType) -> Option<MembershipValues>
 
 /// Hash the original typed key. The installed schema determines its variant
 /// and codec metadata. Floats use the original canonical bits for equality.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum MembershipKey<S = String> {
-    Signed(i128),
-    Float32(u32),
-    Float64(u64),
-    Temporal([u8; 12]),
-    Text(S),
-}
-
-impl MembershipKey {
-    fn signed(&self) -> i128 {
-        match self {
-            Self::Signed(value) => *value,
-            _ => unreachable!("validated membership type owns the index"),
-        }
-    }
-
-    pub fn utf8_len(&self) -> usize {
-        match self {
-            Self::Text(value) => value.len(),
-            _ => 0,
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct MembershipBounds {
     pub lower: Option<MembershipKey>,
@@ -173,41 +152,6 @@ pub fn for_each_key(values: MembershipValues, mut accept: impl FnMut(MembershipK
     }
 }
 
-pub fn incoming_bounds(values: &MembershipValues) -> Option<(MembershipKey, MembershipKey)> {
-    macro_rules! signed {
-        ($values:expr) => {
-            (
-                MembershipKey::Signed(i128::from(*$values.first()?)),
-                MembershipKey::Signed(i128::from(*$values.last()?)),
-            )
-        };
-    }
-    Some(match values {
-        MembershipValues::Boolean(values) => (
-            MembershipKey::Signed(i128::from(u8::from(*values.first()?))),
-            MembershipKey::Signed(i128::from(u8::from(*values.last()?))),
-        ),
-        MembershipValues::Int8(values) => signed!(values),
-        MembershipValues::Int16(values) => signed!(values),
-        MembershipValues::Int32(values) | MembershipValues::Date32(values) => signed!(values),
-        MembershipValues::Int64(values) | MembershipValues::Timestamp { values, .. } => {
-            signed!(values)
-        }
-        MembershipValues::LargeInt(values) | MembershipValues::Decimal128 { values, .. } => {
-            signed!(values)
-        }
-        MembershipValues::Utf8(values) => (
-            MembershipKey::Text(values.first()?.clone()),
-            MembershipKey::Text(values.last()?.clone()),
-        ),
-        MembershipValues::Float32(_)
-        | MembershipValues::Float64(_)
-        | MembershipValues::Temporal { .. } => {
-            return None;
-        }
-    })
-}
-
 pub fn ordered_values<'a>(
     declaration: &MembershipValues,
     keys: impl Iterator<Item = &'a MembershipKey>,
@@ -261,39 +205,6 @@ pub fn ordered_values<'a>(
                 })
                 .collect(),
         },
-    }
-}
-
-impl<S: AsRef<str>> MembershipKey<S> {
-    fn borrowed(&self) -> MembershipKey<&str> {
-        match self {
-            Self::Signed(value) => MembershipKey::Signed(*value),
-            Self::Float32(bits) => MembershipKey::Float32(*bits),
-            Self::Float64(bits) => MembershipKey::Float64(*bits),
-            Self::Temporal(bytes) => MembershipKey::Temporal(*bytes),
-            Self::Text(value) => MembershipKey::Text(value.as_ref()),
-        }
-    }
-
-    fn into_key(self) -> MembershipKey
-    where
-        S: Into<String>,
-    {
-        match self {
-            Self::Signed(value) => MembershipKey::Signed(value),
-            Self::Float32(bits) => MembershipKey::Float32(bits),
-            Self::Float64(bits) => MembershipKey::Float64(bits),
-            Self::Temporal(bytes) => MembershipKey::Temporal(bytes),
-            Self::Text(value) => MembershipKey::Text(value.into()),
-        }
-    }
-}
-
-// Hash and equality use the same discriminant and string contents for
-// borrowed and owned keys. Only a new member or endpoint takes ownership.
-impl Equivalent<MembershipKey> for MembershipKey<&str> {
-    fn equivalent(&self, other: &MembershipKey) -> bool {
-        *self == other.borrowed()
     }
 }
 
@@ -701,7 +612,8 @@ impl MembershipCollector {
                 {
                     return Err(mismatch());
                 }
-                super::feedback_domain::validate_range(&lower, &upper).map_err(|_| mismatch())?;
+                novarocks_execution_types::feedback_domain::validate_range(&lower, &upper)
+                    .map_err(|_| mismatch())?;
                 let (low, _) = incoming_bounds(lower.values()).ok_or_else(mismatch)?;
                 let (_, high) = incoming_bounds(upper.values()).ok_or_else(mismatch)?;
                 if low > high {

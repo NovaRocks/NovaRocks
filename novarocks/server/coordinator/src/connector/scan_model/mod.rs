@@ -1368,7 +1368,7 @@ mod tests {
             "a hidden column keeps its frozen schema ordinal"
         );
         assert!(
-            !crate::connector::application::sql_columns_from_connector_metadata(&metadata)
+            !novarocks_catalog::connector::sql_columns_from_connector_metadata(&metadata)
                 .expect("SQL schema columns")
                 .iter()
                 .any(|column| column.name == FIXTURE_HIDDEN_KEY_COLUMN),

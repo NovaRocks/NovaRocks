@@ -16,8 +16,8 @@
 // under the License.
 
 fn main() {
-    novarocks_server_application::main(
-        novarocks_server_application::build_information::BuildInformation {
+    novarocks_server_process::main(
+        novarocks_server_process::build_information::BuildInformation {
             package: env!("CARGO_PKG_NAME"),
             version: env!("CARGO_PKG_VERSION"),
             source_commit: env!("NOVAROCKS_BUILDINFO_SOURCE_COMMIT"),

@@ -19,13 +19,24 @@
 //! order the connector is asked.
 
 use super::*;
+use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use novarocks_coordination::split::{SplitAssignmentSchedulerError, SplitAssignmentStop};
+use novarocks_query::preparation::scan_source::OwnedSource;
+use novarocks_query::preparation::scan_source::{SourceCloseCause, SourceClosed};
+use std::task::Waker;
+
 use crate::fixtures::splits::{
     CloseResult, STANDARD, ScriptedSource, Splits, Turn, admit_empty_filter, awaited_feedback,
     filtered_source, owned_source,
 };
 use novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilterSnapshot;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadSplit, ConnectorSplitBatch, ConnectorSplitSource, SplitSourceProfile,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_coordination::split::ScanNodeKey;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn execution() -> QueryExecutionId {
@@ -37,7 +48,11 @@ fn scan() -> ScanNodeKey {
 }
 
 fn fetch_once(source: OwnedSource) -> SplitJobResult {
-    source.fetch(&SplitAssignmentStop::default(), Waker::noop())
+    source.fetch::<ConnectorBlockingIoSupervisor>(
+        &novarocks_coordinator_rpc::split::SplitEncoding,
+        &SplitAssignmentStop::default(),
+        Waker::noop(),
+    )
 }
 
 #[test]
@@ -150,7 +165,11 @@ fn a_stopped_fetch_closes_its_source_without_asking_for_splits() {
     let stop = SplitAssignmentStop::default();
     stop.stop();
     assert!(matches!(
-        source.fetch(&stop, Waker::noop()),
+        source.fetch::<ConnectorBlockingIoSupervisor>(
+            &novarocks_coordinator_rpc::split::SplitEncoding,
+            &stop,
+            Waker::noop()
+        ),
         SplitJobResult::Closed(SourceClosed { error: None, .. })
     ));
     assert_eq!(log.counts(), (0, 1, 1));
