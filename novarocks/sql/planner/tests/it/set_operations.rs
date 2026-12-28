@@ -16,31 +16,65 @@
 // under the License.
 use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{
-    Distribution, NodeKind, RowMultiplicity, SetOperationKind, StagePlacementPolicy, ValueOrigin,
+    Distribution, NodeKind, PhysicalPlan, RowMultiplicity, SetOperationKind, StagePlacementPolicy,
+    ValueOrigin,
 };
-use novarocks_sql::analyze_error::AnalyzeErrorKind;
-use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
-use novarocks_sql_parser::Span;
-use novarocks_sql_testkit::{
-    sql_source_with_declared_fields_in, try_sql_source_with_declared_fields_in,
-};
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
+
+/// The set operations of a plan, with the number of inputs and output columns.
+fn set_nodes(plan: &PhysicalPlan) -> Vec<(SetOperationKind, usize, usize)> {
+    plan.fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values())
+        .filter_map(|node| {
+            let NodeKind::SetOp { kind, .. } = &node.kind else {
+                return None;
+            };
+            Some((*kind, node.inputs.len(), node.output.columns.len()))
+        })
+        .collect()
+}
 
 #[test]
-fn all_is_refused_only_for_comparison_set_operations() {
-    for operator in ["INTERSECT", "EXCEPT"] {
-        let sql = format!("SELECT 1 {operator} ALL SELECT 2");
-        let failure =
-            try_sql_source_with_declared_fields_in(crate::fixtures::without_builtins(), &sql, &[])
-                .unwrap_err();
-        let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
-            panic!("expected analysis refusal: {failure:?}");
+fn all_keeps_every_input_column_and_groups_from_the_left() {
+    let fields = [
+        Field::new("a", DataType::Int64, false),
+        Field::new("b", DataType::Int64, false),
+    ];
+    for (operator, all, distinct) in [
+        (
+            "INTERSECT",
+            SetOperationKind::IntersectAll,
+            SetOperationKind::Intersect,
+        ),
+        (
+            "EXCEPT",
+            SetOperationKind::ExceptAll,
+            SetOperationKind::Except,
+        ),
+    ] {
+        let kinds = |sql: &str| {
+            let compiled = sql_source_with_declared_fields_in(
+                crate::fixtures::without_builtins(),
+                sql,
+                &fields,
+            );
+            set_nodes(compiled.plan())
         };
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedQueryShape);
-        assert_eq!(error.code().as_str(), "sql.analyze.unsupported_query_shape");
-        assert_eq!(error.span(), Some(Span::new(0, sql.len())));
-        assert_eq!(error.message(), format!("{operator} ALL is not supported"));
+        // The dropped column still tells rows apart.
+        let pair = format!("SELECT a, b FROM t {operator} ALL SELECT b, a FROM t");
+        assert_eq!(kinds(&format!("SELECT a FROM ({pair}) s")), [(all, 2, 2)]);
+        // ALL is part of the operation: DISTINCT around it stays a second one.
+        let mixed = kinds(&format!(
+            "SELECT a FROM t {operator} ALL SELECT b FROM t {operator} SELECT b FROM t"
+        ));
+        assert_eq!(mixed.len(), 2);
+        assert!(mixed.contains(&(all, 2, 1)) && mixed.contains(&(distinct, 2, 1)));
     }
+}
 
+#[test]
+fn union_all_of_constants_stays_in_one_instance() {
     let compiled = sql_source_with_declared_fields_in(
         crate::fixtures::without_builtins(),
         "SELECT 1 UNION ALL SELECT 1",
@@ -205,7 +239,7 @@ fn values_enters_the_scan_union_through_a_single_copy_round_robin_edge() {
 #[test]
 fn comparison_set_operations_reuse_both_exact_join_outputs() {
     use super::join_distribution::{hash_edges, partitioned_query};
-    for op in ["INTERSECT", "EXCEPT"] {
+    for op in ["INTERSECT", "EXCEPT", "INTERSECT ALL", "EXCEPT ALL"] {
         let compiled = partitioned_query(
             &format!(
                 "SELECT a.ak FROM a JOIN b ON a.ak=b.bk {op} SELECT c.ck FROM c JOIN d ON c.ck=d.dk"

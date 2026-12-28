@@ -750,6 +750,7 @@ fn tag_intersect_preserves_all_child_columns() {
     let arena_rc = make_arena();
     let intersect = OptExpr::new(
         Operator::LogicalIntersect(IntersectOp {
+            all: false,
             output_columns: vec![
                 make_output_column(ColumnId::new_for_test(1001), "x"),
                 make_output_column(ColumnId::new_for_test(1002), "y"),
@@ -774,6 +775,7 @@ fn tag_except_preserves_all_child_columns() {
     let arena_rc = make_arena();
     let except = OptExpr::new(
         Operator::LogicalExcept(ExceptOp {
+            all: false,
             output_columns: vec![
                 make_output_column(ColumnId::new_for_test(1001), "x"),
                 make_output_column(ColumnId::new_for_test(1002), "y"),

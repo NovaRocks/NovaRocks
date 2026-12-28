@@ -1545,7 +1545,10 @@ impl TreeContext<'_> {
                         match kind {
                             novarocks_physical_plan::SetOperationKind::UnionAll => "UNION ALL",
                             novarocks_physical_plan::SetOperationKind::Intersect => "INTERSECT",
+                            novarocks_physical_plan::SetOperationKind::IntersectAll =>
+                                "INTERSECT ALL",
                             novarocks_physical_plan::SetOperationKind::Except => "EXCEPT",
+                            novarocks_physical_plan::SetOperationKind::ExceptAll => "EXCEPT ALL",
                         }
                     ),
                 )?;

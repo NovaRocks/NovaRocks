@@ -41,8 +41,8 @@ pub(super) fn build_set_op(
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
     let family = match kind {
-        SetOpKind::Intersect => "Intersect",
-        SetOpKind::Except => "Except",
+        SetOpKind::Intersect | SetOpKind::IntersectAll => "Intersect",
+        SetOpKind::Except | SetOpKind::ExceptAll => "Except",
     };
     validate_set_branches(program, id, inputs, family)?;
     let output = program.graph().nodes()[id.index()].output_layout();

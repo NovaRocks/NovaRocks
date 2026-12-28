@@ -99,6 +99,7 @@ fn op_kind_covers_rbo_logical_variants() {
         ),
         (
             Operator::LogicalIntersect(IntersectOp {
+                all: false,
                 output_columns: vec![],
                 child_output_columns: vec![],
             }),
@@ -106,6 +107,7 @@ fn op_kind_covers_rbo_logical_variants() {
         ),
         (
             Operator::LogicalExcept(ExceptOp {
+                all: false,
                 output_columns: vec![],
                 child_output_columns: vec![],
             }),

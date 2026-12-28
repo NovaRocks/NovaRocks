@@ -507,12 +507,20 @@ impl BridgeCtx<'_> {
                 }))
             }
             Operator::PhysicalIntersect(op) => Ok(PhysicalPlanKind::SetOp(PhysicalSetOpNode {
-                kind: PlanSetOpKind::Intersect,
+                kind: if op.all {
+                    PlanSetOpKind::IntersectAll
+                } else {
+                    PlanSetOpKind::Intersect
+                },
                 output_columns: op.output_columns.clone(),
                 child_output_columns: op.child_output_columns.clone(),
             })),
             Operator::PhysicalExcept(op) => Ok(PhysicalPlanKind::SetOp(PhysicalSetOpNode {
-                kind: PlanSetOpKind::Except,
+                kind: if op.all {
+                    PlanSetOpKind::ExceptAll
+                } else {
+                    PlanSetOpKind::Except
+                },
                 output_columns: op.output_columns.clone(),
                 child_output_columns: op.child_output_columns.clone(),
             })),

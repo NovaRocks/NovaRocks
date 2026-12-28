@@ -6160,7 +6160,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         let kind = match set_op.kind {
             PlanSetOpKind::UnionAll => SetOperationKind::UnionAll,
             PlanSetOpKind::Intersect => SetOperationKind::Intersect,
+            PlanSetOpKind::IntersectAll => SetOperationKind::IntersectAll,
             PlanSetOpKind::Except => SetOperationKind::Except,
+            PlanSetOpKind::ExceptAll => SetOperationKind::ExceptAll,
             PlanSetOpKind::UnionDistinct => {
                 return Err(ContractLoweringError::UnsupportedSetOp {
                     detail: "UnionDistinct must be represented as UnionAll plus an explicit distinct aggregate",
@@ -6172,9 +6174,10 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let inputs = match kind {
             SetOperationKind::UnionAll => self.lower_union_all_inputs(plan, set_op)?,
-            SetOperationKind::Intersect | SetOperationKind::Except => {
-                self.lower_comparison_set_inputs(plan, set_op)?
-            }
+            SetOperationKind::Intersect
+            | SetOperationKind::IntersectAll
+            | SetOperationKind::Except
+            | SetOperationKind::ExceptAll => self.lower_comparison_set_inputs(plan, set_op)?,
         };
         for input in &inputs {
             if input.fragment != self.current_fragment {
@@ -6254,11 +6257,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                     Distribution::Unconstrained
                 },
             ),
-            SetOperationKind::Intersect | SetOperationKind::Except if all_singleton => (
+            _ if all_singleton => (
                 vec![singleton_requirement(); inputs.len()].into_boxed_slice(),
                 Distribution::Singleton,
             ),
-            SetOperationKind::Intersect | SetOperationKind::Except => {
+            SetOperationKind::Intersect
+            | SetOperationKind::IntersectAll
+            | SetOperationKind::Except
+            | SetOperationKind::ExceptAll => {
                 let pattern = occurrence_representatives(&mappings[0]);
                 if mappings
                     .iter()

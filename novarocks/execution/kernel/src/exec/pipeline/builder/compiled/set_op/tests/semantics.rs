@@ -35,3 +35,43 @@ fn compiled_distinct_sets_match_the_reference_across_null_duplicates_and_empty_i
         }
     }
 }
+
+#[test]
+fn compiled_all_sets_keep_the_multiplicity_of_every_key() {
+    let inputs = [
+        // One key three, two and one times; NULL is a key like any other.
+        vec![vec![Some(7); 3], vec![Some(7); 2], vec![Some(7)]],
+        vec![
+            vec![None, None, None, Some(1), Some(2), Some(2)],
+            vec![None, None, Some(2), Some(3)],
+            vec![None, Some(2), Some(2)],
+        ],
+        vec![vec![], vec![Some(1)]],
+        vec![vec![Some(1), Some(1), None], vec![]],
+        vec![vec![Some(1), Some(1), None], vec![], vec![Some(1)]],
+    ];
+    for branches in inputs {
+        for kind in [SetOperationKind::IntersectAll, SetOperationKind::ExceptAll] {
+            for dop in [1, 4] {
+                assert_eq!(
+                    execute(kind, &branches, dop),
+                    oracle(kind, &branches),
+                    "{kind:?} at {dop}: {branches:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compiled_all_sets_settle_repeated_keys_across_output_pages() {
+    let repeat = |copies: usize| -> Vec<Option<i64>> {
+        (0..3000)
+            .flat_map(|key| std::iter::repeat_n(Some(key), copies + key as usize % 3))
+            .collect()
+    };
+    let branches = [repeat(3), repeat(1), repeat(2)];
+    for kind in [SetOperationKind::IntersectAll, SetOperationKind::ExceptAll] {
+        assert_eq!(execute(kind, &branches, 4), oracle(kind, &branches));
+    }
+}

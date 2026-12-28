@@ -5,6 +5,7 @@ domain: [pipeline-execution, sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0436]
 partially-supersedes: [ADR-0209, ADR-0212]
 date: 2026-11-20
 provenance:

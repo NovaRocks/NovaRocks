@@ -895,6 +895,8 @@ enum SetOperationKind {
   SET_OPERATION_KIND_UNION_ALL = 1;
   SET_OPERATION_KIND_INTERSECT = 2;
   SET_OPERATION_KIND_EXCEPT = 3;
+  SET_OPERATION_KIND_INTERSECT_ALL = 4;
+  SET_OPERATION_KIND_EXCEPT_ALL = 5;
 }
 message ValuesNode { reserved 1; reserved "rows"; repeated RootOrdinals root_rows = 2; }
 message SystemRelationNode { uint64 batches = 1; uint64 rows = 2; }

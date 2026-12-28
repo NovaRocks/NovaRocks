@@ -2111,6 +2111,7 @@ UNION, INTERSECT, and EXCEPT alignment, duplicates, and null behavior
 **SQL primary**
 
 - `sql-case:set-op/b7a_map_set_identity`
+- `sql-case:set-op/set_all_multiplicity`
 - `sql-case:set-op/set_chain_ops`
 - `sql-case:set-op/set_distinct_distributed_coercion`
 - `sql-case:set-op/set_distinct_distributed_float`
@@ -2133,7 +2134,6 @@ UNION, INTERSECT, and EXCEPT alignment, duplicates, and null behavior
 - `sql-case:set-op/set_union_distinct_nan_dedup`
 - `sql-case:set-op/set_union_distinct_with_null`
 - `sql-case:set-op/set_union_mixed_all_distinct_chain`
-- `sql-case:set-op/set_unsupported_distinct_all`
 
 ### `sort`
 

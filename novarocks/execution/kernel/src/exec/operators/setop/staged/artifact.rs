@@ -15,15 +15,27 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The published key space holds the immutable index and membership bitmap.
+//! The published key space holds the immutable index and membership words.
 //! Tail reads membership only after the shared probe completion barrier.
+//!
+//! DISTINCT marks each key a probe input has. ALL counts them instead, and
+//! keeps the left rows with the key of each: every left row takes one from its
+//! counts, which decides whether that row is delivered.
 
 use super::contract;
 use crate::{
     exec::{
-        hash_table::key_index::{BulkKey, BulkWork, IndexView},
+        chunk::Chunk,
+        hash_table::key_index::{
+            BulkAssignments, BulkKey, BulkMatch, BulkWork, CapturedPageId, IndexView,
+        },
+        operators::row_gather::reserve,
         pipeline::driver_step::StepWork,
-        shared_stage::{funded_shared, funded_vec, key_bitmap::KeyBitmap},
+        pipeline::operator::InputConstructionOwner,
+        shared_stage::{
+            funded_shared, funded_vec,
+            key_bitmap::{KeyBitmap, counter_rows},
+        },
     },
     runtime::task::ExecutionResult,
 };
@@ -129,20 +141,135 @@ impl Membership {
 
     fn lanes(self) -> usize {
         match self.kind {
-            SetOpKind::Intersect => self.probes,
-            SetOpKind::Except => 1,
+            SetOpKind::Intersect | SetOpKind::IntersectAll => self.probes,
+            SetOpKind::Except | SetOpKind::ExceptAll => 1,
         }
     }
 
+    /// Whether every occurrence counts, instead of the key alone.
+    pub(super) fn counts_rows(self) -> bool {
+        matches!(self.kind, SetOpKind::IntersectAll | SetOpKind::ExceptAll)
+    }
+
     pub(super) fn len(self, keys: usize) -> ExecutionResult<usize> {
-        self.lanes()
+        let slots = self
+            .lanes()
             .checked_mul(keys)
-            .ok_or_else(|| contract("set operation membership bitmap extent overflow"))
+            .ok_or_else(|| contract("set operation membership bitmap extent overflow"))?;
+        if self.counts_rows() {
+            counter_rows(slots)
+        } else {
+            Ok(slots)
+        }
+    }
+}
+
+/// The coerced left pages of one build input, in their capture order.
+#[derive(Default)]
+pub(super) struct LeftPages {
+    run: Option<usize>,
+    pages: Vec<Arc<Chunk>>,
+}
+
+impl LeftPages {
+    pub(super) fn record(
+        &mut self,
+        id: CapturedPageId,
+        page: Chunk,
+        owner: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<()> {
+        if self.run.is_some_and(|run| run != id.run_index()) || self.pages.len() != id.page_index()
+        {
+            return Err(contract("set operation left page lost its capture order"));
+        }
+        reserve(&mut self.pages, owner)?;
+        self.pages.push(Arc::new(page));
+        self.run = Some(id.run_index());
+        Ok(())
+    }
+}
+
+/// Every left row with its key, numbered through the original input ranges.
+pub(super) struct LeftRows {
+    inputs: Vec<LeftPages>,
+    assignments: BulkAssignments,
+    ends: Vec<usize>,
+    _storage: ValueTypeStorageLifetime,
+}
+
+/// Consecutive rows of one left page.
+pub(super) struct LeftSegment<'a> {
+    pub(super) page: &'a Arc<Chunk>,
+    pub(super) first: usize,
+    pub(super) keys: &'a [BulkMatch],
+}
+
+impl LeftRows {
+    pub(super) fn prepare(
+        inputs: Vec<LeftPages>,
+        assignments: BulkAssignments,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Self> {
+        Ok(Self {
+            inputs,
+            ends: funded_vec(work.owner, assignments.range_count())?,
+            assignments,
+            _storage: work.owner.storage_lifetime(),
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<bool> {
+        while self.ends.len() < self.assignments.range_count() {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            work.control.checkpoint(0)?;
+            let rows = self.assignments.range(self.ends.len())?.matches().len();
+            let end = self
+                .len()
+                .checked_add(rows)
+                .ok_or_else(|| contract("set operation left row count overflow"))?;
+            self.ends.push(end);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    /// The longest prefix of a nonempty range that stays inside one page.
+    pub(super) fn segment(&self, rows: Range<usize>) -> ExecutionResult<LeftSegment<'_>> {
+        let range = self.ends.partition_point(|end| *end <= rows.start);
+        let assignment = self.assignments.range(range)?;
+        let id = assignment.page();
+        let page = self
+            .inputs
+            .iter()
+            .find(|input| input.run == Some(id.run_index()))
+            .and_then(|input| input.pages.get(id.page_index()))
+            .ok_or_else(|| contract("set operation key has no captured left page"))?;
+        let before = range.checked_sub(1).map_or(0, |prior| self.ends[prior]);
+        let offset = rows.start - before;
+        let first = assignment.start() + offset;
+        let keys = assignment.into_matches();
+        Ok(LeftSegment {
+            page,
+            first,
+            keys: &keys[offset..keys.len().min(rows.end - before)],
+        })
     }
 }
 
 pub(super) struct Artifact {
     pub(super) keys: Arc<KeySpace>,
+    /// Present exactly when every occurrence counts.
+    pub(super) rows: Option<Arc<LeftRows>>,
     pub(super) bits: KeyBitmap,
     pub(super) membership: Membership,
 }
@@ -153,11 +280,40 @@ impl Artifact {
             return Err(contract("set operation probe has no membership lane"));
         }
         let lane = match self.membership.kind {
-            SetOpKind::Intersect => probe,
-            SetOpKind::Except => 0,
+            SetOpKind::Intersect | SetOpKind::IntersectAll => probe,
+            SetOpKind::Except | SetOpKind::ExceptAll => 0,
         };
-        self.bits
-            .mark(lane * self.keys.len() + self.keys.ordinal(key)?)
+        let slot = lane * self.keys.len() + self.keys.ordinal(key)?;
+        if self.membership.counts_rows() {
+            self.bits.increment(slot)
+        } else {
+            self.bits.mark(slot)
+        }
+    }
+
+    /// Settle one left occurrence, exactly once.
+    ///
+    /// Each input's count only falls, and a row reaches the next input after it
+    /// took from the one before. INTERSECT ALL therefore delivers the smallest
+    /// count of a key, whichever rows compete for it.
+    pub(super) fn delivers(
+        &self,
+        key: BulkKey,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<bool> {
+        let ordinal = self.keys.ordinal(key)?;
+        for lane in 0..self.membership.lanes() {
+            if lane.is_multiple_of(MAX_UNOBSERVED_COMPILE_WORK as usize) {
+                control.checkpoint(0)?;
+            }
+            let taken = self.bits.take_one(lane * self.keys.len() + ordinal)?;
+            match self.membership.kind {
+                SetOpKind::ExceptAll => return Ok(!taken),
+                _ if !taken => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn survives(
@@ -167,6 +323,9 @@ impl Artifact {
     ) -> ExecutionResult<bool> {
         match self.membership.kind {
             SetOpKind::Except => Ok(!self.bits.is_marked(ordinal)?),
+            SetOpKind::IntersectAll | SetOpKind::ExceptAll => {
+                Err(contract("set operation rows have no key output"))
+            }
             SetOpKind::Intersect => {
                 for probe in 0..self.membership.lanes() {
                     if probe.is_multiple_of(MAX_UNOBSERVED_COMPILE_WORK as usize) {

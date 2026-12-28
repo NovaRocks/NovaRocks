@@ -1532,17 +1532,6 @@ impl<'a> AnalyzerContext<'a> {
                     operation.span,
                 ));
             }
-            let unsupported_all = match (operation.operator, operation.distinct) {
-                (ast::SetOperator::Intersect, false) => Some("INTERSECT ALL is not supported"),
-                (ast::SetOperator::Except, false) => Some("EXCEPT ALL is not supported"),
-                _ => None,
-            };
-            if let Some(message) = unsupported_all {
-                return Err(AnalyzeError::unsupported_query_shape(
-                    message,
-                    operation.span,
-                ));
-            }
             let Some(first) = operation.inputs.first() else {
                 return Err(AnalyzeError::invalid_query_shape(
                     "set operation has no input",
@@ -1593,7 +1582,7 @@ impl<'a> AnalyzerContext<'a> {
         let left_cols = &left_query.output_columns;
         let right_cols = &right_query.output_columns;
         if left_cols.len() != right_cols.len() {
-            return Err(AnalyzeError::invalid_query_shape(
+            return Err(AnalyzeError::type_mismatch(
                 format!(
                     "set operation column count mismatch: left has {}, right has {}",
                     left_cols.len(),

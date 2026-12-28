@@ -1329,10 +1329,12 @@ fn set_operations_reuse_exact_join_partitions() {
             child_output_columns: child_output_columns.clone(),
         }),
         Operator::PhysicalIntersect(IntersectOp {
+            all: false,
             output_columns: output_columns.clone(),
             child_output_columns: child_output_columns.clone(),
         }),
         Operator::PhysicalExcept(ExceptOp {
+            all: false,
             output_columns,
             child_output_columns,
         }),

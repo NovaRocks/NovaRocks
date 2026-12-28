@@ -1046,6 +1046,7 @@ fn logical_intersect_halves_min_rows_and_uses_min_column_ndv() {
     let intersect = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalIntersect(IntersectOp {
+            all: false,
             output_columns: vec![stats_output_column(10, "k")],
             child_output_columns: vec![],
         }),
@@ -1087,6 +1088,7 @@ fn logical_except_halves_first_rows_and_merges_column_stats_with_min_ndv() {
     let except = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalExcept(ExceptOp {
+            all: false,
             output_columns: vec![stats_output_column(10, "k")],
             child_output_columns: vec![],
         }),

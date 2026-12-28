@@ -17,9 +17,9 @@
 
 use super::{
     OperatorPorts, SetOpDeclaration,
-    artifact::{Artifact, KeySpace},
+    artifact::{Artifact, KeySpace, LeftPages, LeftRows},
     contract,
-    frame::{Phase, SetOpFrame, is_cancellation},
+    frame::{Phase, SealedInput, SetOpFrame, is_cancellation},
     installed_dop, installed_slot, wait,
 };
 #[cfg(test)]
@@ -29,6 +29,7 @@ use crate::{
         hash_table::key_index::{
             BulkBuildGraph, BulkBuildPreparation, BulkWork, IndexPurpose, SealedCapture,
         },
+        operators::row_gather::reserve,
         pipeline::{
             driver_step::{DriverStep, PublicationMemory, StepWork, WorkPages},
             operator::{ExitReason, InputConstructionFactory, Operator, OperatorLifecycle},
@@ -261,19 +262,21 @@ impl SourceKernel for SetOpFinalizeOperator {
 
 struct PrepareKeys {
     captures: Option<(Vec<SealedCapture>, ValueTypeStorageLifetime)>,
+    left: Option<Vec<LeftPages>>,
     graph: Option<BulkBuildPreparation>,
-    obligation: BeginObligation<SealedCapture, Artifact>,
+    obligation: BeginObligation<SealedInput, Artifact>,
 }
 
 impl PrepareKeys {
     fn new(
-        mut obligation: BeginObligation<SealedCapture, Artifact>,
+        mut obligation: BeginObligation<SealedInput, Artifact>,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<Self> {
         let captures = funded_vec(work.owner, obligation.remaining_inputs())
             .map_err(|cause| obligation.fail(cause))?;
         Ok(Self {
             captures: Some((captures, work.owner.storage_lifetime())),
+            left: None,
             graph: None,
             obligation,
         })
@@ -292,11 +295,16 @@ impl PrepareKeys {
                     return Ok(None);
                 }
                 work.control.checkpoint(0)?;
-                captures.push(
-                    self.obligation
-                        .take_input()?
-                        .ok_or_else(|| contract("set operation begin lost a sealed input"))?,
-                );
+                let input = self
+                    .obligation
+                    .take_input()?
+                    .ok_or_else(|| contract("set operation begin lost a sealed input"))?;
+                captures.push(input.capture);
+                if let Some(pages) = input.left {
+                    let left = self.left.get_or_insert_default();
+                    reserve(left, work.owner)?;
+                    left.push(pages);
+                }
             }
             if step.remaining(pages.rows()) == 0 {
                 return Ok(None);
@@ -321,6 +329,7 @@ impl PrepareKeys {
 
 struct PrepareBitmap {
     keys: Arc<KeySpace>,
+    rows: Option<LeftRows>,
     directory: Option<KeyBitmapPreparation>,
 }
 
@@ -491,7 +500,8 @@ impl FinalizeWorker {
         let Some(graph) = preparation.advance(frame, pages, step, work)? else {
             return Ok(Some(NextStep::Runnable));
         };
-        if frame.install_keys(graph, &mut preparation.obligation, work, publication)? {
+        let left = preparation.left.take();
+        if frame.install_keys(graph, left, &mut preparation.obligation, work, publication)? {
             self.key_preparation = None;
             Ok(Some(NextStep::Runnable))
         } else {
@@ -516,6 +526,11 @@ impl FinalizeWorker {
         if !keys.advance(step, limit, work)? {
             return Ok(Some(NextStep::Runnable));
         }
+        if let Some(rows) = preparation.rows.as_mut()
+            && !rows.advance(step, limit, work)?
+        {
+            return Ok(Some(NextStep::Runnable));
+        }
         if preparation.directory.is_none() {
             if step.remaining(limit) == 0 {
                 return Ok(Some(NextStep::Runnable));
@@ -535,7 +550,11 @@ impl FinalizeWorker {
         {
             return Ok(Some(NextStep::Runnable));
         }
-        let PrepareBitmap { keys, directory } = self
+        let PrepareBitmap {
+            keys,
+            rows,
+            directory,
+        } = self
             .bitmap_preparation
             .take()
             .expect("the last original key worker owns preparation");
@@ -545,7 +564,7 @@ impl FinalizeWorker {
             work.control,
             contract,
         )?;
-        if frame.install_bitmap(keys, init, work, publication)? {
+        if frame.install_bitmap(keys, rows, init, work, publication)? {
             Ok(Some(NextStep::Runnable))
         } else {
             Ok(self.retire(frame)?.then_some(NextStep::Finished))
@@ -593,8 +612,9 @@ impl FinalizeWorker {
                         drop(graph);
                         self.keys_finished = true;
                         self.bitmap_preparation =
-                            frame.finish_keys(work)?.map(|keys| PrepareBitmap {
+                            frame.finish_keys(work)?.map(|(keys, rows)| PrepareBitmap {
                                 keys,
+                                rows,
                                 directory: None,
                             });
                         self.prepare_bitmap(frame, pages, step, work, publication)?

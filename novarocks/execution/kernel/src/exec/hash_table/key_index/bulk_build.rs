@@ -1600,7 +1600,11 @@ impl<'a> Iterator for Assignments<'a> {
             .map(|node| AssignmentChunk(node.as_deref().expect("complete assignment barrier")))
     }
 }
-impl AssignmentChunk<'_> {
+impl<'a> AssignmentChunk<'a> {
+    /// The keys, for as long as the original assignments are held.
+    pub(crate) fn into_matches(self) -> &'a [BulkMatch] {
+        &self.0.assignment.matches
+    }
     pub(crate) fn page(&self) -> CapturedPageId {
         self.0.page
     }

@@ -20,6 +20,13 @@ use novarocks_physical_plan::testkit::plan::{dop, hash_scheme, ty};
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
 
+const COMPARISONS: [SetOperationKind; 4] = [
+    SetOperationKind::Intersect,
+    SetOperationKind::IntersectAll,
+    SetOperationKind::Except,
+    SetOperationKind::ExceptAll,
+];
+
 fn append_hash_exchange(
     builder: &mut FragmentBuilder,
     edge: EdgeId,
@@ -65,7 +72,8 @@ fn append_hash_exchange(
     (node, value, properties)
 }
 
-fn finish_duplicate_comparison_intersect(
+fn finish_duplicate_comparison(
+    kind: SetOperationKind,
     distinct_outputs: bool,
 ) -> Result<Fragment, ValidationErrors> {
     let mut builder = FragmentBuilder::new(FragmentId::new(701));
@@ -122,7 +130,7 @@ fn finish_duplicate_comparison_intersect(
                 columns: Box::from([output, second_output]),
             },
             kind: NodeKind::SetOp {
-                kind: SetOperationKind::Intersect,
+                kind,
                 input_mappings: Box::from([
                     Box::from([left_value, left_value]),
                     Box::from([right_value, right_value]),
@@ -140,18 +148,22 @@ fn finish_duplicate_comparison_intersect(
 }
 
 #[test]
-fn intersect_preserves_duplicate_comparison_occurrences_in_one_hash_space() {
-    finish_duplicate_comparison_intersect(false)
-        .expect("duplicate equality occurrences share one unique hash key");
+fn comparisons_preserve_duplicate_comparison_occurrences_in_one_hash_space() {
+    for kind in COMPARISONS {
+        finish_duplicate_comparison(kind, false)
+            .expect("duplicate equality occurrences share one unique hash key");
+    }
 }
 
 #[test]
-fn intersect_cannot_publish_two_hash_keys_for_one_input_comparison_value() {
-    let errors = finish_duplicate_comparison_intersect(true)
-        .expect_err("one input hash key cannot prove two output hash keys");
-    assert!(errors.errors().iter().any(|error| {
-        error
-            .message()
-            .contains("set operation output properties differ")
-    }));
+fn comparisons_cannot_publish_two_hash_keys_for_one_input_comparison_value() {
+    for kind in COMPARISONS {
+        let errors = finish_duplicate_comparison(kind, true)
+            .expect_err("one input hash key cannot prove two output hash keys");
+        assert!(errors.errors().iter().any(|error| {
+            error
+                .message()
+                .contains("set operation output properties differ")
+        }));
+    }
 }

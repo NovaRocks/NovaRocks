@@ -326,6 +326,7 @@ fn to_optimizer_expr_unchecked(
                 .map(|input| to_optimizer_expr_unchecked(input, scalars, work))
                 .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?;
             let op = Operator::LogicalIntersect(IntersectOp {
+                all: node.all,
                 output_columns: node.output_columns.clone(),
                 child_output_columns,
             });
@@ -344,6 +345,7 @@ fn to_optimizer_expr_unchecked(
                 .map(|input| to_optimizer_expr_unchecked(input, scalars, work))
                 .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?;
             let op = Operator::LogicalExcept(ExceptOp {
+                all: node.all,
                 output_columns: node.output_columns.clone(),
                 child_output_columns,
             });
@@ -718,9 +720,11 @@ pub(crate) fn to_logical_plan(
         }),
         Operator::LogicalAssertOneRow(op) => LogicalPlanKind::AssertOneRow(op.0),
         Operator::LogicalIntersect(op) => LogicalPlanKind::Intersect(LogicalIntersectNode {
+            all: op.all,
             output_columns: op.output_columns,
         }),
         Operator::LogicalExcept(op) => LogicalPlanKind::Except(LogicalExceptNode {
+            all: op.all,
             output_columns: op.output_columns,
         }),
         Operator::LogicalGenerateSeries(op) => {

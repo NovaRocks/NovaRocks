@@ -17,14 +17,15 @@
 
 use super::super::{
     SetOpDeclaration, SetOpInputOperatorFactory,
+    artifact::LeftPages,
     finalize::FinalizeWorker,
-    frame::{SetOpFrame, capture_work},
+    frame::{SealedInput, SetOpFrame, capture_work},
 };
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
-        chunk::typed_fixture,
+        chunk::{Chunk, ChunkSchemaRef, typed_fixture},
         hash_table::{
             allocation::AggregateAllocator,
             key_index::{BulkMatch, BulkWork, EvaluatedPage, KeyInput, PreparedKeyBatch},
@@ -75,6 +76,7 @@ pub(super) struct Fixture {
     owner: Box<dyn InputConstructionOwner>,
     construction: Arc<dyn InputConstructionFactory>,
     declaration: Arc<SetOpDeclaration>,
+    schema: ChunkSchemaRef,
     pub(super) runtime: RuntimeState,
 }
 
@@ -123,6 +125,7 @@ impl Fixture {
             owner,
             construction: factory,
             declaration,
+            schema,
             runtime,
         }
     }
@@ -151,10 +154,10 @@ impl Fixture {
             .materialize_observed(&mut |_| Ok::<_, KernelFailure>(()), &mut |_| Ok(()))
             .unwrap();
         let occurrences = (0..array.len()).collect::<Vec<_>>();
-        writer
+        let page = writer
             .push_evaluated(
                 EvaluatedPage {
-                    arrays: &[array],
+                    arrays: std::slice::from_ref(&array),
                     bindings: self.frame.domain.spec().types(),
                     readable: &readable,
                     occurrences: &occurrences,
@@ -163,9 +166,27 @@ impl Fixture {
                 &ports,
             )
             .unwrap();
+        let left = self.declaration.membership.counts_rows().then(|| {
+            let rows = array.len();
+            let chunk = Chunk::try_new_typed_with_columns_owned_observed::<
+                crate::runtime::task::ExecutionFailure,
+                _,
+            >(
+                self.schema.clone(),
+                vec![array],
+                rows,
+                self.owner.storage_lifetime(),
+                |_| Ok(()),
+            )
+            .unwrap();
+            let mut left = LeftPages::default();
+            left.record(page, chunk, work.owner).unwrap();
+            left
+        });
+        let capture = writer.seal(&ports).unwrap();
         self.frame
             .inputs
-            .normal_input(slot, writer.seal(&ports).unwrap())
+            .normal_input(slot, SealedInput { capture, left })
             .unwrap();
     }
 

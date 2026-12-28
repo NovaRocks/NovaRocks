@@ -1366,6 +1366,7 @@ impl Rule for IntersectToPhysical {
         );
         Ok(vec![NewExpr {
             op: Operator::PhysicalIntersect(IntersectOp {
+                all: op.all,
                 output_columns: op.output_columns.clone(),
                 child_output_columns,
             }),
@@ -1409,6 +1410,7 @@ impl Rule for ExceptToPhysical {
         );
         Ok(vec![NewExpr {
             op: Operator::PhysicalExcept(ExceptOp {
+                all: op.all,
                 output_columns: op.output_columns.clone(),
                 child_output_columns,
             }),

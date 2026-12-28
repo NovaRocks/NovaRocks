@@ -227,16 +227,16 @@ fn lower_core_with_creation<H>(
     }
     let sources = source_diagnostic(diagnostic, work)?;
     work.flush()?;
-    let operation = match kind {
-        SetOperationKind::UnionAll => ProgramNodeKind::UnionAll { inputs },
-        SetOperationKind::Intersect => ProgramNodeKind::SetOp {
-            kind: SetOpKind::Intersect,
-            inputs,
-        },
-        SetOperationKind::Except => ProgramNodeKind::SetOp {
-            kind: SetOpKind::Except,
-            inputs,
-        },
+    let set_op = match kind {
+        SetOperationKind::UnionAll => None,
+        SetOperationKind::Intersect => Some(SetOpKind::Intersect),
+        SetOperationKind::IntersectAll => Some(SetOpKind::IntersectAll),
+        SetOperationKind::Except => Some(SetOpKind::Except),
+        SetOperationKind::ExceptAll => Some(SetOpKind::ExceptAll),
+    };
+    let operation = match set_op {
+        Some(kind) => ProgramNodeKind::SetOp { kind, inputs },
+        None => ProgramNodeKind::UnionAll { inputs },
     };
     let operation = ProgramNode::new_local(local, sources, operation, layout);
     work.step()?;

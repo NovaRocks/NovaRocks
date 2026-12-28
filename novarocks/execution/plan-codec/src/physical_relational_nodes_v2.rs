@@ -213,7 +213,9 @@ fn encode_set_kind(input: p::SetOperationKind) -> i32 {
     match input {
         p::SetOperationKind::UnionAll => wire::SetOperationKind::UnionAll as i32,
         p::SetOperationKind::Intersect => wire::SetOperationKind::Intersect as i32,
+        p::SetOperationKind::IntersectAll => wire::SetOperationKind::IntersectAll as i32,
         p::SetOperationKind::Except => wire::SetOperationKind::Except as i32,
+        p::SetOperationKind::ExceptAll => wire::SetOperationKind::ExceptAll as i32,
     }
 }
 fn decode_set_kind(
@@ -223,7 +225,9 @@ fn decode_set_kind(
     let result = match wire::SetOperationKind::try_from(input) {
         Ok(wire::SetOperationKind::UnionAll) => Ok(p::SetOperationKind::UnionAll),
         Ok(wire::SetOperationKind::Intersect) => Ok(p::SetOperationKind::Intersect),
+        Ok(wire::SetOperationKind::IntersectAll) => Ok(p::SetOperationKind::IntersectAll),
         Ok(wire::SetOperationKind::Except) => Ok(p::SetOperationKind::Except),
+        Ok(wire::SetOperationKind::ExceptAll) => Ok(p::SetOperationKind::ExceptAll),
         _ => Err(invalid("relational enum is unspecified or unknown")),
     };
     w.step()?;

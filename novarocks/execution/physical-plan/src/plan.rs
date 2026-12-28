@@ -657,7 +657,11 @@ impl TableFunctionOutput {
 pub enum SetOperationKind {
     UnionAll,
     Intersect,
+    /// Keeps as many left rows of each key as the smallest input has.
+    IntersectAll,
     Except,
+    /// Keeps the left rows of each key that no right row removes.
+    ExceptAll,
 }
 
 #[derive(Clone, Debug, PartialEq)]

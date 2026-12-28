@@ -251,10 +251,12 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         }),
 
         Operator::LogicalIntersect(op) => LogicalPlanKind::Intersect(LogicalIntersectNode {
+            all: op.all,
             output_columns: op.output_columns.clone(),
         }),
 
         Operator::LogicalExcept(op) => LogicalPlanKind::Except(LogicalExceptNode {
+            all: op.all,
             output_columns: op.output_columns.clone(),
         }),
 

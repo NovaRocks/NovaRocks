@@ -105,7 +105,9 @@ pub enum PlanSetOpKind {
     UnionAll,
     UnionDistinct,
     Intersect,
+    IntersectAll,
     Except,
+    ExceptAll,
 }
 
 #[allow(dead_code)]
