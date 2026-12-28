@@ -656,7 +656,7 @@ impl CaseReplay {
         match recording.publish() {
             Ok(publication) => {
                 let _ = match &publication {
-                    Publication::Written { path, steps } => {
+                    Publication::Written { path, steps, .. } => {
                         writeln!(log, "    ✅ recorded steps {steps:?} -> {}", path.display())
                     }
                     Publication::Unchanged { path } => {
@@ -666,7 +666,19 @@ impl CaseReplay {
                 evidence
                     .diagnostics
                     .push(serde_json::json!({"kind": "recording", "details": publication}));
-                true
+                let Publication::Written { path, created, .. } = &publication else {
+                    return true;
+                };
+                let reported = crate::resolve_repo_root()
+                    .and_then(|root| evidence.record_golden_update(&root, path, *created));
+                if let Err(error) = &reported {
+                    let _ = writeln!(log, "    ❌ the recorded file was not reported: {error:#}");
+                    evidence.record_independent_failure(
+                        None,
+                        format!("the recorded file was not reported: {error:#}"),
+                    );
+                }
+                reported.is_ok()
             }
             Err(error) => {
                 let reason = format!("{error:#}");

@@ -43,11 +43,10 @@ pub(crate) enum Publication {
     Written {
         path: PathBuf,
         steps: Vec<usize>,
+        created: bool,
     },
     /// The new answers are the ones the file already holds.
-    Unchanged {
-        path: PathBuf,
-    },
+    Unchanged { path: PathBuf },
 }
 
 /// The names one engine used for the objects of the case.
@@ -424,6 +423,7 @@ impl Recording {
         Ok(Publication::Written {
             path: self.path,
             steps: self.steps.into_keys().collect(),
+            created: self.original.is_none(),
         })
     }
 

@@ -54,7 +54,12 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         manifest: Default::default(),
     };
     let fact = suite_inputs(&config).unwrap();
-    let recorder = Arc::new(SuiteRecorder::new(Arc::clone(&writer), config, fact));
+    let recorder = Arc::new(SuiteRecorder::new(
+        Arc::clone(&writer),
+        config,
+        fact,
+        BTreeSet::from([Engine::NovaRocks]),
+    ));
     let conn = ConnectionConfig {
         time_zone: "Asia/Shanghai".into(),
 
@@ -813,6 +818,10 @@ impl TrinoSetupPeer {
                                 .to_string(),
                         )
                     }
+                    ("GET", "/v1/info") => (
+                        "200 OK",
+                        json!({"nodeVersion":{"version":"unit-version"}}).to_string(),
+                    ),
                     ("POST", "/v1/statement") => {
                         queries.push(sql);
                         (
@@ -1340,6 +1349,80 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_trino_only_run_records_the_reference_and_no_target() {
+    in_cli_test_process(
+        &test_path("a_trino_only_run_records_the_reference_and_no_target"),
+        |root| {
+            use clap::Parser;
+            let (config, sql_dir, result_dir) = local_cli_inputs(
+                root,
+                "-- query 1\nSELECT 1 AS id;\n-- query 2\n-- @skip_trino=calls a local function\nSELECT 2 AS id;\n",
+            );
+            let peer = TrinoSetupPeer::start();
+            let url = format!("http://127.0.0.1:{}", peer.port);
+            let path = root.join("trino.jsonl");
+            let cli = crate::Cli::try_parse_from([
+                "sql-test",
+                "--suite",
+                "session",
+                "--config",
+                config.to_str().unwrap(),
+                "--sql-dir",
+                sql_dir.to_str().unwrap(),
+                "--result-dir",
+                result_dir.to_str().unwrap(),
+                "--engine",
+                "trino",
+                "--reference-url",
+                &url,
+                "--cluster-mode",
+                "cross-process",
+                "--cluster-size",
+                "3",
+                "--results-file",
+                path.to_str().unwrap(),
+                "--failure-artifact-dir",
+                root.join("failures").to_str().unwrap(),
+                "-j",
+                "1",
+            ])
+            .unwrap();
+            let code = crate::run_cli(cli).unwrap();
+            let queries = peer.finish();
+            assert!(!queries.iter().any(|query| query.contains("SELECT 2")));
+            let records = fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>();
+            let of_kind = |kind: &str| records.iter().find(|row| row["kind"] == kind).unwrap();
+            assert_eq!(code, 0, "{}", of_kind("case"));
+
+            let run = &records[0];
+            assert_eq!(run["mode"], "verify");
+            assert_eq!(run["engines"], json!(["trino"]));
+            assert_eq!(
+                run["reference"],
+                json!({"image_id":null,"address":url,"version":"unit-version"})
+            );
+            assert_eq!(run["server"], Value::Null);
+            assert_eq!(run["topology"], Value::Null);
+            assert_eq!(run["selection"]["batches"][0]["profile"], Value::Null);
+            assert_eq!(
+                of_kind("server")["cleanup"]["status"],
+                "not_launched",
+                "no NovaRocks belongs to this run"
+            );
+            let oracle = &of_kind("case")["oracle"];
+            assert_eq!(oracle["required"], json!([{"step":1,"kind":"result_set"}]));
+            assert_eq!(oracle["executed"].as_array().unwrap().len(), 1);
+            assert_eq!(oracle["executed"][0]["outcome"], "pass");
+        },
+    );
+}
+
 #[test]
 fn selected_program_paths_and_verification_owner_are_recorded() {
     use clap::Parser;
@@ -1394,7 +1477,11 @@ fn selected_program_paths_and_verification_owner_are_recorded() {
     ])
     .unwrap();
     let root = crate::resolve_repo_root().unwrap();
-    let record = run_record(&cli, &root, None, &["optimizer".into()]).unwrap();
+    let scope = RunScope {
+        engines: BTreeSet::from([Engine::NovaRocks]),
+        ..Default::default()
+    };
+    let record = run_record(&cli, &root, None, &["optimizer".into()], &scope).unwrap();
     let platform = &record["platform"];
     for key in ["system", "machine", "release"] {
         assert!(!platform[key].as_str().unwrap().is_empty());
@@ -1438,7 +1525,7 @@ fn selected_program_paths_and_verification_owner_are_recorded() {
         "-28800",
     ])
     .unwrap();
-    let record = run_record(&cli, &root, None, &["optimizer".into()]).unwrap();
+    let record = run_record(&cli, &root, None, &["optimizer".into()], &scope).unwrap();
     assert_eq!(record["server"]["path"], Value::Null);
     assert_eq!(record["server"]["launched"], "external");
     assert_eq!(record["mode"], "record");
@@ -1492,7 +1579,12 @@ fn effective_configuration_snapshot_hashes_sources_and_keeps_secrets_private() {
     ])
     .unwrap();
     let path = writer
-        .capture_configuration(&cli, dir.path(), &config)
+        .capture_configuration(
+            &cli,
+            dir.path(),
+            &config,
+            &BTreeSet::from([Engine::NovaRocks]),
+        )
         .unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("secret"));
@@ -1548,7 +1640,9 @@ fn effective_configuration_binds_the_role_template_tree_and_its_references() {
     ])
     .unwrap();
     let config = crate::types::RunnerConfig::default();
-    let snapshot = writer.capture_configuration(&cli, root, &config).unwrap();
+    let snapshot = writer
+        .capture_configuration(&cli, root, &config, &BTreeSet::from([Engine::NovaRocks]))
+        .unwrap();
     let facts: Value = serde_json::from_str(&fs::read_to_string(snapshot).unwrap()).unwrap();
 
     assert_eq!(
@@ -1593,11 +1687,15 @@ fn comparison_uses_declared_update_counts_not_query_observations() {
     let (ps, _) = prepared(dir.path());
     let mut case = ps.cases[0].clone();
     let cli = crate::Cli::parse_from(["novarocks-sql-test", "--suite", "unit"]);
+    let engines = BTreeSet::from([Engine::NovaRocks]);
     let mut member = json!({"conditions":{"heavy":{"reason":"matrix"},"spark":true},"bindings":{"spark":"identity"}});
     case.steps[0].meta.expect_update_count = Some(crate::types::UpdateCountExpectation::Counted(1));
-    let original = comparison(&member, &case, &cli, "batch").unwrap();
+    let original = comparison(&member, &case, &cli, &engines, "batch").unwrap();
     member["conditions"]["heavy"] = json!(null);
-    assert_eq!(original, comparison(&member, &case, &cli, "batch").unwrap());
+    assert_eq!(
+        original,
+        comparison(&member, &case, &cli, &engines, "batch").unwrap()
+    );
     let mut evidence = CaseEvidence::default();
     for actual in [1, 2] {
         evidence.record(
@@ -1606,7 +1704,7 @@ fn comparison_uses_declared_update_counts_not_query_observations() {
             actual == 1,
             json!({"actual_update_count":actual,"query_id":actual}),
         );
-        let oracle = evidence.oracle(&case, None);
+        let oracle = evidence.oracle(&case, &engines, None);
         assert_eq!(oracle["required"][0]["expected_update_count"], 1);
         assert_eq!(
             oracle["executed"][0]["policy"]["actual_update_count"],
@@ -1616,6 +1714,6 @@ fn comparison_uses_declared_update_counts_not_query_observations() {
     case.steps[0].meta.expect_update_count = Some(crate::types::UpdateCountExpectation::Counted(2));
     assert_ne!(
         original["criteria_sha256"],
-        comparison(&member, &case, &cli, "batch").unwrap()["criteria_sha256"]
+        comparison(&member, &case, &cli, &engines, "batch").unwrap()["criteria_sha256"]
     );
 }

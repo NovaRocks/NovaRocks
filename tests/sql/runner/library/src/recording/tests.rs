@@ -192,6 +192,7 @@ fn a_first_recording_takes_each_step_from_the_engine_that_owns_it() {
         Publication::Written {
             path: directory.file(),
             steps: vec![1, 2],
+            created: true,
         }
     );
     assert_eq!(

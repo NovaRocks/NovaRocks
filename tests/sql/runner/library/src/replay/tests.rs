@@ -488,6 +488,18 @@ fn a_step_enters_the_summary_and_the_evidence_once() {
         .filter(|entry| entry["kind"] == "step_comparison")
         .count();
     assert_eq!(comparisons, 2);
+    // Both engines miss the recorded value. That is still one failed check.
+    let outcomes = run
+        .evidence
+        .executed
+        .iter()
+        .map(|row| (row["step"].as_u64(), row["outcome"].as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(outcomes, [(Some(1), Some("pass")), (Some(2), Some("fail"))]);
+    run.evidence.finish_execution(true);
+    let failure = run.evidence.failure.unwrap();
+    assert_eq!(failure["statement_index"], 2);
+    assert!(failure.get("additional_failures").is_none());
 }
 
 #[test]

@@ -118,7 +118,10 @@ impl CasePlan {
             .map(|step| StepPlan {
                 step: step.query_number,
                 policy: StepPolicy::from_meta(&step.meta),
-                candidate_rows: candidate_rows(&step.sql, &step.meta),
+                candidate_rows: candidate_statements(&step.sql, &step.meta)
+                    .into_iter()
+                    .map(|(ordinal, _)| ordinal)
+                    .collect(),
             })
             .collect::<Vec<_>>();
         let executing = |engines: &[Engine]| {
@@ -171,7 +174,7 @@ impl CasePlan {
 
 /// The engine whose answer to this step is written into the result file.
 pub(crate) fn row_owner(sql: &str, meta: &QueryMeta) -> Option<Engine> {
-    (!candidate_rows(sql, meta).is_empty()).then(|| StepPolicy::from_meta(meta).owner)
+    (!candidate_statements(sql, meta).is_empty()).then(|| StepPolicy::from_meta(meta).owner)
 }
 
 /// Makes script text parse before its names are known. Any identifier has the
@@ -183,12 +186,13 @@ pub(crate) fn bind_placeholders(sql: &str) -> std::borrow::Cow<'_, str> {
     PLACEHOLDER.replace_all(sql, "placeholder")
 }
 
-/// Statements of a step that may produce rows for the result file.
+/// Statements of a step that may produce rows for the result file, with their
+/// original ordinals.
 ///
 /// A step may run a SELECT and then a SET, so its last statement cannot speak
 /// for the others. A statement the parser rejects stays a candidate: only the
 /// real response can say what it returns.
-fn candidate_rows(sql: &str, meta: &QueryMeta) -> Vec<usize> {
+pub(crate) fn candidate_statements(sql: &str, meta: &QueryMeta) -> Vec<(usize, String)> {
     if crate::results::step_declares_no_recorded_result(meta)
         || meta.expect_update_count.is_some()
         || crate::shell::is_shell_step(sql)
@@ -197,13 +201,12 @@ fn candidate_rows(sql: &str, meta: &QueryMeta) -> Vec<usize> {
     }
     let sql = bind_placeholders(sql);
     let Ok(statements) = crate::session::split_trino_sql_statements(&sql) else {
-        return vec![0];
+        return vec![(0, sql.into_owned())];
     };
     statements
-        .iter()
+        .into_iter()
         .enumerate()
         .filter(|(_, statement)| !crate::results::statement_returns_no_rows(statement))
-        .map(|(ordinal, _)| ordinal)
         .collect()
 }
 

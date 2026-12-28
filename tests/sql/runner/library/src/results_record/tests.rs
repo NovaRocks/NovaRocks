@@ -17,6 +17,7 @@
 
 //! Track which inputs, failures and checks each run actually records.
 mod lifecycle;
+mod scope;
 
 use super::*;
 #[test]

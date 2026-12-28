@@ -131,7 +131,7 @@ class Collection(unittest.TestCase):
             _, selected, a, b, suite, server, fixture, _ = value.sql()
             case = (a, b)[i - 1]
             if failure:
-                case.update(status="fail", failure={"class": "error_code", "error_code": "E"})
+                case.update(status="fail", failure={"class": "error_code", "source": "assertion", "error_code": "E"})
             selected["suites"][0]["cases"] = [selected["suites"][0]["cases"][i - 1]]
             suite.update(executed_cases=[case["case"]], lifecycle_id=str(i))
             case["lifecycle_id"] = str(i)
@@ -205,7 +205,7 @@ class Collection(unittest.TestCase):
     def test_only_settled_assertions_allow_collection_after_exit_one(self):
         value = self.fixture()
         for source in ('assertion', 'service', 'preparation'):
-            records = value.sql(sql_evidence_version=1)
+            records = value.sql()
             records[2].update(status='fail', failure=dict(source=source, statement_index=7))
             records[2]['oracle'] = dict(records[2]['oracle'], executed=[dict(step=1,kind='expected_error',outcome='fail')])
             records[-1]['exit_code'] = 1
@@ -214,10 +214,18 @@ class Collection(unittest.TestCase):
             if source == 'service':
                 self.assertIn('SQL service failure: sql-case:s/a', result['blockers'])
 
+    def test_a_comparison_run_never_allows_regression_collection(self):
+        value = self.fixture()
+        self.assertTrue(check('sql', value.sql_file(value.sql()), 0)['safe_to_continue'])
+        for changes in (dict(mode='diff', engines=['novarocks', 'trino']),
+                        dict(engines=['trino'], server=None, topology=None)):
+            result = check('sql', value.sql_file(value.sql(**changes)), 0)
+            self.assertFalse(result['safe_to_continue'], result)
+
     def test_sql_native_failure_continues_without_a_disposition(self):
         value = self.fixture()
         records = value.sql()
-        records[2].update(status="fail", failure={"class": "error_code", "error_code": "unregistered"},
+        records[2].update(status="fail", failure={"class": "error_code", "source": "assertion", "error_code": "unregistered"},
                           oracle={"required": [{"step": 1, "kind": "result_set"}], "executed": []})
         records[-1]["exit_code"] = 1
         path = value.sql_file(records)
@@ -237,7 +245,7 @@ class Collection(unittest.TestCase):
         oracle = {"required": required,
                   "executed": [dict(assertion, outcome="pass", policy={}) for assertion in required]}
         records[2]["oracle"] = oracle
-        records[3].update(status="fail", failure={"class": "error_code", "error_code": "unregistered"})
+        records[3].update(status="fail", failure={"class": "error_code", "source": "assertion", "error_code": "unregistered"})
         records[-1]["exit_code"] = 1
         result = check("sql", value.sql_file(records), 1)
         self.assertTrue(result["safe_to_continue"], result)

@@ -196,16 +196,24 @@ def writer():
                     and row['profile']['test'] and row['executable']):
                 binaries.add(row['executable'])
     binary, = binaries
-    test = 'results_record::tests::lifecycle::cli_float_epsilon_records_effective_policy_and_still_compares'
-    rounds = []
-    for name in ('first', 'second'):
+
+    def native(name, test):
+        test = 'results_record::tests::lifecycle::' + test
         root = ROOT / name
         root.mkdir()
         run(name, [binary, '--exact', test, '--nocapture'],
             dict(PATH=os.environ['PATH'], HOME=os.environ['HOME'], NOVAROCKS_BIN=binary,
                  NOVAROCKS_RESULTS_RECORD_TEST_CHILD=test, NOVAROCKS_RESULTS_RECORD_TEST_ROOT=str(root)))
         assert (root / 'child-completed').read_text() == test
-        moved = root.rename(ROOT / ('moved-' + name))
+        return root.rename(ROOT / ('moved-' + name))
+
+    moved = native('trino', 'a_trino_only_run_records_the_reference_and_no_target')
+    (obs,), _, terminal, errors = sql_details(moved, moved / 'trino.jsonl')
+    assert terminal and not errors and (obs.result, obs.cleanup) == ('pass', 'ok'), errors
+    assert obs.applicability == 'diagnostic' and 'NovaRocks' in obs.detail['conditions']['unknown']
+    rounds = []
+    for name in ('first', 'second'):
+        moved = native(name, 'cli_float_epsilon_records_effective_policy_and_still_compares')
         conditions = {}
         for result, expected in [('within', 'pass'), ('outside', 'fail')]:
             observed, _, terminal, errors = sql_details(moved, moved / (result + '.jsonl'))

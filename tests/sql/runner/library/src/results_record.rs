@@ -16,6 +16,9 @@
 // under the License.
 
 //! Append-only execution facts. Interpretation belongs to the verification consumer.
+use crate::execution_plan::{Engine, StepPolicy};
+use crate::golden::comparison::Rules;
+use crate::reference_run::ReferenceIdentity;
 use crate::suite_manifest::{EnvInput, EnvInputKind};
 use crate::types::{SqlCase, SqlStep, SuiteConfig};
 use anyhow::{Context, Result};
@@ -197,6 +200,7 @@ impl ResultsWriter {
         cli: &crate::Cli,
         root: &Path,
         config: &crate::types::RunnerConfig,
+        engines: &BTreeSet<Engine>,
     ) -> Result<PathBuf> {
         let mut source_hashes = BTreeMap::new();
         let mut env = BTreeMap::new();
@@ -206,7 +210,10 @@ impl ResultsWriter {
             capture_environment_references(&reference, &fs::read(path)?, &mut env);
         }
         let mut role_env = BTreeMap::new();
-        if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
+        if engines.contains(&Engine::NovaRocks)
+            && cli.cluster_mode == crate::ClusterMode::CrossProcess
+            && !cli.dry_run
+        {
             let template = crate::cluster::resolve_role_template(root)?;
             source_hashes.insert(
                 "harness",
@@ -620,7 +627,8 @@ pub(crate) fn declarations(
     Ok(result)
 }
 
-/// Every requirement comes from the parsed native case, independent of CLI policy.
+/// What the script asks of one step, whichever engine runs it. Every
+/// requirement comes from the parsed native case, independent of CLI policy.
 pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
     let m = &step.meta;
     let mut kinds = Vec::new();
@@ -691,6 +699,21 @@ pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
     kinds
 }
 
+fn step_runs_on(step: &SqlStep, engines: &BTreeSet<Engine>, engine: Engine) -> bool {
+    engines.contains(&engine) && StepPolicy::from_meta(&step.meta).runs_on(engine)
+}
+
+/// What a run of `engines` must evaluate for one step. A step that none of
+/// them runs requires nothing, and Trino alone only answers for its rows.
+fn required_on(step: &SqlStep, engines: &BTreeSet<Engine>) -> Vec<&'static str> {
+    let runs_on = |engine| step_runs_on(step, engines, engine);
+    let mut kinds = required(step);
+    if !runs_on(Engine::NovaRocks) {
+        kinds.retain(|kind| *kind == "result_set" && runs_on(Engine::Trino));
+    }
+    kinds
+}
+
 #[derive(Default)]
 pub(crate) struct CaseEvidence {
     pub schedule: Option<crate::case_schedule::ScheduleEvidence>,
@@ -698,6 +721,7 @@ pub(crate) struct CaseEvidence {
     pub diagnostics: Vec<Value>,
     pub executed: Vec<Value>,
     pub failure: Option<Value>,
+    golden_updates: Vec<Value>,
     statement: Option<usize>,
     candidate_failure: Option<Value>,
     cleanup_step: bool,
@@ -827,15 +851,46 @@ impl CaseEvidence {
             .retain(|v| !(v["step"] == step.query_number && v["kind"] == kind));
         self.executed.push(json!({"step":step.query_number,"kind":kind,"outcome":if passed {"pass"} else {"fail"},"policy":policy}));
     }
-    pub fn oracle(&self, case: &SqlCase, expected: Option<&Path>) -> Value {
-        json!({"required":Self::requirements(case),"executed":self.executed,"expected_source":expected})
+    /// Report a result file this case has just written, with the digest of its
+    /// new content. A file of the repository is named relative to it.
+    pub fn record_golden_update(&mut self, root: &Path, path: &Path, created: bool) -> Result<()> {
+        self.golden_updates.push(json!({
+            "path": path.strip_prefix(root).unwrap_or(path),
+            "change": if created { "created" } else { "replaced" },
+            "sha256": hash_file(path)?,
+        }));
+        Ok(())
+    }
+    pub fn oracle(
+        &self,
+        case: &SqlCase,
+        engines: &BTreeSet<Engine>,
+        expected: Option<&Path>,
+    ) -> Value {
+        // A step that no engine of this run executes has no outcome.
+        let idle = case
+            .steps
+            .iter()
+            .filter(|step| {
+                !engines
+                    .iter()
+                    .any(|engine| step_runs_on(step, engines, *engine))
+            })
+            .map(|step| step.query_number)
+            .collect::<BTreeSet<_>>();
+        let executed = self
+            .executed
+            .iter()
+            .filter(|row| !idle.iter().any(|step| row["step"] == *step))
+            .collect::<Vec<_>>();
+        json!({"required":Self::requirements(case, engines),"executed":executed,"expected_source":expected})
     }
 
-    fn requirements(case: &SqlCase) -> Vec<Value> {
+    fn requirements(case: &SqlCase, engines: &BTreeSet<Engine>) -> Vec<Value> {
         case.steps
             .iter()
             .flat_map(|step| {
-                required(step).into_iter().map(move |kind| {
+                required_on(step, engines).into_iter().map(move |kind| {
                     let mut row = json!({"step":step.query_number,"kind":kind});
                     if kind == "update_count" {
                         row["expected_update_count"] = match step.meta.expect_update_count {
@@ -852,12 +907,42 @@ impl CaseEvidence {
     }
 }
 
+/// Who owns one step's expectation and how each of its results is compared.
+fn step_comparison(step: &SqlStep, cli: &crate::Cli) -> Value {
+    let epsilon = crate::query_float_epsilon(step, cli.float_epsilon);
+    let mut statements = crate::execution_plan::candidate_statements(&step.sql, &step.meta);
+    if crate::shell::is_shell_step(&step.sql) && required(step).contains(&"result_set") {
+        statements.push((0, step.sql.clone()));
+    }
+    let rules = statements
+        .iter()
+        .map(|(ordinal, statement)| {
+            let mut row = json!(Rules::resolve(
+                step.meta.order_sensitive,
+                cli.order_sensitive_default,
+                statement,
+                epsilon,
+            ));
+            row["statement"] = json!(ordinal);
+            row
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "step": step.query_number,
+        "cleanup": step.meta.cleanup,
+        "policy": StepPolicy::from_meta(&step.meta),
+        "float_epsilon": epsilon,
+        "rules": rules,
+    })
+}
+
 /// Freeze the oracle before the first submission, including steps an early
 /// failure may prevent from executing. Generated case names never enter it.
 pub(crate) fn comparison(
     member: &Value,
     case: &SqlCase,
     cli: &crate::Cli,
+    engines: &BTreeSet<Engine>,
     effective: &str,
 ) -> Result<Value> {
     let mut conditions = member["conditions"].clone();
@@ -882,26 +967,22 @@ pub(crate) fn comparison(
     {
         needs.push("trino");
     }
-    let policy = case
+    let steps = case
         .steps
         .iter()
-        .map(|step| {
-            json!({
-                "step":step.query_number,"cleanup":step.meta.cleanup,
-                "order_sensitive":crate::query_order_sensitive(step,cli.order_sensitive_default),
-                "float_epsilon":crate::query_float_epsilon(step,cli.float_epsilon),
-            })
-        })
+        .map(|step| step_comparison(step, cli))
         .collect::<Vec<_>>();
     let criteria = crate::run_inputs::fingerprint(&(
-        CaseEvidence::requirements(case),
-        policy,
+        CaseEvidence::requirements(case, engines),
+        &steps,
         &member["source_sha256"],
         &member["expected_sha256"],
     ))?;
-    Ok(json!({"requires":needs,"bindings":member["bindings"],
+    Ok(
+        json!({"requires":needs,"bindings":member["bindings"],"steps":steps,
         "effective_sha256":crate::run_inputs::fingerprint(&(effective,conditions,&member["query_timeout_secs"]))?,
-        "criteria_sha256":criteria}))
+        "criteria_sha256":criteria}),
+    )
 }
 
 pub(crate) struct SuiteRecorder {
@@ -909,11 +990,19 @@ pub(crate) struct SuiteRecorder {
     pub config: SuiteConfig,
     pub lifecycle: String,
     pub start: Value,
+    /// Engines this invocation runs. Each step narrows them by its own policy.
+    engines: BTreeSet<Engine>,
     seen: Mutex<std::collections::BTreeSet<String>>,
 }
 impl SuiteRecorder {
-    pub fn new(writer: Arc<ResultsWriter>, config: SuiteConfig, start: Value) -> Self {
+    pub fn new(
+        writer: Arc<ResultsWriter>,
+        config: SuiteConfig,
+        start: Value,
+        engines: BTreeSet<Engine>,
+    ) -> Self {
         Self {
+            engines,
             writer,
             config,
             start,
@@ -936,14 +1025,13 @@ impl SuiteRecorder {
         self.write_case(
             outcome,
             {
-                let mut oracle = evidence.oracle(case, expected.as_deref());
+                let mut oracle = evidence.oracle(case, &self.engines, expected.as_deref());
                 oracle["artifacts"] = json!(evidence.artifacts);
                 oracle
             },
             evidence.failure.clone(),
-            &evidence.diagnostics,
+            evidence,
             reason,
-            evidence.schedule.as_ref(),
         );
     }
     fn write_case(
@@ -951,9 +1039,8 @@ impl SuiteRecorder {
         outcome: &crate::CaseOutcome,
         oracle: Value,
         failure: Option<Value>,
-        diagnostics: &[Value],
+        evidence: &CaseEvidence,
         reason: Option<&str>,
-        schedule: Option<&crate::case_schedule::ScheduleEvidence>,
     ) {
         if !self.seen.lock().unwrap().insert(outcome.case_id.clone()) {
             return;
@@ -988,7 +1075,8 @@ impl SuiteRecorder {
         });
         self.writer.observe(json!({"kind":"case","suite":self.config.name,"case":outcome.case_id,"comparison":comparison,
             "lifecycle_id":self.lifecycle,"status":status,"reason":reason,"elapsed_ms":outcome.elapsed.as_millis(),
-            "oracle":oracle,"failure":failure,"artifacts":artifacts,"diagnostics":diagnostics,"schedule":schedule}));
+            "oracle":oracle,"failure":failure,"artifacts":artifacts,"diagnostics":evidence.diagnostics,"schedule":evidence.schedule,
+            "golden_updates":evidence.golden_updates}));
     }
     pub fn load_failure(&self, failure: &crate::CaseLoadFailure) {
         let outcome = crate::CaseOutcome {
@@ -997,7 +1085,7 @@ impl SuiteRecorder {
             elapsed: Default::default(),
             log: String::new(),
         };
-        self.write_case(&outcome,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":failure.error})),&[],Some("load_failed"),None);
+        self.write_case(&outcome,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":failure.error})),&CaseEvidence::default(),Some("load_failed"));
     }
     pub fn init_failed(&self, cases: &[SqlCase]) {
         for case in cases {
@@ -1012,13 +1100,13 @@ impl SuiteRecorder {
                 .result_dir
                 .as_ref()
                 .map(|dir| crate::results::case_result_path(dir, &case.case_id));
+            let evidence = CaseEvidence::default();
             self.write_case(
                 &outcome,
-                CaseEvidence::default().oracle(case, expected.as_deref()),
+                evidence.oracle(case, &self.engines, expected.as_deref()),
                 None,
-                &[],
+                &evidence,
                 Some("suite_init_failed"),
-                None,
             );
         }
     }
@@ -1031,20 +1119,20 @@ impl SuiteRecorder {
     ) {
         for item in &outcome.outcomes {
             if let Some(load) = ps.load_failures.iter().find(|f| f.case_id == item.case_id) {
-                self.write_case(item,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":load.error})),&[],Some("load_failed"),None);
+                self.write_case(item,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":load.error})),&CaseEvidence::default(),Some("load_failed"));
             } else if let Some(case) = ps.cases.iter().find(|c| c.case_id == item.case_id) {
                 let expected = self
                     .config
                     .result_dir
                     .as_ref()
                     .map(|dir| crate::results::case_result_path(dir, &case.case_id));
+                let evidence = CaseEvidence::default();
                 self.write_case(
                     item,
-                    CaseEvidence::default().oracle(case, expected.as_deref()),
+                    evidence.oracle(case, &self.engines, expected.as_deref()),
                     None,
-                    &[],
+                    &evidence,
                     (!init_errors.is_empty()).then_some("suite_init_failed"),
-                    None,
                 );
             }
         }
@@ -1121,11 +1209,42 @@ fn verification_run() -> Result<Option<Value>> {
     }
 }
 
+/// Which engines and configuration one results file describes.
+#[derive(Default)]
+pub(crate) struct RunScope<'a> {
+    /// The engines this invocation runs over all selected cases.
+    pub engines: BTreeSet<Engine>,
+    /// One side of a profile comparison, `{"name": VerifyProfile, "side":
+    /// "baseline" | "off"}`. An ordinary run has none.
+    pub verify_profile: Option<Value>,
+    /// The image bound for a reference this run starts.
+    pub reference_image: Option<&'a str>,
+    /// What an already running reference said about itself.
+    pub external_reference: Option<&'a ReferenceIdentity>,
+}
+
+impl RunScope<'_> {
+    /// A started server reports its version only after launch. The `reference`
+    /// record of each batch carries it.
+    fn reference(&self) -> Value {
+        if !self.engines.contains(&Engine::Trino) {
+            return Value::Null;
+        }
+        match self.external_reference {
+            Some(ReferenceIdentity::Connected { url, version }) => {
+                json!({"image_id":null,"address":url,"version":version})
+            }
+            _ => json!({"image_id":self.reference_image,"address":null,"version":null}),
+        }
+    }
+}
+
 pub(crate) fn run_record(
     cli: &crate::Cli,
     root: &Path,
     config: Option<&Path>,
     suites: &[String],
+    scope: &RunScope<'_>,
 ) -> Result<Value> {
     let git = |args: &[&str]| -> Result<String> {
         let result = std::process::Command::new("git")
@@ -1136,21 +1255,33 @@ pub(crate) fn run_record(
         Ok(String::from_utf8(result.stdout)?.trim().to_owned())
     };
     let runner = std::env::current_exe()?;
-    let binary = if cli.cluster_mode == crate::ClusterMode::AllInOne || cli.dry_run {
-        None
+    let (server, topology) = if scope.engines.contains(&Engine::NovaRocks) {
+        let binary = if cli.cluster_mode == crate::ClusterMode::AllInOne || cli.dry_run {
+            None
+        } else {
+            Some(crate::cluster::discover_novarocks_binary(root)?)
+        };
+        (
+            json!({"path":binary,"launched":if binary.is_none(){"external"}else{"novarocks-bin"}}),
+            json!({"cluster_mode":match cli.cluster_mode {crate::ClusterMode::AllInOne=>"all-in-one",crate::ClusterMode::CrossProcess=>"cross-process"},"cluster_size":cli.cluster_size.unwrap_or(1),"launch_profile":match cli.cluster_launch_profile.unwrap_or(novarocks_cluster_harness::LaunchProfile::FaultScenario){novarocks_cluster_harness::LaunchProfile::FaultScenario=>"fault-scenario",novarocks_cluster_harness::LaunchProfile::Performance=>"performance"}}),
+        )
     } else {
-        Some(crate::cluster::discover_novarocks_binary(root)?)
+        (Value::Null, Value::Null)
     };
     Ok(
-        json!({"kind":"run","schema":3,"sql_evidence_version":1,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
+        json!({"kind":"run","schema":3,"sql_evidence_version":2,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
         "verification_run":verification_run()?,
         "source":{"commit":git(&["rev-parse","HEAD"])?,"dirty":!git(&["status","--porcelain","--untracked-files=all"])?.is_empty()},
         "platform":execution_platform()?,
         "runner":{"path":runner},
-        "server":{"path":binary,"launched":if binary.is_none(){"external"}else{"novarocks-bin"}},
+        "server":server,
         "config":{"path":config,"sha256":optional_hash(config)?},
-        "topology":{"cluster_mode":match cli.cluster_mode {crate::ClusterMode::AllInOne=>"all-in-one",crate::ClusterMode::CrossProcess=>"cross-process"},"cluster_size":cli.cluster_size.unwrap_or(1),"launch_profile":match cli.cluster_launch_profile.unwrap_or(novarocks_cluster_harness::LaunchProfile::FaultScenario){novarocks_cluster_harness::LaunchProfile::FaultScenario=>"fault-scenario",novarocks_cluster_harness::LaunchProfile::Performance=>"performance"}},
+        "topology":topology,
         "mode":crate::mode_name(cli.mode),
+        "engines":scope.engines,
+        "verify_profile":scope.verify_profile,
+        "reference":scope.reference(),
+        "ad_hoc":cli.sql.is_some(),
         "convert_legacy":cli.convert_legacy,
         "legacy_variant_offset_seconds":cli.legacy_variant_offset_seconds,
         "client_capabilities":novarocks_test_trino_client::CLIENT_CAPABILITIES,

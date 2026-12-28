@@ -95,8 +95,10 @@ def pick(value, *keys):
 
 def sql_conditions(run, plan, selection, suite, case, obs, prepared, config_verified):
     """Compare stable member inputs. Whole-file hashes authenticate this run only."""
-    if run.get('sql_evidence_version') != 1:
+    if run.get('sql_evidence_version') != materials.SQL_EVIDENCE_VERSION:
         return dict(unknown='unversioned or unsupported SQL comparison evidence')
+    if not materials.sql_regression_run(run):
+        return dict(unknown='not a plain NovaRocks verification of suite members')
     if not config_verified:
         return dict(unknown='missing or changed effective SQL configuration')
     comparison = obs.detail['raw'].get('comparison') or {}
@@ -156,7 +158,7 @@ def sql_details(root, path, invocation=None, *, locate=True):
     observations, errors = materials.read_sql(path, invocation['attempt_id'] if invocation else path.stem,
                                              invocation=invocation, parsed=(rows, problems))
     config_verified = False
-    if run.get('sql_evidence_version') == 1:
+    if run.get('sql_evidence_version') == materials.SQL_EVIDENCE_VERSION:
         # The raw path can point at the machine that originally ran the tests.
         # The writer always stores this file next to the native result.
         try:

@@ -52,7 +52,7 @@ class Coverage(unittest.TestCase):
                  units=self.units, argv=['secret-command'], materials=dict(sql_results=str(path)),
                  exit=dict(code=code), ended_at='later'))
         batch = dict(index=1, members=self.units, storage='minio', fixture='private-rest', profile='functional')
-        rows = self.fixture.sql(verification_run=identity, selection=dict(batches=[batch]), sql_evidence_version=1)
+        rows = self.fixture.sql(verification_run=identity, selection=dict(batches=[batch]))
         for row in rows[1:-1]:
             row['batch'] = 1
         rows[-1]['exit_code'] = code

@@ -742,10 +742,6 @@ fn mode_name(mode: Mode) -> &'static str {
     }
 }
 
-fn query_order_sensitive(step: &SqlStep, default: bool) -> bool {
-    step.meta.order_sensitive.unwrap_or(default)
-}
-
 fn query_float_epsilon(step: &SqlStep, default: Option<f64>) -> Option<f64> {
     step.meta.float_epsilon.or(default)
 }
@@ -7053,20 +7049,51 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         .cloned()
         .collect();
     runner_config.fixture_names = Some(Arc::new(fixture_names));
+    let engines = selected_variants
+        .iter()
+        .flat_map(|(suite, cases)| cases.keys().map(move |case| (suite, case)))
+        .flat_map(|(suite, case)| {
+            let plan = selected_sources
+                .plans
+                .get(suite)
+                .and_then(|plans| plans.get(case));
+            execution_plan::case_engines(&cli, plan)
+        })
+        .collect::<BTreeSet<_>>();
+    let runs_target = engines.contains(&execution_plan::Engine::NovaRocks);
+    // The run record names an external reference by its own answer.
+    let external_reference = cli
+        .reference_url
+        .as_deref()
+        .filter(|_| !cli.dry_run && engines.contains(&execution_plan::Engine::Trino))
+        .map(reference_run::ReferenceRun::connect)
+        .transpose()?;
     let results_writer =
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
     let multiple_launches = batches.len() > 1;
-    let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
+    let effective_config =
+        results_writer.capture_configuration(&cli, &base_dir, &runner_config, &engines)?;
     let effective: serde_json::Value = serde_json::from_slice(&std::fs::read(&effective_config)?)?;
-    let mut run_record =
-        results_record::run_record(&cli, &base_dir, Some(&effective_config), &suite_names)?;
+    let mut run_record = results_record::run_record(
+        &cli,
+        &base_dir,
+        Some(&effective_config),
+        &suite_names,
+        &results_record::RunScope {
+            engines: engines.clone(),
+            verify_profile: cli.profile_side.map(verify_profile::Side::record),
+            reference_image: comparison_image
+                .as_ref()
+                .and_then(|image| image.image_id.as_deref()),
+            external_reference: external_reference
+                .as_ref()
+                .map(reference_run::ReferenceRun::identity),
+        },
+    )?;
     if let Some(selected) = &feature_selection {
         run_record["selection"]["functional"] = serde_json::to_value(&selected.report)?;
     }
     run_record["run_id"] = serde_json::json!(run_id);
-    if let Some(side) = cli.profile_side {
-        run_record["verify_profile"] = side.record();
-    }
     if let Some((peer, _, _)) = &peer_names {
         run_record["reference_run_id"] = serde_json::json!(peer);
     }
@@ -7086,10 +7113,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let batch_plan = batches
         .iter()
         .enumerate()
-        .map(|(index, batch)| batch.record(index))
+        .map(|(index, batch)| {
+            let mut plan = batch.record(index);
+            if !runs_target {
+                plan["profile"] = serde_json::Value::Null;
+            }
+            plan
+        })
         .collect::<Vec<_>>();
     run_record["selection"]["batches"] = serde_json::json!(batch_plan);
-    if let Some(first) = batches.first() {
+    if let Some(first) = batches.first().filter(|_| runs_target) {
         let profile = if batches
             .iter()
             .all(|batch| batch.variant.profile == first.variant.profile)
@@ -7715,8 +7748,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                 &effective,
                                 case,
                             )?;
-                            case["comparison"] =
-                                results_record::comparison(case, parsed, &cli, &member_config)?;
+                            case["comparison"] = results_record::comparison(
+                                case,
+                                parsed,
+                                &cli,
+                                &engines,
+                                &member_config,
+                            )?;
                         }
                     }
                     fact["verify_enabled"] = serde_json::json!(input.verify_enabled);
@@ -7784,9 +7822,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .sum();
                 failure_artifacts.record_build_provenance(
                     &run_record,
-                    launch_profile,
-                    selected_cluster_mode,
-                    selected_cluster_size,
+                    needs_target.then_some((
+                        launch_profile,
+                        selected_cluster_mode,
+                        selected_cluster_size,
+                    )),
                 );
 
                 let launch_cluster_mode = if cli.dry_run || !needs_target {
@@ -8168,6 +8208,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     Arc::clone(&results_writer),
                                     config.clone(),
                                     fact.clone(),
+                                    engines.clone(),
                                 )
                             })),
                         };
@@ -8467,11 +8508,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     cluster_owner,
                     primary_result,
                     failure_artifacts.as_ref(),
-                    Some(&results_writer),
+                    // Without a target there is no server to report on.
+                    needs_target.then_some(&results_writer),
                     selected_cluster_mode == ClusterMode::AllInOne || !needs_target,
                     Some(&server_writers_exited),
                 );
-                server_recorded.store(true, Ordering::Relaxed);
+                server_recorded.store(needs_target, Ordering::Relaxed);
                 result
             })();
             let mut fixture_failures = Vec::new();
