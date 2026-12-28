@@ -313,6 +313,39 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
         .expect("release successful supervisor smoke output");
 }
 
+/// An installed UI package alone must not open any browser entry.
+#[test]
+fn installed_web_ui_files_do_not_change_the_product_listener() {
+    let _lock = lock_server_binary_smoke();
+    let mut pair = ConfigPair::new();
+    let install = pair.runtime.path().canonicalize().unwrap().join("install");
+    let binary = install.join("bin/novarocks");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_novarocks"), &binary).unwrap();
+    let package = install.join("web-ui");
+    for tree in ["assets", "static"] {
+        std::fs::create_dir_all(package.join(tree)).unwrap();
+    }
+    std::fs::write(package.join("index.html"), "<html>entry</html>").unwrap();
+    pair.release_fe();
+    for installed in [true, false] {
+        if !installed {
+            std::fs::remove_dir_all(&package).unwrap();
+        }
+        let mut coordinator = spawn_installed(&binary, "fe", pair.fe_config.path());
+        for path in ["/", "/ui", "/ui/", "/ui/auth/info", "/ui/api/query"] {
+            let response = http_request(pair.fe_http_port, "GET", path);
+            assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        }
+        let info = http_request(pair.fe_http_port, "GET", "/v1/info");
+        assert!(info.starts_with("HTTP/1.1 200"), "{info}");
+        coordinator
+            .interrupt_and_wait(Duration::from_secs(10))
+            .unwrap();
+        coordinator.release_diagnostics().unwrap();
+    }
+}
+
 /// Reject incomplete or mismatched launch groups before starting a role.
 #[test]
 fn binary_rejects_invalid_launch_shapes() {

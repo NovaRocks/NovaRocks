@@ -1132,7 +1132,7 @@ impl WorkerApplicationHost {
                 Some(node_shutdown(services.worker_node.shutdown_handle())),
             );
             metrics_http_server = Some(
-                novarocks_node_management::management_http::PrimaryHttpServers::start(&primary_http, || {
+                novarocks_node_management::management_http::PrimaryHttpServers::start(&primary_http, |_| {
                     let work = ManagementWork::default();
                     let work = match role_stop.clone() {
                         Some(stop) => {

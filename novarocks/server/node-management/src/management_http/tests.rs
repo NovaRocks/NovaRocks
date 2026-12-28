@@ -255,7 +255,7 @@ fn primary_start_failure_closes_every_listener_before_returning() {
         cfg.tls = Some(HttpTls::prepare(None, Some(pem.clone()), Duration::ZERO).unwrap());
         drop(free);
         let mut attempted = 0;
-        let start = PrimaryHttpServers::start(&cfg, || {
+        let start = PrimaryHttpServers::start(&cfg, |_| {
             attempted += 1;
             (axum::Router::new(), ManagementWork::default())
         });
@@ -292,7 +292,7 @@ async fn both_primary_listeners_share_one_authorization_service() {
     cfg.https_port = Some(0);
     cfg.tls = Some(HttpTls::prepare(None, Some(pem.clone()), Duration::ZERO).unwrap());
     let (send, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let servers = PrimaryHttpServers::start(&cfg, || {
+    let servers = PrimaryHttpServers::start(&cfg, |_| {
         let send = send.clone();
         let check = get(
             move |Extension(auth): Extension<Arc<dyn Authenticator>>| async move {

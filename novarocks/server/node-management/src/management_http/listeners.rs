@@ -59,9 +59,11 @@ pub struct PrimaryHttpServers {
 }
 
 impl PrimaryHttpServers {
+    /// `build` runs once per enabled protocol with the role's one running
+    /// authentication service.
     pub fn start(
         config: &PrimaryHttpConfig,
-        mut build: impl FnMut() -> (Router, ManagementWork),
+        mut build: impl FnMut(&Arc<RoleAuthentication>) -> (Router, ManagementWork),
     ) -> Result<Self, String> {
         if config.http_port.is_none() && config.https_port.is_none() {
             return Err("no enabled HTTP listener".into());
@@ -86,7 +88,7 @@ impl PrimaryHttpServers {
             ("https", config.https_port, config.tls.clone()),
         ] {
             let Some(port) = port else { continue };
-            let (router, work) = build();
+            let (router, work) = build(&servers.security);
             let auth: Arc<dyn Authenticator> = servers.security.clone();
             let listener = MetricsHttpServer::bind(
                 scheme,

@@ -334,3 +334,38 @@ fn file_resource_groups_are_prepared_for_the_coordinator_only() {
     let mut process = spawn_novarocks("fe", pair.fe_config.path());
     process.stop().unwrap();
 }
+
+#[test]
+fn web_ui_properties_remain_unavailable_in_preview_and_startup() {
+    let _lock = lock_server_binary_smoke();
+    let pair = ConfigPair::new();
+    let root = pair.fe_config.path();
+    let config = root.join("config.properties");
+    let original = std::fs::read_to_string(&config).unwrap();
+    let base = ["run", "--etc-dir", root.to_str().unwrap()];
+    for (key, value) in [
+        ("web-ui.enabled", "true"),
+        ("web-ui.enabled", "false"),
+        ("web-ui.authentication.type", "fixed"),
+        ("web-ui.user", "viewer"),
+        ("web-ui.session-timeout", "1h"),
+        ("web-ui.shared-secret", "ui-session-material"),
+    ] {
+        std::fs::write(&config, format!("{original}{key}={value}\n")).unwrap();
+        let mut args = base.to_vec();
+        args.extend(["--print-config", "--format", "json"]);
+        let preview = run_binary(&args);
+        let startup = run_binary(&base);
+        assert!(!preview.status.success() && !startup.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["key"], key);
+        let message = diagnostic["message"].as_str().unwrap();
+        let stderr = String::from_utf8_lossy(&startup.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+        if key == "web-ui.shared-secret" {
+            assert!(!report.to_string().contains(value) && !stderr.contains(value));
+        }
+    }
+    assert!(!pair.runtime.path().join("data").exists());
+}

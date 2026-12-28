@@ -74,6 +74,8 @@ pub struct CoordinatorApplicationOpenConfig {
 #[derive(Clone)]
 pub struct CoordinatorManagementConfig {
     pub primary_http: PrimaryHttpConfig,
+    /// Shared by both protocols. `None` leaves every UI path to the SQL routes.
+    pub web_ui: Option<Arc<novarocks_web_ui::PreparedWebUi>>,
     pub reference_host: ReferenceHost,
     pub installation_id: String,
     pub environment: String,
@@ -809,6 +811,27 @@ pub fn start_coordinator_management_server(
     drain_timeout: Duration,
     cleanup_timeout: Duration,
 ) -> Result<CoordinatorManagementServer, CoordinatorApplicationError> {
+    start_management_with_web_ui_business(
+        config,
+        host,
+        shutdown,
+        drain_timeout,
+        cleanup_timeout,
+        |_| axum::Router::new(),
+    )
+}
+
+/// `business` registers UI handlers relative to `/ui/api`, once per protocol
+/// of an enabled UI. Handlers capture late-bound readers and answer 503 until
+/// their service is installed.
+fn start_management_with_web_ui_business(
+    config: &CoordinatorManagementConfig,
+    host: &CoordinatorApplicationHost,
+    shutdown: &RoleStop,
+    drain_timeout: Duration,
+    cleanup_timeout: Duration,
+    business: impl Fn(HttpAccess) -> axum::Router,
+) -> Result<CoordinatorManagementServer, CoordinatorApplicationError> {
     let metrics_registry = crate::metrics::CoordinatorMetricsRegistry::with_role_observations(
         config.process_memory.clone(),
         Some(host.termination()),
@@ -910,7 +933,9 @@ pub fn start_coordinator_management_server(
         None
     };
     let (sql, mounted) = tokio::sync::watch::channel::<Option<axum::Router>>(None);
-    let metrics_http_server = PrimaryHttpServers::start(&config.primary_http, || {
+    let user_groups: Arc<dyn novarocks_access_control::UserGroups> =
+        Arc::new(config.primary_http.authentication.clone());
+    let metrics_http_server = PrimaryHttpServers::start(&config.primary_http, |authentication| {
         let work = make_work();
         let membership = host.worker_membership_ingress();
         let sql = mounted.clone();
@@ -922,7 +947,18 @@ pub fn start_coordinator_management_server(
                     let membership = Arc::clone(&membership);
                     async move {membership.register_backend(endpoint,announcer).await}
                 },
-            ))
+            ));
+        let router = match &config.web_ui {
+            Some(web_ui) => router.merge(novarocks_web_ui::ui_routes(
+                primary_access,
+                Arc::clone(web_ui),
+                Arc::clone(authentication),
+                Arc::clone(&user_groups),
+                business(primary_access),
+            )),
+            None => router,
+        };
+        let router = router
             .fallback(move |mut request: axum::extract::Request| {
                 use axum::response::IntoResponse;
                 use tower::ServiceExt;
@@ -1590,6 +1626,7 @@ pub(crate) use tests::{
 pub(crate) mod tests {
     use novarocks_coordination::topology::ClusterWorkerOpenConfig;
     mod reconciliation;
+    mod web_ui;
     use novarocks_query::api::ExecutionFailurePresentation;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};

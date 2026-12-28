@@ -160,7 +160,16 @@ impl ConfigPair {
 }
 
 pub(crate) fn spawn_novarocks(role: &str, config_path: &Path) -> ManagedProcess {
-    let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
+    spawn_installed(
+        Path::new(env!("CARGO_BIN_EXE_novarocks")),
+        role,
+        config_path,
+    )
+}
+
+/// Start the program at `binary`, whose location selects the installation.
+pub(crate) fn spawn_installed(binary: &Path, role: &str, config_path: &Path) -> ManagedProcess {
+    let mut command = ManagedCommand::new(binary);
     command
         .arg("run")
         .arg("--etc-dir")

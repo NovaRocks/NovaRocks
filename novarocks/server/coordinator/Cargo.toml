@@ -17,6 +17,7 @@ novarocks-access-control.workspace = true
 novarocks-coordination-runtime.workspace = true
 novarocks-rpc-transport.workspace = true
 novarocks-node-management.workspace = true
+novarocks-web-ui.workspace = true
 tower = { workspace = true, features = ["util"] }
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
@@ -109,6 +110,8 @@ novarocks-query = { workspace = true, features = ["test-support"] }
 novarocks-secret.workspace = true
 novarocks-sql = { workspace = true }
 tempfile.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 url.workspace = true
 
