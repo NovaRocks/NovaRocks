@@ -26,12 +26,13 @@ under the License.
 ## 语法
 
 ```text
-COMMENT ON TABLE table_name IS { 'text' | NULL }
-COMMENT ON COLUMN table_name.column_name IS { 'text' | NULL }
+COMMENT ON TABLE table_name IS 'text'
+COMMENT ON COLUMN table_name.column_name IS 'text'
+COMMENT ON COLUMN materialized_view_name.column_name IS { 'text' | NULL }
 COMMENT ON MATERIALIZED VIEW view_name IS { 'text' | NULL }
 ```
 
-字符串内的单引号写两次。用 NULL 清除注释。要修改普通视图的说明，先核对对象类型，当前不接受 COMMENT ON VIEW。说明文字可能被元数据查询读取，勿放访问凭据。
+字符串内的单引号写两次。普通表和普通表列支持写入或替换文本，`IS NULL` 会被拒绝。空字符串仍是文本。物化视图及其输出列支持 `IS NULL` 清除。要修改普通视图的说明，先核对对象类型，当前不接受 COMMENT ON VIEW。说明文字可能被元数据查询读取，勿放访问凭据。
 
 ## 示例
 
@@ -43,7 +44,27 @@ COMMENT ON COLUMN lake.demo_shop.sales.amount IS 'gross';
 SHOW CREATE TABLE lake.demo_shop.sales;
 ```
 
-建表定义含表级 orders 和 amount 列上的 gross。清除其中一项时，分别确认另一项和列类型没有变化。
+建表定义含表级 orders 和 amount 列上的 gross。分别试验 `COMMENT ON TABLE lake.demo_shop.sales IS NULL` 和 `COMMENT ON COLUMN lake.demo_shop.sales.amount IS NULL`，每次拒绝后重查定义，两条注释和列类型应不变。
+
+### 物化视图的注释
+
+在启用物化视图的 REST 环境中，使用[新建的演练视图](create-materialized-view.md#示例)。仅对公开视图操作。先保存原始定义，按顺序写入并检查。
+
+```sql
+COMMENT ON MATERIALIZED VIEW lake.demo_shop.mv_sales IS 'report';
+COMMENT ON COLUMN lake.demo_shop.mv_sales.amount IS 'gross';
+SELECT comment FROM system.metadata.materialized_views
+WHERE catalog_name='lake' AND schema_name='demo_shop' AND name='mv_sales';
+```
+
+查询应返回 report。由有权限的管理员核对当前视图版本对应的 Schema，amount 字段的 `doc` 应为 gross。然后清除这两项。
+
+```sql
+COMMENT ON COLUMN lake.demo_shop.mv_sales.amount IS NULL;
+COMMENT ON MATERIALIZED VIEW lake.demo_shop.mv_sales IS NULL;
+```
+
+重查上面的系统表，注释应为 NULL，当前视图 Schema 中的 amount 不再附有 gross。不要读私有存储表来判断公开列的注释。检查完成后先[删除演练视图](drop-materialized-view.md)，再清理独占基表。
 
 ## 相关操作
 

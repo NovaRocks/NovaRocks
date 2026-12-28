@@ -1407,3 +1407,37 @@ fn actual_lifecycle_source() -> KernelFailure {
     assert!(matches!(&source, KernelFailure::Source(_)));
     source
 }
+
+// The single-segment view and a retained compact segment address values
+// separately from the original batch position.
+#[test]
+fn source_rows_survive_sliced_and_broadcast_window_segments() {
+    use crate::{WindowArgument, WindowInputView, WindowSegment, WindowSourceRow};
+    let owner = fixture();
+    let prepared = owner.prepared();
+    let array = values();
+    let arguments = [EvaluatedArgument::Column(&array)];
+    let input = full(prepared.contract(), &arguments, 5);
+    let arg = WindowArgument::Logical(0);
+    assert_eq!(
+        input.source(3).unwrap(),
+        WindowSourceRow { batch: 0, row: 3 }
+    );
+    assert_eq!(input.value(arg, 3).unwrap().1, 3);
+    assert!(input.segment(WindowArgument::Order(0), 0).is_err());
+    assert!(input.value(arg, 5).is_err());
+    let segment = WindowSegment {
+        rows: WindowRowRange { start: 10, end: 13 },
+        argument: arguments[0],
+        ordinal: 0,
+        batch_row: 2,
+    };
+    assert_eq!(segment.value(12).unwrap().1, 4);
+    assert!(segment.value(13).is_err());
+    let scalar = array.slice(2, 1);
+    let broadcast = WindowSegment {
+        argument: EvaluatedArgument::Scalar(&scalar),
+        ..segment
+    };
+    assert_eq!(broadcast.value(12).unwrap().1, 0);
+}

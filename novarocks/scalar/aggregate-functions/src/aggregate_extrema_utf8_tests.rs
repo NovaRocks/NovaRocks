@@ -1177,6 +1177,19 @@ fn byte_extrema_keep_the_declared_char_order_across_partial_states_and_window_ca
                         .window_candidate(&source, row, current, &mut work)
                         .unwrap();
                 }
+                let first = source.slice(indices[0], 1);
+                let second = source.slice(indices[1], 1);
+                assert_eq!(
+                    single
+                        .window_wins((&second, 0), Some((&first, 0)), &mut work)
+                        .unwrap(),
+                    winner == indices[1]
+                );
+                assert!(
+                    !single
+                        .window_wins((&first, 0), Some((&first, 0)), &mut work)
+                        .unwrap()
+                );
                 work.finish().unwrap();
                 assert_eq!(current, Some(winner));
             }

@@ -19,7 +19,7 @@ under the License.
 
 # 按请求验证身份与权限
 
-[身份与安全](README.md) · [通信验证](cluster-tls.md) · [外部访问验证](../storage/verify.md)
+[身份与安全](README.md) · [通信验证](cluster-tls.md) · [外部访问验证](../storage/verify.md) · [多用户授权与排队](../administration/multi-user.md)
 
 ## 谁能提出请求
 
@@ -95,6 +95,79 @@ security.refresh-period=1m
 }
 ```
 
+## 谁可以改会话、查看或终止查询
+
+以下练习只用隔离的测试服务。先保存原规则。可用两个身份连接 FE，让 alice 试着关闭动态过滤，bob 查阅她的诊断信息。系统规则里的 `queries` 决定查询操作，属性授权决定某次设置能否生效，能执行语句的账号不一定能改属性。
+
+### 系统规则和目录规则
+
+在[系统规则文件](#部署两层规则)中使用以下四段。这里只有 monitor 获得管理读权限，可用于检查计算节点。这个 JSON 可以单独用于没有业务数据的本机练习。**没有列出的表、目录等规则可能默认放行**。如果已有数据或其他身份，保留原来的对象限制，在隔离副本中按键合并，先审查管理、账号及服务所需权限。只在这一组试验中替换原 `queries`，不要放入重复键。
+
+<!-- example:session-permissions -->
+```json
+{
+  "queries": [
+    {"user":"bob","queryOwner":"alice","allow":["view"]},
+    {"user":"alice|bob","allow":["execute"]}
+  ],
+  "system_information": [{"user":"monitor","allow":["read"]}],
+  "system_session_properties": [
+    {"user":"bob","property":"enable_dynamic_filtering"},
+    {"user":"alice|bob","property":"enable_dynamic_filtering","allow":true}
+  ],
+  "catalog_session_properties": [
+    {"user":"alice","catalog":"lake","property":"incremental_refresh_enabled","allow":true}
+  ]
+}
+```
+
+如果已部署 `lake` 且启用 Iceberg 的 `FILE` 授权，把下面这段合入该实例的规则文件。只验证系统属性和查询操作时不需要部署湖表。
+
+<!-- example:catalog-session-permissions -->
+```json
+{
+  "session_properties": [
+    {"user":"alice|bob","property":"incremental_refresh_enabled","allow":true}
+  ]
+}
+```
+
+| 设置 | 系统文件检查 | 实例文件检查 | 按上例执行 |
+|---|---|---|---|
+| `enable_dynamic_filtering` | `system_session_properties` | 无 | alice 允许。bob 命中第一条，省略布尔值 `allow` 等同于 `false`，不会继续找第二条 |
+| `lake.incremental_refresh_enabled` | `catalog_session_properties`，分别匹配目录名和属性名 | `session_properties`，只写属性短名 | alice 两层均允许，bob 在系统层没有匹配，即使实例允许仍被拒 |
+
+三类**属性**数组的规则相同。省略整段时该层放行，写 `[]` 拒绝全部，写了非空数组就按顺序使用第一条匹配规则，无匹配则拒绝。属性名区分大小写。还要通过[属性自身的值和支持范围检查](../configuration/session-usage.md)。设置目录属性还要求目录至少可读。另行核对[行过滤和列掩码](#行过滤与列掩码)及[表和函数权限](#普通视图的受托权限)。
+
+### 逐次检查请求
+
+等角色重新加载后，让 alice 和 bob 分别在新连接中试下列语句。每一项独立执行，遇到预期拒绝也要继续测试后续请求。检查 HTTP 时使用[语句协议](../clients/http.md)，沿 `nextUri` 读完各页，并检查响应头和终页错误。
+
+```sql
+SET SESSION enable_dynamic_filtering = false;
+RESET SESSION enable_dynamic_filtering;
+WITH SESSION enable_dynamic_filtering = false SELECT 1;
+```
+
+| 操作 | alice | bob |
+|---|---|---|
+| SET | 成功，响应包含 `X-Trino-Set-Session` | `PERMISSION_DENIED`，不返回设置效果 |
+| RESET，单独请求且不携带被禁值 | `X-Trino-Clear-Session` | 也能清除已知属性。清除无需取得设置许可 |
+| WITH SESSION | 本句返回 1 | `PERMISSION_DENIED` |
+| 给单独的 `SELECT 1` 加 `X-Trino-Session: enable_dynamic_filtering=false` | 返回 1 | `PERMISSION_DENIED` |
+
+启用上面两层后，再把属性名换成 `lake.incremental_refresh_enabled` 做相同对照。要定位是哪层拒绝，在隔离副本上一次只改一处。例如把实例的 `session_properties` 改为空数组，alice 的目录设置也会失败，系统属性仍能设置。若只删掉这个键，系统层仍会拒绝 bob。若把第一段里 alice 的 `allow` 改成 `false`，两人的系统属性设置都会失败。更新后确认读到了新规则，再比对同一条 SQL。
+
+### 通过原查询 ID 验证查询权限
+
+`queries` 省略时允许查询操作，空数组拒绝执行。匹配的是请求者身份和可选的目标查询所有者 `queryOwner`，命中即检查该行的权限数组，各行不会叠加。提交语句的 EXECUTE 检查没有目标所有者。**同一条规则中不能同时写 `queryOwner` 和 EXECUTE**。例如把上例第一行改成 `"allow":["view","execute"]` 会在解析规则时失败。应在隔离副本启动并检查初次加载结果，配置预检不会验证规则内容。
+
+1. 两人各执行 `SELECT 1` 并记下响应中的 `id`、`infoUri`。两人都能执行，趁历史仍保留时用各自身份读取自己的详情。
+2. bob 对 alice 的 `infoUri` 发 GET，应能看到该条查询。alice 读取 bob 的详情则得到 403。先核实[查询记录仍存在](../administration/queries.md#查询详情与历史)，410 不能证明拒绝。若把通用 EXECUTE 行移到最前，bob 也会失去查看 alice 查询的权限。
+3. 在[两个账号的等待练习](../administration/multi-user.md#分开验证查看权取消权和名额释放)中，bob 对 alice 仍在运行的测试查询发 `DELETE /v1/query/{id}`，应因没有 KILL 被拒。用 alice 完成或取消原查询并核对终态。不要用续页地址代替这个管理请求。
+
+结束时清除设置、还原两层规则并核对重新加载。保留原有的表和管理限制，关闭本次连接。
+
 ## 核对列和清单
 
 以下均为规则片段。将各段合并进所在层的同一个 JSON 对象，再按业务补齐其他用户和操作。缺段、空数组和无匹配含义不同。表规则取第一个匹配项，正则匹配全名，支持的写法见[配置文件里的正则](../configuration/patterns.md)，具体对象写在宽泛规则前。未知字段和结构错误会导致加载失败。规则中的 SQL 在访问对应对象时分析。
@@ -112,7 +185,7 @@ security.refresh-period=1m
 }
 ```
 
-`$entries.data_file` 内的嵌套字段按 data_file 授权。`$partitions` 还要通过展开式所用的 `$files` 列检查。表函数 table_changes 检查执行权和终点完整输出，外层只取计数也要通过。ANALYZE 需要目标 INSERT 及全部可绑定列的 SELECT，包括可绑定的行谱系列。
+`$entries.data_file` 内的嵌套字段按 data_file 授权。`$partitions` 还要通过展开式所用的 `$files` 列检查。表函数 [table_changes](../connectors/iceberg/table-changes.md) 检查执行权和终点完整输出，外层只取计数也要通过。ANALYZE 需要目标 INSERT 及全部可绑定列的 SELECT，包括可绑定的行谱系列。
 
 清单可披露普通视图和物化视图的原 SQL。能列出对象且能读清单相应列时，即使点名 SHOW CREATE 被拒，仍可能读到定义、存储名称、刷新行数和依赖。普通视图的 `information_schema.views.view_definition` 随可见对象返回，information_schema 不按普通表的列规则拦截。需要隐藏原文时应限制对象可见性，并核对 schema owner 授权。仅设置 Iceberg FILE 无法禁止读取系统表的 `last_refresh_rows` 和依赖数组。以下系统文件的 tables 段限制这些列，并允许 alice 读取其他表。部署时还须核对 catalogs 和实例权限。
 
@@ -173,7 +246,7 @@ security.refresh-period=1m
 | DELETE | 只删除符合行过滤和 WHERE 的行。省略 WHERE 仍受过滤限制 |
 | 目标有列掩码 | INSERT 和 DELETE 均拒绝，省略被掩码的列也无效 |
 | UPDATE、MERGE、表过程和物化视图维护 | 目标有行过滤或列掩码时返回 `NOT_SUPPORTED`。维护物化视图时检查公开视图的策略 |
-| TRUNCATE TABLE | **有 DELETE 权即可清空全表，包括不可见的行。** 需要按行限制删除时请勿授予此权限 |
+| TRUNCATE TABLE | **有 DELETE 权即可清空全表，包括不可见的行。** 需要按行限制删除时请勿授予此权限。[按两种身份核对三笔订单](../sql-statements/delete.md#按两种身份核对三笔订单) |
 | ANALYZE、SHOW STATS、EXPLAIN | ANALYZE 采集原表。受限 SHOW STATS 展示计划输出的估计，缺失值为 NULL。EXPLAIN 可显示策略表达式 |
 
 ## 从订单到区域汇总
@@ -384,7 +457,7 @@ ORDER BY id;
 
 ## 什么时候需要停止上线
 
-- HTTPS 上的 `http-server.authentication.type` 按声明顺序选择认证方式。`PASSWORD` 需要密码文件。`PASSWORD,INSECURE` 仍接受自报身份，不适用于必须验证密码的入口。明文监听按单独的 `allow-insecure-over-http` 开关处理，禁止在其上传输密码。参见[完整键名与用户映射](../configuration/http-keys.md#身份管理读和映射)。
+- HTTPS 上的 `http-server.authentication.type` 按声明顺序选择认证方式。`PASSWORD` 使用密码文件或 [LDAP 目录](README.md#ldap-登录)。`PASSWORD,INSECURE` 仍接受自报身份，不适用于必须验证密码的入口。明文监听按单独的 `allow-insecure-over-http` 开关处理，禁止在其上传输密码。参见[完整键名与用户映射](../configuration/http-keys.md#身份管理读和映射)。
 - 对照认证得到的名字、映射后的用户和请求中的 `X-Trino-User`、`X-Trino-Original-User`。映射规则按方法设置。不能通过同时传入不一致的用户头取得代理权限。缺少身份和凭据不匹配通常是 401，禁用 HTTP 自报或身份冲突可返回 403，转发头被拒绝为 406。代理配置见[证书、公告和转发](README.md#证书公告和转发)。
 - 默认已登录用户可查看和取消他人查询。组身份不会自行生成表权限。没有可依赖的 SQL `GRANT`、`REVOKE`、`SET ROLE` 等授权流程，见[元数据与权限语句](../sql-statements/metadata.md)。业务要求用户间强隔离时，先验证部署隔离和外部资源策略能覆盖读写、查询详情与取消。无法满足就停止切换。
 - 认证已过但 REST 返回拒绝时，核对该 Catalog 的服务身份和命名空间权限。能读表定义而数据文件被拒绝时，保留访问角色、操作类别、时间、服务错误码，检查对应存储前缀、区域和凭据来源。写入还可能需要单独的对象创建和 Catalog 提交权限。只在授权的演练表上测试，不在工单中粘贴文件签名、口令或请求头。

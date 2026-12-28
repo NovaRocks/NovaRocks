@@ -194,6 +194,10 @@ impl<'a> Fields<'a, '_, '_> {
     fn frame(&mut self, frame: Option<&WindowFrame<ScalarId>>) -> Result<(), InternerError> {
         self.boolean(frame.is_some())?;
         if let Some(frame) = frame {
+            self.boolean(frame.source.is_some())?;
+            if let Some(source) = &frame.source {
+                self.number(source.identity() as u128)?;
+            }
             self.number(frame.frame_type as u128)?;
             self.number(frame.exclusion as u128)?;
             self.bound(&frame.start)?;

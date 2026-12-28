@@ -68,6 +68,8 @@ under the License.
 
 生成器直接调用 `table_property_declarations()`，跳过隐藏声明，另外读取 `UNSUPPORTED_TABLE_PROPERTY_NAMES`。修改名称、可见性或名单后运行 `tools/ci/docs-reference.sh write` 并查看[差异](../../user-guide/connectors/iceberg/table-property-index.md)。出现未知条目时先查声明归属。不要给隐藏键加公开标记，也不要只编辑生成文件。
 
+[从公开变化追到受影响的手册与示例](README.md#功能变化时同步手册)。对照声明时保留作用域、重载、状态和对应版本。部署矩阵中的声明角色不能说明哪个角色允许显式设置，见[每节点内存限制](../../user-guide/configuration/lookup.md#声明角色和允许设置的角色)。
+
 ## 从四份声明找到五个产物
 
 定位时先分对象，再在对象内查名字。`tools/ci/docs-reference.sh` 调同一检出的服务命令和 [documentation 示例](../../../../../novarocks/server/process/examples/documentation.rs)产生四份原始 Markdown。[合成器](../../../../../tools/ci/docs-links/reference.js)读取手写条目，为每行找正文，并额外产出一份按部署键查阅的导航。
@@ -80,6 +82,23 @@ under the License.
 | 普通表，`documentation table` | [普通表声明](../../../../../novarocks/connector/iceberg/src/table_properties.rs)的可见项和受限名单生成[表属性索引](../../user-guide/connectors/iceberg/table-property-index.md)。匹配名称和公开或受限状态 | 用[文件大小实验](../development/iceberg-practice.md)分别验 ALTER、原始值和新文件。即使 `SET SESSION lake.target_max_file_size` 被拒绝，也不能据此从普通表索引删除该项 |
 
 返回值、属性默认值、支持状态和角色变更未必改变标题。索引行变化靠同版重建发现，错误的文字承诺还需对照消费方和示例。`function`、`config`、`session`、`table` 四种标记不能互相补缺。
+
+## 在其他页面引用声明状态
+
+迁移或选型表需要再次给出**本版声明**时，在单元格内紧挨可见对象前放 `ref:` 注释。不要把注释放在段首单独成块。检查器读取紧随其后的代码形式名称、一个空格和状态，直到单元格结束或换行标签。以下演示[迁移表](../../user-guide/migration/compatibility.md)的写法。
+
+```markdown
+| 作用域 | 本版声明 |
+|---|---|
+| 文本与 JSON | <!-- ref:function (json, jsonpath) / (varchar(x), jsonpath) -->`json_extract_scalar` 已安装 |
+| 部署文件 | <!-- ref:config config.properties -->`task.concurrency` 不支持 |
+| 系统会话 | <!-- ref:session 系统 -->`task_concurrency` 无执行效果 |
+| 普通表 | <!-- ref:table 受限 -->`sorted_by` 受限 |
+```
+
+函数按括号内的输入类型核对已安装的重载，用 ` / ` 分开多个签名。会话用索引的栏目和状态，部署用文件名和矩阵状态，`unsupported (…)` 与 `accepted-no-effect` 分别写“不支持”和“无执行效果”。普通表按“公开”或“受限”核对。遇到冲突从报错行回查对应声明和引用。公开状态变了，更新关联引用，重新核实受影响的迁移建议。
+
+多个页面可以引用同一项。`ref:` 不承担 `doc:` 的正文职责，也不从索引缺行推断对象不存在。旧版本观察、实际可设置的角色和替代方案另列条件，不加本版标记。不要给未枚举的表函数标上“不支持”。
 
 ## 让一次改名留下可复查的差异
 

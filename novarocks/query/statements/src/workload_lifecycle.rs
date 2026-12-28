@@ -487,7 +487,8 @@ mod tests {
         assert!(matches!(
             control.statement(None).submit(
                 novarocks_query_admission::StatementScheduling::for_default_group(),
-                None
+                None,
+                crate::statement_usage::StatementUsageWriter::new().reader(),
             ),
             Err(novarocks_query_admission::AdmissionError::Closed)
         ));

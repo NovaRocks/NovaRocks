@@ -307,7 +307,33 @@ fn ordered_collection(
                 .evaluate(Selection::try_sparse(rows, &[0]).unwrap(), 1, &control)
                 .unwrap();
             partition.finish(&control).unwrap();
-            output.into_parts().1
+            let expected = output.into_parts().1;
+            use crate::aggregate_window_adapter::stream::tests::{
+                Segments, controlled_step, frame,
+            };
+            use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
+            let (values, keys) = columns.split_at(columns.len() - 1);
+            let view = Segments::new(values, keys, 2);
+            let mut cursor = kernel
+                .clone()
+                .start_stream(
+                    WindowInvocationContext::partition(0, 0),
+                    WindowClass::Partition,
+                    host.clone(),
+                    &control,
+                )
+                .unwrap();
+            let WindowRowResult::Value(checked) = controlled_step(
+                cursor.as_mut(),
+                &view,
+                frame(0, 0, rows, NoOthers),
+                &control,
+            )
+            .unwrap() else {
+                panic!("missing collection")
+            };
+            assert_eq!(expected.to_data(), checked.to_data());
+            checked
         }
         _ => panic!("expected collection aggregate"),
     };
@@ -458,4 +484,64 @@ fn ordered_collections_retain_number_varbinary_and_fixed_array_keys_without_emit
             );
         }
     }
+}
+
+#[test]
+fn segmented_map_folds_append_only_new_contributions_and_rebuild_after_a_slide() {
+    use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
+    let host = Arc::new(Host::default());
+    let control = control(&host, None);
+    let keys: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3, 4]));
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![2, 3, 4, 5]));
+    let hist = grouped("histogram", &types(DataType::Int64, 1), false);
+    let maps = (0..4)
+        .map(|i| run_columns(&hist, &[keys.slice(i, 1)]))
+        .collect::<Vec<_>>();
+    let maps =
+        arrow_select::concat::concat(&maps.iter().map(|m| m.as_ref()).collect::<Vec<_>>()).unwrap();
+    for (name, columns) in [
+        ("histogram", vec![keys.clone()]),
+        ("map_union", vec![maps]),
+        ("multimap_agg", vec![keys, values]),
+    ] {
+        let args = columns
+            .iter()
+            .map(|col| FunctionValueType::new(col.data_type().clone(), true))
+            .collect::<Vec<_>>();
+        let PreparedPureKernel::Window(kernel) = prepare(name, &args, false, true) else {
+            panic!("missing MAP window")
+        };
+        let mut cursor = kernel
+            .start_stream(
+                WindowInvocationContext::partition(0, 0),
+                WindowClass::Partition,
+                host.clone(),
+                &control,
+            )
+            .unwrap();
+        let view = Segments::new(&columns, &[], 2);
+        for (i, (lower, end, updates)) in [(0, 1, 1), (0, 3, 2), (0, 3, 0), (2, 4, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let before = view.reads.get();
+            let WindowRowResult::Value(value) = controlled_step(
+                cursor.as_mut(),
+                &view,
+                frame(i, lower, end, NoOthers),
+                &control,
+            )
+            .unwrap() else {
+                panic!("missing {name}")
+            };
+            let expected = (lower..end)
+                .map(|i| Some((i + 1) as i64))
+                .collect::<Vec<_>>();
+            assert_eq!(ints(map(&value).keys()), expected);
+            assert_eq!(view.reads.get() - before, updates * columns.len());
+        }
+    }
+    clean(&host);
 }

@@ -295,6 +295,10 @@ fn prune_project_single_item_dropped_auto_fill_is_changed() {
         pruned.items[0].output_name.starts_with("auto_fill_"),
         "surviving item must be the auto-fill literal, not the original ColumnRef"
     );
+    assert!(matches!(
+        rule.apply(changed, &mut ctx).unwrap(),
+        RewriteResult::Unchanged
+    ));
 }
 
 /// Carve-out regression test: an `assert_true` item in a Project is

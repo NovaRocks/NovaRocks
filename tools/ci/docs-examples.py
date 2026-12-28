@@ -27,7 +27,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +39,10 @@ DEPLOYMENT = USER_GUIDE / "deployment/README.md"
 SIZING = USER_GUIDE / "deployment/sizing.md"
 MIGRATION = USER_GUIDE / "migration/monthly-report.md"
 REPORT = USER_GUIDE / "sql-statements/monthly-sales.md"
+RESULTS = USER_GUIDE / "migration/results.md"
+SKETCHES = USER_GUIDE / "functions/statistics.md"
+POLICY = USER_GUIDE / "security/access.md"
+GROUPS = USER_GUIDE / "administration/resources.md"
 BUDGET_KEYS = {
     ("all", "novarocks.properties"): {"novarocks.runtime.mem-limit",
                                       "novarocks.runtime.coordination-runtime-worker-threads"},
@@ -52,7 +56,7 @@ def snippet(page, name, language):
     text = page.read_text(encoding="utf-8")
     marker = f"<!-- example:{name} -->"
     matches = list(re.finditer(
-        rf"^{re.escape(marker)}\n\n```{language}\n(.*?)^```$", text, re.M | re.S))
+        rf"^{re.escape(marker)}\n\n?```{language}\n(.*?)^```$", text, re.M | re.S))
     if len(matches) != 1 or text.count(marker) != 1:
         raise ValueError(f"{page}: expected one {name} {language} block")
     match = matches[0]
@@ -66,7 +70,7 @@ def statement(page, name):
     sql = value.removesuffix(";")
     if (not sql.startswith(("SELECT ", "WITH orders(", "WITH goals("))
             or "VALUES" not in sql or ";" in sql
-            or re.search(r"--|/\*|\b(ALTER|CALL|CREATE|DELETE|DROP|EXECUTE|INSERT|MERGE|UPDATE|TRUNCATE)\b",
+            or re.search(r"--|/\*|\b(ALTER|CALL|CREATE|DELETE|DROP|EXECUTE|INSERT|MERGE(?!\s*\()|UPDATE|TRUNCATE)\b",
                          sql, re.I)):
         raise ValueError(f"{location}: expected one read-only VALUES query")
     return location, sql
@@ -117,23 +121,50 @@ def prepare(run):
     return statement(GUIDE, "first-query")[1]
 
 
-def query(sql, *, source="SQL", columns=None):
+def pages(sql, headers):
     url = FE + "/v1/statement"
     data = sql.encode()
+    while url:
+        with urlopen(Request(url, data=data, headers=headers), timeout=30) as response:
+            page = json.load(response)
+        yield page, response.headers
+        url, data = page.get("nextUri"), None
+
+
+def query(sql, *, source="SQL", columns=None):
     rows = []
     actual_columns = []
-    while url:
-        with urlopen(Request(url, data=data, headers=HEADERS), timeout=30) as response:
-            page = json.load(response)
+    for page, _ in pages(sql, HEADERS):
         if page.get("error"):
             raise AssertionError(f"{source}: expected success, got {page['error']}")
         if page.get("columns"):
             actual_columns = [(c["name"], c["type"]) for c in page["columns"]]
         rows.extend(page.get("data", []))
-        url, data = page.get("nextUri"), None
     if columns is not None and actual_columns != columns:
         raise AssertionError(f"{source}: expected columns {columns}, got {actual_columns}")
     return rows
+
+
+def verify_display(page, header, expected, *, percent):
+    # These two small, literal tables have no escaped pipes or inline markup.
+    text = page.read_text(encoding="utf-8")
+    marker = "<!-- example:sales-table -->"
+    if text.count(marker) != 1:
+        raise ValueError(f"{page}: expected one sales-table marker")
+    start, table = text.split(marker)
+    line = start.count("\n") + 3
+    raw = table.removeprefix("\n\n").split("\n\n", 1)[0].splitlines()
+    rows = [[s.strip() for s in row.strip("|").split("|")] for row in raw]
+    if len(rows) != len(expected) + 2 or rows[0] != header:
+        raise AssertionError(f"{page}:{line}: unexpected sales table header or row count: {rows}")
+    if len(rows[1]) != len(header) or not all(re.fullmatch(r":?-+:?", cell) for cell in rows[1]):
+        raise AssertionError(f"{page}:{line + 1}: invalid table separator: {rows[1]}")
+    for offset, values in enumerate(expected, start=2):
+        cells = ["NULL" if x is None else str(x) for x in values]
+        if percent and values[-1] is not None:
+            cells[-1] += "%"
+        if rows[offset] != cells:
+            raise AssertionError(f"{page}:{line + offset}: expected {cells}, got {rows[offset]}")
 
 
 def verify_report():
@@ -141,24 +172,37 @@ def verify_report():
     columns = [("id", "integer"), ("valid", "boolean"), ("amount", "integer"), ("running", "bigint")]
     ledger = [[1, True, 100, 100], [2, True, 200, 300], [3, True, 300, 600],
               [4, True, 50, 650], [5, True, None, 650]]
+    totals = [["Africa", 0, 0, 0, 250, 0.0], ["Asia", 2, 0, 400, 500, 80.0],
+              ["Europe", 1, 0, 200, 0, None], ["Oceania", 2, 1, None, 250, None]]
+    verify_display(REPORT, ["region", "orders_seen", "invalid_amounts", "revenue", "goal", "pct"],
+                   totals, percent=False)
+    verify_display(MIGRATION, ["地区", "订单", "异常", "销售额", "目标", "达成率"], totals, percent=True)
     examples = [
         (MIGRATION, "report-source", columns, ledger),
         (MIGRATION, "report-target", columns, ledger),
         (REPORT, "report-totals",
          [("region", "varchar(7)"), ("orders_seen", "bigint"), ("invalid_amounts", "bigint"),
           ("revenue", "bigint"), ("goal", "integer"), ("pct", "double")],
-         [["Africa", 0, 0, 0, 250, 0.0], ["Asia", 2, 0, 400, 500, 80.0],
-          ["Europe", 1, 0, 200, 0, None], ["Oceania", 2, 1, None, 250, None]]),
+         totals),
+        (RESULTS, "topn-default", [("x", "integer")], [[1], [3]]),
+        (RESULTS, "topn-last", [("x", "integer")], [[1], [3]]),
+        (RESULTS, "topn-descending", [("x", "integer")], [[3], [1]]),
+        (RESULTS, "json-scalar",
+         [("from_text", "varchar(11)"), ("from_json", "varchar"), ("missing", "varchar(11)")],
+         [["2", "2", None]]),
+        (SKETCHES, "restore-sketches",
+         [("visitors", "bigint"), ("slowest", "bigint"), ("fastest", "double"), ("members", "bigint")],
+         [[2, 30, 10.0, 2]]),
     ]
     for page, name, columns, expected in examples:
         location, sql = statement(page, name)
         actual = query(sql, source=location, columns=columns)
         if actual != expected:
             raise AssertionError(f"{location}: expected {expected}, got {actual}")
-    print("Sales report: both typed ledgers and totals passed")
+    print("Verified sales displays, typed ledgers, totals, ordering, JSON and sketches")
 
 
-def wait_for_workers(processes, count):
+def wait_for_workers(processes, count, *, user="root"):
     expected = [f"demo-be{i + 1}" for i in range(count)]
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
@@ -166,7 +210,7 @@ def wait_for_workers(processes, count):
             if process.poll() is not None:
                 raise RuntimeError(f"Early exit from {process.args}: {process.returncode}")
         try:
-            request = Request(FE + "/novarocks/v1/workers", headers=HEADERS)
+            request = Request(FE + "/novarocks/v1/workers", headers={**HEADERS, "X-Trino-User": user})
             with urlopen(request, timeout=2) as res:
                 ready = [w for w in json.load(res)["workers"]
                          if w["identity_verified"] and w["eligible"]]
@@ -190,7 +234,70 @@ def preflight(binary, run, env, locations):
             raise RuntimeError(f"{sources}: unexpected configuration report for {role}")
 
 
-def exercise(binary, run, sql, *, combined):
+def configure_access(run):
+    policy_at, policy = snippet(POLICY, "session-permissions", "json")
+    groups_at, groups = snippet(GROUPS, "resource-groups", "json")
+    # Never interpret prose as a command or load paths from a policy example.
+    for folder in ("fe", "be1", "be2", "be3"):
+        rules = run / folder / "system.json"
+        rules.write_text(policy)
+        (run / folder / "access-control.properties").write_text(
+            f"access-control.name=file\nsecurity.config-file={rules}\n")
+    (run / "fe/resource-groups.json").write_text(groups)
+    (run / "fe/resource-groups.properties").write_text(
+        "resource-groups.configuration-manager=file\nresource-groups.config-file=etc/resource-groups.json\n")
+    print("Testing policies:", policy_at, groups_at, flush=True)
+    return policy_at, groups_at
+
+
+def verify_access():
+    policy_at = snippet(POLICY, "session-permissions", "json")[0]
+    group_at = snippet(GROUPS, "resource-groups", "json")[0]
+    setting = "enable_dynamic_filtering=false"
+    users = {user: {**HEADERS, "X-Trino-User": user} for user in ("alice", "bob")}
+    def verify_request(user, sql, *, extra=None, denied=False, rows=None, setting_header=None):
+        replies = list(pages(sql, {**users[user], **(extra or {})}))
+        last = replies[-1][0]
+        error = last.get("error", {}).get("errorName")
+        actual = [row for page, _ in replies for row in page.get("data", [])]
+        effects = [(name, value) for _, headers in replies
+                   for name in ("X-Trino-Set-Session", "X-Trino-Clear-Session")
+                   for value in headers.get_all(name, [])]
+        expected = (("FAILED", "PERMISSION_DENIED", [], []) if denied else
+                    ("FINISHED", None, rows or [], [setting_header] if setting_header else []))
+        observed = (last["stats"]["state"], error, actual, effects)
+        if observed != expected:
+            raise AssertionError(f"{policy_at}: {user} {sql} {extra}: expected {expected}, got {observed}")
+        return replies[0][0]["infoUri"]
+
+    for user in users:
+        denied = user == "bob"
+        verify_request(user, "SET SESSION " + setting, denied=denied,
+                       setting_header=("X-Trino-Set-Session", setting))
+        verify_request(user, "WITH SESSION " + setting + " SELECT 1", denied=denied, rows=[[1]])
+        verify_request(user, "SELECT 1", extra={"X-Trino-Session": setting}, denied=denied, rows=[[1]])
+        verify_request(user, "RESET SESSION enable_dynamic_filtering",
+                       setting_header=("X-Trino-Clear-Session", "enable_dynamic_filtering"))
+
+    for owner, source, group in [("alice", "jdbc-demo", "interactive"), ("bob", "batch", "batch")]:
+        info = verify_request(owner, "SELECT 1", extra={"X-Trino-Source": source}, rows=[[1]])
+        for viewer, headers in users.items():
+            try:
+                with urlopen(Request(info, headers=headers), timeout=10) as response:
+                    detail = json.load(response)
+            except HTTPError as error:
+                if error.code == 403 and viewer == "alice" and owner == "bob":
+                    continue
+                raise
+            if viewer == "alice" and owner == "bob":
+                raise AssertionError(f"{policy_at}: {viewer} could read {owner}'s query")
+            actual = detail.get("resourceGroupId")
+            if actual != ["global", group]:
+                raise AssertionError(f"{group_at}: expected {source} in global.{group}, got {actual}")
+    print("Verified session changes, query visibility and resource group selection")
+
+
+def exercise(binary, run, sql, *, combined, access=False):
     children = []
     env = {"PATH": os.environ["PATH"], "HOME": str(run), "NO_PROXY": "127.0.0.1",
            "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET": secrets.token_hex(32)}
@@ -199,7 +306,9 @@ def exercise(binary, run, sql, *, combined):
         children.append(subprocess.Popen([binary, *args], env=env, cwd=run))
 
     def verify(count):
-        wait_for_workers(children, count)
+        wait_for_workers(children, count, user="monitor" if access else "root")
+        if access:
+            return
         for request, expected in [("SELECT 1", [[1]]), (sql, [["Asia", 400], ["Europe", 200]])]:
             source = statement(GUIDE, "first-query")[0] if request == sql else request
             actual = query(request, source=source)
@@ -211,7 +320,13 @@ def exercise(binary, run, sql, *, combined):
         if combined:
             launch("all-in-one", "--coordinator-etc-dir", "fe", "--worker-etc-dir", "be1")
         else:
-            preflight(binary, run, env, {"fe": GUIDE, "be1": GUIDE, "be2": DEPLOYMENT, "be3": DEPLOYMENT})
+            sources = {"fe": [GUIDE], "be1": [GUIDE], "be2": [DEPLOYMENT], "be3": [DEPLOYMENT]}
+            if access:
+                policy, groups = configure_access(run)
+                for locations in sources.values():
+                    locations.append(policy)
+                sources["fe"].append(groups)
+            preflight(binary, run, env, sources)
             with tempfile.TemporaryDirectory(dir=run) as temp:
                 sample = Path(temp)
                 prepare(sample)
@@ -224,7 +339,10 @@ def exercise(binary, run, sql, *, combined):
             launch("run", "--etc-dir", "be2")
             launch("run", "--etc-dir", "be3")
             verify(3)
-            verify_report()
+            if access:
+                verify_access()
+            else:
+                verify_report()
     finally:
         for child in children:
             if child.poll() is None:
@@ -248,3 +366,7 @@ if __name__ == "__main__":
         sql = prepare(run)
         exercise(binary, run, sql, combined=True)
         exercise(binary, run, sql, combined=False)
+    with tempfile.TemporaryDirectory() as directory:
+        run = Path(directory)
+        sql = prepare(run)
+        exercise(binary, run, sql, combined=False, access=True)

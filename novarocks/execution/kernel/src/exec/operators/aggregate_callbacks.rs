@@ -16,7 +16,7 @@
 // under the License.
 
 //! Driver-local expression instances borrowed for one update batch or
-//! window partition. Failure projection stays with the expression owner.
+//! window row advance. Failure projection stays with the expression owner.
 use super::compiled_expression::{RuntimeKernelControl, instances};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use arrow::array::ArrayRef;
@@ -25,7 +25,7 @@ use novarocks_functions::{KernelEvaluationControl, KernelFailure, LambdaBodyBatc
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 thread_local! {
     pub(super) static COUNTS: std::cell::Cell<[usize;2]> = const { std::cell::Cell::new([0;2]) };
 }
@@ -33,7 +33,7 @@ thread_local! {
 struct Callbacks<'a> {
     control: &'a RuntimeKernelControl,
     sites: &'a [ProgramRootRef],
-    bodies: Mutex<Vec<CompiledExpressionInstance>>,
+    bodies: Mutex<&'a mut [CompiledExpressionInstance]>,
     failure: OnceLock<ExecutionFailure>,
 }
 
@@ -43,15 +43,26 @@ pub(super) fn with_callbacks<T>(
     control: &RuntimeKernelControl,
     run: impl FnOnce(&dyn KernelEvaluationControl) -> ExecutionResult<T>,
 ) -> ExecutionResult<T> {
+    with_instances(&mut None, program, sites, control, run)
+}
+
+/// The caller owns the callback instances across suspensions and partitions.
+/// Ordinary grouped aggregation still borrows fresh bodies for one batch.
+pub(super) fn with_instances<T>(
+    bodies: &mut Option<Vec<CompiledExpressionInstance>>,
+    program: &Arc<LocalProgram>,
+    sites: &[ProgramRootRef],
+    control: &RuntimeKernelControl,
+    run: impl FnOnce(&dyn KernelEvaluationControl) -> ExecutionResult<T>,
+) -> ExecutionResult<T> {
     if sites.is_empty() {
         return run(control);
     }
-    let mut bodies = None;
-    instances(&mut bodies, program, sites, control)?;
+    instances(bodies, program, sites, control)?;
     let callbacks = Callbacks {
         control,
         sites,
-        bodies: Mutex::new(bodies.expect("created callback instances")),
+        bodies: Mutex::new(bodies.as_deref_mut().expect("created callback instances")),
         failure: OnceLock::new(),
     };
     let result = run(&callbacks);
@@ -84,10 +95,10 @@ impl KernelEvaluationControl for Callbacks<'_> {
         let mut parameters =
             LambdaBodyBatchBuilder::try_new(&allocator, &[left.0.clone(), right.0.clone()], 1)?;
         parameters.push(0, &[left.1, right.1])?;
-        #[cfg(test)]
+        #[cfg(any(test, novarocks_dev_controls))]
         COUNTS.with(|counts| {
             let mut values = counts.get();
-            values[index] += 1;
+            values[index] = values[index].saturating_add(1);
             counts.set(values);
         });
         let mut bodies = self.bodies.lock().unwrap();

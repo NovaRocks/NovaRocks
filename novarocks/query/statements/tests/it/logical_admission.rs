@@ -417,6 +417,7 @@ async fn a_deadline_stops_an_execution_without_a_writer() {
         .submit(
             novarocks_query_admission::StatementScheduling::for_default_group(),
             None,
+            novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
         )
         .unwrap()
         .await

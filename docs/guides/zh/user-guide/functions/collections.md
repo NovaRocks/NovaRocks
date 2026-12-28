@@ -249,7 +249,7 @@ T、E 表示输入的元素类型。返回空数组时类型仍存在。可用 `
 
 从起点向终点生成，恰好走到终点时包含它。整数和 DATE 默认按方向走一步或一天。显式步长须非零且方向正确。DATE 用整日或年月间隔，时间戳要给间隔。最多 10000 项。
 
-`SELECT element_at(sequence(1,6,2),-1)` 得到 `5`。
+`SELECT element_at(sequence(1,6,2),-1)` 得到 `5`。需要直接生成整数行时，使用 [FROM TABLE(sequence(...))](table.md#sequence-表函数)。两种形式的默认步长和长度约束不同。
 
 ### `repeat`
 

@@ -19,6 +19,8 @@ use super::StatementObservationHandle;
 use crate::cancellation::StatementDecision;
 use crate::statement_usage::StatementUsageReader;
 use novarocks_execution_types::{TaskExecutionCounters, TaskIdentity};
+use novarocks_observation_markers as markers;
+use novarocks_query_admission::{QuotaEvent, QuotaEventKind};
 
 #[derive(Clone)]
 pub struct UsageObservation {
@@ -28,6 +30,13 @@ pub struct UsageObservation {
 
 impl UsageObservation {
     pub fn new(handle: StatementObservationHandle, decision: &StatementDecision) -> Self {
+        let admission = handle.clone();
+        decision.observe_quotas(move |event| {
+            // A delayed notification must still belong to this live journal generation.
+            if let Some((token, statement)) = admission.statement_target() {
+                report_quota(&token, statement, event);
+            }
+        });
         let original = handle.clone();
         decision.observe_permit_return(move |usage| {
             if let Some((token, statement)) = original.statement_target() {
@@ -80,6 +89,59 @@ impl UsageObservation {
             counters.physical_written_bytes,
             usage.cpu_time_millis,
             usage.physical_input_bytes,
+        );
+    }
+}
+
+fn report_quota(token: &str, statement: super::StatementToken, event: &QuotaEvent) {
+    fn value(v: Option<impl ToString>) -> String {
+        v.map_or_else(|| "none".to_owned(), |n| n.to_string())
+    }
+
+    let (kind, sample) = match event.kind {
+        QuotaEventKind::Queued => (markers::QUOTA_QUEUED, None),
+        QuotaEventKind::Granted => (markers::QUOTA_GRANTED, None),
+        QuotaEventKind::Applied(sample) => (markers::QUOTA_APPLIED, Some(sample)),
+        QuotaEventKind::Returned(sample) => (markers::QUOTA_RETURNED, Some(sample)),
+    };
+    for (index, group) in event.groups.iter().enumerate() {
+        eprintln!(
+            concat!(
+                "{} token={} session_key={} statement_generation={} request_id={} sequence={} event={} at_ns={} boundary_seconds={} depth={}",
+                " running={} queued={} hard_concurrency={} effective_concurrency={} cpu_blocked={} scan_blocked={} concurrency_full={}",
+                " spent_cpu_ms={} spent_bytes={} soft_cpu_ms={} hard_cpu_ms={} hard_bytes={} cpu_rate={} scan_rate={}",
+                " cpu_ms={} total_bytes={} previous_cpu_ms={} previous_bytes={} delta_cpu_ms={} delta_bytes={}",
+            ),
+            markers::ADMISSION_QUOTA,
+            token,
+            statement.session().key().get(),
+            statement.generation(),
+            event.request_id,
+            event.sequence,
+            kind,
+            event.at_ns,
+            event.boundary_seconds,
+            index + 1,
+            group.running,
+            group.queued,
+            group.hard_concurrency,
+            group.effective_concurrency,
+            group.cpu_blocked,
+            group.scan_blocked,
+            group.concurrency_full,
+            group.spent_cpu_ms,
+            group.spent_bytes,
+            value(group.soft_cpu_ms),
+            value(group.hard_cpu_ms),
+            value(group.hard_bytes),
+            value(group.cpu_rate),
+            value(group.scan_rate),
+            value(sample.map(|s| s.read.cpu_ms)),
+            value(sample.map(|s| s.read.physical_bytes)),
+            value(sample.map(|s| s.previous.cpu_ms)),
+            value(sample.map(|s| s.previous.physical_bytes)),
+            value(sample.map(|s| s.delta.cpu_ms)),
+            value(sample.map(|s| s.delta.physical_bytes)),
         );
     }
 }

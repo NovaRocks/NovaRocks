@@ -28,23 +28,29 @@ under the License.
 ## 语法
 
 ```text
-ALTER TABLE table_name RENAME TO new_name
-ALTER TABLE table_name ADD COLUMN [ IF NOT EXISTS ] column_name type
-ALTER TABLE table_name RENAME COLUMN [ IF EXISTS ] old_name TO new_name
-ALTER TABLE table_name DROP COLUMN [ IF EXISTS ] column_name
+ALTER TABLE table_name ADD COLUMN column_name type
+ALTER TABLE table_name RENAME COLUMN old_name TO new_name
+ALTER TABLE table_name DROP COLUMN column_name
 ALTER TABLE table_name ALTER COLUMN column_name SET DATA TYPE type
 ALTER TABLE table_name ALTER COLUMN column_name DROP NOT NULL
 ALTER TABLE table_name SET PROPERTIES key = value [, ...]
-ALTER TABLE table_name EXECUTE procedure_name [ (arguments) ] [ WHERE condition ]
+ALTER TABLE table_name EXECUTE procedure_name [ (arguments) ]
 ```
 
 ## 选择动作
 
-改名保留同一对象的既有数据，字段演进按 Iceberg 字段身份解释。不要先删同名列再新建来模拟改名。类型变更需要是受支持的演进，例如 INTEGER 扩为 BIGINT。设置已有列的 SET DEFAULT 和 DROP DEFAULT 均不支持。详见[演进限制](../connectors/iceberg/schema-evolution.md)。
+| 原脚本 | 当前行为和处理 |
+|---|---|
+| `ALTER TABLE … RENAME TO` | 不支持改表名。先评估对象身份、历史、权限和消费者切换，不能把复制到新表当成改名 |
+| `ALTER TABLE IF EXISTS …` 后接增列、改列名、删列、改类型或解除 NOT NULL | 不支持表级条件。核实表 UUID 和列定义，停止并发 DDL 后再选择语句 |
+| `ADD COLUMN IF NOT EXISTS`、`RENAME COLUMN IF EXISTS`、`DROP COLUMN IF EXISTS` | 不支持这些列级条件。不能无条件删去保护后重放，先确定上次是否已经成功 |
+| `ADD COLUMN`、`RENAME COLUMN`、`DROP COLUMN` | 可用上面的无条件形式，仍受表版本、字段路径和依赖约束 |
+
+列改名保留原字段身份和既有数据。不要先删同名列再新建来模拟改名。类型变更需要是受支持的演进，例如 INTEGER 扩为 BIGINT。设置已有列的 SET DEFAULT 和 DROP DEFAULT 均不支持。详见[演进限制](../connectors/iceberg/schema-evolution.md)。
 
 ### EXECUTE 表过程
 
-`ALTER TABLE lake.demo_shop.sales EXECUTE optimize` 请求整理文件。哪些过程允许参数、命名参数和 WHERE 由[过程目录](../connectors/iceberg/README.md#表过程速查)决定。执行历史过期或删除孤立文件前检查其他引擎、并发写入与保留期。单独的 EXECUTE 使用预编译语句名。
+`ALTER TABLE lake.demo_shop.sales EXECUTE optimize` 请求整理文件。参数和命名方式见[过程目录](../connectors/iceberg/README.md#表过程速查)。当前表过程均不接受 WHERE。例如 `ALTER TABLE lake.demo_shop.sales EXECUTE optimize WHERE id=1` 会被拒绝。去掉 WHERE 可能让其他分区也进入候选，未获准扩大范围时应停止。执行历史过期或删除孤立文件前检查其他引擎、并发写入与保留期。单独的 EXECUTE 使用预编译语句名。
 
 ## 示例
 
@@ -58,7 +64,7 @@ SELECT id, amount, source_name FROM lake.demo_shop.sales ORDER BY id;
 ALTER TABLE lake.demo_shop.sales DROP COLUMN source_name;
 ```
 
-查询返回 (1,100,NULL)、(2,200,NULL)，amount 的类型变为 BIGINT。删除后再查定义，确认只有 id、amount。每条变更分别提交，中间失败时按当前实际结构继续。
+查询返回 (1,100,NULL)、(2,200,NULL)，amount 的类型变为 BIGINT。删除后再查定义，确认只有 id、amount。每条变更分别提交，中间失败时先重查 SHOW CREATE、表 UUID 和字段 ID，再判断下一步。若失败发生在改名后，不要从新增 channel 重来。
 
 ## 相关操作
 

@@ -15,29 +15,53 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::future::{Future, poll_fn};
-use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::Waker;
 
 use novarocks_coordination_runtime::{CoordinationExecutor, JobExecutor, JobScope};
 use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_resource_api::stop::{StopSource, StopToken};
-use std::task::Waker;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::{JoinError, JoinHandle};
+
 /// A bounded error marker. The original JoinError stays in its supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CoordinatorWorkloadProgressFailed;
 
-pub(super) struct CoordinatorWorkloadDeadlineSupervisor {
-    worker: Option<JoinHandle<()>>,
-    worker_failure: Option<JoinError>,
-    stop: Option<StopSource>,
-    shutdown_requested: bool,
-    unexpected_exit: bool,
-    shutdown_complete: bool,
+/// A late stop request must not turn an earlier return into a clean exit.
+pub(super) enum ProgressExit {
+    Stopped,
+    Unexpected,
 }
-impl CoordinatorWorkloadDeadlineSupervisor {
+
+enum Failure {
+    UnexpectedExit,
+    Join(JoinError),
+}
+
+/// Both progress services keep the original join until it actually returns.
+/// A retained failure is a diagnostic, never a reason to poll that join again.
+pub(super) struct WorkloadJob {
+    worker: Option<JoinHandle<ProgressExit>>,
+    failure: Option<Failure>,
+    stop: StopSource,
+}
+
+impl WorkloadJob {
+    pub(super) fn spawn<F>(
+        runtime: &CoordinationExecutor,
+        work: impl FnOnce(StopToken) -> F,
+    ) -> Self
+    where
+        F: Future<Output = ProgressExit> + Send + 'static,
+    {
+        let stop = StopSource::new();
+        Self {
+            worker: Some(runtime.spawn_supervisor(work(stop.view()))),
+            failure: None,
+            stop,
+        }
+    }
+
     pub(super) fn channel() -> (
         impl Fn(Waker) + Send + Sync + 'static,
         UnboundedReceiver<Waker>,
@@ -55,128 +79,76 @@ impl CoordinatorWorkloadDeadlineSupervisor {
         )
     }
 
-    pub(super) fn start(
+    pub(super) fn start_deadlines(
         runtime: &CoordinationExecutor,
         deadlines: StatementService,
         notifications: UnboundedReceiver<Waker>,
     ) -> Self {
-        let stop = StopSource::new();
-        let stopped = stop.view();
-        let mut owner = Self {
-            worker: None,
-            worker_failure: None,
-            stop: Some(stop),
-            shutdown_requested: false,
-            unexpected_exit: false,
-            shutdown_complete: false,
-        };
-        owner.worker = Some(runtime.spawn_supervisor(run_original_progress(
-            deadlines,
-            stopped,
-            runtime.jobs().clone(),
-            // Use the role's parallelism, with a second slot so one slow
-            // callback cannot strand all other waiters on a single worker.
-            runtime.worker_threads().max(2),
-            notifications,
-        )));
-        owner
+        Self::spawn(runtime, |stopped| {
+            run_original_progress(
+                deadlines,
+                stopped,
+                runtime.jobs().clone(),
+                // A slow callback must not strand all waiters on a single worker.
+                runtime.worker_threads().max(2),
+                notifications,
+            )
+        })
     }
 
-    /// Pure observation of the SAME original join, suitable for the existing
-    /// Host listener-health loop. It neither joins nor disposes the raw cause.
     pub(super) fn has_exited(&self) -> bool {
-        self.worker_failure.is_some()
-            || self.unexpected_exit
-            || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    /// Borrow the original opaque error. A formatted diagnostic is not its
-    /// disposition and must not allow the aggregate to report clean shutdown.
+    pub(super) fn join_pending(&self) -> bool {
+        self.worker.is_some()
+    }
+
     pub(super) fn original_failure(&self) -> Option<&JoinError> {
-        self.worker_failure.as_ref()
+        match &self.failure {
+            Some(Failure::Join(error)) => Some(error),
+            _ => None,
+        }
     }
 
-    /// The existing aggregate health poller also polls this original join.
-    /// Ready(Ok) before requested shutdown is an unexpected service stop;
-    /// Ready(Err) retains the exact original JoinError for original_failure().
-    pub(super) fn poll_exit(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), CoordinatorWorkloadProgressFailed>> {
-        if self.worker_failure.is_some() || self.unexpected_exit {
-            return Poll::Ready(Err(CoordinatorWorkloadProgressFailed));
-        }
-        let Some(worker) = self.worker.as_mut() else {
-            return Poll::Ready(Ok(()));
-        };
-        let outcome = match Pin::new(worker).poll(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(outcome) => outcome,
-        };
-        // Stabilize the original cause/status before releasing the completed
-        // join and its runtime backing. The returned marker owns no payload.
-        let result = match outcome {
-            Ok(()) if self.shutdown_requested => Ok(()),
-            Ok(()) => {
-                self.unexpected_exit = true;
-                Err(CoordinatorWorkloadProgressFailed)
-            }
-            Err(error) => {
-                self.worker_failure = Some(error);
-                Err(CoordinatorWorkloadProgressFailed)
-            }
-        };
-        drop(self.worker.take());
-        Poll::Ready(result)
+    pub(super) fn request_stop(&self) {
+        self.stop.request_stop();
     }
 
-    /// Stop only after producers have exited or been handed off.
-    /// Canceling this await keeps the original join in Self.
-    pub(super) async fn shutdown(&mut self) -> Result<(), CoordinatorWorkloadProgressFailed> {
-        if self.worker_failure.is_some() || self.unexpected_exit {
-            return Err(CoordinatorWorkloadProgressFailed);
-        }
-        if self.shutdown_complete {
+    /// A canceled borrowed await leaves the very same join for the next pass.
+    pub(super) async fn join(&mut self) -> Result<(), CoordinatorWorkloadProgressFailed> {
+        let Some(worker) = &mut self.worker else {
             return Ok(());
-        }
-        // A previously stopped worker is not made normal by a late shutdown.
-        if !self.shutdown_requested && self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-            let _ = poll_fn(|cx| self.poll_exit(cx)).await;
-            return Err(CoordinatorWorkloadProgressFailed);
-        }
-        self.shutdown_requested = true;
-        self.stop
-            .as_ref()
-            .expect("original stop owner")
-            .request_stop();
-        // poll_exit only takes the original handle after actual join. A
-        // canceled borrowed await cannot mark shutdown complete or take it.
-        poll_fn(|cx| self.poll_exit(cx)).await?;
-        self.shutdown_complete = true;
-        Ok(())
+        };
+        let result = worker.await;
+        self.worker.take();
+        self.failure = match result {
+            Ok(ProgressExit::Stopped) => return Ok(()),
+            Ok(ProgressExit::Unexpected) => Some(Failure::UnexpectedExit),
+            Err(error) => Some(Failure::Join(error)),
+        };
+        Err(CoordinatorWorkloadProgressFailed)
+    }
+
+    pub(super) async fn shutdown(&mut self) -> Result<(), CoordinatorWorkloadProgressFailed> {
+        self.request_stop();
+        self.join().await
     }
 
     pub(super) fn abort_for_process_exit(&self) {
-        self.stop
-            .as_ref()
-            .expect("original stop owner")
-            .request_stop();
+        self.request_stop();
         if let Some(worker) = &self.worker {
             worker.abort();
         }
-        // An abort request is not actual exit. Root Drop retains this custody.
     }
 }
-impl Drop for CoordinatorWorkloadDeadlineSupervisor {
+
+impl Drop for WorkloadJob {
     fn drop(&mut self) {
-        if !self.shutdown_complete {
-            // Illegal owner loss, not normal shutdown. Preserve the ORIGINAL
-            // join and cause to process exit before any foreign
-            // callback or destructor; do not abort-and-detach or close requests.
-            std::mem::forget(self.worker.take());
-            std::mem::forget(self.worker_failure.take());
-            std::mem::forget(self.stop.take());
-        }
+        // Neither an abort nor a lost owner proves supervisor exit. Keep the
+        // original handle and opaque panic payload at the process boundary.
+        std::mem::forget(self.worker.take());
+        std::mem::forget(self.failure.take());
     }
 }
 
@@ -193,7 +165,7 @@ async fn run_original_progress(
     executor: JobExecutor,
     parallelism: usize,
     mut notifications: UnboundedReceiver<Waker>,
-) {
+) -> ProgressExit {
     let mut jobs: JobScope<(), ()> = JobScope::new(|_| {
         novarocks_process_stop::stop(
             novarocks_process_stop::Category::SharedCorruption,
@@ -221,6 +193,11 @@ async fn run_original_progress(
     }
     while let Some(((), result)) = jobs.next().await {
         observe(result);
+    }
+    if draining {
+        ProgressExit::Stopped
+    } else {
+        ProgressExit::Unexpected
     }
 }
 
@@ -263,7 +240,7 @@ mod tests {
     #[tokio::test]
     async fn one_blocked_notification_leaves_progress_and_shutdown_drains_the_tail() {
         let runtime = CoordinationExecutor::for_test(tokio::runtime::Handle::current());
-        let (dispatch, receiver) = CoordinatorWorkloadDeadlineSupervisor::channel();
+        let (dispatch, receiver) = WorkloadJob::channel();
         let send = Arc::new(dispatch);
         let sender = send.clone();
         let service = StatementService::new(
@@ -271,8 +248,7 @@ mod tests {
             move |wake| sender(wake),
         )
         .unwrap();
-        let mut supervisor =
-            CoordinatorWorkloadDeadlineSupervisor::start(&runtime, service, receiver);
+        let mut supervisor = WorkloadJob::start_deadlines(&runtime, service, receiver);
         let gate = Arc::new(HoldGate::default());
         let release = gate.release_guard();
         let entered = Arc::new(Notify::new());

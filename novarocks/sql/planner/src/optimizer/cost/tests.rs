@@ -1714,6 +1714,7 @@ fn costed_operators() -> Vec<(&'static str, Operator, usize, bool)> {
         (
             "window",
             Operator::PhysicalWindow(WindowOp {
+                owns_sort: false,
                 window_exprs: vec![],
                 output_columns: vec![],
             }),

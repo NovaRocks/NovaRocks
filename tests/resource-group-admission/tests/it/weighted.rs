@@ -17,12 +17,20 @@
 
 use novarocks_query_admission::{
     QueryAdmission, QueryPriority, SelectionCriteria, StatementClaim, StatementPlace,
-    StatementScheduling,
+    StatementScheduling, Usage, UsageSource,
 };
 use novarocks_server_process::deployment_config::resource_group_manager_for_test;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+
+struct Idle;
+
+impl UsageSource for Idle {
+    fn read_usage(&self) -> Usage {
+        Usage::default()
+    }
+}
 
 const GROUPS: &[u8] = br#"{
     "rootGroups": [{
@@ -67,7 +75,11 @@ fn submit(
     };
     let place = admission.statement();
     let claim = place
-        .submit(StatementScheduling { group, priority }, None)
+        .submit(
+            StatementScheduling { group, priority },
+            None,
+            Arc::new(Idle),
+        )
         .unwrap();
     (place, claim)
 }

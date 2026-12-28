@@ -272,7 +272,8 @@ SQL client
   按实际分段派生父路径，沿命中规则读取各级配置，不建组、不排队，见 [ADR-0418](docs/adr/ADR-0418-keep-resource-group-paths-and-template-bindings-together.md)。
   `novarocks/server/process/src/deployment_config/resource_groups.rs` 按
   [ADR-0395](docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md) 标明错误来源。
-  `prepare` 对所有模板检查能力，预览与启动共用。缺少可选 properties 时使用默认组，文件模式由
+  `prepare_file` 对所有模板检查能力，预览与启动共用。`SelectedFileGroup::configure` 仅在首次配置实际组时
+  换算启用的限额和周期，出错时保留文件来源与字段，公开错误不含路径。缺少可选 properties 时使用默认组，文件模式由
   `FileManager` 实现准入库的 `ConfigurationManager`，见[文件资源组部署](docs/guides/zh/user-guide/administration/resources.md#启用文件资源组)。
 
 ### 4.2 SQL Frontend: Parse, Plan, Admit
@@ -396,6 +397,14 @@ SQL client
   `novarocks/query/trino-http/src/registry.rs::reconcile` 在原成功条件和完整行发布后结算，
   原数据页、终页、在途响应和实际退出分别观察。结果缓冲、快照、内部数据、重放和响应按真实引用计量。
   见 [ADR-0335](docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md).
+
+- `novarocks/query/admission/src/quota.rs::GroupUsage::restrictions` 计算有效并发与 CPU、物理扫描硬限命中项。
+  直入与候选共用 `admission/tree.rs` 的 `Group::has_capacity`。在 `admission/refresh.rs` 中，
+  `QueryAdmission::begin_quota_refresh` 先按整秒恢复并更新候选，`QuotaRefresh::finish` 锁外取数，
+  回锁按原申请逐维补差并推进有等待者的根。`Queue::release` 只补归还者，退位后已耗量仍按时间恢复。
+  `novarocks/server/coordinator/src/application/quota_refresh.rs` 每轮结束后等待 100 ms，
+  `application.rs::workload_progress_has_failed` 分别检查刷新和期限作业。
+  见 [ADR-0427](docs/adr/ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md)。
 
 - `novarocks/query/statements/src/cancellation/decision.rs` 保存原代次的首因、期限和外部效果。
   `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记、代次和来源。
@@ -580,7 +589,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/scalar/value-arrays/src/hash_eq/key/order.rs` 负责排序键的类型化比较和编码。
   SQL 省略 NULL 位置时取 LAST。窗口分区前缀内部仍用 ASC NULLS FIRST。
-  `novarocks/sql/planner/src/planner/logical/build/window.rs` 先投影再归组，优化器在交换后核对完整前缀。
+  `novarocks/sql/planner/src/planner/logical/build/window.rs` 按来源归组，优化器在交换后核对完整前缀。
+  `novarocks/sql/planner/src/optimizer/window_inputs.rs` 为存活组投影实参和帧端点。
+  `novarocks/execution/kernel/src/exec/operators/compiled_window/lane.rs` 按行和物理调用推进，
+  同目录 `history.rs` 保管分段历史，`../compiled_window_batch.rs` 在展开前选段。见 [ADR-0427](docs/adr/ADR-0427-advance-windows-by-row-and-frame-readiness.md)。
   `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
   见 [ADR-0406](docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)。
 
@@ -1648,7 +1660,7 @@ the guide differ.
 
 ## 9. Suggested Starting Points for Typical Changes
 
-- **语句准入、交付与作业监督** 见 ADR-0422、ADR-0414 和 ADR-0378。
+- **语句准入、交付与作业监督** 见 ADR-0422、ADR-0427、ADR-0414 和 ADR-0378。
   层级调度从 `novarocks/query/admission/src/admission.rs::QueryAdmission::advance` 进入，
   原查询观察和拒绝计数见 `novarocks/query/statements/src/query_control/client_lifecycle.rs`。
   先看 `novarocks/coordination/worker/src/coordination/{ports,execution_job,shared}.rs`、

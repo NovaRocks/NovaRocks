@@ -37,7 +37,7 @@ use std::collections::HashSet;
 
 use crate::column_id::ColumnId;
 use crate::common::CteId;
-use crate::optimizer::operator::Operator;
+use crate::optimizer::operator::{Operator, WindowOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
@@ -69,6 +69,7 @@ pub(crate) fn tag_required_columns(
         &Pruning {
             arena,
             window: true,
+            union: true,
             project: true,
             aggregate: true,
         },
@@ -79,6 +80,7 @@ pub(crate) fn tag_required_columns(
 struct Pruning<'a> {
     arena: &'a ScalarArena,
     window: bool,
+    union: bool,
     project: bool,
     aggregate: bool,
 }
@@ -96,7 +98,7 @@ fn tag(expr: OptExpr, rules: &Pruning<'_>, parent_needed: Option<HashSet<ColumnI
         Operator::LogicalLimit(_) => tag_limit(expr, rules, parent_needed),
         Operator::LogicalAggregate(_) => tag_aggregate(expr, rules, parent_needed),
         Operator::LogicalJoin(_) => tag_join(expr, rules, parent_needed),
-        Operator::LogicalUnion(_) => tag_union(expr, rules, parent_needed),
+        Operator::LogicalUnion(_) => tag_union(expr, rules, parent_needed.filter(|_| rules.union)),
         Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
             tag_passthrough(expr, rules, parent_needed)
         }
@@ -389,6 +391,13 @@ fn tag_aggregate(
     }
 }
 
+/// A discarded window can take its dedicated sort with it unless that sort
+/// also enforces a per-partition row limit. Both pruning phases must agree.
+pub(super) fn can_drop_window_sort(window: &WindowOp, input: &Operator) -> bool {
+    window.owns_sort
+        && matches!(input, Operator::LogicalSort(sort) if sort.partition_limit.is_none())
+}
+
 fn tag_window(
     mut expr: OptExpr,
     rules: &Pruning<'_>,
@@ -397,45 +406,36 @@ fn tag_window(
     let Operator::LogicalWindow(node) = &expr.op else {
         unreachable!()
     };
+    // Passthrough columns preserve their IDs. Only the result of each
+    // retained call is replaced by the inputs used to compute it.
+    let mut retains_call = false;
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut inputs = needed.clone();
         if !rules.window {
             inputs.extend(node.output_columns.iter().map(|column| column.column_id));
         }
         for call in &node.window_exprs {
-            inputs.remove(&call.output_column_id);
-        }
-        for call in &node.window_exprs {
-            if rules.window && !needed.contains(&call.output_column_id) {
-                continue;
-            }
-            for root in call
-                .args
-                .iter()
-                .chain(&call.partition_by)
-                .copied()
-                .chain(
-                    call.function_order_by
-                        .iter()
-                        .chain(&call.order_by)
-                        .map(|key| key.expr),
-                )
-                .chain(
-                    call.window_frame
-                        .iter()
-                        .flat_map(|frame| frame.inputs())
-                        .copied(),
-                )
-            {
-                inputs.extend(collect_column_ids(rules.arena, root));
+            if inputs.remove(&call.output_column_id) {
+                retains_call = true;
+                for root in call.input_roots() {
+                    inputs.extend(collect_column_ids(rules.arena, root));
+                }
             }
         }
         inputs
     });
     let input = expr.children.remove(0);
+    // An enclosing CTE anchor unions consumer demands during this walk.
+    // Waiting until the sort is removed would keep its keys in the producer.
+    let input = if child_needed.is_some() && !retains_call && can_drop_window_sort(node, &input.op)
+    {
+        tag_passthrough(input, rules, child_needed)
+    } else {
+        tag(input, rules, child_needed)
+    };
     OptExpr {
         op: expr.op,
-        children: vec![tag(input, rules, child_needed)],
+        children: vec![input],
         required_output_columns: parent_needed,
     }
 }
@@ -885,6 +885,7 @@ impl LogicalRewriteRule for TagRequiredColumns {
         let rules = Pruning {
             arena: &arena,
             window: ctx.is_rule_enabled("PruneWindowColumns"),
+            union: ctx.is_rule_enabled("PruneUnionColumns"),
             project: ctx.is_rule_enabled("PruneProjectColumns"),
             aggregate: ctx.is_rule_enabled("PruneAggregateColumns"),
         };

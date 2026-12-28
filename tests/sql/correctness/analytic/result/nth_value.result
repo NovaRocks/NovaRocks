@@ -62,3 +62,8 @@ i	chosen	x
 i	chosen	non_null
 8193	8193	8193
 8192	2	2
+
+-- query 30
+-- types	integer
+chosen
+NULL

@@ -206,6 +206,7 @@ fn wrap(slot: usize, child: TypedExpr) -> TypedExpr {
                 aggregate_binding: None,
                 window_frame: Some(
                     WindowFrame {
+                        source: None,
                         frame_type: WindowFrameType::Rows,
                         exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
                         start: WindowBound::Preceding(

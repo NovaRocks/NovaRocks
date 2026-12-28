@@ -1,0 +1,102 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 迁移查询时核对每一行
+
+[按原名查差异](compatibility.md) · [执行小样本](results.md) · [函数和类型](expressions.md)
+
+先取一笔会重复的订单、一笔包含 NULL 的订单，再取一个没有明细的分组。用原来的筛选、分组和排序分别运行两端查询。总行数相同也要查入选的是哪几行。这里以 [Trino 484 的 SELECT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md) 为源端依据，目标端按本版分析规则和查询用例判断。下列目标 SQL 不需要外部表。
+
+## FROM、关联和列展开
+
+| 原写法 | 在 NovaRocks 上怎么处理 | 容易丢失的结果 |
+|---|---|---|
+| `FROM UNNEST(ARRAY[1,2])` | 不支持独立输入。用 `FROM (VALUES ARRAY[1,2]) AS t(a) CROSS JOIN UNNEST(a) AS u(x)` | 空数组展开后没有行。要保留订单，用 [LEFT JOIN … ON TRUE](../functions/collections.md#按位置展开和保留空订单) |
+| `UNNEST(m)`，m 是 MAP | 不支持直接展开 MAP。用 `UNNEST(map_entries(m)) AS u(entry)`，再按字段取键和值 | Trino 将键、值分为两列。目标展开 ROW 数组时每个键值对仍是一列 ROW，不能沿用两个列别名。也不要依赖 MAP 的显示顺序 |
+| `UNNEST(a,b) WITH ORDINALITY` | 同一次展开多个数组可按位置补 NULL，`WITH ORDINALITY` 不支持。单个非空数组可[另给一列序号](results.md#窗口与数组序号) | 两个独立展开形成组合。空数组、NULL 数组和不同长度的数组都要单测 |
+| `CROSS JOIN LATERAL (SELECT t.x AS y)` | 这个相关引用不可用。只计算一列就直接投影 `t.x AS y`。[不引用左边的子查询](../sql-statements/join.md#选择连接形式)可独立验证 | 如果子查询可能返回零行或多行，改成投影会改变行数 |
+| `NEAREST` | 不支持。可以先按匹配条件连接候选，再按左行唯一标识分区，按离边界最近的方向排序取 `row_number() = 1` | 保留无匹配行时用 LEFT JOIN，候选条件放在 ON 中。并列时需要业务认可的决胜规则。重复左行缺少唯一标识时不要按业务键合并 |
+| `row_expression.* AS (a,b)` | 不支持计算出的 ROW 星号展开。先给 ROW 字段命名，再逐列投影。`t.*` 仍可展开关系 | 按字段位置核对列顺序和类型，不能把一个结构列直接交给期待两列的客户端 |
+
+例如，把源端的 `SELECT (ROW(7,'east')).* AS (id,region)` 改写为下面的查询。应得到一行两列 `(7,'east')`。
+
+```sql
+SELECT r.id, r.region
+FROM (SELECT CAST(ROW(7,'east') AS ROW(id INTEGER, region VARCHAR(4))) AS r) t;
+```
+
+按名称排除输入列用 [TABLE(exclude_columns(...))](../functions/table.md#用哪种方式改变行数)。它改变列集合，不会合并重复的订单。
+
+## ANY、SOME 和 ALL
+
+Trino 484 支持[量词比较](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/comparison.md#quantified-comparison-predicates-all-any-and-some)。目标端不支持 `ANY`、`SOME`、`ALL` 这种比较语法。对非相关单列的 `= ANY`、`= SOME`，可改为[显式投影一列的 IN](results.md#量词与空值)。对范围比较先核实空集和 NULL。
+
+| 子查询返回的 x | `2 > ALL` | `2 > max(x)` | `2 > ANY` | `2 > min(x)` |
+|---|---|---|---|---|
+| 空集 | true | NULL | false | NULL |
+| 1、NULL | NULL | true | true | true |
+| 3、NULL | false | false | NULL | false |
+| 1、3 | false | false | true | true |
+
+只要有一个反例，ALL 即为 false。没有反例但存在未知比较，则结果为 NULL。min 和 max 会忽略 NULL，无法区分这些情况。对固定左值 2、同一个非相关整数集合，可用下面的计数检验 `2 > ALL`。
+
+```sql
+SELECT CASE WHEN count(*) = 0 THEN true
+            WHEN count_if(x >= 2) > 0 THEN false
+            WHEN count(x) < count(*) THEN CAST(NULL AS BOOLEAN)
+            ELSE true END AS above_all
+FROM (VALUES 1,NULL) t(x);
+```
+
+结果为 NULL。在末尾加 `WHERE FALSE` 再运行，应得 true。若左值本身可空，还须在空集之后判断左值为 NULL。相关子查询必须为每个外层输入计算自己的集合。
+
+## GROUP BY、多级汇总和转列
+
+`GROUP BY AUTO` 不支持。把每个非聚合投影表达式列入普通 GROUP BY，并在新增投影时同步更新。固定列的小计可用单个 [GROUPING SETS、ROLLUP 或 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)。目标不接受 `GROUP BY DISTINCT`，也不接受普通列与复杂分组元素混用。
+
+源端的 `GROUP BY region, ROLLUP(item)` 产生两层结果。显式写出完整分组集合，注意每一层都保留 region。
+
+```sql
+SELECT region,item,sum(n) AS units,grouping(item) AS subtotal
+FROM (VALUES ('A','x',2),('A','y',3),('B','x',4)) t(region,item,n)
+GROUP BY GROUPING SETS ((region,item),(region))
+ORDER BY region, item NULLS LAST;
+```
+
+应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。简单去重会改变输出。
+
+[Trino PIVOT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/pivot.md) 在目标端不可用。对于固定的 x、y 两列及求和，可分别写 `sum(n) FILTER (WHERE item='x')` 和 `sum(n) FILTER (WHERE item='y')`，再按 region 分组。B 的 y 应为 NULL，不能擅自补成零。每个非聚合列、透视值集合、输出列名和空组规则都要与原查询核对。
+
+## 窗口、分页和集合
+
+| 原写法 | 迁移判断和验证 |
+|---|---|
+| `sum(n) FILTER (WHERE ...) OVER (...)` | 两端共同限制。普通聚合可以用 FILTER。保留明细时改用 [sum(CASE WHEN ... THEN n END) OVER](results.md#窗口与数组序号)。所有行都不满足时检查 NULL |
+| `COUNT(DISTINCT id) OVER (...)` | [484 的窗口用例](https://github.com/trinodb/trino/blob/484/core/trino-main/src/test/java/io/trino/sql/query/TestWindow.java#L284-L314)包含 DISTINCT 聚合。目标拒绝这里的 COUNT 形式。固定全区可[先去重计数再连回](../functions/window-frame.md#比较分组与逐行求和)。不要据此推断所有函数，`array_agg(DISTINCT v) OVER ()` 有对应实现 |
+| `OFFSET … FETCH FIRST n ROWS ONLY` | 目标拒绝 FETCH FIRST。明确排序和数量后用 `OFFSET … LIMIT n`。两端升降序默认都是 NULLS LAST |
+| `FETCH FIRST n ROWS WITH TIES` | 没有对应子句。无 OFFSET 时按原键取 [rank() <= n](results.md#先确定哪几行会入选)。窗口内不能多加唯一键，否则并列行会被拆开。已有 OFFSET 时，先依原次序跳过行再核实并列边界 |
+| `INTERSECT ALL`、`EXCEPT ALL` | 仅去重形式可用。用[同键重复三次和两次的对照](results.md#重复行不能直接去掉-all)核对交集和差集。若依赖次数且无法等价展开，应保留原作业 |
+| `UNION ALL`、`CORRESPONDING` | 按位置对齐的 UNION ALL 保留重复。目标拒绝 CORRESPONDING，先显式投影同名列并对齐次序、类型与列名 |
+
+例如 id 依次是 1、1、2，计数范围为当前行和前一行时，期望的不同 id 数为 1、1、2。若将整个分区的去重计数 2 连回，每一行都会得到 2。第一行已经错误。先确认帧固定，再选预聚合方案。
+
+## 不能用少取几行代替的操作
+
+- `TABLESAMPLE BERNOULLI` 和 `TABLESAMPLE SYSTEM` 均不支持。LIMIT 不提供逐行抽样概率，也不保留分段抽样的相关性。要在两端评估同一批样本，可先在源端物化样本并固定快照。需要每次重新抽样的统计任务应保留原抽样步骤。
+- `MATCH_RECOGNIZE` 不支持。单个 lag 能查看前一行，无法一般性地还原可变长度匹配、匹配间跳转、重叠与每个匹配的输出行。依赖这些条件时先在原系统产出带匹配标识的结果，再验证下游。

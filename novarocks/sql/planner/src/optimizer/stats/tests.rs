@@ -2770,6 +2770,7 @@ fn window_stats_preserve_child_columns_and_mark_window_outputs_fallback() {
     let logical_window = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalWindow(WindowOp {
+            owns_sort: false,
             window_exprs: logical_window_exprs,
             output_columns: vec![stats_output_column(1, "base"), stats_output_column(2, "rn")],
         }),
@@ -2790,6 +2791,7 @@ fn window_stats_preserve_child_columns_and_mark_window_outputs_fallback() {
     let physical_window = MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalWindow(WindowOp {
+            owns_sort: false,
             window_exprs: physical_window_exprs,
             output_columns: vec![stats_output_column(1, "base"), stats_output_column(2, "rn")],
         }),

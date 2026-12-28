@@ -260,6 +260,9 @@ pub(crate) struct PlanRepeatNode {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PlanWindowNode {
+    /// The immediate Sort was introduced for this group, not reused
+    /// from an independently ordered input.
+    pub owns_sort: bool,
     pub window_exprs: Vec<WindowExpr>,
     pub output_columns: Vec<OutputColumn>,
 }

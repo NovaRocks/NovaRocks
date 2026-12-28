@@ -51,6 +51,7 @@ use crate::query_control::{
     ManagementCancellationRequest,
 };
 use crate::statement_error::StatementError;
+use crate::statement_usage::StatementUsageReader;
 use novarocks_query_admission::{
     CancellationReason, ResourceGroup, StatementPlace, StatementScheduling,
 };
@@ -955,7 +956,12 @@ impl QueryControlService {
         let registration = self.register_query(&scope, session, timeout_ms, statement_text)?;
         let retention = (window == Some(ResultWindowClass::Internal))
             .then(|| StatementResultCapacity::RootRetention(scope.results().preparation()));
-        let admitted = queue_original_query(&scope, window, scheduling);
+        let admitted = queue_original_query(
+            &scope,
+            window,
+            scheduling,
+            registration.decision.usage_reader(),
+        );
         let queue = match admitted {
             Ok(value) => value,
             Err(error) => {
@@ -1272,8 +1278,9 @@ fn queue_original_query(
     scope: &StatementContext,
     class: Option<ResultWindowClass>,
     scheduling: StatementScheduling,
+    usage: StatementUsageReader,
 ) -> Result<SessionQueryAdmission, StatementError> {
-    let pending = scope.submit(scheduling, class)?;
+    let pending = scope.submit(scheduling, class, usage)?;
     let place = scope.place().clone();
     Ok(Box::pin(async move {
         let window = pending.await?;
@@ -1435,6 +1442,9 @@ impl<'a> GovernedActionContext<'a> {
         if slots.group.is_none() {
             return Err(SessionQueryAdmissionError::Queue(StatementError::Conflict));
         }
+        let decision = self
+            .decision
+            .ok_or(SessionQueryAdmissionError::Queue(StatementError::Conflict))?;
         self.scope
             .bind_timeout(timeout)
             .map_err(|e| SessionQueryAdmissionError::BindDeadline(e.into()))?;
@@ -1443,6 +1453,7 @@ impl<'a> GovernedActionContext<'a> {
             self.scope,
             Some(slots.class),
             StatementScheduling { group, priority },
+            decision.usage_reader(),
         );
         result.map_err(SessionQueryAdmissionError::Queue)
     }

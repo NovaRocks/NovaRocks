@@ -118,3 +118,46 @@ test('one spelling in four inventories still needs four independent targets', ()
   assert.match(output[keys], /c.md#format\) \| coordinator \| supported/);
   assert.equal(output[files.config], changed[files.config]);
 });
+
+test('visible claims share declarations without becoming extra explanations', () => {
+  const page = '| Name | Status |\n|---|---|\n' +
+    '| text | <!-- ref:function (varchar(x)) / (array(T)) -->`reverse` 已安装 |\n' +
+    '| historical | `reverse` 未安装 |\n';
+  const claims = sections('migration.md', page);
+  assert.equal(claims.length, 2);
+  const copies = [...claims, ...sections('overview.md', page)];
+  assert.deepEqual(render(catalog, [...entries(), ...copies], strict).counts,
+    render(catalog, entries(), strict).counts);
+  const wrong = sections('migration.md', page.replace('已安装', '未安装'));
+  assert.throws(() => render(catalog, [...entries(), ...wrong], strict),
+    /migration.md:3: reverse says 未安装, expected 已安装 from functions\/index.md:1/);
+  const removed = { ...catalog, [files.function]: catalog[files.function].split('\n')[0] };
+  const current = entries().filter(e => e.scope !== '(array(T))');
+  assert.throws(() => render(removed, [...current, ...claims], strict), /migration.md:3 reverse \(array\(T\)\)/);
+  assert.throws(() => sections('guide.md', 'See <!-- ref:table -->`format` 公开'), /guide.md:1/);
+});
+
+test('scoped claims retain rejected and ineffective settings and restricted properties', () => {
+  const scope = sections('scope.md', [
+    'System <!-- ref:session 系统 -->`x` 生效',
+    'Catalog <!-- ref:session Iceberg -->`x` 无执行效果',
+    'File <!-- ref:config config.properties -->`k` 无执行效果',
+    'Property <!-- ref:table 受限 -->`sorted_by` 受限',
+  ].join('\n\n'));
+  const refs = [...entries(), ...scope];
+  render(catalog, refs, strict);
+  const rejected = { ...catalog, [files.config]: catalog[files.config]
+    .replace('accepted-no-effect', 'unsupported (delete explicit key)') };
+  assert.throws(() => render(rejected, refs, strict), /scope.md:5: k says 无执行效果, expected 不支持/);
+  const fixed = scope.map(e => e.kind === 'config' ? { ...e, claim: '不支持' } : e);
+  render(rejected, [...entries(), ...fixed], strict);
+  const publicTable = { ...catalog, [files.table]: catalog[files.table].replace('受限', '公开') };
+  const owners = entries().map(e => e.name === 'sorted_by' ? { ...e, scope: '公开' } : e);
+  assert.throws(() => render(publicTable, [...owners, ...scope], strict), /scope.md:7 sorted_by 受限/);
+});
+
+test('a reference moved to a block cannot silently disappear', () => {
+  const marker = '<!-- ref:function (varchar(x)) -->`reverse` 未安装';
+  assert.throws(() => sections('bad.md', '# Heading\n\n' + marker), /bad.md:3: .*table cell/);
+  assert.deepEqual(sections('guide.md', '```md\n' + marker + '\n```'), []);
+});

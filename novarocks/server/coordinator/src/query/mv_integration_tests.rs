@@ -233,7 +233,8 @@ async fn drain_after_state_commit_allows_the_same_refresh_to_publish_its_result(
                     .statement(None)
                     .submit(
                         novarocks_query_admission::StatementScheduling::for_default_group(),
-                        None
+                        None,
+                        novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
                     )
                     .is_err()
             );

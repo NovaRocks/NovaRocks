@@ -30,21 +30,17 @@ use std::sync::Arc;
 pub(crate) fn canonical_scalar_request_observed(
     functions: &dyn SqlFunctionCatalog,
     binding: &SqlFunctionBinding,
-    logical_argument_count: usize,
-    arguments: &[FunctionArgument],
-    constraint: Option<&FunctionValueType>,
+    request: FunctionBindingRequest<'_>,
+    lifecycle: novarocks_functions::PureCallLifecycle,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<FunctionBindingSelection>, FunctionBindingError> {
     let original = binding.resolved();
-    functions.select_exact_overload_observed(
+    functions.select_exact_for_lifecycle_observed(
         &original.function_id,
         original.kind,
         &original.selected.overload,
-        FunctionBindingRequest {
-            arguments,
-            logical_argument_count,
-            expected_result_type: constraint,
-        },
+        request,
+        lifecycle,
         control,
     )
 }

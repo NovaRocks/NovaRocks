@@ -47,6 +47,27 @@ iceberg.rest.view-storage-table.enabled=true
 
 存储表开关默认关闭。未启用时，建普通表和普通视图可以成功，创建物化视图仍会得到带有 `storage-table identifier` 的 `NOT_SUPPORTED`。把这个开关放到公共文件会在预检时被拒绝。仅启用开关无法为外部 REST 服务添加能力。
 
+## 判断查询能否用作定义
+
+先在本连接运行定义中的 SELECT，核对每列的名称和类型。随后要分别验证能否创建、能否发布、业务查询是否会自动改写。三步各有自己的条件。
+
+| 希望保存的查询 | 从哪种形式开始 | 需要调整的情况 |
+|---|---|---|
+| 明细与过滤 | 对一张表选列、计算确定性表达式，按 `WHERE` 筛行。给计算列取唯一名字 | 投影中的子查询、窗口函数和 `SELECT DISTINCT` 不适用。`IF(false, random(), 0e0)` 即使永远不会求随机值也被拒绝 |
+| 分组与统计 | 输出各个分组键，并给至少一个聚合结果取名。例如 `SELECT region, SUM(amount) AS total, COUNT(*) AS n FROM orders GROUP BY region` | 支持的例子还有 `AVG`、`MIN`、`MAX`、`COUNT(DISTINCT amount)` 和 `approx_distinct(amount)`，需有对应的参数类型。聚合中的 `FILTER`、聚合内排序、`SUM(DISTINCT amount)`、`HAVING`、`ROLLUP`、`CUBE`、`GROUPING SETS` 都不能直接使用 |
+| 两表明细 | 直接读取两张基表，使用 `JOIN … ON a.id = b.id`，多个等值条件用 AND 连接。可在外面选列和过滤 | 左外连接、只用大于号连接、三表明细连接和没有等值条件的明细笛卡尔积都被拒绝。聚合定义另有可用形式，如两张基表直接 CROSS JOIN 后按地区分组求和 |
+| 合并同类数据 | `UNION ALL` 连接结构一致的明细分支，或合并分组键和聚合方式相容的分支。相同行保留多份 | 去重的 UNION、不同类分支混合、分组聚合结果再作连接输入都可能使定义无法创建。不能靠去掉去重要求改变业务口径 |
+| 复用上游视图 | 先物化订单明细，再按地区创建下游汇总。查询 `system.runtime.materialized_view_states.upstream_materialized_views` 检查依赖 | 展开普通视图时还会检查展开后的表达式。刷新下游不会自动触发上游刷新，需按依赖顺序执行并检查[逐层授权](../../security/access.md#刷新经过多层视图时) |
+
+**属性和查询分开检查。** 建表式的存储属性写在 `AS` 前。作为定义的查询不接受 CTE（含递归 WITH）、内联函数、ORDER BY、LIMIT、OFFSET、FETCH 或命名 WINDOW。把排序和分页放在使用视图的查询中。也不要以 VALUES、TABLE 查询体、LATERAL、JSON_TABLE、UNNEST 或其他表函数直接定义物化视图。别名或嵌套一层子查询无法解除这些约束。
+
+例如，隔离 Schema 已有下例的 orders 表时，下面的语句应因 ORDER BY 被拒。可改用下节的明细定义，在读取时再排序。如果排序参与了取前几名，删除排序和行数限制会改变保存的集合，需要先确认是否可以保存全部候选行。
+
+```sql
+CREATE MATERIALIZED VIEW bad_order AS
+SELECT order_key, amount FROM orders ORDER BY amount DESC;
+```
+
 ## 创建与刷新
 
 ```sql
@@ -63,7 +84,7 @@ SELECT order_key, region, amount FROM orders_projection ORDER BY order_key;
 
 CREATE 建立公开定义和私有存储。REFRESH 在同一结果提交保存数据、标准 `refresh-state` 与私有发布记录。定义版本和源端点均未变化时，普通 REFRESH 返回 0 且不提交。源端点推进但结果净零时，REFRESH 仍发布新水位。
 
-成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。会话设置 `ice_rest.incremental_refresh_enabled = false` 可要求全量覆盖。
+成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。需要计算时，设置 `ice_rest.incremental_refresh_enabled = false` 可要求全量覆盖。若计划为 `NoChange`，关闭增量仍会复用已有发布。
 创建或替换物化视图的用户成为所有者。刷新时先检查执行用户对目标的刷新权，再从该用户开始逐层检查源对象权限。定义直接引用基表时，刷新账号必须能读所用列。权限配置见[所有者和刷新权限](../../security/access.md#物化视图的所有者和刷新权限)。
 
 由外部按依赖顺序显式刷新。刷新下游时，即使基表已有新数据，仍可复用符合上游定义版本的可服务结果，此时权限检查止于上游的输出列。需要展开上游时，继续检查定义。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
@@ -147,11 +168,18 @@ FROM ice_rest.analytics.orders
 GROUP BY region;
 ```
 
-命中时计划包含 `rewritten with mv: <name>`。没有充分证明时保留基表计划；开启开关不保证每条查询都命中。当前匹配范围以 [`mv-rewrite` 用例](../../../../../../tests/sql/correctness/mv-rewrite/sql) 为准。
+命中时计划包含 `rewritten with mv: <name>`，同时检查 SCAN 实际读取的对象。下面用两类定义说明如何判断候选。先核对所用列、基表身份、当前发布及新鲜度，再判断存储结果中是否保留了足够的信息。即使满足条件，优化器也可能选择直接读取基表。
+
+| 已保存的结果 | 可以尝试的查询 | 不应依赖该结果的查询 |
+|---|---|---|
+| 八月明细，保留日期、地区和金额 | 查询八月的一部分，或在剩余行上再按地区求和。需要的日期仍在明细中 | 范围包含九月一日，或要求读取已丢弃的列。参见[八月订单的完整对照](mv-practice.md) |
+| 按 `region, day` 保存 `SUM(amount)` 和 `COUNT(*)` | 按地区重新汇总 SUM 和 COUNT，或只对地区键增加过滤 | 先筛单笔 `amount > 5` 再求和需要明细。此定义也不会为按地区的 `AVG(amount)` 或 `COUNT(DISTINCT day)` 自动改写 |
+
+关闭改写后对照业务行值与重复次数。若计划仍读基表，先核对[查询改写候选何时恢复](../../administration/mv-management-continuation.md#改写候选何时恢复)，再查定义、过滤条件、权限和统计。仅点名视图能查出行，无法证明原 SQL 命中了它。
 
 ## 互通与升级
 
-NovaRocks 在结果表快照上发布标准 `refresh-state`，在公开 View 上写入显式宽限与过时策略。实现相同记录约定的外部读者可使用这些事实读取 NovaRocks 的发布。NovaRocks 读取外来 MV 的查询入口由后续版本提供。创建、刷新、修改和删除 NovaRocks MV 均通过 NovaRocks 执行。
+NovaRocks 在结果表快照上发布标准 `refresh-state`，在公开 View 上写入显式宽限与过时策略。实现相同记录约定的外部读者可使用这些事实读取 NovaRocks 的发布。本页不覆盖由其他引擎创建的物化视图。迁移时需单独核对定义、发布格式和过期策略。创建、刷新、修改和删除 NovaRocks MV 均通过 NovaRocks 执行。
 
 新版采用新的私有文档格式。升级前暂停旧版 MV 的创建、刷新与修改，等在途语句退出，再用旧版本删除此前创建的全部 MV。清理经核实的旧私有表后部署新版，按保存的定义重建和刷新。[部署顺序](../../administration/mv-management-continuation.md#旧对象与名字重用)
 

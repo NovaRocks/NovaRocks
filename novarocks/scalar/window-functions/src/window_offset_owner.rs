@@ -115,7 +115,7 @@ pub(crate) fn binding_arguments(
     Ok(Some(arguments))
 }
 
-/// Complete partition input is required; no scalar row-error or NULL mask applies.
+/// LEAD/LAG own target selection, NULL handling and offset errors.
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,

@@ -19,7 +19,7 @@ under the License.
 
 # 从配置预检到 Iceberg 表切换
 
-[差异索引](compatibility.md) · [存储访问](../storage/verify.md) · [提交核验](../connectors/iceberg/lake-publication.md)
+[差异索引](compatibility.md) · [上线和回退检查](../deployment/cutover.md) · [存储访问](../storage/verify.md) · [提交核验](../connectors/iceberg/lake-publication.md)
 
 ## 先过部署与连接检查
 
@@ -44,6 +44,8 @@ SHOW SESSION LIKE 'task_concurrency';
 1. 源端 [Iceberg Connector](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md) 可使用 HMS。若目标也指向 HMS，只做只读核对。需要写入时另行准备可写 REST Catalog，核实它管理的对象和存储位置。切换一个地址不会自动迁移原表。
 2. 核对 FE 和每一个 BE 的[本地 Catalog 与凭据](../configuration/catalogs.md)，分别验证访问目录、读文件、写文件与提交。不能把原有服务身份权限、SQL 用户权限和内部共享材料混用。若授权范围不等价，停止切流。
 3. 以下测试仅用新建的独占 Schema。用 [CREATE SCHEMA](../sql-statements/create-schema.md) 准备，全文替换 `demo_shop`。初始列表必须为空。不要为绕过冲突使用 IF NOT EXISTS，也不要拿共享表试验。
+
+若旧作业要求 V3，先查[带数据表升级](../connectors/iceberg/format-versions.md#版本升级)的前置条件。升级不可逆，不能用回读旧快照代替降级。迁移脚本里的[表改名与条件改列](../sql-statements/alter-table.md#选择动作)、[清除普通表注释](../sql-statements/comment-on.md)和带 WHERE 的整理也要逐项检查，未经授权不得放宽操作范围。
 
 ## 先复制定义，再复制行
 
@@ -77,6 +79,8 @@ SELECT count(*) FROM lake.demo_shop."sales_copy$snapshots";
 本例 INSERT 计数为 2，两张表均按顺序得到 `(1,100)`、`(2,NULL)`，目标新表在本次写入后有一个快照。已有表快照数还受其他提交和维护影响，不能依靠总数识别某次写入。若还需 UPDATE、DELETE 或 MERGE，继续按[行级变更](../connectors/iceberg/dml.md)验证版本与匹配条件。
 
 ## 切换、停止和恢复
+
+有增量下游时，用自己的作业身份验证[写入后还能续读吗](lake.md#写入后还能续读吗)。基表成功变更而下游无法读取时，暂停依赖这段窗口的切换，保留下游原位点，勿重放已确认的写入。详见[订单更新与进度恢复](../connectors/iceberg/order-updates.md)。
 
 - 正式迁移另行确定源快照、写入边界和唯一写入方，记录最后成功批次、目标表身份与快照、计数、校验结果和依赖的视图。小样本验证不能证明存量数据已同步。
 - 切换前停止旧写入并核对增量。读端核对金额、重复行、空值、时区、权限和典型查询，再按已验证的应用配置切流。分步建表和插入没有原子替换保证。

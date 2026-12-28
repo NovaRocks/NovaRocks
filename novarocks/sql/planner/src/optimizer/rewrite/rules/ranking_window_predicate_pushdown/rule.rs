@@ -317,6 +317,7 @@ impl LogicalRewriteRule for RankingWindowPredicatePushdownRule {
         let window_required = window_expr_ref.required_output_columns.clone();
         let new_window = OptExpr {
             op: Operator::LogicalWindow(WindowOp {
+                owns_sort: window_op.owns_sort,
                 window_exprs: window_op.window_exprs.clone(),
                 output_columns: window_op.output_columns.clone(),
             }),

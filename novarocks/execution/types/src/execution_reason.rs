@@ -141,7 +141,7 @@ pub enum ExecutionReason {
     WriterMailboxClosed = 218,
     WindowNegativeOffset = 219,
     WindowRangeOffset = 220,
-    WindowArrow = 221,
+    // 221 is reserved for the retired window gather operation.
     ChangeEventPredicateType = 222,
     ChangeEventAssignmentType = 223,
     ChangeEventAlreadyFailed = 224,
@@ -333,17 +333,8 @@ pub enum ExecutionReason {
     SortRowIndexExtent = 496,
     CompiledWriterIndexExtent = 497,
     WriterRequiredValue = 498,
-    WindowKernelOutputContract = 499,
-    WindowArrowAllocation = 500,
+    // 499, 500, 505, 507-509 and 511 are reserved for retired analytic stages.
     // 502-504 are reserved for the retired Variant getter kernel.
-    #[cfg(any(test, feature = "test-support"))]
-    AnalyticContract = 505,
-    #[cfg(any(test, feature = "test-support"))]
-    AnalyticKeyExtent = 507,
-    AnalyticArrowContract = 508,
-    AnalyticArrowAllocation = 509,
-    #[cfg(any(test, feature = "test-support"))]
-    AnalyticRowIndexExtent = 511,
     ExecutorDrainDeadline = 513,
     // 537 retired with the statistics result credit.
     // 544 is reserved for the retired derived Variant Scan output.

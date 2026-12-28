@@ -19,6 +19,7 @@
 //! owns no statement, and advancement never calls a waiter or a connector.
 
 use crate::statement_error::StatementError;
+use crate::statement_usage::StatementUsageReader;
 use novarocks_query_admission::{
     AdmissionConfig, AdmissionError, CancellationReason, DecisionOutcome, PlanningTimeLimit,
     QueryAdmission, StatementPlace, StatementScheduling,
@@ -430,6 +431,7 @@ impl StatementContext {
         &self,
         scheduling: StatementScheduling,
         class: Option<ResultWindowClass>,
+        usage: StatementUsageReader,
     ) -> Result<
         impl Future<Output = Result<Option<ResultWindowGrant>, AdmissionError>> + Send + use<>,
         AdmissionError,
@@ -441,7 +443,7 @@ impl StatementContext {
             .map_err(|_| AdmissionError::InvalidConfig("query result window"))?;
         let pending = self
             .place()
-            .submit(scheduling, count)
+            .submit(scheduling, count, Arc::new(usage))
             .inspect_err(|_| self.propagate())?;
         let original = self.clone();
         Ok(async move {
@@ -603,6 +605,7 @@ mod tests {
             .submit(
                 StatementScheduling::for_default_group(),
                 Some(ResultWindowClass::Internal),
+                crate::statement_usage::StatementUsageWriter::new().reader(),
             )
             .unwrap();
         assert_eq!(history.snapshot().held_positions, [0; 4]);
@@ -631,6 +634,7 @@ mod tests {
                 .submit(
                     StatementScheduling::for_default_group(),
                     Some(results.admission_count(class).unwrap()),
+                    Arc::new(crate::statement_usage::StatementUsageWriter::new().reader()),
                 )
                 .unwrap()
                 .await
@@ -668,13 +672,22 @@ mod tests {
             .submit(
                 StatementScheduling::for_default_group(),
                 Some(ResultWindowClass::Client),
+                crate::statement_usage::StatementUsageWriter::new().reader(),
             )
             .unwrap();
         let queued = second
-            .submit(StatementScheduling::for_default_group(), None)
+            .submit(
+                StatementScheduling::for_default_group(),
+                None,
+                crate::statement_usage::StatementUsageWriter::new().reader(),
+            )
             .unwrap();
         assert!(matches!(
-            third.submit(StatementScheduling::for_default_group(), None),
+            third.submit(
+                StatementScheduling::for_default_group(),
+                None,
+                crate::statement_usage::StatementUsageWriter::new().reader()
+            ),
             Err(AdmissionError::QueryQueueFull(_))
         ));
         assert!(matches!(
@@ -754,7 +767,11 @@ mod fixtures {
             use futures::FutureExt;
             let statement = self.statement(deadline);
             let window = statement
-                .submit(StatementScheduling::for_default_group(), class)
+                .submit(
+                    StatementScheduling::for_default_group(),
+                    class,
+                    crate::statement_usage::StatementUsageWriter::new().reader(),
+                )
                 .unwrap()
                 .now_or_never()
                 .expect("fixture needs a free running position")

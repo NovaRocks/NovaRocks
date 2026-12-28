@@ -2713,7 +2713,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn test_execution_runtime(
+    pub(in crate::worker_task_execution) fn test_execution_runtime(
         local_memory: Arc<novarocks_memory::LocalMemoryManager>,
     ) -> Arc<ExecutionRuntime> {
         let function_set = novarocks_execution_testkit::execution_function_set();
@@ -5581,6 +5581,14 @@ pub(crate) mod tests {
             let package = packages.remove(&producer).expect("producer package");
             let _: FragmentId = producer;
             (package, receiver)
+        }
+
+        pub(in crate::worker_task_execution) fn window_fixture(
+            sql: &str,
+            functions: Arc<PureEngineFunctionCatalog>,
+        ) -> Vec<u8> {
+            let (package, _) = sql_fragment_package(sql, true, false, functions);
+            encode_sql_fixture_package(&package)
         }
 
         pub(crate) fn window_producer() -> Vec<u8> {

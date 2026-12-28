@@ -507,7 +507,7 @@ pub fn assemble_indexed_values_in(
     use crate::aggregate_host_allocator::HostAggregateAllocator;
     use crate::selected_copy::{ExtendSegment, array_from_segments_in, empty_array_in};
 
-    if !supports_indexed_result(result_type) {
+    if !supports_window_selection(result_type) {
         return Err(invalid("window indexed result has no checked copy carrier"));
     }
     let observation = crate::kernel_control::KernelControlObservation::new(control);
@@ -542,10 +542,13 @@ pub fn assemble_indexed_values_in(
             };
             indices.try_push(index, control)?;
         }
-        if values.is_empty() {
-            return Err(invalid(
-                "nonempty indexed output requires its actual value source",
-            ));
+        if values.is_empty() && choices.iter().all(Option::is_none) {
+            // A miss has no source row. Keep the bound layout while extending
+            // just the validity and offsets for the synthetic NULLs.
+            values.try_push(
+                empty_array_in(result_type, &host, &allocator, &mut work)?,
+                control,
+            )?;
         }
         let mut segments = crate::WindowInvocationScratch::try_with_capacity(
             choices.len(),
@@ -585,6 +588,22 @@ pub fn assemble_indexed_values_in(
     observation.finish(work.finish_result(result))
 }
 
+// Window ROW selection may carry a fixed-size array child. This does not
+// change admission for the general conditional-expression kernels.
+fn supports_window_selection(ty: &DataType) -> bool {
+    match ty {
+        DataType::FixedSizeList(field, n) => {
+            *n >= 0 && supports_window_selection(field.data_type())
+        }
+        DataType::List(field) | DataType::LargeList(field) => {
+            supports_window_selection(field.data_type())
+        }
+        DataType::Struct(fields) => fields
+            .iter()
+            .all(|f| supports_window_selection(f.data_type())),
+        _ => supports_indexed_result(ty),
+    }
+}
 pub fn supports_indexed_result(ty: &DataType) -> bool {
     crate::selected_copy::supports_guarded_result(ty)
 }

@@ -24,7 +24,7 @@ use arrow_schema::DataType;
 use novarocks_scalar_types::FunctionParameterTypes;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn kernel(ty: DataType) -> Kernel {
+fn arguments(ty: DataType) -> [FunctionArgument; 4] {
     let state = FunctionValueType::new(ty, true);
     let carrier = ReduceState::for_type(&state).unwrap();
     let int = FunctionValueType::new(DataType::Int64, true);
@@ -42,12 +42,17 @@ fn kernel(ty: DataType) -> Kernel {
         ])),
         result_type: state.clone(),
     };
-    let args = [
+    [
         value(int.clone()),
         value(state.clone()),
         lambda(&int),
         lambda(&state),
-    ];
+    ]
+}
+
+fn kernel(ty: DataType) -> Kernel {
+    let carrier = ReduceState::for_type(&FunctionValueType::new(ty.clone(), true)).unwrap();
+    let args = arguments(ty);
     let PreparedPureKernel::Aggregate(handle) =
         prepare_arguments("reduce_agg", &args, false, false)
     else {
@@ -240,4 +245,103 @@ fn reduce_agg_primitive_null_fails_in_the_actual_callback() {
             Err(KernelFailure::Internal(_))
         ));
     }
+}
+
+#[test]
+fn segmented_reduce_calls_only_real_contributions_across_rebuild_and_replay() {
+    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use novarocks_scalar_types::WindowFrameExclusion::*;
+    let PreparedPureKernel::Window(kernel) =
+        prepare_arguments("reduce_agg", &arguments(DataType::Int64), false, true)
+    else {
+        panic!("expected window")
+    };
+    let xs = ints(vec![Some(1), Some(2), Some(3), None, Some(5), Some(6)]);
+    let initial = ints(vec![Some(0); 6]);
+    let view = Segments::new(&[xs, initial], &[], 2);
+    let host = Arc::new(Host::default());
+    let bodies = Bodies::default();
+    let mut cursor = kernel
+        .start_stream(
+            WindowInvocationContext::partition(1, 1),
+            WindowClass::Partition,
+            host.clone(),
+            &bodies,
+        )
+        .unwrap();
+    let mut checked = Vec::new();
+    for (i, (lower, end, exclude, expected, calls)) in [
+        (0, 1, NoOthers, 1, 1),
+        (0, 2, NoOthers, 5, 1),
+        (0, 3, CurrentRow, 5, 2),
+        (0, 3, CurrentRow, 14, 3),
+        (0, 3, CurrentRow, 14, 0),
+        (1, 6, NoOthers, 74, 4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = frame(i, lower, end, exclude);
+        let before = bodies.updates.load(Ordering::Relaxed);
+        for _ in 0..2 {
+            let WindowRowResult::Value(array) =
+                controlled_step(cursor.as_mut(), &view, row, &bodies).unwrap()
+            else {
+                panic!("missing callback aggregate")
+            };
+            checked.push((array, expected));
+        }
+        assert_eq!(bodies.updates.load(Ordering::Relaxed) - before, calls);
+        assert_eq!(bodies.merges.load(Ordering::Relaxed), 0);
+    }
+    drop(cursor);
+    for (array, expected) in checked {
+        assert_eq!(num((&array, 0)), expected);
+    }
+    clean(&host);
+}
+
+#[test]
+fn callback_failure_identifies_the_new_contribution_in_the_second_segment() {
+    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
+    let PreparedPureKernel::Window(kernel) =
+        prepare_arguments("reduce_agg", &arguments(DataType::Int64), false, true)
+    else {
+        panic!("expected window")
+    };
+    let view = Segments::new(
+        &[
+            ints(vec![Some(1), Some(2), Some(3), Some(4)]),
+            ints(vec![Some(0); 4]),
+        ],
+        &[],
+        2,
+    );
+    let host = Arc::new(Host::default());
+    let mut bodies = Bodies::default();
+    let mut cursor = kernel
+        .start_stream(
+            WindowInvocationContext::partition(1, 1),
+            WindowClass::Partition,
+            host.clone(),
+            &bodies,
+        )
+        .unwrap();
+    controlled_step(cursor.as_mut(), &view, frame(0, 0, 2, NoOthers), &bodies).unwrap();
+    bodies.null = true;
+    let mut all = |n| n;
+    let mut visits = WindowWork::new(&mut all);
+    let failure = cursor
+        .advance(&view, frame(1, 0, 3, NoOthers), &mut visits, &bodies)
+        .unwrap_err();
+    assert!(matches!(failure, WindowEvaluationFailure::Kernel(_)));
+    assert_eq!(visits.contribution(), Some(2));
+    assert_eq!(
+        view.source(2).unwrap(),
+        WindowSourceRow { batch: 1, row: 0 }
+    );
+    assert_eq!(bodies.updates.load(Ordering::Relaxed), 3);
+    drop(cursor);
+    clean(&host);
 }

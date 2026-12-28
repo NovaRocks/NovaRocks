@@ -552,18 +552,21 @@ struct CopyInputPacket<C> {
 }
 
 struct CopyBackingSettlement {
-    identities: allocator_api2::vec::Vec<usize, HostAggregateAllocator>,
+    identities: hashbrown::HashMap<
+        usize,
+        bool,
+        hashbrown::hash_map::DefaultHashBuilder,
+        HostAggregateAllocator,
+    >,
     source_phase: bool,
-    source_identity_count: usize,
     aliases_source: bool,
     new_bytes: usize,
 }
 impl CopyBackingSettlement {
     fn new(allocator: HostAggregateAllocator) -> Self {
         Self {
-            identities: allocator_api2::vec::Vec::new_in(allocator),
+            identities: hashbrown::HashMap::with_hasher_in(Default::default(), allocator),
             source_phase: true,
-            source_identity_count: 0,
             aliases_source: false,
             new_bytes: 0,
         }
@@ -577,17 +580,13 @@ impl CustodyBackingObservation for CopyBackingSettlement {
     ) -> Result<(), KernelFailure> {
         work.step()?;
         let address = buffer.data_ptr().as_ptr().addr();
-        for (ordinal, known) in self.identities.iter().enumerate() {
-            work.step()?;
-            if *known == address {
-                if !self.source_phase
-                    && ordinal < self.source_identity_count
-                    && buffer.capacity() != 0
-                {
-                    self.aliases_source = true;
-                }
-                return Ok(());
+        // A window page can contain a different scalar backing at every
+        // position. Record its origin on first sight, once per allocation.
+        if let Some(&source) = self.identities.get(&address) {
+            if !self.source_phase && source && buffer.capacity() != 0 {
+                self.aliases_source = true;
             }
+            return Ok(());
         }
         // A zero-capacity buffer owns no newly allocated payload. Source custom
         // Buffers remain pinned by their original input owner independently.
@@ -600,7 +599,7 @@ impl CustodyBackingObservation for CopyBackingSettlement {
                     invalid("copy backing identity table exceeds its representable Layout")
                 }));
         }
-        self.identities.push(address);
+        self.identities.insert(address, self.source_phase);
         if !self.source_phase {
             self.new_bytes = checked_add(self.new_bytes, buffer.capacity())?;
         }
@@ -732,7 +731,6 @@ where
             .ok_or_else(|| invalid("copied backing owner has no original index array"))?;
         custody_original_metadata(indices, index_data, work, Some(&mut settlement))?;
     }
-    settlement.source_identity_count = settlement.identities.len();
     settlement.source_phase = false;
     let metadata =
         custody_original_metadata(packet.original.as_ref(), &data, work, Some(&mut settlement))?;

@@ -9,9 +9,9 @@ partially-superseded-by:
   - id: ADR-0417
     scope: "Only the placement of distributed execution coordination inside Query Application in rule 2. Statement and product policy stay in their original domains."
     link: "ADR-0417-separate-coordination-from-statements-and-worker-execution.md"
-  - id: ADR-0427
+  - id: ADR-0429
     scope: "Rule 3 only. Allow the transitive static wire dependencies of plan-codec during query preparation."
-    link: "ADR-0427-freeze-static-plans-before-placing-tasks.md"
+    link: "ADR-0429-freeze-static-plans-before-placing-tasks.md"
 date: 2026-09-11
 provenance:
   - "PR: <backfill after merge>"

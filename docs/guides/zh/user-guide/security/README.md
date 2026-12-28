@@ -19,9 +19,9 @@ under the License.
 
 # 身份、权限与传输安全
 
-[按请求验证权限](access.md) · [四个进程启用内部 TLS](cluster-tls.md) · [HTTP 和身份配置键](../configuration/http-keys.md)
+[按请求验证权限](access.md) · [会话与查询授权](access.md#谁可以改会话查看或终止查询) · [四个进程启用内部 TLS](cluster-tls.md) · [HTTP 和身份配置键](../configuration/http-keys.md)
 
-[用户手册](../README.md) · [内部通信](internal-communication.md)
+[用户手册](../README.md) · [内部通信](internal-communication.md) · [多用户授权和排队实操](../administration/multi-user.md) · [从 Trino 迁移权限](../migration/governance.md)
 
 第一次部署请从[四台主机启用密码与加密](../deployment/linux-cluster.md#四台主机启用密码与加密)开始。示例中的 `alice`、`bob`、`etl`、`scheduler` 通过同一入口提交 SQL，在[同一批订单](access.md#从订单到区域汇总)上核对权限。`monitor` 读节点指标，`ops` 请求下线，`gateway_monitor` 观察[网关切换](../administration/disposable-frontend.md#用-gateway-23-核对蓝绿切换)。各角色均使用系统文件规则。
 

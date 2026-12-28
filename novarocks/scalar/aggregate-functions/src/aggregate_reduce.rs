@@ -197,6 +197,24 @@ impl Kernel {
     }
 }
 impl FrameFold for Kernel {
+    fn window_add(
+        &self,
+        state: &mut Self::State,
+        logical: &[(&ArrayRef, usize)],
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        self.apply(state, Some(logical[1]), logical[0], work)
+    }
+    fn window_result(
+        &self,
+        state: &mut Self::State,
+        _: &Allocator,
+        host: &Arc<dyn AggregateStateAllocator>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        self.output(std::iter::once(&*state), host, work)
+    }
+
     type Frame = State;
     type Prefix = ();
     fn frame(

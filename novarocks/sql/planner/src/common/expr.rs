@@ -45,8 +45,44 @@ use novarocks_scalar_types::{WindowFrameExclusion, WindowFrameOffset};
 type FrameInput = novarocks_sql_parser::ast::AstBox<crate::analysis::TypedExpr>;
 pub type WindowBound<T = FrameInput> = novarocks_scalar_types::WindowBound<WindowFrameOffset<T>>;
 
+/// An arithmetic operand can be coerced by a selected function as well as
+/// an ordinary CAST. Preserve that binding when replacing its input.
+pub(crate) fn range_operand_conversion(binding: &crate::binding::SqlFunctionBinding) -> bool {
+    use crate::binding::SqlResultConstraintOrigin::*;
+    matches!(
+        binding.result_constraint_origin(),
+        OperatorDecimalFloatCoercion | ValueDomainConversion { .. } | TemporalSelected { .. }
+    )
+}
+
+/// Local identity of a named frame. Cloning a reference preserves the
+/// definition even when its expressions are volatile. Inline frames never share it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WindowFrameSource(std::sync::Arc<()>);
+
+impl WindowFrameSource {
+    pub(crate) fn identity(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.0).addr()
+    }
+}
+
+impl PartialEq for WindowFrameSource {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for WindowFrameSource {}
+
+impl std::hash::Hash for WindowFrameSource {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.identity(), state);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowFrame<T = FrameInput> {
+    pub(crate) source: Option<WindowFrameSource>,
     pub frame_type: WindowFrameType,
     pub start: WindowBound<T>,
     pub end: WindowBound<T>,
@@ -118,6 +154,7 @@ impl<T> WindowFrame<T> {
             })
         };
         Ok(WindowFrame {
+            source: self.source.clone(),
             frame_type: self.frame_type,
             start: bound(&self.start)?,
             end: bound(&self.end)?,

@@ -30,7 +30,6 @@ use std::num::{NonZeroU16, TryFromIntError};
 pub(super) enum Operation {
     Take,
     Batch,
-    Concat,
     ConcatBatches,
 }
 #[derive(Debug)]

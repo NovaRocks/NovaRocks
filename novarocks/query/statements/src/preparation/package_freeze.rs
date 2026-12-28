@@ -146,7 +146,7 @@ impl<E: From<PackageFreezeError>> From<novarocks_physical_plan::FragmentPackageE
     }
 }
 
-// Design: ADR-0427 (docs/adr/ADR-0427-freeze-static-plans-before-placing-tasks.md)
+// Design: ADR-0429 (docs/adr/ADR-0429-freeze-static-plans-before-placing-tasks.md)
 pub fn map_checked_packages<T, E: From<PackageFreezeError>>(
     candidate: &CompletedPhysicalPlanCandidate,
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
