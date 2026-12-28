@@ -20,8 +20,9 @@
 -- Test Objective:
 -- 1. Read the definition before its first refresh and confirm S has no main snapshot.
 -- 2. Confirm a no-op refresh with the same source snapshot leaves S unchanged.
--- 3. Read new qualifying rows from the source while S still has the original publication.
--- 4. Confirm the refreshed result contains only rows matching the MV predicate.
+-- 3. Confirm a forced full refresh republishes the unchanged source.
+-- 4. Read new qualifying rows from the source while S still has the previous publication.
+-- 5. Confirm the refreshed result contains only rows matching the MV predicate.
 
 -- query 1
 -- @skip_result_check=true
@@ -38,7 +39,7 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
 
 USE ice_rest.ns_${uuid0};
 
-CREATE MATERIALIZED VIEW orders_mv AS SELECT order_id, amount, region
+CREATE MATERIALIZED VIEW orders_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT order_id, amount, region
 FROM orders
 WHERE amount > 0;
 
@@ -65,6 +66,34 @@ REFRESH MATERIALIZED VIEW orders_mv;
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
 
 -- query 6
+-- @skip_result_check=true
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 7
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=2
+REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 8
+-- @skip_result_check=true
+SET SESSION ice_rest.incremental_refresh_enabled = false;
+
+-- query 9
+-- Without incremental refresh, even an unchanged source is recomputed.
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Reason: IncrementalRefreshDisabled
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 10
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=4,full-refreshes=2,source=orders,full-refresh-last=true,logical-rows=2
+REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 11
 -- @result_contains=ORDERS_PUBLICATION_CAPTURED
 shell: set -eu
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_mv)"
@@ -80,32 +109,6 @@ assert publication["summary"]["novarocks.doc.v2.record.novarocks.mv~publication"
 print(response["metadata-location"])
 ' > "$checkpoint"
 echo ORDERS_PUBLICATION_CAPTURED
-
--- query 7
--- @skip_result_check=true
--- @result_contains=MV refresh: NoChange
-EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
-
--- query 8
--- @skip_result_check=true
--- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=2
-REFRESH MATERIALIZED VIEW orders_mv;
-
--- query 9
--- @skip_result_check=true
-SET SESSION ice_rest.incremental_refresh_enabled = false;
-
--- query 10
--- @skip_result_check=true
--- @result_contains=MV refresh: NoChange
-EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
-
--- query 11
--- @skip_result_check=true
--- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=2
-REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 12
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
@@ -129,7 +132,7 @@ test "$current" = "$(cat "$checkpoint")"
 echo ORDERS_PUBLICATION_UNCHANGED
 
 -- query 16
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=3,full-refreshes=1,logical-rows=2
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=4,full-refreshes=2,logical-rows=2
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
@@ -137,7 +140,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 -- query 17
 -- @skip_result_check=true
 -- @expect_update_count=3
--- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=4,full-refreshes=2,source=orders,full-refresh-last=true,logical-rows=3,total-records=3
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=3,view=true,table-commits=5,full-refreshes=3,source=orders,full-refresh-last=true,logical-rows=3,total-records=3
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 18

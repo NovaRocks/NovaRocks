@@ -32,7 +32,7 @@ CREATE TABLE orders_base_${uuid0} (
 INSERT INTO orders_base_${uuid0} VALUES
   ROW(1, 10),
   ROW(2, 20);
-CREATE MATERIALIZED VIEW orders_mv_${uuid0} AS SELECT k1, v2 FROM orders_base_${uuid0};
+CREATE MATERIALIZED VIEW orders_mv_${uuid0} GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM orders_base_${uuid0};
 
 -- query 2
 SELECT k1, v2 FROM orders_mv_${uuid0} ORDER BY k1;

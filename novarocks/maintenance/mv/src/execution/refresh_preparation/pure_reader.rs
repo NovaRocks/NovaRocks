@@ -173,15 +173,19 @@ async fn prepare_refresh_inner(
     let private_aggregate = refresh.aggregate_state.is_some();
     let mut base_table_object_ids = BTreeMap::new();
     for base in &plan.contract.base_refs {
-        // Fresh refreshes and private continuations can finish without a
-        // source scan. Both already captured the original source identity.
-        let object =
-            if private_aggregate || plan.contract.decision == ExecutableRefreshDecision::NoChange {
-                io.captured_sources().require(&base.table)?.object.clone()
-            } else {
-                let observed = io.schema(source, &base.table, connector_context).await?;
-                observed.table_object_id().clone()
-            };
+        // Unchanged results, progress-only publications and private
+        // continuations can finish without a source scan. All of them already
+        // captured the original source identity.
+        let object = if private_aggregate
+            || matches!(
+                plan.contract.decision,
+                ExecutableRefreshDecision::NoChange | ExecutableRefreshDecision::MetadataOnly
+            ) {
+            io.captured_sources().require(&base.table)?.object.clone()
+        } else {
+            let observed = io.schema(source, &base.table, connector_context).await?;
+            observed.table_object_id().clone()
+        };
         base_table_object_ids.insert(base.occurrence_id, object);
     }
     let expected_target_snapshot_id = match &plan.contract.state_baseline {

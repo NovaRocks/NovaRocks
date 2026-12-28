@@ -137,19 +137,24 @@ impl Statement {
         .with_io_admission(io.clone());
         let wake = Arc::new(Wake::default());
         let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
-        let gate = Arc::new(MvRefreshPreparationIo::new(
-            MvRefreshPreparationServices {
-                workers: novarocks_query::statement_workers::testkit::statement_workers(1),
-                view_owners: Default::default(),
-                cpu: cpu.runtime(),
-                scope: scope.clone(),
-                window: window.clone(),
-                cancellation: cancellation.clone(),
-                runtime: tokio::runtime::Handle::current(),
-                wake: wake.clone(),
-            },
-            io.original_result_scope(&context).unwrap(),
-        ));
+        let gate = Arc::new(
+            MvRefreshPreparationIo::new(
+                MvRefreshPreparationServices {
+                    workers: novarocks_query::statement_workers::testkit::statement_workers(1),
+                    view_owners: Default::default(),
+                    cpu: cpu.runtime(),
+                    scope: scope.clone(),
+                    window: window.clone(),
+                    cancellation: cancellation.clone(),
+                    runtime: tokio::runtime::Handle::current(),
+                    wake: wake.clone(),
+                },
+                io.original_result_scope(&context).unwrap(),
+            )
+            .with_statement_time(Some(
+                novarocks_query::service::statement_clock::test_statement_time(),
+            )),
+        );
         let turn = MvRefreshTurnCustody::new(
             gate.clone(),
             cpu.runtime(),

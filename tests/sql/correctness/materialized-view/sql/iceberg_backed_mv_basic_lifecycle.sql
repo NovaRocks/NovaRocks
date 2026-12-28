@@ -19,7 +19,7 @@
 -- @order_sensitive=true
 -- Test Objective:
 -- 1. Validate CREATE / REFRESH / SELECT / DROP MATERIALIZED VIEW through the native SQL entrypoint.
--- 2. Verify that named reads expand before the first publication and when stale.
+-- 2. Verify that named reads expand before the first publication and, without a grace period, when stale.
 -- 3. Verify the Iceberg-backed materialized view lifecycle.
 -- 4. FULL publications report the independently known logical result rows.
 
@@ -35,7 +35,7 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(2, 20),
   ROW(3, 50);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders;
+CREATE MATERIALIZED VIEW orders_mv GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1, v2 FROM orders;
 
 -- query 2
 -- No P exists yet, so the named read evaluates the view definition.
